@@ -1106,6 +1106,7 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
     const butterflyArtRef = useRef<ButterflyArt[]>([]);
     const catbeetleArtRef = useRef<CatbeetleArt | null>(null);
     const catbeetleActionArtRef = useRef<CatbeetleActionArt | null>(null);
+    const startLightArtRef = useRef<(() => void) | null>(null);
     const activeElapsed = useRef(0);
     const [ready, setReady] = useState(false);
     const [beeArtVersion, setBeeArtVersion] = useState(0);
@@ -1124,6 +1125,7 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
         let ownedButterflyArt: ButterflyArt[] = [];
         let ownedCatbeetleArt: CatbeetleArt | null = null;
         let ownedCatbeetleActionArt: CatbeetleActionArt | null = null;
+        let startLightArt: (() => void) | null = null;
         void import('pixi.js').then(async pixi => {
             if (disposed || !target.isConnected) return;
             const app = new pixi.Application();
@@ -1135,7 +1137,11 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
                 target.appendChild(app.canvas); app.ticker.start();
                 const scene = new pixi.Container(); app.stage.addChild(scene);
                 pixiRef.current = pixi; appRef.current = app; sceneRef.current = scene; setReady(true);
-                void (async () => {
+                let lightArtStarted = false;
+                startLightArt = () => {
+                    if (lightArtStarted || disposed || !target.isConnected || appRef.current !== app) return;
+                    lightArtStarted = true;
+                    void (async () => {
                     try {
                         const response = await fetch(BEE_ATLAS, {signal: assetAbort.signal});
                         if (!response.ok) return;
@@ -1150,29 +1156,36 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
                             wing: frame(BEE_ATLAS_CROPS.wing), antenna: frame(BEE_ATLAS_CROPS.antenna), leg: frame(BEE_ATLAS_CROPS.leg),
                         }};
                         if (disposed || !target.isConnected || appRef.current !== app) { disposeBeeArt(art); return; }
-                        ownedBeeArt = art; beeArtRef.current = art; setBeeArtVersion(version => version + 1);
+                        ownedBeeArt = art; beeArtRef.current = art;
+                        if (latest.current.theme === 'light') setBeeArtVersion(version => version + 1);
                     } catch {
                         // Decorative art may be absent while the application remains usable.
                     }
-                })();
-                void (async () => {
+                    })();
+                    void (async () => {
                     const results = await Promise.all(BUTTERFLY_ATLASES.map(atlas => loadButterflyArt(pixi, atlas, assetAbort.signal)));
                     const art = results.filter((item): item is ButterflyArt => Boolean(item));
                     if (disposed || !target.isConnected || appRef.current !== app) { disposeButterflyArt(art); return; }
                     // One malformed or failed decorative file never discards a
                     // valid sibling; the scene can still compose that species.
-                    ownedButterflyArt = art; butterflyArtRef.current = art; setButterflyArtVersion(version => version + 1);
-                })();
-                void (async () => {
+                    ownedButterflyArt = art; butterflyArtRef.current = art;
+                    if (latest.current.theme === 'light') setButterflyArtVersion(version => version + 1);
+                    })();
+                    void (async () => {
                     const art = await loadCatbeetleArt(pixi, assetAbort.signal);
                     if (!art || disposed || !target.isConnected || appRef.current !== app) { disposeCatbeetleArt(art); return; }
-                    ownedCatbeetleArt = art; catbeetleArtRef.current = art; setCatbeetleArtVersion(version => version + 1);
-                })();
-                void (async () => {
+                    ownedCatbeetleArt = art; catbeetleArtRef.current = art;
+                    if (latest.current.theme === 'light') setCatbeetleArtVersion(version => version + 1);
+                    })();
+                    void (async () => {
                     const art = await loadCatbeetleActionArt(pixi, assetAbort.signal);
                     if (!art || disposed || !target.isConnected || appRef.current !== app) { disposeCatbeetleActionArt(art); return; }
-                    ownedCatbeetleActionArt = art; catbeetleActionArtRef.current = art; setCatbeetleArtVersion(version => version + 1);
-                })();
+                    ownedCatbeetleActionArt = art; catbeetleActionArtRef.current = art;
+                    if (latest.current.theme === 'light') setCatbeetleArtVersion(version => version + 1);
+                    })();
+                };
+                startLightArtRef.current = startLightArt;
+                if (latest.current.theme === 'light') startLightArt();
             } catch {
                 // A rejected renderer may not have created the Application
                 // renderer at all; only dispose the locally constructed stage.
@@ -1190,6 +1203,7 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
         });
         return () => {
             disposed = true; assetAbort.abort(); setReady(false);
+            if (startLightArtRef.current === startLightArt) startLightArtRef.current = null;
             const app = appRef.current; if (app && tickRef.current) app.ticker.remove(tickRef.current);
             tickRef.current = null; motifs.current = []; activeElapsed.current = 0; sceneRef.current?.destroy({children: true, context: true}); sceneRef.current = null; appRef.current = null; pixiRef.current = null;
             if (beeArtRef.current === ownedBeeArt) beeArtRef.current = null;
@@ -1204,6 +1218,10 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
             root.style.setProperty('--cattasks-ambient-pulse', '0'); root.style.setProperty('--cattasks-ambient-pulse-a', '0'); root.style.setProperty('--cattasks-ambient-pulse-b', '0'); delete root.dataset.cattasksAmbientState;
         };
     }, []);
+
+    useEffect(() => {
+        if (ready && theme === 'light') startLightArtRef.current?.();
+    }, [ready, theme]);
 
     useEffect(() => {
         const target = host.current, root = target?.parentElement, app = appRef.current, scene = sceneRef.current, pixi = pixiRef.current;

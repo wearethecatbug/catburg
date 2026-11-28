@@ -9,6 +9,13 @@ const fixtureModelPath = "/solution-ambient-fixture.js";
 const themes = ["Light", "Dark", "Khorne", "Nurgle", "Slaanesh", "Tzeentch"];
 const chaosThemes = ["Khorne", "Nurgle", "Slaanesh", "Tzeentch"];
 const constructions = ["Industrial", "Gothic", "Armor"];
+const lightAmbientAtlasPaths = [
+  "/cattasks/ambient/bee-flight-atlas.webp",
+  "/cattasks/ambient/catbeetle-flight-v2-atlas.webp",
+  "/cattasks/ambient/catbeetle-actions-v3.webp",
+  "/cattasks/ambient/butterfly-copper-atlas.webp",
+  "/cattasks/ambient/butterfly-violet-atlas.webp",
+];
 const catalog = {version: 1, tasks: [
   {
     id: "ambient-fixture",
@@ -218,6 +225,54 @@ test("ambient Motion is persistent, noninteractive, and preserves the real task 
     await expectAmbient(page, "light", "running");
     assert.equal(await motionButton(page).then(button => button.getAttribute("aria-pressed")), "true", "re-enabled Motion reports its persistent user setting");
     assertDiagnostics(diagnostics, 2);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("persisted Dark cold start defers all Light ambient atlases until one real Light selection and reuses them", {timeout: 60_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1280, height: 900}, reducedMotion: "no-preference"});
+  await context.addInitScript(() => window.localStorage.setItem("cattasks-theme", "dark"));
+  const page = await context.newPage();
+  const origin = new URL(baseUrl).origin;
+  const requests = [], responses = [];
+  const isLightAtlas = url => {
+    const parsed = new URL(url);
+    return parsed.origin === origin && lightAmbientAtlasPaths.includes(parsed.pathname);
+  };
+  page.on("request", request => {
+    if (isLightAtlas(request.url())) requests.push({path: new URL(request.url()).pathname, method: request.method()});
+  });
+  page.on("response", response => {
+    if (isLightAtlas(response.url())) responses.push({path: new URL(response.url()).pathname, status: response.status()});
+  });
+  try {
+    const diagnostics = await prepare(page);
+    await expectAmbient(page, "dark", "running");
+    // Let an accidental effect/preload reveal itself after the persisted theme
+    // has hydrated. The assertion is about actual same-origin network work,
+    // not a private loader or cache implementation detail.
+    await page.waitForTimeout(400);
+    assert.deepEqual(requests, [], "persisted Dark cold start requests none of the five Light-only ambient atlases while its real ambient scene runs");
+
+    const firstLightResponses = lightAmbientAtlasPaths.map(path => page.waitForResponse(response => (
+      new URL(response.url()).origin === origin && new URL(response.url()).pathname === path
+    )));
+    await chooseTheme(page, "Light");
+    await expectAmbient(page, "light", "running");
+    await Promise.all(firstLightResponses);
+    assert.deepEqual(requests.map(request => request.path).sort(), [...lightAmbientAtlasPaths].sort(), "first real Light selection requests each owned Light atlas exactly once");
+    assert.deepEqual(responses.sort((left, right) => left.path.localeCompare(right.path)), lightAmbientAtlasPaths.map(path => ({path, status: 200})).sort((left, right) => left.path.localeCompare(right.path)), "first real Light selection receives successful responses for every owned Light atlas");
+
+    await chooseTheme(page, "Dark");
+    await expectAmbient(page, "dark", "running");
+    await chooseTheme(page, "Light");
+    await expectAmbient(page, "light", "running");
+    await page.waitForTimeout(400);
+    assert.deepEqual(requests.map(request => request.path).sort(), [...lightAmbientAtlasPaths].sort(), "returning to Light reuses already fetched atlases without repeat requests");
+    assertDiagnostics(diagnostics);
   } finally {
     await context.close();
     await browser.close();
