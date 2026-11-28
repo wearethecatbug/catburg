@@ -1,5 +1,7 @@
 export type AmbientRect = Readonly<{x: number; y: number; width: number; height: number}>;
-export type AmbientGeometry = Readonly<{width: number; height: number; protectedRects: readonly AmbientRect[]; safeZones: readonly AmbientRect[]}>;
+export type AmbientPoint = Readonly<{x: number; y: number}>;
+export type AmbientLanding = Readonly<{name: 'study' | 'nook' | 'shelf' | 'sprout' | 'yarn'; point: AmbientPoint}>;
+export type AmbientGeometry = Readonly<{width: number; height: number; page: 'task' | 'all-tasks'; protectedRects: readonly AmbientRect[]; safeZones: readonly AmbientRect[]; visibleRects: readonly AmbientRect[]; landings: readonly AmbientLanding[]}>;
 
 const selectors = [
     '[data-cattasks-workspace-content]', '[data-cattasks-header] h1', '[data-v146-task-number]',
@@ -31,11 +33,34 @@ function localRect(element: Element, canvas: DOMRect, width: number, height: num
     const bottom = Math.min(height, (rect.bottom - canvas.top) * scaleY);
     return right > left && bottom > top ? {x: left, y: top, width: right - left, height: bottom - top} : null;
 }
+function landing(element: Element, canvas: DOMRect, width: number, height: number): AmbientLanding | null {
+    const name = element.getAttribute('data-capybara-art');
+    const rect = localRect(element, canvas, width, height);
+    if (!rect) return null;
+    if (element.hasAttribute('data-cato-sleep-support')) {
+        // The right end is the only shared clear shelf bay on the measured
+        // desktop Task and catalogue layouts. This is an actual shelf seam,
+        // not an invisible point over content or a clickable control.
+        return {name: 'shelf', point: {x: rect.x + rect.width - 40, y: rect.y + 1}};
+    }
+    const beeAnchor = element.getAttribute('data-cattasks-bee-anchor');
+    if (beeAnchor === 'sprout' || beeAnchor === 'yarn') {
+        // These contacts are tied to the painted catalogue art, rather than a
+        // shelf-sized wrapper whose dimensions change with the title.
+        const contact = beeAnchor === 'sprout' ? {x: .49, y: .02} : {x: .47, y: .062};
+        return {name: beeAnchor, point: {x: rect.x + rect.width * contact.x, y: rect.y + rect.height * contact.y}};
+    }
+    if (name !== 'study' && name !== 'nook') return null;
+    // Measured against the painted asset rather than its transparent vignette box.
+    const contact = name === 'study' ? {x: .6, y: .354} : {x: .75, y: .196};
+    return {name, point: {x: rect.x + rect.width * contact.x, y: rect.y + rect.height * contact.y}};
+}
 /** The real protected elements are also ResizeObserver targets in AmbientCanvas. */
 export function protectedAmbientElements(root: HTMLElement): Element[] {
     return [...new Set(selectors.flatMap(selector => [...root.querySelectorAll(selector)]))]
         .filter(element => {
             if (element.closest('[data-cattasks-ambient]')) return false;
+            if (element.matches('[data-v146-task-number]') && root.querySelector('[data-cattasks-header="capybara"]') && root.dataset.cattasksTheme !== 'light') return false;
             const style = getComputedStyle(element);
             return style.display !== 'none' && style.visibility !== 'hidden';
         });
@@ -47,6 +72,12 @@ export function measureAmbientGeometry(root: HTMLElement, canvas: HTMLCanvasElem
         .map(element => localRect(element, canvasRect, width, height))
         .filter((rect): rect is AmbientRect => Boolean(rect));
     const bounds: AmbientRect = {x: 8, y: 8, width: Math.max(0, width - 16), height: Math.max(0, height - 16)};
-    const safeZones = protectedRects.reduce<AmbientRect[]>((remaining, rect) => remaining.flatMap(zone => subtract(zone, expanded(rect, width, height))), [bounds]).sort((left, right) => area(right) - area(left)).slice(0, 8);
-    return {width, height, protectedRects, safeZones};
+    const visibleRects = protectedRects.reduce<AmbientRect[]>((remaining, rect) => remaining.flatMap(zone => subtract(zone, expanded(rect, width, height))), [bounds]);
+    // Motif placement only needs the largest practical bays. The butterfly
+    // clip is a separate consumer: it needs the complete real complement so
+    // an otherwise valid ninth opening is never incorrectly painted opaque.
+    const safeZones = [...visibleRects].sort((left, right) => area(right) - area(left)).slice(0, 8);
+    const landings = [...root.querySelectorAll('[data-capybara-art], [data-cato-sleep-support], [data-cattasks-bee-anchor]')].map(element => landing(element, canvasRect, width, height)).filter((item): item is AmbientLanding => Boolean(item));
+    const page = root.dataset.cattasksPage === 'all-tasks' ? 'all-tasks' : 'task';
+    return {width, height, page, protectedRects, safeZones, visibleRects, landings};
 }

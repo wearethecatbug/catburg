@@ -91,9 +91,10 @@ export default function CapybaraHeader({className, isAllTasksOpen, onAllTasks, o
         if (!rect) return null;
         if (name === 'study' || name === 'nook') {
             const vignetteClass = name === 'study' ? styles.study : styles.nook;
-            return <span className={`${styles.vignette} ${vignetteClass}`} aria-hidden="true" style={placed(rect)}><span className={styles.vignetteImage}/></span>;
+            return <span className={`${styles.vignette} ${vignetteClass}`} data-capybara-art={name} aria-hidden="true" style={placed(rect)}><span className={styles.vignetteImage}/></span>;
         }
-        return <span className={`${styles.art} ${styles[name]}`} aria-hidden="true" style={placed(rect)}/>;
+        const beeAnchor = name === 'catalogCapybara' ? 'sprout' : name === 'yarn' ? 'yarn' : undefined;
+        return <span className={`${styles.art} ${styles[name]}`} data-cattasks-bee-anchor={beeAnchor} aria-hidden="true" style={placed(rect)}/>;
     };
     const contact = (name: string, rect: readonly number[] | undefined) => {
         if (!rect) return null;
@@ -104,9 +105,9 @@ export default function CapybaraHeader({className, isAllTasksOpen, onAllTasks, o
     };
     const backLabel = isAllTasksOpen ? 'Back to task' : 'All tasks';
     return <header className={`${styles.header} ${className ?? ''}`} style={css} data-cattasks-header="capybara" data-capybara-compact={layout.compact}>
-        <div className={styles.shelf} aria-hidden="true"><span className={styles.bracketLeft} style={{width: px(layout.bracketWidth)}}/><span className={styles.bracketRight} style={{width: px(layout.bracketWidth)}}/></div>
+        <div className={styles.shelf} data-cato-sleep-support="shelf" aria-hidden="true"><span className={styles.bracketLeft} style={{width: px(layout.bracketWidth)}}/><span className={styles.bracketRight} style={{width: px(layout.bracketWidth)}}/></div>
         <button ref={allTasksButtonRef} type="button" className={styles.back} style={placed(layout.back)} onClick={isAllTasksOpen ? onBack : onAllTasks} aria-label={backLabel}><span aria-hidden="true">←</span><span>{layout.back[2] < 120 ? (isAllTasksOpen ? 'Back' : layout.back[2] < 85 ? 'Tasks' : 'All tasks') : backLabel}</span></button>
-        <p className={styles.number} style={placed(layout.number)} hidden={isAllTasksOpen}>Task {String(selectedTask?.ordinal ?? 1).padStart(2, '0')}</p>
+        <p className={styles.number} data-v146-task-number style={placed(layout.number)} hidden={isAllTasksOpen}>Task {String(selectedTask?.ordinal ?? 1).padStart(2, '0')}</p>
         <h1 ref={titleRef} className={styles.title} style={placed(layout.title)} title={title}>{title}</h1>
         {!isAllTasksOpen && <>
             <div className={styles.nav} style={placed(layout.previous)}>{layout.mascot && <span className={`${styles.mascot} ${styles.mascotPrevious}`} aria-hidden="true"><span className={styles.poseNormal}/><span className={styles.poseReveal}/></span>}<button type="button" aria-label="Select previous task" disabled={previousDisabled} onClick={selectPreviousTask}>←</button></div>
