@@ -612,13 +612,14 @@ function trackBody(componentFrames) {
 }
 
 function trackBodyWithFrame(componentFrames) {
-  const first = componentFrames[0][0];
-  if (!first) return [];
-  return componentFrames.slice(1).reduce((tracked, components, offset) => {
+  const firstFrame = componentFrames.findIndex(components => components.length > 0);
+  if (firstFrame < 0) return [];
+  const first = componentFrames[firstFrame][0];
+  return componentFrames.slice(firstFrame + 1).reduce((tracked, components, offset) => {
     const previous = tracked.at(-1).sprite;
     const next = [...components].sort((left, right) => distance(left, previous) - distance(right, previous))[0];
-    return next ? [...tracked, {frame: offset + 1, sprite: next}] : tracked;
-  }, [{frame: 0, sprite: first}]);
+    return next ? [...tracked, {frame: firstFrame + offset + 1, sprite: next}] : tracked;
+  }, [{frame: firstFrame, sprite: first}]);
 }
 
 function trackBee(componentFrames) {
@@ -704,7 +705,8 @@ function assertDarkCoresAvoidTaskNumber(frames, geometry) {
   assert.ok(geometry.number.width > 0 && geometry.number.height > 0, "Dark Task exposes a measurable task-number rectangle");
   const protectedNumber = {x: geometry.number.x - 4, y: geometry.number.y - 4, width: geometry.number.width + 8, height: geometry.number.height + 8};
   const cores = frames.flatMap(frame => frame.fireflyCores);
-  assert.ok(cores.length >= frames.length * 2, "Dark Task continuously paints multiple visible warm firefly cores for clearance evidence");
+  assert.ok(frames.length > 0, "Dark Task collects real framebuffer samples before checking firefly clearance");
+  assert.ok(frames.every(frame => frame.fireflyCores.length >= 2), "Dark Task paints at least two independent visible warm firefly cores in every framebuffer sample");
   assert.ok(cores.every(core => !overlaps(spriteInPage(core, geometry.canvas), protectedNumber)), "Dark firefly cores remain visibly outside the real task-number value with a 4px clearance");
 }
 

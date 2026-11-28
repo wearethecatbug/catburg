@@ -126,6 +126,32 @@ function beeAtlasCropsFit(bitmap: ImageBitmap) {
     return Object.values(BEE_ATLAS_CROPS).every(([x, y, width, height]) => x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= bitmap.width && y + height <= bitmap.height);
 }
 
+async function loadBeeArt(pixi: Pixi, signal: AbortSignal): Promise<BeeArt | null> {
+    let bitmap: ImageBitmap | null = null, source: ImageSource | null = null;
+    const textures: Texture[] = [];
+    try {
+        const response = await fetch(BEE_ATLAS, {signal});
+        if (!response.ok) return null;
+        bitmap = await createImageBitmap(await response.blob());
+        // Texture() accepts an out-of-bounds frame, so reject the decoded
+        // atlas before creating or publishing any partial art.
+        if (!beeAtlasCropsFit(bitmap)) { bitmap.close(); return null; }
+        source = new pixi.ImageSource({resource: bitmap});
+        const frame = (spec: readonly number[]) => {
+            const texture = new pixi.Texture({source: source!, frame: new pixi.Rectangle(spec[0], spec[1], spec[2], spec[3])});
+            textures.push(texture); return texture;
+        };
+        return {bitmap, source, frames: {
+            side: frame(BEE_ATLAS_CROPS.side), threeQuarter: frame(BEE_ATLAS_CROPS.threeQuarter), front: frame(BEE_ATLAS_CROPS.front),
+            wing: frame(BEE_ATLAS_CROPS.wing), antenna: frame(BEE_ATLAS_CROPS.antenna), leg: frame(BEE_ATLAS_CROPS.leg),
+        }};
+    } catch {
+        textures.forEach(texture => texture.destroy(false));
+        source?.destroy(); bitmap?.close();
+        return null;
+    }
+}
+
 function disposeButterflyArt(art: readonly ButterflyArt[]) {
     for (const butterfly of art) {
         Object.values(butterfly.frames).forEach(texture => texture.destroy(false));
@@ -1142,25 +1168,10 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
                     if (lightArtStarted || disposed || !target.isConnected || appRef.current !== app) return;
                     lightArtStarted = true;
                     void (async () => {
-                    try {
-                        const response = await fetch(BEE_ATLAS, {signal: assetAbort.signal});
-                        if (!response.ok) return;
-                        const bitmap = await createImageBitmap(await response.blob());
-                        // Texture() accepts an out-of-bounds frame, so reject
-                        // the decoded atlas before publishing any partial art.
-                        if (!beeAtlasCropsFit(bitmap)) { bitmap.close(); return; }
-                        const source = new pixi.ImageSource({resource: bitmap});
-                        const frame = ([x, y, width, height]: readonly number[]) => new pixi.Texture({source, frame: new pixi.Rectangle(x, y, width, height)});
-                        const art: BeeArt = {bitmap, source, frames: {
-                            side: frame(BEE_ATLAS_CROPS.side), threeQuarter: frame(BEE_ATLAS_CROPS.threeQuarter), front: frame(BEE_ATLAS_CROPS.front),
-                            wing: frame(BEE_ATLAS_CROPS.wing), antenna: frame(BEE_ATLAS_CROPS.antenna), leg: frame(BEE_ATLAS_CROPS.leg),
-                        }};
-                        if (disposed || !target.isConnected || appRef.current !== app) { disposeBeeArt(art); return; }
+                        const art = await loadBeeArt(pixi, assetAbort.signal);
+                        if (!art || disposed || !target.isConnected || appRef.current !== app) { disposeBeeArt(art); return; }
                         ownedBeeArt = art; beeArtRef.current = art;
                         if (latest.current.theme === 'light') setBeeArtVersion(version => version + 1);
-                    } catch {
-                        // Decorative art may be absent while the application remains usable.
-                    }
                     })();
                     void (async () => {
                     const results = await Promise.all(BUTTERFLY_ATLASES.map(atlas => loadButterflyArt(pixi, atlas, assetAbort.signal)));
