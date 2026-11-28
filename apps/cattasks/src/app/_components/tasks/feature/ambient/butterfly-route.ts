@@ -32,10 +32,6 @@ export function createBroadButterflyRoute(geometry: AmbientGeometry, extent: {x:
     if (geometry.width < 1800 || geometry.height < 720) return null;
     const leftBay = sideBay(geometry, 'left', extent), rightBay = sideBay(geometry, 'right', extent);
     if (!leftBay || !rightBay) return null;
-    const center = (bay: AmbientRect, lower: number): AmbientPoint => ({
-        x: clamp(bay.x + bay.width / 2, bay.x + extent.x + 28, bay.x + bay.width - extent.x - 28),
-        y: clamp(lower, bay.y + extent.y + 30, bay.y + bay.height - extent.y - 30),
-    });
     // Keep the visible turns below the active header and the Catbeetle's
     // shelf circuit. The connecting legs consequently pass under work rather
     // than competing with controls at the top of either workspace.
@@ -46,9 +42,21 @@ export function createBroadButterflyRoute(geometry: AmbientGeometry, extent: {x:
     // Keep the right-bay circles at least a painted-wing clearance apart even
     // at the shorter wide viewport: violet stays lower instead of converging
     // with copper after both vertical loop radii are accounted for.
-    const left = center(leftBay, lower), right = center(rightBay, lower + (variant % 2 ? 8 : 42));
     const radius = (bay: AmbientRect) => ({x: Math.min(72, bay.width * .2), y: Math.min(42, bay.height * .12)});
     const leftRadius = radius(leftBay), rightRadius = radius(rightBay);
+    const center = (bay: AmbientRect, size: {x: number; y: number}, lower: number): AmbientPoint | null => {
+        const minimumY = bay.y + extent.y + size.y + 30;
+        const maximumY = bay.y + bay.height - extent.y - size.y - 30;
+        // A constrained bay cannot safely contain a complete turn. Returning
+        // null lets AmbientCanvas keep the actor on its measured fallback route.
+        if (minimumY > maximumY) return null;
+        return {
+            x: clamp(bay.x + bay.width / 2, bay.x + extent.x + 28, bay.x + bay.width - extent.x - 28),
+            y: clamp(lower, minimumY, maximumY),
+        };
+    };
+    const left = center(leftBay, leftRadius, lower), right = center(rightBay, rightRadius, lower + (variant % 2 ? 8 : 42));
+    if (!left || !right) return null;
     const loopDuration = variant % 2 ? 6.4 : 5.8, crossingDuration = variant % 2 ? 10.8 : 9.6;
     const hoverDuration = variant % 2 ? .82 : .70;
     const loop = (origin: AmbientPoint, size: {x: number; y: number}, elapsed: number, reverse: boolean): AmbientPoint => {

@@ -30,6 +30,10 @@ const palette: Record<CatTasksTheme, readonly [number, number]> = {
 };
 const LIGHT_INSECT_MAX_ROTATION = .12;
 const BEE_ATLAS = '/cattasks/ambient/bee-flight-atlas.webp';
+const BEE_ATLAS_CROPS = {
+    side: [24, 62, 211, 142], threeQuarter: [291, 61, 187, 144], front: [571, 55, 147, 155],
+    wing: [37, 341, 192, 89], antenna: [343, 328, 100, 113], leg: [593, 324, 92, 114],
+} as const;
 const CATBEETLE_WING_ATLAS = '/cattasks/ambient/catbeetle-flight-v2-atlas.webp';
 const CATBEETLE_ACTION_ATLAS = '/cattasks/ambient/catbeetle-actions-v3.webp';
 const BUTTERFLY_ATLASES = [
@@ -117,6 +121,9 @@ function disposeBeeArt(art: BeeArt | null) {
     if (!art) return;
     Object.values(art.frames).forEach(texture => texture.destroy(false));
     art.source.destroy(); art.bitmap.close();
+}
+function beeAtlasCropsFit(bitmap: ImageBitmap) {
+    return Object.values(BEE_ATLAS_CROPS).every(([x, y, width, height]) => x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= bitmap.width && y + height <= bitmap.height);
 }
 
 function disposeButterflyArt(art: readonly ButterflyArt[]) {
@@ -356,7 +363,7 @@ function beeStops(entry: Motif, geometry: AmbientGeometry): readonly BeeStop[] {
     const sproutLoop = (point: AmbientPoint) => {
         const perch = {point: {x: point.x, y: point.y - 10}, landed: true};
         const loop = {point: {x: perch.point.x + 60, y: perch.point.y - 24}, landed: false};
-        return validBeeRoute([perch, loop], extent, geometry) ? [perch, loop] : [];
+        return safeBeeSway([perch, loop], extent, geometry) === undefined ? [] : [perch, loop];
     };
     if (geometry.page === 'all-tasks' && named.length === 1 && named[0].name === 'sprout') {
         return sproutLoop(named[0].point);
@@ -364,7 +371,7 @@ function beeStops(entry: Motif, geometry: AmbientGeometry): readonly BeeStop[] {
     if (geometry.page === 'all-tasks' && named.length === 0) {
         const center = {x: entry.zone.x + entry.zone.width / 2, y: entry.zone.y + entry.zone.height / 2};
         const circle = [{point: {x: center.x, y: center.y - 11}, landed: false}, {point: {x: center.x + 54, y: center.y}, landed: false}, {point: {x: center.x, y: center.y + 11}, landed: false}, {point: {x: center.x - 54, y: center.y}, landed: false}];
-        return validBeeRoute(circle, extent, geometry) ? circle : [];
+        return safeBeeSway(circle, extent, geometry) === undefined ? [] : circle;
     }
     if (geometry.page === 'all-tasks' && named.length !== 2) return [];
     if (named.length !== 2) return fallback;
@@ -378,7 +385,7 @@ function beeStops(entry: Motif, geometry: AmbientGeometry): readonly BeeStop[] {
     // measured ceiling, and each candidate still proves both whole curves safe.
     for (const routeCeiling of [ceiling, ceiling - 12, ceiling - 24].filter(value => value >= extent.y + 8)) {
         const landings = landingPoints.map(landing => ({...landing, routeCeiling}));
-        const valid = landings.every(stop => !geometry.protectedRects.some(rect => overlaps(beeBox(stop.point, extent), {x: rect.x - 12, y: rect.y - 12, width: rect.width + 24, height: rect.height + 24}))) && validBeeRoute(landings, extent, geometry);
+        const valid = landings.every(stop => !geometry.protectedRects.some(rect => overlaps(beeBox(stop.point, extent), {x: rect.x - 12, y: rect.y - 12, width: rect.width + 24, height: rect.height + 24}))) && safeBeeSway(landings, extent, geometry) !== undefined;
         if (valid) return landings;
     }
     return fallback;
@@ -427,6 +434,9 @@ function validBeeRoute(stops: readonly BeeStop[], extent: {x: number; y: number}
         return safeCurve([stop.point, controlA, controlB, next.point], swayingExtent, geometry);
     });
 }
+function safeBeeSway(stops: readonly BeeStop[], extent: {x: number; y: number}, geometry: AmbientGeometry) {
+    return [3, 1, 0].find(sway => validBeeRoute(stops, extent, geometry, sway));
+}
 function sameBeeRoute(left: Motif, right: Motif) {
     if (left.beePage !== right.beePage || !left.beeStops || !right.beeStops || left.beeStops.length !== right.beeStops.length) return false;
     return left.beeStops.every((stop, index) => {
@@ -455,7 +465,11 @@ function bridgeBeeRoute(entry: Motif, elapsed: number, geometry: AmbientGeometry
         const controlA = {x: from.x + velocity.x * duration / 3, y: from.y + velocity.y * duration / 3};
         const controlB = target;
         const targetOffset = (entry.beeTimings ?? []).slice(0, targetIndex).reduce((total, timing) => total + timing.hold + timing.travel, 0);
-        const startDirection = Math.sign(velocity.x) || Math.sign(bee.body.scale.x) || 1, endDirection = Math.sign(target.x - from.x) || startDirection;
+        const startDirection = Math.sign(velocity.x) || Math.sign(bee.body.scale.x) || 1;
+        // The first destination frame rests at this stop, so face the route
+        // segment that arrives here rather than the temporary bridge chord.
+        const previous = stops[(targetIndex + stops.length - 1) % stops.length].point;
+        const endDirection = Math.sign(target.x - previous.x) || Math.sign(target.x - from.x) || startDirection;
         const transition: BeeTransition = {from, controlA, controlB, to: target, startedAt: elapsed, duration, targetOffset, hidden, startDirection, endDirection,
             bodyTexture: bee.body.texture, bodyNextTexture: bee.bodyNext.texture, bodyAlpha: bee.body.alpha, bodyNextAlpha: bee.bodyNext.alpha,
             frontWing: [bee.frontWing.scale.x, bee.frontWing.scale.y, bee.frontWing.rotation], rearWing: [bee.rearWing.scale.x, bee.rearWing.scale.y, bee.rearWing.rotation]};
@@ -465,7 +479,12 @@ function bridgeBeeRoute(entry: Motif, elapsed: number, geometry: AmbientGeometry
         return true;
     };
     for (const index of indices) if (apply(index, false)) return true;
-    for (const index of indices) if (Math.abs(stops[index].point.x - from.x) <= geometry.width * .26 && apply(index, true)) return true;
+    const midpoint = geometry.width / 2;
+    for (const index of indices) {
+        const target = stops[index].point;
+        const sameSide = (from.x - midpoint) * (target.x - midpoint) >= 0;
+        if (sameSide && Math.abs(target.x - from.x) <= geometry.width * .26 && apply(index, true)) return true;
+    }
     return false;
 }
 
@@ -630,7 +649,7 @@ function populate(pixi: Pixi, scene: Container, geometry: AmbientGeometry, theme
             entry.beeStops = beeStops(entry, geometry);
             if (!entry.beeStops.length) { entry.node.destroy({children: true}); return []; }
             entry.beeControls = entry.beeStops.map((_, index) => beeControls(entry.beeStops!, index));
-            entry.beeSway = [3, 1, 0].find(sway => validBeeRoute(entry.beeStops!, bankedExtents(entry.halfWidth, entry.halfHeight), geometry, sway));
+            entry.beeSway = safeBeeSway(entry.beeStops, bankedExtents(entry.halfWidth, entry.halfHeight), geometry);
             if (entry.beeSway === undefined) { entry.node.destroy({children: true}); return []; }
             entry.beeTimings = entry.beeStops.map((_, index) => beeTiming(entry.beeStops!, index));
             entry.beeCycleDuration = entry.beeTimings.reduce((total, timing) => total + timing.hold + timing.travel, 0);
@@ -671,11 +690,13 @@ function populate(pixi: Pixi, scene: Container, geometry: AmbientGeometry, theme
                     const perch = {point: {x: sprout.x, y: sprout.y - 10}, landed: true};
                     const loop = {point: {x: perch.point.x + 60, y: perch.point.y - 24}, landed: false};
                     const extent = bankedExtents(entry.halfWidth, entry.halfHeight);
-                    if (validBeeRoute([perch, loop], extent, geometry)) {
+                    const sway = safeBeeSway([perch, loop], extent, geometry);
+                    if (sway !== undefined) {
                         entry.beeStops = [perch, loop];
                         entry.beeControls = entry.beeStops.map((_, index) => beeControls(entry.beeStops!, index));
                         entry.beeTimings = entry.beeStops.map((_, index) => beeTiming(entry.beeStops!, index));
                         entry.beeCycleDuration = entry.beeTimings.reduce((total, timing) => total + timing.hold + timing.travel, 0);
+                        entry.beeSway = sway;
                         if (!sameBeeRoute(retainedBee ?? entry, entry)) entry.beeTransition = undefined;
                         clear = catbeetleClearOfActors(route, catEntry, [entry]);
                     }
@@ -1119,11 +1140,14 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
                         const response = await fetch(BEE_ATLAS, {signal: assetAbort.signal});
                         if (!response.ok) return;
                         const bitmap = await createImageBitmap(await response.blob());
+                        // Texture() accepts an out-of-bounds frame, so reject
+                        // the decoded atlas before publishing any partial art.
+                        if (!beeAtlasCropsFit(bitmap)) { bitmap.close(); return; }
                         const source = new pixi.ImageSource({resource: bitmap});
-                        const frame = (x: number, y: number, width: number, height: number) => new pixi.Texture({source, frame: new pixi.Rectangle(x, y, width, height)});
+                        const frame = ([x, y, width, height]: readonly number[]) => new pixi.Texture({source, frame: new pixi.Rectangle(x, y, width, height)});
                         const art: BeeArt = {bitmap, source, frames: {
-                            side: frame(24, 62, 211, 142), threeQuarter: frame(291, 61, 187, 144), front: frame(571, 55, 147, 155),
-                            wing: frame(37, 341, 192, 89), antenna: frame(343, 328, 100, 113), leg: frame(593, 324, 92, 114),
+                            side: frame(BEE_ATLAS_CROPS.side), threeQuarter: frame(BEE_ATLAS_CROPS.threeQuarter), front: frame(BEE_ATLAS_CROPS.front),
+                            wing: frame(BEE_ATLAS_CROPS.wing), antenna: frame(BEE_ATLAS_CROPS.antenna), leg: frame(BEE_ATLAS_CROPS.leg),
                         }};
                         if (disposed || !target.isConnected || appRef.current !== app) { disposeBeeArt(art); return; }
                         ownedBeeArt = art; beeArtRef.current = art; setBeeArtVersion(version => version + 1);
