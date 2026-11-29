@@ -801,15 +801,40 @@ test("CatTasks Tzeentch controls keep their violet slate treatment, tab state, a
       const hideGeometry = await hide.evaluate(node => {
         const box = node.getBoundingClientRect();
         const owner = node.parentElement?.getBoundingClientRect();
-        const label = node.querySelector("span:not([aria-hidden='true'])")?.getBoundingClientRect();
+        const workspace = document.querySelector("[data-cattasks-workspace]")?.getBoundingClientRect();
+        const labelNode = node.querySelector("span:not([aria-hidden='true'])");
+        const label = labelNode?.getBoundingClientRect();
+        const labelRange = labelNode && document.createRange();
+        labelRange?.selectNodeContents(labelNode);
+        const paintedText = labelRange?.getBoundingClientRect();
         const icon = node.querySelector("[aria-hidden='true']")?.getBoundingClientRect();
-        const visible = rect => Boolean(rect && rect.width > .5 && rect.height > .5);
-        const inside = rect => !rect || !visible(rect) || (rect.left >= box.left - 1 && rect.right <= box.right + 1 && rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1);
+        const isDeliberatelyHidden = (rect, target) => {
+          if (!rect || !target || rect.width > 1.5 || rect.height > 1.5) return false;
+          const style = getComputedStyle(target);
+          return style.position === "absolute" && style.overflow === "hidden"
+            && style.whiteSpace === "nowrap"
+            && (style.clip !== "auto" || style.clipPath !== "none");
+        };
+        const isFullyPainted = (rect, target, text = rect) => {
+          if (!rect || rect.width <= .5 || rect.height <= .5) return false;
+          const style = getComputedStyle(target);
+          const clipped = style.clip !== "auto" || style.clipPath !== "none" || style.overflow === "hidden" || style.textOverflow === "ellipsis";
+          return !clipped && target.scrollWidth <= target.clientWidth
+            && style.visibility !== "hidden" && Number.parseFloat(style.opacity) > 0
+            // Range exposes the actual text line box, which can legitimately
+            // exceed an inline span's content-box height by font leading.
+            && text && text.width > .5 && text.height > .5;
+        };
+        const inside = (rect, target, text = rect) => !rect || !isFullyPainted(rect, target, text) || (text.left >= box.left - 1 && text.right <= box.right + 1 && text.top >= box.top - 1 && text.bottom <= box.bottom + 1);
         return {
           box: {left: box.left, right: box.right, width: box.width, height: box.height},
           owner: owner && {left: owner.left, right: owner.right},
-          label: label && {visible: visible(label), inside: inside(label)},
-          icon: icon && {visible: visible(icon), inside: inside(icon)},
+          workspace: workspace && {width: workspace.width},
+          label: label && {
+            state: isDeliberatelyHidden(label, labelNode) ? "deliberately-hidden" : isFullyPainted(label, labelNode, paintedText) && inside(label, labelNode, paintedText) ? "painted" : "clipped",
+            paintedText: paintedText && {left: paintedText.left, right: paintedText.right, width: paintedText.width, height: paintedText.height},
+          },
+          icon: icon && {visible: isFullyPainted(icon, node.querySelector("[aria-hidden='true']")), inside: inside(icon, node.querySelector("[aria-hidden='true']"))},
           overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         };
       });
@@ -817,8 +842,12 @@ test("CatTasks Tzeentch controls keep their violet slate treatment, tab state, a
       assert.ok(hideGeometry.owner && hideGeometry.box.left >= hideGeometry.owner.left - 1 && hideGeometry.box.right <= hideGeometry.owner.right + 1, `Tzeentch ${width}px Hide task stays in its reader-control owner`);
       assert.equal(hideGeometry.overflow, 0, `Tzeentch ${width}px Hide task creates no horizontal spill`);
       assert.ok(hideGeometry.icon?.visible && hideGeometry.icon.inside, `Tzeentch ${width}px Hide task keeps its chevron entirely inside the hit target`);
-      if (width >= 622) assert.ok(hideGeometry.label?.visible && hideGeometry.label.inside, `Tzeentch ${width}px keeps the full Hide task label inside its action`);
-      else assert.ok(!hideGeometry.label?.visible || hideGeometry.label.inside, `Tzeentch ${width}px either fits Hide task text or intentionally reduces to its accessible icon action`);
+      assert.ok(hideGeometry.workspace, `Tzeentch ${width}px exposes a measured workspace for its responsive reader contract`);
+      if (hideGeometry.workspace.width <= 520) {
+        assert.equal(hideGeometry.label?.state, "deliberately-hidden", `Tzeentch ${width}px uses the approved one-pixel clipped accessible label only in its compact workspace`);
+      } else {
+        assert.equal(hideGeometry.label?.state, "painted", `Tzeentch ${width}px keeps the full Range-measured Hide task text uncut inside its roomy action`);
+      }
 
       const run = page.getByRole("button", {name: runLabel, exact: true});
       const testButton = page.getByRole("button", {name: testLabel, exact: true});

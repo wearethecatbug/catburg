@@ -370,8 +370,8 @@ test("ambient binds the current theme, respects reduced and controlled hidden st
 
 // This observes the composited WebGL framebuffer at the canvas boundary.  It
 // deliberately knows no AmbientController state or route implementation.
-async function installAmbientFramebufferProbe(page, captureAfterFrame = false, includeMotifProbe = false) {
-  await page.addInitScript(({afterFrame, includeMotifProbe}) => {
+async function installAmbientFramebufferProbe(page, captureAfterFrame = false, includeMotifProbe = false, includeNurgleBodyProbe = false) {
+  await page.addInitScript(({afterFrame, includeMotifProbe, includeNurgleBodyProbe}) => {
     const sample = canvas => {
       const host = canvas.parentElement;
       if (!host?.hasAttribute("data-cattasks-ambient")) return false;
@@ -519,6 +519,23 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false, i
         }
         return {...component, intensity};
       };
+      const nurgleBody = ({label, x, y, width: regionWidth, height: regionHeight}) => {
+        let left = regionWidth, top = regionHeight, right = -1, bottom = -1;
+        for (let localY = 0; localY < regionHeight; localY++) for (let localX = 0; localX < regionWidth; localX++) {
+          const offset = ((height - 1 - (y + localY)) * width + x + localX) * 4;
+          if (pixels[offset + 3] < 96) continue;
+          left = Math.min(left, localX); right = Math.max(right, localX);
+          top = Math.min(top, localY); bottom = Math.max(bottom, localY);
+        }
+        if (right - left < 8 || bottom - top < 8 || right - left > 96 || bottom - top > 96) return {label};
+        const signature = [];
+        for (let row = 0; row < 16; row++) for (let column = 0; column < 16; column++) {
+          const sampleX = x + Math.floor(left + (right - left + 1) * (column + .5) / 16);
+          const sampleY = y + Math.floor(top + (bottom - top + 1) * (row + .5) / 16);
+          signature.push(pixels[((height - 1 - sampleY) * width + sampleX) * 4 + 3] >= 96 ? "1" : "0");
+        }
+        return {label, x: x + left, y: y + top, width: right - left + 1, height: bottom - top + 1, signature: signature.join("")};
+      };
       const butterfly = components((r, g, b, a) => {
         if (a <= 80) return false;
         const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
@@ -631,6 +648,13 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false, i
         firefly: centroid(warm),
         fireflyCores: components(fireflyCore).map(withGlow),
         ...(includeMotifProbe ? {fireflyHalos: brightestWarmCenters()} : {}),
+        ...(includeNurgleBodyProbe ? {nurgleBodies: [
+          // The real Nurgle layout reserves two broad outer pockets above the
+          // workspace. These public canvas regions leave the centre, header
+          // and lower moss out of the body oracle without naming Pixi actors.
+          nurgleBody({label: "Puzan", x: 0, y: 0, width: Math.floor(width * .32), height: Math.floor(height * .44)}),
+          nurgleBody({label: "Mokhovik", x: Math.floor(width * .52), y: 0, width: width - Math.floor(width * .52), height: Math.floor(height * .44)}),
+        ]} : {}),
       };
       return true;
     };
@@ -660,7 +684,7 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false, i
         };
       }
     }
-  }, {afterFrame: captureAfterFrame, includeMotifProbe});
+  }, {afterFrame: captureAfterFrame, includeMotifProbe, includeNurgleBodyProbe});
 }
 
 async function renderedAmbientFrame(page, delay = 120) {
@@ -2136,27 +2160,64 @@ function assertApprovedMotif(samples, theme, label) {
   assert.ok(ribbonTrack.length >= 3 && ribbonSteps.some(step => step > .15) && ribbonSteps.every(step => step < 44), `${label} keeps one observed ribbon visibly slow without a static or teleporting phase`);
 }
 
+function assertAnimatedNurgleBodies(samples, label) {
+  for (const actor of ["Puzan", "Mokhovik"]) {
+    const bodies = samples.map(frame => frame.nurgleBodies?.find(body => body.label === actor)).filter(body => body?.signature);
+    assert.ok(bodies.length >= 3, `${label} renders the approved ${actor} body in independently captured public frames`);
+    assert.ok(bodies.every(body => body.width >= 9 && body.height >= 9), `${label} keeps the ${actor} body as a substantial rendered silhouette rather than an incidental pixel`);
+    assert.ok(new Set(bodies.map(body => body.signature)).size >= 2, `${label} advances the rendered ${actor} animation instead of leaving one static silhouette`);
+  }
+}
+
+function assertNurgleBodiesAbsent(samples, label) {
+  for (const actor of ["Puzan", "Mokhovik"]) {
+    assert.equal(samples.some(frame => frame.nurgleBodies?.find(body => body.label === actor)?.signature), false, `${label} does not mistake moss or an outer canvas region for the unavailable ${actor} body`);
+  }
+}
+
+function observeNurgleResponses(page) {
+  const responses = new Map();
+  const listener = response => {
+    const path = new URL(response.url()).pathname;
+    if (nurgleV2Assets.has(path)) responses.set(path, response);
+  };
+  page.on("response", listener);
+  return {responses, dispose: () => page.off("response", listener)};
+}
+
+function observeNurgleRequests(page) {
+  const requests = new Set();
+  const listener = request => requests.add(new URL(request.url()).pathname);
+  page.on("request", listener);
+  return {requests, dispose: () => page.off("request", listener)};
+}
+
+async function waitForObservedNurglePaths(page, observed, paths, label) {
+  const deadline = Date.now() + 10_000;
+  while (!paths.every(path => observed.has(path))) {
+    if (Date.now() >= deadline) assert.fail(`${label} observes every requested Nurgle asset after its real theme trigger`);
+    await page.waitForTimeout(50);
+  }
+}
+
 test("Nurgle Motion loads the approved Mokhovik and Puzan v2 sheets across real Task and All tasks", {timeout: 75_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   const context = await browser.newContext({viewport: {width: 1920, height: 900}, reducedMotion: "no-preference"});
   const page = await context.newPage();
+  const observed = observeNurgleResponses(page);
   try {
-    // Register these before the app loads so a future preload cannot evade
-    // observation. The isolated fixture prevents any task-provided code from
-    // running while the real route, canvas and navigation remain exercised.
+    // Observe from page creation so a future preload cannot evade the public
+    // boundary, then start the bounded wait only after Nurgle is requested.
+    // The isolated fixture prevents task-provided code from running while the
+    // real route, canvas and navigation remain exercised.
     const assets = new Map();
-    const assetResponses = new Map([...nurgleV2Assets.keys()].map(path => [path, page.waitForResponse(response => (
-      new URL(response.url()).pathname === path
-    ), {timeout: 10_000})]));
-    await installAmbientFramebufferProbe(page, true, true);
+    await installAmbientFramebufferProbe(page, true, true, true);
     const diagnostics = await prepare(page);
     await chooseTheme(page, "Nurgle");
     await expectAmbient(page, "nurgle", "running");
 
-    // Join every waiter before observing any one response: on a deliberately
-    // old build all four are still handled as one clean, discriminating RED.
-    const responses = await Promise.all([...assetResponses.entries()].map(async ([path, responsePromise]) => [path, await responsePromise]));
-    for (const [path, response] of responses) {
+    await waitForObservedNurglePaths(page, observed.responses, [...nurgleV2Assets.keys()], "Nurgle Motion");
+    for (const [path, response] of observed.responses) {
       assert.equal(response.status(), 200, `Nurgle Motion serves ${path} to the real browser`);
       const body = await response.body();
       const hash = createHash("sha256").update(body).digest("hex").toUpperCase();
@@ -2169,16 +2230,19 @@ test("Nurgle Motion loads the approved Mokhovik and Puzan v2 sheets across real 
 
     const taskFrames = await motifSamples(page, 4, 280);
     assertApprovedMotif(taskFrames, "Nurgle", "1920px Nurgle Task");
+    assertAnimatedNurgleBodies(taskFrames, "1920px Nurgle Task");
     await page.getByRole("button", {name: "All tasks", exact: true}).click();
     await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
     await expectAmbient(page, "nurgle", "running");
     const allTasksFrames = await motifSamples(page, 4, 280);
     assertApprovedMotif(allTasksFrames, "Nurgle", "1920px Nurgle All tasks");
+    assertAnimatedNurgleBodies(allTasksFrames, "1920px Nurgle All tasks");
 
     const surface = await ambientSurface(page);
     assert.equal(surface.canvasCount, 1, "Nurgle navigation preserves one real ambient canvas rather than leaving a ghost layer");
     assertDiagnostics(diagnostics);
   } finally {
+    observed.dispose();
     await context.close();
     await browser.close();
   }
@@ -2188,19 +2252,18 @@ test("Nurgle Motion keeps one nonblocking ambient surface when an approved turn 
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   const context = await browser.newContext({viewport: {width: 1600, height: 900}, reducedMotion: "no-preference"});
   const page = await context.newPage();
+  const observed = observeNurgleRequests(page);
   try {
     // A zero-content success response is a controlled, harmless decoder
     // failure: it exercises the app's asset fallback without a real network
     // outage or any production implementation knowledge.
     await page.route("**/cattasks/ambient/nurgle/mokhovik/turn.png", route => route.fulfill({status: 204}));
-    const missingTurn = page.waitForRequest(request => (
-      new URL(request.url()).pathname === "/cattasks/ambient/nurgle/mokhovik/turn.png"
-    ), {timeout: 10_000});
-    await installAmbientFramebufferProbe(page, true, true);
+    await installAmbientFramebufferProbe(page, true, true, true);
     const diagnostics = await prepare(page);
     await chooseTheme(page, "Nurgle");
-    await missingTurn;
+    await waitForObservedNurglePaths(page, observed.requests, ["/cattasks/ambient/nurgle/mokhovik/turn.png"], "missing-turn fallback");
     await expectAmbient(page, "nurgle", "running");
+    assertNurgleBodiesAbsent(await motifSamples(page, 2, 120), "missing-turn fallback");
     let surface = await ambientSurface(page);
     assert.equal(surface.canvasCount, 1, "a missing Nurgle turn sheet leaves exactly one fallback ambient canvas on Task");
     assert.equal(surface.pointerEvents, "none", "the fallback ambient layer cannot intercept Task controls");
@@ -2214,6 +2277,7 @@ test("Nurgle Motion keeps one nonblocking ambient surface when an approved turn 
     await page.getByRole("heading", {name: "Ambient fixture", exact: true}).waitFor({state: "visible"});
     assertDiagnostics(diagnostics);
   } finally {
+    observed.dispose();
     await context.close();
     await browser.close();
   }
