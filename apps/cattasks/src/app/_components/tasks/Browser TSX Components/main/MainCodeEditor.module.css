@@ -218,6 +218,21 @@
 
 }
 
+@media (min-width: 601px) and (max-width: 900px) {
+    .buttonsRow {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        justify-content: stretch;
+    }
+
+    :global([data-cattasks-theme]) .buttonsRow > button[data-variant] {
+        width: 100%;
+        min-width: 0;
+        flex-basis: auto;
+        padding-inline: 8px;
+    }
+}
+
 @media (max-width: 600px) {
     .solutionHeader > div:first-child {
         width: 100%;
@@ -237,8 +252,15 @@
     .languageLabel { color: var(--cattasks-muted-ink); font-size: 14px; }
 
     .buttonsRow {
-        grid-template-columns: repeat(2, minmax(0, 100px));
-        justify-content: end;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        justify-content: stretch;
+    }
+
+    :global([data-cattasks-theme]) .buttonsRow > button[data-variant] {
+        width: 100%;
+        min-width: 0;
+        flex-basis: auto;
+        padding-inline: 8px;
     }
 
 }
@@ -260,8 +282,8 @@
     }
 
     .codeEditorFrame {
-        height: 350px;
-        min-height: 330px;
+        height: clamp(300px, 62dvh, 350px);
+        min-height: 300px;
         padding: 8px;
     }
 

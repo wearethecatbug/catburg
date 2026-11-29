@@ -85,16 +85,16 @@ async function observe(name, width, height) {
     page.on("requestfailed", request => { if (request.url().startsWith(baseUrl)) localRequestFailures.push({ url: request.url(), failure: request.failure() }); });
     page.on("response", response => { if (!response.url().startsWith(baseUrl) || response.status() < 400) return; const failure = { url: response.url(), status: response.status() }; if (new URL(response.url()).pathname === "/favicon.ico") faviconExceptions.push(failure); else localHttpFailures.push(failure); });
     const response = await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
-    const description = page.locator("pre[aria-label]").first(); const editor = page.locator(".monaco-editor").first(); const previous = page.locator("button[aria-label='Task: Показано описание']"); const next = page.locator("button[aria-label='Test Code']");
+    const description = page.locator("pre[aria-label]").first(); const editor = page.locator(".monaco-editor").first(); const previous = page.locator("button[aria-label='Task: Показано описание']"); const next = page.locator("button[aria-label='Test solution']");
     await description.waitFor({ state: "visible", timeout: 10000 }); await editor.waitFor({ state: "visible", timeout: 10000 }); await previous.waitFor({ state: "visible", timeout: 10000 }); await next.waitFor({ state: "visible", timeout: 10000 });
     const controls = [
       ["static task ordinal", "text=TASK 01", page.getByText("TASK 01", {exact: true})],
       ["static task title", "h1", page.getByRole("heading", {name: initialTask.title, level: 1, exact: true})],
       ["minimize", "button[aria-label='Hide task: Свернуть панель']", page.locator("button[aria-label='Hide task: Свернуть панель']")],
       ["description tab", "button[aria-label='Task: Показано описание']", previous],
-      ["solution tab", "button[aria-label='Give up: Показать решение']", page.locator("button[aria-label='Give up: Показать решение']")],
+      ["solution tab", "button[aria-label='Reveal solution']", page.locator("button[aria-label='Reveal solution']")],
       ["hint", "button[aria-label='Hint: Показать подсказки']", page.locator("button[aria-label='Hint: Показать подсказки']")],
-      ["Test Code", "button[aria-label='Test Code']", next],
+      ["Test solution", "button[aria-label='Test solution']", next],
       ["Run Code", "button[aria-label='Run Code']", page.locator("button[aria-label='Run Code']")]
     ];
     const hideTask = page.locator("button[aria-label='Hide task: Свернуть панель']");

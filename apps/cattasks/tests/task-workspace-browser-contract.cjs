@@ -205,7 +205,10 @@ test("CatTasks keeps drafts per catalog identity through catalogue and arrow nav
     await page.waitForFunction(expected => document.querySelector(".monaco-editor .view-lines")?.textContent?.replace(/\s/g, "") === expected.replace(/\s/g, ""), firstDraft, {timeout: 10_000});
     assert.equal((await visibleEditorText(page)).replace(/\s/g, ""), firstDraft.replace(/\s/g, ""), "A→B→A restores the draft owned by the URI-unsafe stable ID");
 
-    await page.getByRole("button", {name: "Give up: Показать решение"}).click();
+    const reveal = page.getByRole("button", {name: "Reveal solution", exact: true});
+    assert.equal(await reveal.getAttribute("aria-pressed"), "false", "Reveal solution initially reports its collapsed state");
+    await reveal.click();
+    assert.equal(await reveal.getAttribute("aria-pressed"), "true", "Reveal solution truthfully reports the shown reference state");
     const solutionInput = page.locator("[class*='taskSolutionContainer'] .monaco-editor textarea");
     await solutionInput.waitFor({state: "visible"});
     const solutionBeforeEdit = catalog.tasks[0].solution;
@@ -312,7 +315,9 @@ test("Hint uses independent native disclosures and tab changes preserve the sele
       return editor.getScrollTop() > 0;
     }, longLearnerDraft);
 
-    await page.getByRole("button", {name: /Give up: Показать решение|Give up: Показано решение/}).click();
+    const reveal = page.getByRole("button", {name: "Reveal solution", exact: true});
+    await reveal.click();
+    assert.equal(await reveal.getAttribute("aria-pressed"), "true", "Reveal solution exposes its shown state after keyboard-operable activation");
     const referenceCodes = hintCatalog.tasks[0].solutions.map(solution => solution.code);
     const referenceLabels = hintCatalog.tasks[0].solutions.map(solution => solution.label);
     await waitForReferenceSolutionsLayout(page, referenceCodes, finalLineMarker);

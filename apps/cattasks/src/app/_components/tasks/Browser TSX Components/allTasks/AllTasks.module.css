@@ -317,6 +317,10 @@
 }
 
 .filters { display: flex; flex-direction: column; padding: 28px 22px; }
+.catalogueManagement { grid-area: management; min-width: 0; }
+.catalogueManagementMeta { display: grid; min-width: 0; gap: 12px; }
+.catalogueCustomControls { margin-top: 0; }
+.taskNumberContext { margin: 0; color: #52664a; font-size: 13px; font-weight: 700; }
 .searchLabel { position: relative; display: grid; gap: 8px; font-size: 1rem; font-weight: 700; }
 .searchField { position: relative; display: block; overflow: hidden; }
 .searchLabel input {
@@ -850,7 +854,6 @@
 :global([data-cattasks-theme='khorne']) .pageControls .currentPage { border-color: var(--khorne-metal-bright); background: var(--khorne-primary); color: #fff2cf; }
 
 @container (max-width: 859px) {
-    :global([data-cattasks-theme='khorne']) .catalogueLayout { grid-template-columns: 1fr; }
     :global([data-cattasks-theme='khorne']) .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
     :global([data-cattasks-theme='khorne']) .searchLabel { grid-column: 1 / -1; }
     :global([data-cattasks-theme='khorne']) .difficultyFilter { grid-column: 1; }
@@ -984,7 +987,6 @@
 }
 
 @container (max-width: 859px) {
-    :global([data-cattasks-theme='nurgle']) .catalogueLayout { grid-template-columns: 1fr; }
     :global([data-cattasks-theme='nurgle']) .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
     :global([data-cattasks-theme='nurgle']) .searchLabel { grid-column: 1 / -1; }
     :global([data-cattasks-theme='nurgle']) .difficultyFilter { grid-column: 1; }
@@ -1193,6 +1195,7 @@
 :global([data-cattasks-theme='dark']) .catalogueLayout {
     display: grid;
     grid-template-columns: minmax(244px, 0.37fr) minmax(0, 1fr);
+    grid-template-areas: 'filters management' 'filters list';
     min-width: 0;
     border: 1px solid var(--cattasks-catalogue-border);
     border-radius: 22px;
@@ -1212,12 +1215,14 @@
 
 :global([data-cattasks-theme='light']) .filters,
 :global([data-cattasks-theme='dark']) .filters {
+    grid-area: filters;
     border-right: 1px solid var(--cattasks-catalogue-border);
     padding: 26px 24px;
 }
 
 :global([data-cattasks-theme='light']) .taskList,
 :global([data-cattasks-theme='dark']) .taskList {
+    grid-area: list;
     padding: 18px 20px;
 }
 
@@ -1229,11 +1234,6 @@
 }
 
 @container (max-width: 859px) {
-    :global([data-cattasks-theme='light']) .catalogueLayout,
-    :global([data-cattasks-theme='dark']) .catalogueLayout {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
     :global([data-cattasks-theme='light']) .filters,
     :global([data-cattasks-theme='dark']) .filters {
         border-right: 0;
@@ -1323,6 +1323,7 @@
 :global([data-khorne-workspace]) .catalogueLayout {
     display: grid;
     grid-template-columns: minmax(250px, 0.37fr) minmax(0, 1fr);
+    grid-template-areas: 'filters management' 'filters list';
     gap: 0;
     min-width: 0;
     border: 1px solid var(--cattasks-catalogue-border);
@@ -1340,11 +1341,13 @@
 }
 
 :global([data-khorne-workspace]) .filters {
+    grid-area: filters;
     border-right: 1px solid var(--cattasks-catalogue-border);
     padding: 24px 18px;
 }
 
 :global([data-khorne-workspace]) .taskList {
+    grid-area: list;
     padding: 16px 18px;
 }
 
@@ -1355,10 +1358,6 @@
 }
 
 @container (max-width: 859px) {
-    :global([data-khorne-workspace]) .catalogueLayout {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
     :global([data-khorne-workspace]) .filters {
         border-right: 0;
         border-bottom: 1px solid var(--cattasks-catalogue-border);
@@ -1403,7 +1402,7 @@
 :global([data-cattasks-theme='slaanesh']) .catalogueLayout {
     display: grid;
     grid-template-columns: minmax(250px, .37fr) minmax(0, 1fr);
-    grid-template-areas: 'filters list';
+    grid-template-areas: 'filters management' 'filters list';
     width: 100%;
     min-width: 0;
     background: #252029;
@@ -1429,7 +1428,7 @@
 
 :global([data-cattasks-theme='tzeentch']) .catalogueMain[data-khorne-catalogue] { display: block; width: var(--khorne-workspace-width, min(1600px, calc(100% - clamp(16px, 3.125vw, 64px)))); max-width: 1600px; margin: 10px auto 24px; container-type: inline-size; border-radius: 0 0 6px 6px; background: #1b2329; color: #e8e9f1; }
 :global([data-cattasks-theme='tzeentch']) :global([data-cattasks-workspace]) .catalogueMain[data-khorne-catalogue] { width: 100%; margin-top: 0; }
-:global([data-cattasks-theme='tzeentch']) .catalogueLayout { display: grid; grid-template-columns: minmax(250px, .37fr) minmax(0, 1fr); grid-template-areas: 'filters list'; width: 100%; min-width: 0; background: #1b2329; }
+:global([data-cattasks-theme='tzeentch']) .catalogueLayout { display: grid; grid-template-columns: minmax(250px, .37fr) minmax(0, 1fr); grid-template-areas: 'filters management' 'filters list'; width: 100%; min-width: 0; background: #1b2329; }
 :global([data-cattasks-theme='tzeentch']) .filters { grid-area: filters; }
 :global([data-cattasks-theme='tzeentch']) .taskList { grid-area: list; min-width: 0; }
 :global([data-cattasks-theme='tzeentch']) :is(.filters, .taskList) { background: transparent; }
@@ -1444,17 +1443,19 @@
 :global([data-cattasks-theme='tzeentch']) .pageControls .currentPage { border-color: #67519a; background: #233f81; color: #e8e9f1; }
 
 @container (max-width: 859px) {
-    :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .catalogueLayout {
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-areas: 'filters' 'list';
-    }
-
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .rows { min-width: 0; }
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .row { grid-template-columns: minmax(28px, auto) minmax(0, 1fr) minmax(0, auto); }
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .pagination { flex-wrap: wrap; justify-content: center; gap: 8px; }
 }
 
-@container (max-width: 700px) {
+/* The themed filter brackets are the compact control at this same measured
+   disclosure breakpoint; generic paint must not replace them. */
+@container (max-width: 840px) {
+    :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .filtersToggle {
+        border-radius: 10px;
+        font: 700 16px/1 system-ui, sans-serif;
+    }
+
     :global([data-cattasks-theme='slaanesh']) .catalogueLayout {
         grid-template-areas: 'toggle' 'filters' 'list';
         gap: 10px;
@@ -1547,4 +1548,80 @@
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .filters.filtersOpen { border-color: ButtonText; background: Canvas; box-shadow: none; }
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .pageControls button { color: ButtonText; }
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .pageControls .currentPage { border-color: Highlight; background: Highlight; color: HighlightText; }
+}
+
+@container (max-width: 859px) {
+    :global([data-cattasks-theme]) .catalogueLayout,
+    :global([data-khorne-workspace]) .catalogueLayout {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: 'management' 'filters' 'list';
+    }
+}
+
+/* Keep the compact catalogue order deterministic after every theme cascade. */
+@container (max-width: 840px) {
+    :global([data-cattasks-theme]) .catalogueLayout,
+    :global([data-khorne-workspace]) .catalogueLayout {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: 'management' 'toggle' 'filters' 'list';
+        gap: 10px;
+    }
+
+    :global([data-cattasks-theme]) .filtersToggle,
+    :global([data-khorne-workspace]) .filtersToggle {
+        grid-area: toggle;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        cursor: pointer;
+    }
+
+    :global([data-cattasks-theme]:not([data-cattasks-theme='slaanesh']):not([data-cattasks-theme='tzeentch'])) .filtersToggle {
+        min-height: 48px;
+        padding: 0 18px;
+        border: 1px solid var(--cattasks-catalogue-border);
+        border-radius: 10px;
+        background: var(--cattasks-catalogue-surface);
+        color: inherit;
+        font: 700 16px/1 system-ui, sans-serif;
+    }
+
+    :global([data-cattasks-theme]:not([data-cattasks-theme='slaanesh']):not([data-cattasks-theme='tzeentch'])) .filtersToggle:focus-visible {
+        outline: 3px solid var(--khorne-focus, var(--cattasks-accent));
+        outline-offset: 3px;
+    }
+
+    :global([data-cattasks-theme]) .filters,
+    :global([data-khorne-workspace]) .filters { display: none; }
+    :global([data-cattasks-theme]) .filters.filtersOpen,
+    :global([data-khorne-workspace]) .filters.filtersOpen { display: flex; }
+
+    :global([data-cattasks-theme]) .catalogueManagement,
+    :global([data-khorne-workspace]) .catalogueManagement {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+    }
+}
+
+:global([data-cattasks-theme]) .currentRow::after {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 4px;
+    background: var(--cattasks-accent, #527540);
+    content: '';
+    pointer-events: none;
+}
+
+@media (forced-colors: active) {
+    :global([data-cattasks-theme]) .currentRow::after { background: Highlight; }
+}
+
+@container (max-width: 840px) {
+    :global([data-cattasks-theme]) .openIcon,
+    :global([data-khorne-workspace]) .openIcon {
+        min-inline-size: 44px;
+        min-block-size: 44px;
+    }
 }

@@ -22,9 +22,10 @@ function fieldFromMessage(message: string): keyof FormValues | null {
 
 type CustomTaskControlsProps = {
     readonly useV3Controls?: boolean;
+    readonly className?: string;
 };
 
-export function CustomTaskControls({useV3Controls = false}: CustomTaskControlsProps) {
+export function CustomTaskControls({useV3Controls = false, className}: CustomTaskControlsProps) {
     const {customStorageError, customStorageReady, recoveryCustomTaskExport, addCustomTasks, prepareCustomTaskImport, exportCustomTasks, retryCustomStorage} = useTaskContext();
     const [isOpen, setIsOpen] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
@@ -140,7 +141,7 @@ export function CustomTaskControls({useV3Controls = false}: CustomTaskControlsPr
     };
 
     return (
-        <section className={styles.controls} aria-label="Custom tasks">
+        <section className={`${styles.controls} ${className ?? ''}`} aria-label="Custom tasks">
             <div className={styles.actions}>
                 {useV3Controls ? (
                     <CatalogueMetalButton ref={newTaskButton} type="button" frame="wide" tone="accent" onClick={() => setIsOpen(true)} disabled={!customStorageReady}>

@@ -76,6 +76,8 @@
 }
 
 .buttonMinimizeBase:hover { background: var(--cattasks-hover); }
+.buttonMinimizeBase { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+.collapseIcon { width: 8px; height: 8px; border-top: 2px solid currentColor; border-left: 2px solid currentColor; transform: rotate(45deg) translateY(2px); }
 .btnContainer > button:focus-visible {
     position: relative;
     z-index: 1;
@@ -98,6 +100,11 @@
     border-color: #6c5940;
     background: transparent;
     color: #f4ead2;
+}
+
+@container cattasks-workspace (max-width: 520px) {
+    .khorneTabBar { grid-template-columns: minmax(0, 1fr) 64px; }
+    .khorneTabBar > button { min-width: 64px; padding-inline: 3px; font-size: 12px; }
 }
 
 .khorneTabs {

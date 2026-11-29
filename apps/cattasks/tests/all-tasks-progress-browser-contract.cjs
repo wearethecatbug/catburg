@@ -38,7 +38,7 @@ test("All tasks reflects successful Test completion through Run and invalidates 
     await page.getByLabel("User JavaScript code").waitFor({state: "visible"});
     await page.waitForFunction(() => Boolean(window.monaco?.editor.getModels().length));
 
-    await page.getByRole("button", {name: "Test Code"}).click();
+    await page.getByRole("button", {name: "Test solution"}).click();
     await page.getByRole("tabpanel", {name: "Tests"}).getByText("All tests passed: 1/1", {exact: true}).waitFor({state: "visible"});
     await page.getByRole("button", {name: "All tasks"}).click();
     const currentRow = page.locator('li[aria-current="true"]');

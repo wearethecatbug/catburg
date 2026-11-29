@@ -11,6 +11,7 @@ import {runIsolatedTask, type IsolatedTaskRequest} from "../../lib/IsolatedTaskR
 import {useCallback, useEffect, useRef, useState} from "react";
 import {useCatTasksTheme} from '../taskDashboard/CatTasksTheme';
 import {defineCatTasksThemes, getMonacoThemeName} from './monacoTheme';
+import {SavedSolutionToolbar} from './MainTaskSavedSolution';
 
 const Monaco = dynamic(() => import('@monaco-editor/react'), {ssr: false});
 
@@ -137,6 +138,7 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
                         </h2>
                         <p className={styles.languageLabel}>JavaScript</p>
                     </div>
+                    <SavedSolutionToolbar/>
                 </header>
 
                 <div className={`${styles.codeEditorFrame} ${className ?? ''}`}>

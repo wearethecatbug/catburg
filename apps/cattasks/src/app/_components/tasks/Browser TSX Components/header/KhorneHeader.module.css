@@ -2,6 +2,43 @@
 .dashboardShell > :global([data-khorne-header='task']) { width: 100%; margin-inline: 0; }
 .catalogueDashboardShell { display: grid; }
 
+/* Geometry comes from the v146 layout; the live shell supplies material and
+   focus presentation without changing those measured hit rectangles. */
+.dashboardShell :global([data-v146-header]) h1 {
+    color: var(--v146-header-text, #f4ead2);
+    font-family: Georgia, 'Times New Roman', serif;
+    font-weight: 700;
+    letter-spacing: -.02em;
+    text-shadow: 0 2px 2px rgb(0 0 0 / .72);
+}
+
+.dashboardShell :global([data-v146-header]) :is([data-v146-back], [data-v146-nav]) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    border: 1px solid var(--v146-header-edge, #b69854);
+    border-radius: 4px;
+    background: linear-gradient(180deg, rgb(62 62 51 / .96), rgb(25 28 23 / .96));
+    color: var(--v146-header-text, #f4ead2);
+    box-shadow: inset 0 1px rgb(255 245 205 / .18), inset 0 -2px rgb(0 0 0 / .5), 0 2px 3px rgb(0 0 0 / .36);
+    font: 700 15px/1 Georgia, 'Times New Roman', serif;
+    text-shadow: 0 1px rgb(0 0 0 / .72);
+}
+
+.dashboardShell :global([data-v146-header]) [data-v146-nav] { font: 700 34px/.8 Georgia, 'Times New Roman', serif; }
+.dashboardShell :global([data-v146-header]) [data-v146-back] { gap: 6px; }
+.dashboardShell :global([data-v146-header]) [data-v146-nav]:disabled { opacity: .48; }
+.dashboardShell :global([data-v146-header]) :is([data-v146-back], [data-v146-nav]):focus-visible { outline: 3px solid var(--v146-header-focus, #f0c879); outline-offset: 3px; }
+.dashboardShell :global([data-v146-header]) [data-v146-back]:hover:not(:disabled),
+.dashboardShell :global([data-v146-header]) [data-v146-nav]:hover:not(:disabled) { filter: brightness(1.16); }
+
+@container khorne-dashboard-header (max-width: 520px) {
+    .dashboardShell :global([data-v146-header]) [data-v146-back] { font-size: 14px; }
+    .dashboardShell :global([data-v146-header]) [data-v146-nav] { font-size: 29px; }
+}
+
 .dashboardShell :global([data-v146-header][data-v146-mode='task'][data-warhammer-variant='slaanesh']) {
     --v146-header-text: #f7e8f4;
     --v146-header-muted: #dbc3df;

@@ -124,7 +124,7 @@ test("TaskOutput presents only the selected latest runner record through accessi
     const testsTab = page.getByRole("tab", {name: "Tests", exact: true});
     const consoleTab = page.getByRole("tab", {name: "Console", exact: true});
     const output = page.getByRole("region", {name: "Output"});
-    const testButton = page.getByRole("button", {name: "Test Code", exact: true});
+    const testButton = page.getByRole("button", {name: "Test solution", exact: true});
     const runButton = page.getByRole("button", {name: "Run Code", exact: true});
     await Promise.all([testsTab.waitFor(), consoleTab.waitFor(), output.waitFor()]);
     assert.equal(await testsTab.getAttribute("aria-selected"), "true", "Tests is the deterministic initial Output view");

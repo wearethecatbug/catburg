@@ -58,7 +58,7 @@ async function savedCodeVisible(page, code) {
 
 async function assertSavedStatus(page) {
   const status = page.getByRole("status").filter({hasText: "Solution saved."});
-  await status.waitFor();
+  await status.waitFor({timeout: 5_000});
   assert.equal(await status.count(), 1, "Save exposes one persistent success status");
   assert.equal(await status.getAttribute("aria-live"), "polite", "Save success is announced politely");
   return status;
@@ -72,6 +72,9 @@ async function headerEvidence(page) {
       const before = getComputedStyle(button, "::before");
       const style = getComputedStyle(button);
       const label = [...button.querySelectorAll("span")].find(node => node.textContent?.trim() === button.textContent?.trim()) ?? button;
+      const collapseGlyph = button.querySelector(":scope > span[aria-hidden=\"true\"]");
+      const collapseGlyphRect = collapseGlyph?.getBoundingClientRect();
+      const collapseGlyphStyle = collapseGlyph ? getComputedStyle(collapseGlyph) : null;
       const labelRange = document.createRange();
       labelRange.selectNodeContents(label);
       const labelRect = labelRange.getBoundingClientRect();
@@ -83,6 +86,13 @@ async function headerEvidence(page) {
         top: rect.top,
         bottom: rect.bottom,
         decorativeSvgCount: button.querySelectorAll("svg").length,
+        collapseGlyph: collapseGlyph && collapseGlyphRect && collapseGlyphStyle ? {
+          width: collapseGlyphRect.width,
+          height: collapseGlyphRect.height,
+          display: collapseGlyphStyle.display,
+          visibility: collapseGlyphStyle.visibility,
+          opacity: Number.parseFloat(collapseGlyphStyle.opacity),
+        } : null,
         fontFamily: style.fontFamily,
         fontSize: Number.parseFloat(style.fontSize),
         fontWeight: style.fontWeight,
@@ -105,7 +115,7 @@ async function assertFourEqualHeaderControls(page, width) {
   assert.ok(controls.every(control => Math.abs(control.width - controls[0].width) <= .5), `all four task controls have equal outer widths at ${width}px`);
   assert.ok(controls.every(control => control.left >= 0 && control.right <= width), `all four task controls fit at ${width}px`);
   assert.ok(controls.every(control => control.top === controls[0].top && control.bottom === controls[0].bottom), `all four task controls share one row at ${width}px`);
-  assert.equal(controls[3].decorativeSvgCount, 0, "Hide task is text-only and has no decorative eye icon");
+  assert.ok(controls[3].collapseGlyph && controls[3].collapseGlyph.width > 0 && controls[3].collapseGlyph.height > 0 && controls[3].collapseGlyph.display !== "none" && controls[3].collapseGlyph.visibility !== "hidden" && controls[3].collapseGlyph.opacity > 0, "Hide task keeps a visible positive-size decorative collapse glyph without prescribing its markup");
 
   const expectedFontSize = width <= 420 ? 11 : 16;
   const expectedLineHeight = expectedFontSize * 1.15;
@@ -203,6 +213,136 @@ test("CatTasks keeps one saved solution per task, restores only after confirmati
     assert.equal(await hide.getAttribute("aria-expanded"), "true", "existing collapsed task control restores the Hide task state");
     assert.equal(await hide.evaluate(node => document.activeElement === node), true, "expanding the collapsed panel restores keyboard focus to Hide task");
     assert.deepEqual(diagnostics, {console: [], page: [], requests: [], responses: []}, "the inert saved-solution flow finishes without browser diagnostics");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("CatTasks keeps starter Restore separate from per-task saved-copy Restore", {timeout: 30_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 430, height: 900}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page);
+    const starterRestore = page.getByRole("button", {name: "Restore", exact: true});
+    const toolbarSave = page.getByRole("button", {name: "Save", exact: true});
+    const divergent = "function echo(value) { return `draft:${value}`; }";
+    const firstSaved = "function echo(value) { return `first-saved:${value}`; }";
+    const secondSaved = "function echo(value) { return `second-saved:${value}`; }";
+
+    await starterRestore.waitFor({state: "visible", timeout: 5_000});
+    assert.equal(await starterRestore.getAttribute("title"), "Restore starter code", "toolbar Restore exposes its approved starter-code title without changing its accessible name");
+    assert.equal(await toolbarSave.getAttribute("title"), "Save current code", "toolbar Save exposes its approved current-code title without changing its accessible name");
+    assert.equal(await starterRestore.isDisabled(), true, "starter Restore is disabled while the selected draft already equals its starter");
+    await openSavedSolution(page);
+    const savedRestore = page.getByRole("button", {name: "Restore to editor", exact: true});
+    assert.equal(await savedRestore.isDisabled(), true, "saved-copy Restore remains unavailable without a snapshot");
+    await page.getByLabel(/Task:/).click();
+    await replaceDraft(page, catalog.tasks[0].starterCode, divergent);
+    assert.equal(await starterRestore.isDisabled(), false, "an edited selected-task draft enables starter Restore without a manual snapshot");
+    await openSavedSolution(page);
+    assert.equal(await savedRestore.isDisabled(), true, "editing alone does not create a saved-copy Restore target");
+    await page.getByLabel(/Task:/).click();
+    const decisions = ["dismiss", "accept", "accept"];
+    let dialogs = 0;
+    page.on("dialog", async dialog => {
+      dialogs += 1;
+      await dialog[decisions.shift()]();
+    });
+    await starterRestore.click();
+    await editorHas(page, divergent);
+    assert.equal(dialogs, 1, "cancelling starter Restore preserves the current selected-task draft");
+    await starterRestore.click();
+    await editorHas(page, catalog.tasks[0].starterCode);
+    assert.equal(dialogs, 2, "confirming starter Restore returns the exact selected-task starter code");
+
+    await replaceDraft(page, catalog.tasks[0].starterCode, firstSaved);
+    await toolbarSave.click();
+    await openSavedSolution(page);
+    assert.equal(await savedRestore.isDisabled(), false, "a manual snapshot independently enables saved-copy Restore");
+    await savedCodeVisible(page, firstSaved);
+    await selectTaskFromCatalogue(page, "Saved B");
+    const secondStarterRestore = page.getByRole("button", {name: "Restore", exact: true});
+    assert.equal(await secondStarterRestore.getAttribute("title"), "Restore starter code", "the selected task retains the toolbar Restore title");
+    await replaceDraft(page, catalog.tasks[1].starterCode, secondSaved);
+    assert.equal(await secondStarterRestore.isDisabled(), false, "the second task enables its own starter Restore only after its draft changes");
+    await toolbarSave.click();
+    await openSavedSolution(page);
+    await savedCodeVisible(page, secondSaved);
+    assert.equal(await savedRestore.isDisabled(), false, "the second task has its own saved-copy Restore target");
+    await page.getByLabel(/Task:/).click();
+    await secondStarterRestore.click();
+    await editorHas(page, catalog.tasks[1].starterCode);
+    assert.equal(dialogs, 3, "the second edited task receives its own Restore confirmation response");
+    await selectTaskFromCatalogue(page, "Saved A");
+    await openSavedSolution(page);
+    await savedCodeVisible(page, firstSaved);
+    assert.deepEqual(diagnostics, {console: [], page: [], requests: [], responses: []}, "starter and saved-copy Restore use only the isolated inert catalogue route");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("CatTasks toolbar Save announces its outcome without duplicating saved-solution feedback", {timeout: 30_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 430, height: 900}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    const storage = Storage.prototype;
+    const originalSet = storage.setItem;
+    storage.setItem = function(key, value) {
+      if (window.__toolbarSaveFailWrite && key === window.__toolbarSaveTargetKey) throw new DOMException("write unavailable", "QuotaExceededError");
+      return originalSet.call(this, key, value);
+    };
+  });
+  try {
+    const diagnostics = await prepare(page);
+    const toolbarSave = page.getByRole("button", {name: "Save", exact: true});
+    const firstDraft = "function echo(value) { return `toolbar:${value}`; }";
+
+    await replaceDraft(page, catalog.tasks[0].starterCode, firstDraft);
+    await toolbarSave.click();
+    const detailsSuccess = await assertSavedStatus(page);
+    assert.equal(await detailsSuccess.count(), 1, "toolbar Save exposes exactly one polite success status from Task details");
+    await page.evaluate(firstDraft => {
+      window.__toolbarSaveTargetKey = Object.keys(localStorage).find(key => localStorage.getItem(key) === firstDraft);
+    }, firstDraft);
+    assert.equal(await page.evaluate(() => typeof window.__toolbarSaveTargetKey), "string", "toolbar Save writes the actual selected-task snapshot key");
+
+    await openSavedSolution(page);
+    const panelSave = page.getByRole("button", {name: "Save current code", exact: true});
+    const panelVisibleDraft = "function echo(value) { return `panel-visible:${value}`; }";
+    await page.getByLabel(/Task:/).click();
+    await replaceDraft(page, firstDraft, panelVisibleDraft);
+    await openSavedSolution(page);
+    await toolbarSave.click();
+    await savedCodeVisible(page, panelVisibleDraft);
+    const visiblePanelSuccess = await assertSavedStatus(page);
+    assert.equal(await visiblePanelSuccess.count(), 1, "toolbar Save keeps one success announcement while the panel Save control is available");
+    assert.equal(await panelSave.count(), 1, "the panel's own Save control remains available without creating a second status region");
+    await visiblePanelSuccess.evaluate(node => {
+      window.__toolbarSaveLiveNode = node;
+      window.__toolbarSaveLiveNodeUpdated = false;
+      new MutationObserver(() => { window.__toolbarSaveLiveNodeUpdated = true; }).observe(node, {childList: true, characterData: true, subtree: true});
+    });
+    await toolbarSave.click();
+    await page.waitForFunction(() => window.__toolbarSaveLiveNodeUpdated === true);
+    const repeatedToolbarSuccess = await assertSavedStatus(page);
+    assert.equal(await repeatedToolbarSuccess.evaluate(node => node === window.__toolbarSaveLiveNode), true, "repeated toolbar Save updates the same public live region while My solution is open");
+    await savedCodeVisible(page, panelVisibleDraft);
+
+    await page.evaluate(() => { window.__toolbarSaveFailWrite = true; });
+    const rejectedDraft = "function echo(value) { return `rejected:${value}`; }";
+    await page.getByLabel(/Task:/).click();
+    await replaceDraft(page, panelVisibleDraft, rejectedDraft);
+    await toolbarSave.click();
+    const saveError = page.getByRole("alert").filter({hasText: /^This solution could not be saved\.$/});
+    await saveError.waitFor();
+    assert.equal(await saveError.count(), 1, "a denied toolbar Save exposes exactly one accessible save error");
+    assert.equal(await page.getByRole("status").filter({hasText: "Solution saved."}).count(), 0, "a denied toolbar Save clears the prior success status");
+    assert.deepEqual(diagnostics, {console: [], page: [], requests: [], responses: []}, "toolbar Save feedback completes without browser diagnostics");
   } finally {
     await context.close();
     await browser.close();

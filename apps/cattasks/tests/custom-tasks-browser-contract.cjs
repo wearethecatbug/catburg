@@ -196,7 +196,7 @@ async function outputText(page, expected) {
 }
 
 async function setActiveDraft(page, previous, next) {
-  await page.getByLabel(/Показать решение|Показано решение/).click();
+  await page.getByRole("button", {name: "Reveal solution", exact: true}).click();
   const actual = await page.evaluate(({previous, next}) => {
     const model = (window.monaco?.editor.getModels() ?? []).find(candidate => candidate.getValue() === previous);
     if (!model) return null;
@@ -267,7 +267,7 @@ test("custom task controls validate accessibly, persist only custom definitions,
     await assertActiveDraft(page, tagged.starterCode, "Open selects the persisted custom task through the existing workspace");
     const editedDraft = "function echo(value) { return `${value}`; }";
     await setActiveDraft(page, tagged.starterCode, editedDraft);
-    await page.getByRole("button", {name: "Test Code"}).click();
+    await page.getByRole("button", {name: "Test solution"}).click();
     const actualResult = await outputText(page, "All tests passed: 1/1");
     assert.match(actualResult, /1\/1/, "the inert custom task reaches a real Test result before catalogue navigation");
     await page.getByLabel(/Hint: Показать подсказки|Hint: Показаны подсказки/).click();
@@ -785,7 +785,7 @@ test("an external collision reread quarantines a previously selected custom work
     await rows(page).filter({hasText: existing.title}).getByRole("button", {name: /^Open(?: |$)/}).click();
     const draft = "function echo(value) { return `${value}`; }";
     await setActiveDraft(page, existing.starterCode, draft);
-    await page.getByRole("button", {name: "Test Code"}).click();
+    await page.getByRole("button", {name: "Test solution"}).click();
     const resultBefore = await outputText(page, "All tests passed: 1/1");
     await page.getByLabel(/Hint: Показать подсказки|Hint: Показаны подсказки/).click();
     await page.getByRole("button", {name: "All tasks"}).click();
@@ -821,7 +821,7 @@ test("an external collision reread quarantines a previously selected custom work
     const raw = await exported.createReadStream().then(async stream => { const chunks = []; for await (const chunk of stream) chunks.push(chunk); return Buffer.concat(chunks).toString("utf8"); });
     assert.equal(raw, collisionRaw, "recovery retains the exact external raw document after the selected workspace is quarantined");
     await page.getByRole("button", {name: "Back to task"}).click();
-    assert.equal(await page.getByRole("button", {name: "Test Code"}).isDisabled(), true, "a stale custom workspace never rebinds after collision reread");
+    assert.equal(await page.getByRole("button", {name: "Test solution"}).isDisabled(), true, "a stale custom workspace never rebinds after collision reread");
     assert.equal(await page.getByRole("button", {name: "Run Code"}).isDisabled(), true, "collision reread leaves execution unavailable without a selected valid task");
     assert.equal(await outputText(page, "Run code or tests to see output."), "Run code or tests to see output.", "collision reread clears stale custom output ownership while preserving the protected editor shell");
     const themeToggle = page.getByRole("button", {name: /Choose theme.*current:/i});
@@ -861,7 +861,7 @@ test("a pending valid reread blocks writes while retaining the last validated se
     await rows(page).filter({hasText: existing.title}).getByRole("button", {name: /^Open(?: |$)/}).click();
     const draft = "function echo(value) { return `${value}`; }";
     await setActiveDraft(page, existing.starterCode, draft);
-    await page.getByRole("button", {name: "Test Code"}).click();
+    await page.getByRole("button", {name: "Test solution"}).click();
     await outputText(page, "All tests passed: 1/1");
     await page.getByLabel(/Hint: Показать подсказки|Hint: Показаны подсказки/).click();
     await page.getByRole("button", {name: "All tasks"}).click();

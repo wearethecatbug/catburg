@@ -78,15 +78,60 @@ async function prepare(page, routeCatalog) {
 }
 
 async function setDraft(page, previous, next) {
-  await page.getByLabel(/Показать решение|Показано решение/).click();
+  await revealSolution(page);
   await page.getByLabel("User JavaScript code").waitFor({state: "visible"});
-  const value = await page.evaluate(({previous, next}) => {
-    const model = (window.monaco?.editor.getModels() ?? []).find(candidate => candidate.getValue() === previous);
-    if (!model) return null;
+  const editorState = await page.evaluate(({previous, next}) => {
+    const textarea = document.querySelector('textarea[aria-label="User JavaScript code"]');
+    const editor = (window.monaco?.editor.getEditors() ?? []).find(candidate => candidate.getDomNode()?.contains(textarea));
+    const model = editor?.getModel();
+    if (!textarea || !editor || !model) return null;
+    const readOnly = editor.getOption(window.monaco.editor.EditorOption.readOnly);
+    if (readOnly || model.getValue() !== previous) return {readOnly, value: model.getValue(), uri: model.uri.toString()};
     model.setValue(next);
-    return model.getValue();
+    return {readOnly, value: model.getValue(), uri: model.uri.toString()};
   }, {previous, next});
-  assert.equal(value, next, "the real Monaco draft must change through its model without executing fixture code");
+  assert.ok(editorState, "the visible User JavaScript code editor resolves to a Monaco editor and model");
+  assert.equal(editorState.readOnly, false, "the visible User JavaScript code editor is editable");
+  assert.equal(editorState.value, next, "the visible editable Monaco draft must change through its active model without executing fixture code");
+}
+
+async function revealSolution(page) {
+  const reveal = page.getByRole("button", {name: "Reveal solution", exact: true});
+  await reveal.waitFor({state: "visible"});
+  const pressed = await reveal.getAttribute("aria-pressed");
+  assert.ok(pressed === "false" || pressed === "true", "Reveal solution exposes its expanded state through aria-pressed rather than a localized aria-label");
+  if (pressed === "false") await reveal.click();
+  assert.equal(await reveal.getAttribute("aria-pressed"), "true", "Reveal solution reports the visible editor as pressed");
+}
+
+async function setCatalogueWorkspaceWidth(page, width) {
+  const workspace = page.locator("[data-cattasks-workspace]");
+  await workspace.waitFor({state: "visible"});
+  let requested = width;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    await page.evaluate(nextWidth => {
+      const workspace = document.querySelector("[data-cattasks-workspace]");
+      if (!workspace?.parentElement) throw new Error("catalogue workspace owner is unavailable");
+      Object.assign(workspace.parentElement.style, {inlineSize: `${nextWidth}px`, maxInlineSize: `${nextWidth}px`, minInlineSize: "0px", marginInline: "0px"});
+    }, requested);
+    const actual = await workspace.evaluate(node => node.getBoundingClientRect().width);
+    if (Math.abs(actual - width) <= 2) return actual;
+    requested += width - actual;
+  }
+  throw new Error(`catalogue workspace owner did not calibrate to ${width}px`);
+}
+
+async function assertInsideCatalogueWorkspace(page, locator, label) {
+  const workspace = page.locator("[data-cattasks-workspace]");
+  const workspaceBox = await workspace.boundingBox();
+  assert.ok(workspaceBox, `${label} exposes its measured workspace`);
+  const count = await locator.count();
+  assert.ok(count > 0, `${label} exposes at least one target`);
+  for (let index = 0; index < count; index += 1) {
+    const box = await locator.nth(index).boundingBox();
+    assert.ok(box, `${label} ${index + 1} has a layout box`);
+    assert.ok(box.x >= workspaceBox.x && box.x + box.width <= workspaceBox.x + workspaceBox.width, `${label} ${index + 1} stays inside the actual workspace width`);
+  }
 }
 
 async function assertActiveEditorDraft(page, expected, message) {
@@ -107,8 +152,33 @@ async function assertActiveEditorDraft(page, expected, message) {
   assert.equal(actual, expected, message);
 }
 
+async function revealCompactFilters(page) {
+  const filters = page.getByRole("button", {name: "Filters", exact: true});
+  if (await filters.isVisible() && await filters.getAttribute("aria-expanded") === "false") {
+    await filters.click();
+    assert.equal(await filters.getAttribute("aria-expanded"), "true", "the compact Filters disclosure opens before its live controls are used");
+  }
+}
+
+async function focusWithKeyboard(page, locator, label) {
+  for (let tab = 0; tab < 40; tab += 1) {
+    await page.keyboard.press("Tab");
+    if (await locator.evaluate(node => node === document.activeElement)) {
+      const focus = await locator.evaluate(node => ({focusVisible: node.matches(":focus-visible"), outlineStyle: getComputedStyle(node).outlineStyle}));
+      assert.equal(focus.focusVisible, true, `${label} receives actual keyboard :focus-visible state`);
+      assert.notEqual(focus.outlineStyle, "none", `${label} exposes a visible keyboard focus outline`);
+      return;
+    }
+  }
+  assert.fail(`${label} is not reachable by sequential keyboard navigation`);
+}
+
 function catalogueRows(page) {
   return page.locator("main ul > li");
+}
+
+function catalogueRowAction(row) {
+  return row.getByRole("button");
 }
 
 async function assertHorizontallyReachable(page, locator, label) {
@@ -214,19 +284,19 @@ test("All tasks uses real catalogue rows, combined filters, and preserves the Pr
     assert.equal(await currentRow.count(), 1, "exactly one selected task is marked current");
     assert.equal(await currentRow.getByText("Numbers", {exact: true}).count(), 1);
     assert.equal(await page.getByText("In progress", {exact: true}).count(), 1, "the current task status is derived from its edited real workspace");
-    await currentRow.getByRole("button", {name: "Open", exact: true}).click();
+    await catalogueRowAction(currentRow).click();
     await page.getByRole("button", {name: "All tasks"}).waitFor({state: "visible"});
     assert.equal(await page.getByLabel("Hint: Показаны подсказки").getAttribute("aria-label"), "Hint: Показаны подсказки", "Back preserves the active tab");
-    await page.getByLabel(/Показать решение|Показано решение/).click();
+    await revealSolution(page);
     await assertActiveEditorDraft(page, "function echo(value) { return value + '!'; }", "Open restores the Tortoise draft in the rendered active editor");
 
     await page.getByRole("button", {name: "All tasks"}).click();
     const arrayRow = catalogueRows(page).filter({hasText: "Array sum"});
-    await arrayRow.getByRole("button", {name: /^Open(?: |$)/}).click();
+    await catalogueRowAction(arrayRow).click();
     await taskDescription(page, "Add all numbers in an array.").waitFor({state: "visible"});
     await assertActiveEditorDraft(page, catalog.tasks[1].starterCode, "Open renders Array sum's own draft instead of a cached Tortoise model");
     await page.getByRole("button", {name: "All tasks"}).click();
-    await catalogueRows(page).filter({hasText: "Tortoise race"}).getByRole("button", {name: /^Open(?: |$)/}).click();
+    await catalogueRowAction(catalogueRows(page).filter({hasText: "Tortoise race"})).click();
     await taskDescription(page, "Find when B catches A.").waitFor({state: "visible"});
     await assertActiveEditorDraft(page, "function echo(value) { return value + '!'; }", "returning from Array sum restores Tortoise's draft in the rendered active editor");
 
@@ -271,18 +341,20 @@ test("All tasks uses real catalogue rows, combined filters, and preserves the Pr
     assert.equal(compactGrid.headingDisplay, "none", "1120px hides desktop column headings before the stacked-row layout");
     assert.deepEqual(await page.locator("[data-task-ordinal]").allTextContents(), ["01", "02", "03", "04"], "difficulty grouping and current state retain every source ordinal");
     await page.setViewportSize({width: 1060, height: 900});
-    await assertHorizontallyReachable(page, catalogueRows(page).getByRole("button", {name: /^Open(?: |$)/}), "Open action at 1060px");
+    await assertHorizontallyReachable(page, catalogueRows(page).getByRole("button"), "row action at 1060px");
 
     await page.setViewportSize({width: 768, height: 900});
+    await revealCompactFilters(page);
     await assertHorizontallyReachable(page, search, "Search");
     await assertHorizontallyReachable(page, page.getByRole("radio"), "filter radio");
-    await assertHorizontallyReachable(page, catalogueRows(page).getByRole("button", {name: /^Open(?: |$)/}), "Open action");
+    await assertHorizontallyReachable(page, catalogueRows(page).getByRole("button"), "row action");
     await assertHorizontallyReachable(page, page.getByRole("button", {name: "Back to task"}), "Back action");
 
     await page.setViewportSize({width: 390, height: 844});
+    await revealCompactFilters(page);
     await assertHorizontallyReachable(page, search, "Search");
     await assertHorizontallyReachable(page, page.getByRole("radio"), "filter radio");
-    await assertHorizontallyReachable(page, catalogueRows(page).getByRole("button", {name: /^Open(?: |$)/}), "Open action");
+    await assertHorizontallyReachable(page, catalogueRows(page).getByRole("button"), "row action");
     await assertHorizontallyReachable(page, page.getByRole("button", {name: "Back to task"}), "Back action");
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.equal(overflow, 0, "390px catalogue has no actionable horizontal overflow");
@@ -380,6 +452,7 @@ test("All tasks difficulty is an accessible multi-select applied before eight-ro
     assert.equal(await page.getByText("1–1 of 1 tasks", {exact: true}).count(), 1, "Difficulty combines with search, topic and status through AND");
 
     await page.setViewportSize({width: 390, height: 844});
+    await revealCompactFilters(page);
     await assertHorizontallyReachable(page, difficulty.getByRole("button"), "Difficulty controls at 390px");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, "390px difficulty controls create no horizontal overflow");
     assert.deepEqual(diagnostics.consoleErrors, []);
@@ -427,7 +500,7 @@ test("Warhammer catalogue v3 controls keep real filtering state and scoped paint
         const file = controls.getByLabel("Import tasks JSON");
         const exportTasks = controls.getByRole("button", {name: /Export tasks|Export recovery JSON/i});
         const currentRow = controls.locator("li[aria-current='true']");
-        const open = currentRow.getByRole("button", {name: "Open", exact: true});
+        const open = catalogueRowAction(currentRow);
 
         for (const control of [search, all, easy, medium, hard, newTask, file, exportTasks, open]) await control.waitFor({state: "visible"});
         assert.equal(await file.getAttribute("accept"), "application/json", "the visible v3 import treatment retains the native JSON file chooser");
@@ -470,49 +543,68 @@ test("Warhammer catalogue v3 controls keep real filtering state and scoped paint
         assert.equal(await controls.locator("li").count(), 1, "the styled search field still drives the real catalogue filtering state");
         await search.fill("");
 
-        const selectedPaint = await currentRow.evaluate(row => {
-          const candidates = [row, ...row.querySelectorAll("*")];
-          return candidates.map(node => getComputedStyle(node).backgroundImage).find(value => /rgb\(96, 37, 29\)|rgb\(50, 27, 22\)|rgb\(101, 37, 27\)|rgb\(53, 21, 16\)/.test(value)) ?? null;
-        });
-        assert.ok(selectedPaint, "the current row paints a burgundy selected treatment instead of a Light/Dark or green selection");
-
-        const metaLayering = await currentRow.evaluate(row => {
-          const art = [...row.children].find(child => child.getAttribute("aria-hidden") === "true");
-          if (!art) return null;
-          const artStyle = getComputedStyle(art);
-          const labels = [
-            {kind: "topic", accepts: ["Arrays", "Strings", "Numbers", "Logic", "Uncategorized"]},
-            {kind: "status", accepts: ["Not started", "In progress", "Completed"]},
-            {kind: "marker", accepts: ["Current task"]},
-          ].map(({kind, accepts}) => {
-            const node = [...row.querySelectorAll("span")].find(candidate => accepts.includes(candidate.textContent?.trim() ?? ""));
-            if (!node) return {kind, found: false};
+        const currentRowPresentation = await currentRow.evaluate(row => {
+          const style = getComputedStyle(row);
+          const labels = ["Arrays", "Strings", "Numbers", "Logic", "Uncategorized", "Not started", "In progress", "Completed"].map(text => {
+            const node = [...row.querySelectorAll("span")].find(candidate => candidate.textContent?.trim() === text);
+            if (!node) return null;
             const box = node.getBoundingClientRect();
             const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-            let layered = false;
-            for (let ancestor = node; ancestor && ancestor !== row; ancestor = ancestor.parentElement) {
-              const style = getComputedStyle(ancestor);
-              if (style.position !== "static" && Number(style.zIndex) > Number(artStyle.zIndex)) layered = true;
-            }
-            return {kind, found: true, visible: box.width > 0 && box.height > 0, hit: Boolean(hit && (node.contains(hit) || hit.contains(node))), layered};
-          });
-          return {artPointerEvents: artStyle.pointerEvents, labels};
+            return {text, visible: box.width > 0 && box.height > 0, hit: Boolean(hit && (node.contains(hit) || hit.contains(node)))};
+          }).filter(Boolean);
+          return {
+            current: row.getAttribute("aria-current"),
+            leadingEdge: {width: parseFloat(style.borderLeftWidth), style: style.borderLeftStyle, color: style.borderLeftColor},
+            surroundingBorderWidths: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth].map(parseFloat),
+            backgroundImage: style.backgroundImage,
+            paintedLeadingOrnaments: ["::before", "::after"].map(pseudo => {
+              const ornament = getComputedStyle(row, pseudo);
+              return {
+                content: ornament.content,
+                display: ornament.display,
+                position: ornament.position,
+                pointerEvents: ornament.pointerEvents,
+                left: ornament.left,
+                width: parseFloat(ornament.width),
+                height: parseFloat(ornament.height),
+                color: ornament.backgroundColor,
+                image: ornament.backgroundImage,
+              };
+            }).filter(ornament => ornament.content !== "none" && ornament.display !== "none" && ornament.position !== "static" && ornament.pointerEvents === "none" && Number.parseFloat(ornament.left) <= 8 && ornament.width > 0 && ornament.height > 0 && (ornament.color !== "rgba(0, 0, 0, 0)" || ornament.image !== "none")),
+            labels,
+          };
         });
-        assert.ok(metaLayering, "the selected-row art is attached to the current row");
-        assert.equal(metaLayering.artPointerEvents, "none", "the selected-row art cannot intercept the live current-row metadata");
-        assert.deepEqual(metaLayering.labels, [
-          {kind: "topic", found: true, visible: true, hit: true, layered: true},
-          {kind: "status", found: true, visible: true, hit: true, layered: true},
-          {kind: "marker", found: true, visible: true, hit: true, layered: true},
-        ], "desktop current-row topic, status, and current marker remain visibly above decorative art");
+        assert.equal(currentRowPresentation.current, "true", "the quietly emphasized row remains the semantic current task");
+        const borderAccent = currentRowPresentation.leadingEdge.width > 0 && currentRowPresentation.leadingEdge.style !== "none" && currentRowPresentation.leadingEdge.color !== "rgba(0, 0, 0, 0)";
+        const ornamentAccent = currentRowPresentation.paintedLeadingOrnaments.some(ornament => ornament.width <= 16 && ornament.height > 0);
+        assert.ok(borderAccent || ornamentAccent, "the current row renders a nonzero colored leading edge, either as a real border or a pointer-inert positioned ornament");
+        assert.ok(currentRowPresentation.surroundingBorderWidths.every(width => width <= 1) && currentRowPresentation.backgroundImage === "none" && currentRowPresentation.paintedLeadingOrnaments.every(ornament => ornament.width <= 16), "the current-row emphasis is a quiet leading accent rather than a heavy painted wrap");
+        assert.ok(currentRowPresentation.labels.some(label => ["Arrays", "Strings", "Numbers", "Logic", "Uncategorized"].includes(label.text) && label.visible && label.hit), "the current row retains readable hit-testable topic text");
+        assert.ok(currentRowPresentation.labels.some(label => ["Not started", "In progress", "Completed"].includes(label.text) && label.visible && label.hit), "the current row retains readable hit-testable status text");
 
-        const openArt = await open.evaluate(button => {
-          const art = [...button.children].find(child => child.getAttribute("aria-hidden") === "true");
-          if (!art) return null;
-          const box = button.getBoundingClientRect(), artBox = art.getBoundingClientRect(), style = getComputedStyle(art);
-          return {position: style.position, pointerEvents: style.pointerEvents, hasArea: artBox.width > 0 && artBox.height > 0, withinButton: artBox.left >= box.left && artBox.top >= box.top && artBox.right <= box.right && artBox.bottom <= box.bottom};
+        const openArrow = await open.evaluate(button => {
+          const box = button.getBoundingClientRect();
+          const arrow = [...button.querySelectorAll("[aria-hidden='true']")].find(node => node.textContent?.trim() === "›");
+          const arrowBox = arrow?.getBoundingClientRect();
+          const fullFrame = [...button.children].some(child => {
+            const artBox = child.getBoundingClientRect();
+            return child.getAttribute("aria-hidden") === "true" && artBox.width >= box.width * .9 && artBox.height >= box.height * .9;
+          });
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return {
+            accessibleName: button.getAttribute("aria-label"),
+            box: {width: box.width, height: box.height},
+            arrow: Boolean(arrow && arrowBox && arrowBox.width > 0 && arrowBox.height > 0),
+            hit: Boolean(hit && button.contains(hit)),
+            fullFrame,
+          };
         });
-        assert.deepEqual(openArt, {position: "absolute", pointerEvents: "none", hasArea: true, withinButton: true}, "the visible native Open button retains its attached decorative frame geometry");
+        assert.match(openArrow.accessibleName ?? "", /^Open\s+.+/, "the compact arrow exposes its task-specific Open name");
+        assert.ok(openArrow.arrow, "the row action renders one visible compact arrow");
+        assert.ok(openArrow.box.width >= 44 && openArrow.box.height >= 44 && openArrow.hit, "the compact arrow retains a physical hit area on its focusable button root");
+        assert.equal(openArrow.fullFrame, false, "the compact arrow does not restore the superseded full decorative frame");
+        await open.focus();
+        assert.equal(await open.evaluate(button => button === document.activeElement), true, "the compact arrow's button root receives focus");
 
         await page.setViewportSize({width: 430, height: 932});
         await assertHorizontallyReachable(page, open, `${scenario.name} v3 Open at 430px`);
@@ -598,8 +690,7 @@ test("All tasks remains a left header link through compact resizing and returns 
       return {bounds: [bounds.left, bounds.top, bounds.right, bounds.bottom], previous: previous.getBoundingClientRect().left, next: next.getBoundingClientRect().right};
     });
     assert.ok(desktop.bounds[2] < desktop.previous, "All tasks is visually separate to the left of the centered navigation");
-    await allTasks.focus();
-    assert.notEqual(await allTasks.evaluate(node => getComputedStyle(node).outlineStyle), "none", "keyboard focus stays visible");
+    await focusWithKeyboard(page, allTasks, "All tasks in the Light Capybara header");
 
     for (const width of [1536, 1250, 1100, 1000, 981, 980, 780, 390, 780, 1000, 1250, 1536]) {
       await page.setViewportSize({width, height: 900});
@@ -631,6 +722,186 @@ test("All tasks remains a left header link through compact resizing and returns 
     assert.deepEqual(diagnostics.failedResponses, []);
   } finally {
     await context.close();
+    await browser.close();
+  }
+});
+
+test("compact catalogue keeps management reachable while collapsed and retains real workspace state", {timeout: 90_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+
+  try {
+    for (const width of [834, 430]) {
+      const context = await browser.newContext({viewport: {width: 1536, height: 932}});
+      const page = await context.newPage();
+      const diagnostics = await prepare(page, route => route.fulfill({contentType: "application/json", body: JSON.stringify(catalog)}));
+
+      try {
+        const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+        assert.equal(response.status(), 200, `${width}px starts from the inert catalogue fixture`);
+        const actualWorkspaceWidth = await setCatalogueWorkspaceWidth(page, width);
+        assert.ok(Math.abs(actualWorkspaceWidth - width) <= 2, `${width}px case calibrates the actual catalogue workspace rather than only the browser viewport`);
+        await revealSolution(page);
+        await page.getByLabel("User JavaScript code").waitFor({state: "visible"});
+        await page.waitForFunction(() => Boolean(window.monaco?.editor.getModels().length));
+        const draft = "function echo(value) { return value + '!'; }";
+        await setDraft(page, catalog.tasks[0].starterCode, draft);
+        await page.getByRole("button", {name: "All tasks", exact: true}).click();
+        await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+
+        const filters = page.getByRole("button", {name: "Filters", exact: true});
+        const search = page.getByRole("searchbox", {name: "Search tasks", exact: true});
+        const ordinalContext = page.getByText("Task number", {exact: true});
+        const newTask = page.getByRole("button", {name: "New task", exact: true});
+        const importTasks = page.locator("label").filter({hasText: "Import tasks JSON"}).first();
+        const exportTasks = page.getByRole("button", {name: /Export tasks|Export recovery JSON/, exact: false});
+
+        await Promise.all([filters, search, ordinalContext, newTask, importTasks, exportTasks].map(control => control.waitFor({state: "visible"})));
+        assert.equal(await filters.getAttribute("aria-expanded"), "false", `${width}px begins with Filters collapsed`);
+        for (const [label, control] of [["search", search], ["Task number context", ordinalContext], ["New task", newTask], ["Import", importTasks], ["Export", exportTasks]]) {
+          await assertHorizontallyReachable(page, control, `${width}px ${label} remains available outside the collapsed disclosure`);
+          await assertInsideCatalogueWorkspace(page, control, `${width}px ${label}`);
+        }
+        assert.equal(await page.getByRole("group", {name: "Topics", exact: true}).isVisible(), false, `${width}px hides filter choices until the disclosure is opened`);
+
+        await filters.focus();
+        await page.keyboard.press("Enter");
+        assert.equal(await filters.getAttribute("aria-expanded"), "true", `${width}px keyboard activates the real Filters disclosure`);
+        const numbers = page.getByRole("radio", {name: "Numbers", exact: true});
+        await numbers.check();
+        await search.fill("Tortoise");
+        assert.equal(await catalogueRows(page).count(), 1, `${width}px applies the live topic and query together`);
+        assert.deepEqual(await page.locator("[data-task-ordinal]").allTextContents(), ["01"], `${width}px keeps the real source ordinal rather than a filtered index`);
+        await filters.click();
+        assert.equal(await filters.getAttribute("aria-expanded"), "false", `${width}px pointer closes the same Filters disclosure`);
+        assert.equal(await search.inputValue(), "Tortoise", `${width}px does not clear a query when Filters close`);
+
+        const currentRow = page.locator("li[aria-current='true']");
+        const action = catalogueRowAction(currentRow);
+        await action.waitFor({state: "visible"});
+        const actionSemantics = await action.evaluate(button => ({
+          ariaLabel: button.getAttribute("aria-label"),
+          text: button.textContent?.trim() ?? "",
+          box: button.getBoundingClientRect(),
+          row: button.closest("li")?.getBoundingClientRect() ?? null,
+        }));
+        assert.ok(actionSemantics.ariaLabel, `${width}px compact row action has an accessible arrow label rather than relying on decoration`);
+        assert.ok(actionSemantics.box.width >= 44 && actionSemantics.box.height >= 44, `${width}px compact row action has a usable hit area`);
+        assert.ok(actionSemantics.row && actionSemantics.box.left >= actionSemantics.row.left + actionSemantics.row.width / 2, `${width}px compact row action stays at the right edge of its row`);
+        assert.equal(await currentRow.getAttribute("aria-current"), "true", `${width}px keeps current selection semantic while the row is compact`);
+        const visibleCurrentTaskMarkers = await currentRow.getByText("Current task", {exact: true}).evaluateAll(nodes => nodes.filter(node => {
+          const style = getComputedStyle(node);
+          const box = node.getBoundingClientRect();
+          return style.display !== "none" && style.visibility !== "hidden" && box.width > 0 && box.height > 0;
+        }).length);
+        assert.ok(visibleCurrentTaskMarkers <= 1, `${width}px has at most one readable Current task cue alongside aria-current and leading emphasis`);
+        await assertInsideCatalogueWorkspace(page, action, `${width}px compact row action`);
+        for (const text of ["01", "Tortoise race", "Numbers", "In progress"]) {
+          await currentRow.getByText(text, {exact: true}).waitFor({state: "visible"});
+        }
+
+        await action.click();
+        await page.getByRole("button", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+        await assertActiveEditorDraft(page, draft, `${width}px opening the compact current row preserves its existing draft without execution`);
+        await page.getByRole("button", {name: "All tasks", exact: true}).click();
+        await search.waitFor({state: "visible"});
+        assert.equal(await search.inputValue(), "Tortoise", `${width}px catalogue reopen keeps its query`);
+        await filters.click();
+        assert.equal(await numbers.isChecked(), true, `${width}px catalogue reopen keeps the selected filter`);
+        await filters.click();
+
+        const themeTrigger = page.getByRole("button", {name: /Choose theme.*current:/i});
+        await themeTrigger.click();
+        await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: "Dark", exact: true}).click();
+        await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+        await search.waitFor({state: "visible"});
+        assert.equal(await search.inputValue(), "Tortoise", `${width}px theme round-trip retains the mounted catalogue query`);
+        await filters.click();
+        assert.equal(await numbers.isChecked(), true, `${width}px theme round-trip retains the mounted selected filter`);
+
+        assert.deepEqual(diagnostics.consoleErrors, []);
+        assert.deepEqual(diagnostics.pageErrors, []);
+        assert.deepEqual(diagnostics.failedRequests, []);
+        assert.deepEqual(diagnostics.failedResponses, []);
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("all six theme catalogues reflow only the 841 through 859px workspace band", {timeout: 120_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+
+  try {
+    for (const theme of ["Light", "Dark", "Khorne", "Nurgle", "Slaanesh", "Tzeentch"]) {
+      const context = await browser.newContext({viewport: {width: 1536, height: 1100}});
+      const page = await context.newPage();
+      const diagnostics = await prepare(page, route => route.fulfill({contentType: "application/json", body: JSON.stringify(catalog)}));
+
+      try {
+        const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+        assert.equal(response.status(), 200, `${theme} starts from the inert catalogue fixture`);
+        await page.getByRole("button", {name: /Choose theme.*current:/i}).click();
+        await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: theme, exact: true}).click();
+        await page.getByRole("button", {name: "All tasks", exact: true}).click();
+        await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+
+        for (const requestedWidth of [839, 841, 850, 858, 860]) {
+
+          const actualWorkspaceWidth = await setCatalogueWorkspaceWidth(page, requestedWidth);
+          assert.ok(Math.abs(actualWorkspaceWidth - requestedWidth) <= 2, `${theme} calibrates the actual catalogue workspace for ${requestedWidth}px without treating the viewport as its breakpoint`);
+          const filters = page.getByRole("button", {name: "Filters", exact: true});
+          const search = page.getByRole("searchbox", {name: "Search tasks", exact: true});
+          const newTask = page.getByRole("button", {name: "New task", exact: true});
+          const importTasks = page.locator("label").filter({hasText: "Import tasks JSON"}).first();
+          const exportTasks = page.getByRole("button", {name: /Export tasks|Export recovery JSON/, exact: false});
+          const taskNumber = page.getByText("Task number", {exact: true});
+          const topics = page.getByRole("group", {name: "Topics", exact: true});
+          const rows = catalogueRows(page);
+
+          await Promise.all([search, newTask, importTasks, exportTasks, taskNumber, rows.first()].map(control => control.waitFor({state: "visible"})));
+          for (const [label, control] of [["Search", search], ["New task", newTask], ["Import", importTasks], ["Export", exportTasks], ["Task number", taskNumber]]) {
+            await assertInsideCatalogueWorkspace(page, control, `${theme} ${actualWorkspaceWidth}px ${label}`);
+          }
+
+          if (actualWorkspaceWidth <= 840) {
+            await filters.waitFor({state: "visible"});
+            assert.equal(await filters.getAttribute("aria-expanded"), "false", `${theme} ${actualWorkspaceWidth}px retains the existing collapsed Filters label at the compact edge`);
+            assert.equal(await topics.isVisible(), false, `${theme} ${actualWorkspaceWidth}px keeps filter choices inside the collapsed compact panel`);
+          } else if (actualWorkspaceWidth >= 860) {
+            assert.equal(await filters.isVisible(), false, `${theme} ${actualWorkspaceWidth}px retains the existing wide side-by-side filter treatment rather than the intermediate reflow`);
+            await topics.waitFor({state: "visible"});
+            const filterBox = await topics.boundingBox();
+            const firstRowBox = await rows.first().boundingBox();
+            assert.ok(filterBox && firstRowBox && (filterBox.x + filterBox.width <= firstRowBox.x || firstRowBox.x + firstRowBox.width <= filterBox.x), `${theme} ${actualWorkspaceWidth}px keeps visible filters beside the real task list`);
+          } else {
+            assert.equal(await filters.isVisible(), false, `${theme} ${actualWorkspaceWidth}px does not hide expanded filters behind the compact disclosure`);
+            await topics.waitFor({state: "visible"});
+            const controlBoxes = await Promise.all([search, newTask, importTasks, exportTasks, taskNumber, topics].map(control => control.boundingBox()));
+            const rowBoxes = await rows.evaluateAll(nodes => nodes.map(node => {
+              const box = node.getBoundingClientRect();
+              return {x: box.x, right: box.right, top: box.top};
+            }));
+            assert.ok(controlBoxes.every(Boolean) && rowBoxes.length > 0, `${theme} ${actualWorkspaceWidth}px exposes the public controls and real rows needed for reflow geometry`);
+            const controlsBottom = Math.max(...controlBoxes.map(box => box.y + box.height));
+            const listLeft = Math.min(...rowBoxes.map(box => box.x));
+            const listRight = Math.max(...rowBoxes.map(box => box.right));
+            assert.ok(rowBoxes.every(box => Math.abs(box.x - listLeft) <= 1 && Math.abs(box.right - listRight) <= 1), `${theme} ${actualWorkspaceWidth}px keeps catalogue rows in one inline column`);
+            assert.ok(Math.min(...rowBoxes.map(box => box.top)) >= controlsBottom - 1, `${theme} ${actualWorkspaceWidth}px places the real list below management and visible filters`);
+          }
+
+        }
+        assert.deepEqual(diagnostics.consoleErrors, []);
+        assert.deepEqual(diagnostics.pageErrors, []);
+        assert.deepEqual(diagnostics.failedRequests, []);
+        assert.deepEqual(diagnostics.failedResponses, []);
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
     await browser.close();
   }
 });
