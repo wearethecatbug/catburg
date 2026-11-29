@@ -9,6 +9,13 @@ const fixtureModelPath = "/solution-ambient-fixture.js";
 const themes = ["Light", "Dark", "Khorne", "Nurgle", "Slaanesh", "Tzeentch"];
 const chaosThemes = ["Khorne", "Nurgle", "Slaanesh", "Tzeentch"];
 const constructions = ["Industrial", "Gothic", "Armor"];
+const lightAmbientAtlasPaths = [
+  "/cattasks/ambient/bee-flight-atlas.webp",
+  "/cattasks/ambient/catbeetle-flight-v2-atlas.webp",
+  "/cattasks/ambient/catbeetle-actions-v3.webp",
+  "/cattasks/ambient/butterfly-copper-atlas.webp",
+  "/cattasks/ambient/butterfly-violet-atlas.webp",
+];
 const catalog = {version: 1, tasks: [
   {
     id: "ambient-fixture",
@@ -224,6 +231,54 @@ test("ambient Motion is persistent, noninteractive, and preserves the real task 
   }
 });
 
+test("persisted Dark cold start defers all Light ambient atlases until one real Light selection and reuses them", {timeout: 60_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1280, height: 900}, reducedMotion: "no-preference"});
+  await context.addInitScript(() => window.localStorage.setItem("cattasks-theme", "dark"));
+  const page = await context.newPage();
+  const origin = new URL(baseUrl).origin;
+  const requests = [], responses = [];
+  const isLightAtlas = url => {
+    const parsed = new URL(url);
+    return parsed.origin === origin && lightAmbientAtlasPaths.includes(parsed.pathname);
+  };
+  page.on("request", request => {
+    if (isLightAtlas(request.url())) requests.push({path: new URL(request.url()).pathname, method: request.method()});
+  });
+  page.on("response", response => {
+    if (isLightAtlas(response.url())) responses.push({path: new URL(response.url()).pathname, status: response.status()});
+  });
+  try {
+    const diagnostics = await prepare(page);
+    await expectAmbient(page, "dark", "running");
+    // Let an accidental effect/preload reveal itself after the persisted theme
+    // has hydrated. The assertion is about actual same-origin network work,
+    // not a private loader or cache implementation detail.
+    await page.waitForTimeout(400);
+    assert.deepEqual(requests, [], "persisted Dark cold start requests none of the five Light-only ambient atlases while its real ambient scene runs");
+
+    const firstLightResponses = lightAmbientAtlasPaths.map(path => page.waitForResponse(response => (
+      new URL(response.url()).origin === origin && new URL(response.url()).pathname === path
+    )));
+    await chooseTheme(page, "Light");
+    await expectAmbient(page, "light", "running");
+    await Promise.all(firstLightResponses);
+    assert.deepEqual(requests.map(request => request.path).sort(), [...lightAmbientAtlasPaths].sort(), "first real Light selection requests each owned Light atlas exactly once");
+    assert.deepEqual(responses.sort((left, right) => left.path.localeCompare(right.path)), lightAmbientAtlasPaths.map(path => ({path, status: 200})).sort((left, right) => left.path.localeCompare(right.path)), "first real Light selection receives successful responses for every owned Light atlas");
+
+    await chooseTheme(page, "Dark");
+    await expectAmbient(page, "dark", "running");
+    await chooseTheme(page, "Light");
+    await expectAmbient(page, "light", "running");
+    await page.waitForTimeout(400);
+    assert.deepEqual(requests.map(request => request.path).sort(), [...lightAmbientAtlasPaths].sort(), "returning to Light reuses already fetched atlases without repeat requests");
+    assertDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
 test("ambient binds the current theme, respects reduced and controlled hidden states, and stays behind real controls", {timeout: 90_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   const context = await browser.newContext({viewport: {width: 1280, height: 900}, reducedMotion: "no-preference"});
@@ -291,19 +346,19 @@ test("ambient binds the current theme, respects reduced and controlled hidden st
 
 // This observes the composited WebGL framebuffer at the canvas boundary.  It
 // deliberately knows no AmbientController state or route implementation.
-async function installAmbientFramebufferProbe(page) {
-  await page.addInitScript(() => {
+async function installAmbientFramebufferProbe(page, captureAfterFrame = false) {
+  await page.addInitScript(afterFrame => {
     const sample = canvas => {
       const host = canvas.parentElement;
-      if (!host?.hasAttribute("data-cattasks-ambient")) return;
+      if (!host?.hasAttribute("data-cattasks-ambient")) return false;
       let gl;
-      try { gl = canvas.getContext("webgl2") || canvas.getContext("webgl"); } catch { return; }
-      if (!gl || gl.getParameter(gl.FRAMEBUFFER_BINDING)) return;
+      try { gl = canvas.getContext("webgl2") || canvas.getContext("webgl"); } catch { return false; }
+      if (!gl || gl.getParameter(gl.FRAMEBUFFER_BINDING)) return false;
       const width = gl.drawingBufferWidth;
       const height = gl.drawingBufferHeight;
-      if (!width || !height || width * height > 2_400_000) return;
+      if (!width || !height || width * height > 2_400_000) return false;
       const pixels = new Uint8Array(width * height * 4);
-      try { gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels); } catch { return; }
+      try { gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels); } catch { return false; }
       const centroid = (predicate, minX = 0, maxX = width) => {
         let count = 0, x = 0, y = 0, alpha = 0;
         // A 2px grid remains finer than the smallest 3–5px firefly core and
@@ -328,10 +383,14 @@ async function installAmbientFramebufferProbe(page) {
         for (let seed = 0; seed < selected.length; seed++) {
           if (!selected[seed]) continue;
           const queue = [seed]; selected[seed] = 0;
-          let count = 0, x = 0, y = 0;
+          let count = 0, x = 0, y = 0, minX = width, maxX = 0, minY = height, maxY = 0;
+          const alphaSamples = [];
           for (let cursor = 0; cursor < queue.length; cursor++) {
             const point = queue[cursor], gridX = point % gridWidth, gridY = Math.floor(point / gridWidth);
-            count++; x += gridX * 2; y += gridY * 2;
+            const pixelX = gridX * 2, pixelY = gridY * 2;
+            count++; x += pixelX; y += pixelY; alphaSamples.push(pixels[(pixelY * width + pixelX) * 4 + 3]);
+            minX = Math.min(minX, pixelX); maxX = Math.max(maxX, pixelX);
+            minY = Math.min(minY, pixelY); maxY = Math.max(maxY, pixelY);
             for (let deltaY = -1; deltaY <= 1; deltaY++) for (let deltaX = -1; deltaX <= 1; deltaX++) {
               const nextX = gridX + deltaX, nextY = gridY + deltaY;
               if (nextX < 0 || nextX >= gridWidth || nextY < 0 || nextY >= gridHeight) continue;
@@ -339,9 +398,52 @@ async function installAmbientFramebufferProbe(page) {
               if (selected[next]) { selected[next] = 0; queue.push(next); }
             }
           }
-          if (count >= 3 && count <= 180) result.push({count, x: x / count, y: y / count});
+          if (count >= 3 && count <= 180) result.push({
+            count, x: x / count, y: y / count,
+            minX, maxX: maxX + 2, minY, maxY: maxY + 2,
+            width: maxX - minX + 2, height: maxY - minY + 2, alphaSamples,
+          });
         }
         return result.sort((left, right) => right.count - left.count).slice(0, 12);
+      };
+      const opaqueFootprint = component => {
+        // Colour only identifies the species. Starting from that independent
+        // visible seed, recover its actual connected alpha silhouette in the
+        // same framebuffer; other nearby actors cannot enter this flood.
+        const scale = width / Math.max(1, canvas.getBoundingClientRect().width);
+        const step = 2, radius = Math.max(24, 58 * scale);
+        const gridWidth = Math.ceil(width / step), gridHeight = Math.ceil(height / step);
+        let seed = null, nearest = Infinity;
+        // Seed search and flood both inspect this exact even grid.  Starting
+        // the scan at an arbitrary component edge could choose an odd pixel,
+        // then silently floor it to a different (possibly transparent) cell.
+        const seedMinY = Math.ceil(Math.max(0, component.y - 12 * scale) / step) * step;
+        const seedMinX = Math.ceil(Math.max(0, component.x - 12 * scale) / step) * step;
+        for (let y = seedMinY; y <= Math.min(height - step, Math.ceil(component.y + 12 * scale)); y += step) for (let x = seedMinX; x <= Math.min(width - step, Math.ceil(component.x + 12 * scale)); x += step) {
+          const offset = (y * width + x) * 4;
+          if (pixels[offset + 3] < 25) continue;
+          const distance = Math.hypot(x - component.x, y - component.y);
+          if (distance < nearest) { nearest = distance; seed = {x, y}; }
+        }
+        if (!seed) return component;
+        const queue = [seed.y / step * gridWidth + seed.x / step], visited = new Set(queue);
+        let minX = width, maxX = 0, minY = height, maxY = 0;
+        for (let cursor = 0; cursor < queue.length; cursor++) {
+          const point = queue[cursor], gridX = point % gridWidth, gridY = Math.floor(point / gridWidth);
+          const x = gridX * step, y = gridY * step;
+          if (Math.hypot(x - component.x, y - component.y) > radius) continue;
+          const offset = (y * width + x) * 4;
+          if (pixels[offset + 3] < 25) continue;
+          minX = Math.min(minX, x); maxX = Math.max(maxX, x + step);
+          minY = Math.min(minY, y); maxY = Math.max(maxY, y + step);
+          for (let deltaY = -1; deltaY <= 1; deltaY++) for (let deltaX = -1; deltaX <= 1; deltaX++) {
+            const nextX = gridX + deltaX, nextY = gridY + deltaY;
+            if (nextX < 0 || nextX >= gridWidth || nextY < 0 || nextY >= gridHeight) continue;
+            const next = nextY * gridWidth + nextX;
+            if (!visited.has(next)) { visited.add(next); queue.push(next); }
+          }
+        }
+        return minX === width ? component : {...component, seedWidth: component.width, seedHeight: component.height, minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY};
       };
       const warm = (r, g, b, a) => a > 30 && Math.abs(r * 255 / a - 241) < 12 && Math.abs(g * 255 / a - 217) < 12 && Math.abs(b * 255 / a - 111) < 12;
       const fireflyCore = (r, g, b, a) => a >= 100 && warm(r, g, b, a);
@@ -354,14 +456,75 @@ async function installAmbientFramebufferProbe(page) {
         }
         return {...component, intensity};
       };
+      const butterfly = components((r, g, b, a) => {
+        if (a <= 80) return false;
+        const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+        return red >= 145 && red >= green * 1.45 && green >= blue * 1.18 && blue <= 145;
+      });
       window.__cattasksAmbientFramebuffer = {
-        bee: components((r, g, b, a) => a > 100 && r > 190 && r < 240 && g > 120 && g < 185 && b > 15 && b < 75),
-        butterfly: centroid((r, g, b, a) => a > 100 && r > 65 && r < 120 && g > 45 && g < 95 && b > 25 && b < 75),
-        dragonfly: centroid((r, g, b, a) => a > 80 && r > 75 && r < 125 && g > 90 && g < 145 && b > 95 && b < 160),
+        bufferWidth: width,
+        bufferHeight: height,
+        bee: components((r, g, b, a) => {
+          if (a <= 80) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red > 130 && red > green * 1.2 && green > blue * 1.12 && blue < 150;
+        }),
+        // The two species are deliberately sampled by their visible, disjoint
+        // warm/cool wing pigments.  This is a framebuffer observation: it
+        // neither knows nor queries an actor, atlas crop, or Pixi container.
+        butterflyCopper: butterfly.map(opaqueFootprint),
+        butterflyViolet: components((r, g, b, a) => {
+          if (a <= 70) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          // At the deliberate compact motion scale the blue-violet scales
+          // toward slate during a folded/ventral beat.  It remains cooler
+          // than both warm wings and the blue-green dragonfly (whose green
+          // channel is stronger than red), without assuming one atlas pixel.
+          return blue >= 55 && blue >= red * 1.02 && blue >= green * 1.02 && red >= green * .8;
+        }).map(opaqueFootprint),
+        // Retained for the pre-existing mixed-insect regression.  It is now
+        // the real copper footprint, not the retired placeholder amber RGB.
+        butterfly,
+        // Catbeetle is identified only where both its visible orange shell and
+        // lavender fur occur nearby. Keeping the two pigments separate here
+        // prevents the warm bee or a violet butterfly from satisfying the
+        // future pair matcher below.
+        catbeetleAmber: components((r, g, b, a) => {
+          if (a <= 70) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red >= 175 && green >= 85 && green <= 190 && blue <= 155 && red >= green * 1.22 && green >= blue * .82;
+        }),
+        catbeetleLavender: components((r, g, b, a) => {
+          if (a <= 70) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return blue >= 115 && blue >= red * 1.03 && red >= green * .88 && red <= 225 && green <= 205;
+        }),
+        // This is the retired dragonfly's three-part rendered fingerprint,
+        // not a generic cool-pixel rejection.  The old sprite paired a slate
+        // body with a turquoise tail and a pale forward/upward wing.  Violet
+        // butterfly scales, the lavender catbeetle, and the retained bee wing
+        // can share one pigment range, but cannot satisfy this local geometry.
+        legacyDragonflyBody: components((r, g, b, a) => {
+          if (a <= 80) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red >= 75 && red <= 125 && green >= 90 && green <= 145 && blue >= 95 && blue <= 160
+            && green >= red + 8 && blue >= green - 4 && blue <= green + 28;
+        }),
+        legacyDragonflyTail: components((r, g, b, a) => {
+          if (a <= 70) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red >= 125 && red <= 155 && green >= 160 && green <= 205 && blue >= 140 && blue <= 185
+            && green >= red * 1.15 && blue >= red * 1.05;
+        }),
+        legacyDragonflyWing: components((r, g, b, a) => {
+          if (a <= 80 || a >= 190) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red >= 215 && green >= 230 && blue >= 235 && blue >= green && green >= red;
+        }),
         firefly: centroid(warm),
         fireflyCores: components(fireflyCore).map(withGlow),
       };
-      window.__cattasksAmbientCaptureRequested = false;
+      return true;
     };
     for (const prototype of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
       if (!prototype) continue;
@@ -370,35 +533,71 @@ async function installAmbientFramebufferProbe(page) {
         const original = prototype[name];
         prototype[name] = function (...args) {
           const result = original.apply(this, args);
-          if (window.__cattasksAmbientCaptureRequested) sample(this.canvas);
+          if (window.__cattasksAmbientCaptureRequested && this.canvas?.parentElement?.hasAttribute("data-cattasks-ambient")) {
+            if (!afterFrame) {
+              if (sample(this.canvas)) window.__cattasksAmbientCaptureRequested = false;
+            } else if (!window.__cattasksAmbientCaptureQueued) {
+              // Pixi can first draw a stencil mask with colour writes off.
+              // Read only after this synchronous render stack finishes, before
+              // the next compositor clear, so the public framebuffer contains
+              // the actual painted scene rather than that intermediate pass.
+              window.__cattasksAmbientCaptureQueued = true;
+              queueMicrotask(() => {
+                window.__cattasksAmbientCaptureQueued = false;
+                if (window.__cattasksAmbientCaptureRequested && sample(this.canvas)) window.__cattasksAmbientCaptureRequested = false;
+              });
+            }
+          }
           return result;
         };
       }
     }
-  });
+  }, captureAfterFrame);
 }
 
-async function renderedAmbientFrame(page) {
-  await page.evaluate(() => {
-    window.__cattasksAmbientFramebuffer = undefined;
-    window.__cattasksAmbientCaptureRequested = true;
-  });
-  await page.waitForTimeout(120);
-  const frame = await page.evaluate(() => {
-    return window.__cattasksAmbientFramebuffer;
-  });
-  assert.ok(frame, "a real ambient WebGL frame is available for visual inspection");
-  return frame;
+async function renderedAmbientFrame(page, delay = 120) {
+  // A route transition can replace the owned canvas between requestAnimationFrame
+  // calls. Retry the public framebuffer boundary a bounded number of times;
+  // never substitute a DOM/Pixi-internal sample when a render was not reached.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.evaluate(() => {
+      window.__cattasksAmbientFramebuffer = undefined;
+      window.__cattasksAmbientCaptureRequested = true;
+    });
+    await page.waitForTimeout(delay);
+    const frame = await page.evaluate(() => {
+      window.__cattasksAmbientCaptureRequested = false;
+      return window.__cattasksAmbientFramebuffer;
+    });
+    if (frame) return frame;
+  }
+  assert.fail("a real ambient WebGL frame is available for visual inspection");
+}
+
+async function renderedBeeClassifiableFrame(page) {
+  // The legacy mixed-insect regression needs an observable amber/brown bee
+  // body, not merely any rendered canvas. A front/profile handoff can divide
+  // its pigment over two tiny WebGL components for one capture. Retry a real
+  // framebuffer request a bounded two times; never synthesize or retain the
+  // previous frame, and every accepted sample remains independently visible.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const frame = await renderedAmbientFrame(page);
+    if (trackBee([frame.bee]).length) return frame;
+  }
+  assert.fail("a real ambient frame contains a classifiable honey-and-brown bee body");
 }
 
 function distance(left, right) {
   return Math.hypot(left.x - right.x, left.y - right.y);
 }
 
-function divergingPaths(left, right) {
-  return left.slice(1).some((body, index) => {
-    const start = left[0], otherStart = right[0], other = right[index + 1];
-    return Math.hypot((body.x - start.x) - (other.x - otherStart.x), (body.y - start.y) - (other.y - otherStart.y)) > 5;
+function divergingPaths(pairs) {
+  return pairs.slice(1).some(pair => {
+    const start = pairs[0];
+    return Math.hypot(
+      (pair.first.x - start.first.x) - (pair.second.x - start.second.x),
+      (pair.first.y - start.first.y) - (pair.second.y - start.second.y),
+    ) > 5;
   });
 }
 
@@ -412,6 +611,39 @@ function trackBody(componentFrames) {
   }, [first]);
 }
 
+function trackBodyWithFrame(componentFrames) {
+  const firstFrame = componentFrames.findIndex(components => components.length > 0);
+  if (firstFrame < 0) return [];
+  const first = componentFrames[firstFrame][0];
+  return componentFrames.slice(firstFrame + 1).reduce((tracked, components, offset) => {
+    const previous = tracked.at(-1).sprite;
+    const next = [...components].sort((left, right) => distance(left, previous) - distance(right, previous))[0];
+    return next ? [...tracked, {frame: firstFrame + offset + 1, sprite: next}] : tracked;
+  }, [{frame: firstFrame, sprite: first}]);
+}
+
+function trackBee(componentFrames) {
+  return trackBody(componentFrames.map(components => {
+    const originals = components.filter(component => (
+      component.count >= 8 && component.width <= 42 && component.height >= 12 && component.height <= 40
+    ));
+    const candidates = [...originals];
+    for (let leftIndex = 0; leftIndex < originals.length; leftIndex++) for (let rightIndex = leftIndex + 1; rightIndex < originals.length; rightIndex++) {
+      const left = originals[leftIndex], right = originals[rightIndex];
+      if (distance(left, right) > 22) continue;
+      const count = left.count + right.count;
+      candidates.push({
+        count,
+        x: (left.x * left.count + right.x * right.count) / count,
+        y: (left.y * left.count + right.y * right.count) / count,
+        width: Math.max(left.x + left.width / 2, right.x + right.width / 2) - Math.min(left.x - left.width / 2, right.x - right.width / 2),
+        height: Math.max(left.y + left.height / 2, right.y + right.height / 2) - Math.min(left.y - left.height / 2, right.y - right.height / 2),
+      });
+    }
+    return candidates.filter(component => component.width >= 16 && component.width <= 42 && component.height >= 12 && component.height <= 40);
+  }));
+}
+
 function trackCore(componentFrames, first, maximumStep = 48) {
   if (!first) return [];
   return componentFrames.slice(1).reduce((tracked, components) => {
@@ -419,6 +651,22 @@ function trackCore(componentFrames, first, maximumStep = 48) {
     const next = [...components].sort((left, right) => distance(left, previous) - distance(right, previous))[0];
     return next && distance(next, previous) <= maximumStep ? [...tracked, next] : tracked;
   }, [first]);
+}
+
+function legacyDragonflyFingerprints(frame) {
+  // The old local drawing places its tail left of the body and its narrow
+  // translucent wing forward and above it. Match those three rendered islands
+  // in one bounded neighborhood so a retained pale bee wing or a violet scale
+  // cannot be mistaken for the removed actor.
+  const matched = [];
+  for (const body of frame.legacyDragonflyBody) for (const tail of frame.legacyDragonflyTail) for (const wing of frame.legacyDragonflyWing) {
+    if (distance(body, tail) > 26 || distance(body, wing) > 28) continue;
+    if (tail.x >= body.x - 2 || wing.x <= body.x + 1 || wing.y >= body.y + 4) continue;
+    const width = Math.max(body.maxX, tail.maxX, wing.maxX) - Math.min(body.minX, tail.minX, wing.minX);
+    const height = Math.max(body.maxY, tail.maxY, wing.maxY) - Math.min(body.minY, tail.minY, wing.minY);
+    if (width >= 16 && width <= 46 && height >= 7 && height <= 24) matched.push({body, tail, wing, width, height});
+  }
+  return matched;
 }
 
 function independentlyBreathingPair(componentFrames) {
@@ -436,30 +684,82 @@ function independentlyBreathingPair(componentFrames) {
   return null;
 }
 
-test("ambient painted insects follow visibly different paths and fireflies breathe independently", {timeout: 25_000}, async () => {
+async function darkTaskNumberGeometry(page) {
+  return page.evaluate(() => {
+    const canvas = document.querySelector("[data-cattasks-ambient] canvas");
+    const number = document.querySelector("[data-v146-task-number]");
+    if (!canvas || !number) throw new Error("Dark Task canvas or visible task number is unavailable");
+    const style = getComputedStyle(number), canvasRect = canvas.getBoundingClientRect(), numberRect = number.getBoundingClientRect();
+    return {
+      canvas: {x: canvasRect.x, y: canvasRect.y, width: canvasRect.width, height: canvasRect.height, bufferWidth: canvas.width, bufferHeight: canvas.height},
+      number: {x: numberRect.x, y: numberRect.y, width: numberRect.width, height: numberRect.height},
+      visible: style.display !== "none" && style.visibility !== "hidden",
+      page: document.querySelector("[data-cattasks-theme]")?.getAttribute("data-cattasks-page"),
+    };
+  });
+}
+
+function assertDarkCoresAvoidTaskNumber(frames, geometry) {
+  assert.equal(geometry.page, "task", "Dark task-number clearance is measured on the real Task page");
+  assert.equal(geometry.visible, true, "Dark Task keeps its visible task number as protected workspace value");
+  assert.ok(geometry.number.width > 0 && geometry.number.height > 0, "Dark Task exposes a measurable task-number rectangle");
+  const protectedNumber = {x: geometry.number.x - 4, y: geometry.number.y - 4, width: geometry.number.width + 8, height: geometry.number.height + 8};
+  const cores = frames.flatMap(frame => frame.fireflyCores);
+  assert.ok(frames.length > 0, "Dark Task collects real framebuffer samples before checking firefly clearance");
+  assert.ok(frames.every(frame => frame.fireflyCores.length >= 2), "Dark Task paints at least two independent visible warm firefly cores in every framebuffer sample");
+  assert.ok(cores.every(core => !overlaps(spriteInPage(core, geometry.canvas), protectedNumber)), "Dark firefly cores remain visibly outside the real task-number value with a 4px clearance");
+}
+
+test("Capybara Light removes the rendered dragonfly on both pages while retained ambient actors remain visible", {timeout: 55_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   const context = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "no-preference"});
   const page = await context.newPage();
   try {
     await installAmbientFramebufferProbe(page);
+    const beeAtlasResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/cattasks/ambient/bee-flight-atlas.webp");
     const diagnostics = await prepare(page);
     await expectAmbient(page, "light", "running");
+    const beeAtlas = await beeAtlasResponse;
+    assert.equal(beeAtlas.status(), 200, "Light loads its owned bee flight atlas before collecting painted-frame evidence");
+    await page.waitForTimeout(450);
     const frames = [];
-    for (let index = 0; index < 13; index++) {
-      frames.push(await renderedAmbientFrame(page));
-      await page.waitForTimeout(260);
+    // The real bee now covers a complete wide-header circuit before it
+    // returns toward its first perch. Keep the established frame cadence,
+    // but observe that full outward-and-returning path.
+    for (let index = 0; index < 140; index++) {
+      frames.push(await renderedBeeClassifiableFrame(page));
+      await page.waitForTimeout(60);
     }
     const beeComponents = frames.map(frame => frame.bee);
-    const bees = trackBody(beeComponents);
-    const butterflies = frames.map(frame => frame.butterfly);
-    const dragonflies = frames.map(frame => frame.dragonfly);
-    assert.ok(bees.length === frames.length && butterflies.every(Boolean) && dragonflies.every(Boolean), "Light paints recognizable bee, butterfly, and dragonfly bodies instead of interchangeable points");
+    const bees = trackBee(beeComponents);
+    const butterflyComponents = frames.map(frame => frame.butterfly);
+    const butterflies = trackBody(butterflyComponents);
+    assert.equal(bees.length, frames.length, "Light paints one continuously trackable honey-and-brown bee body from its atlas");
+    assert.ok(bees.every(body => body.width >= 16 && body.width <= 42 && body.height >= 12 && body.height <= 40), "the painted bee keeps the approved compact sprite footprint instead of a full-screen effect");
+    assert.equal(butterflies.length, frames.length, "Light retains a recognizable rendered butterfly body alongside the sprite bee");
+    assert.equal(frames.flatMap(legacyDragonflyFingerprints).length, 0, "Task paints no local slate-body, turquoise-tail, pale-wing fingerprint of the removed dragonfly");
     const beeSteps = bees.slice(1).map((body, index) => distance(body, bees[index]));
     assert.ok(beeSteps.some((step, index) => step < 1.5 && beeSteps[index + 1] < 1.5), "the painted bee body visibly dwells for a meaningful interval between short flights while its wings may animate");
     assert.ok(beeSteps.some(step => step > 3), "the painted bee body also completes a distinct short flight");
-    assert.ok(divergingPaths(butterflies, dragonflies) && divergingPaths(bees, dragonflies), "butterfly, bee, and dragonfly have visibly distinct rendered movement paths rather than one trajectory translated to different start points");
+    const beeDirections = bees.slice(1).map((body, index) => body.x - bees[index].x).filter(step => Math.abs(step) > 1.5);
+    assert.ok(beeDirections.some(step => step > 1.5) && beeDirections.some(step => step < -1.5), "the painted bee completes smooth head-first flights in both horizontal directions rather than looping one-way");
+    // The continuity assertions above establish both tracks cover every
+    // original capture, so their index is a common rendered timestamp.
+    assert.ok(divergingPaths(butterflies.map((first, frame) => ({frame, first, second: bees[frame]}))), "the retained butterfly and bee have visibly distinct rendered movement paths rather than one trajectory translated to different start points");
+
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    await expectAmbient(page, "light", "running");
+    const allTasksFrames = [];
+    for (let index = 0; index < 36; index++) {
+      allTasksFrames.push(await renderedAmbientFrame(page));
+      await page.waitForTimeout(60);
+    }
+    assert.equal(allTasksFrames.flatMap(legacyDragonflyFingerprints).length, 0, "All tasks paints no local slate-body, turquoise-tail, pale-wing fingerprint of the removed dragonfly");
 
     await chooseTheme(page, "Dark");
+    await expectAmbient(page, "dark", "running");
+    await page.waitForTimeout(180);
     const fireflies = [];
     const darkFrames = [];
     for (let index = 0; index < 7; index++) {
@@ -475,6 +775,17 @@ test("ambient painted insects follow visibly different paths and fireflies breat
     assert.ok(independentlyBreathingPair(coreFrames), "spatially distinct, continuously tracked painted firefly glows change brightness out of phase rather than pulsing as one synchronized light");
     const spatialSteps = fireflies.slice(1).map((firefly, index) => distance(firefly, fireflies[index]));
     assert.ok(spatialSteps.some(step => step > 1), "the glowing firefly motif moves with its light rather than leaving a fixed spot");
+
+    await page.getByRole("button", {name: "Back to task", exact: true}).click();
+    await page.getByRole("heading", {name: "Ambient fixture", exact: true}).waitFor({state: "visible"});
+    await expectAmbient(page, "dark", "running");
+    const darkTaskGeometry = await darkTaskNumberGeometry(page);
+    const darkTaskFrames = [];
+    for (let index = 0; index < 12; index++) {
+      darkTaskFrames.push(await renderedAmbientFrame(page));
+      await page.waitForTimeout(240);
+    }
+    assertDarkCoresAvoidTaskNumber(darkTaskFrames, darkTaskGeometry);
     assertDiagnostics(diagnostics);
   } finally {
     await context.close();
@@ -547,6 +858,1096 @@ test("ambient protected title metric recomposes while reduced Motion is paused",
     assert.ok(after.draws > before.draws, "a controlled late protected-title metric change recomposes the paused ambient scene without synthetic resize or scroll");
     assertDiagnostics(diagnostics);
   } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+function rectangle(node) {
+  const rect = node.getBoundingClientRect();
+  return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+}
+
+function overlaps(left, right) {
+  return left.x < right.x + right.width && left.x + left.width > right.x
+    && left.y < right.y + right.height && left.y + left.height > right.y;
+}
+
+async function capturePerchPatches(page, perches) {
+  const clip = {x: 0, y: 0, width: page.viewportSize().width, height: 270};
+  const png = await page.screenshot({clip});
+  return page.evaluate(async ({encoded, clip, perches}) => {
+    const blob = await (await fetch(`data:image/png;base64,${encoded}`)).blob();
+    const bitmap = await createImageBitmap(blob), canvas = new OffscreenCanvas(clip.width, clip.height);
+    const context = canvas.getContext('2d'); context.drawImage(bitmap, 0, 0); bitmap.close();
+    return perches.map(perch => {
+      const x = Math.round(perch.x - clip.x - 19), y = Math.round(perch.y - clip.y - 29);
+      const rgba = context.getImageData(x, y, 38, 30).data;
+      const pixels = new Uint8Array(38 * 30 * 3);
+      for (let point = 0; point < 38 * 30; point++) {
+        pixels[point * 3] = rgba[point * 4];
+        pixels[point * 3 + 1] = rgba[point * 4 + 1];
+        pixels[point * 3 + 2] = rgba[point * 4 + 2];
+      }
+      return {pixels: [...pixels], width: 38, height: 30};
+    });
+  }, {encoded: png.toString('base64'), clip, perches});
+}
+
+function temporalMedian(samples, perch) {
+  const channels = samples[0].patches[perch].pixels.length;
+  const median = new Uint8Array(channels);
+  for (let channel = 0; channel < channels; channel++) {
+    const values = samples.map(sample => sample.patches[perch].pixels[channel]).sort((left, right) => left - right);
+    median[channel] = values[Math.floor(values.length / 2)];
+  }
+  return median;
+}
+
+function completeCompositorRest(samples, perch, label) {
+  const median = temporalMedian(samples, perch);
+  const patches = samples.map(sample => sample.patches[perch].pixels);
+  let best = null;
+  for (let referenceIndex = 0; referenceIndex < patches.length; referenceIndex += 3) {
+    const reference = patches[referenceIndex];
+    const keys = [];
+    for (let channel = 0; channel < reference.length; channel++) {
+      if (Math.abs(reference[channel] - median[channel]) >= 36) keys.push(channel);
+    }
+    if (keys.length < 200) continue;
+    const matches = patches.map((patch, index) => {
+      let referenceError = 0, backgroundError = 0, count = 0, x = 0, y = 0;
+      for (const channel of keys) {
+        const value = patch[channel];
+        const toReference = value - reference[channel], toBackground = value - median[channel];
+        referenceError += toReference * toReference;
+        backgroundError += toBackground * toBackground;
+        if (Math.abs(toBackground) >= 24) {
+          count++;
+          const point = Math.floor(channel / 3);
+          x += point % 38;
+          y += Math.floor(point / 38);
+        }
+      }
+      if (count < 80 || !(referenceError < .27 * (referenceError + backgroundError))) return null;
+      return {at: samples[index].at, x: x / count, y: y / count};
+    });
+    for (let start = 0; start < matches.length;) {
+      if (!matches[start]) { start++; continue; }
+      let end = start;
+      while (end + 1 < matches.length && matches[end + 1] && samples[end + 1].at - samples[end].at <= 420) end++;
+      const elapsed = samples[end].at - samples[start].at;
+      const centers = matches.slice(start, end + 1);
+      const center = {x: centers.reduce((sum, value) => sum + value.x, 0) / centers.length, y: centers.reduce((sum, value) => sum + value.y, 0) / centers.length};
+      const radius = Math.max(...centers.map(value => Math.hypot(value.x - center.x, value.y - center.y)));
+      const hasApproach = matches.slice(0, start).some(value => !value);
+      const hasDeparture = matches.slice(end + 1).some(value => !value);
+      if (elapsed >= 3_800 && elapsed <= 6_450 && radius <= 15 && hasApproach && hasDeparture && (!best || elapsed > best.elapsed)) {
+        best = {elapsed, radius, keys: keys.length};
+      }
+      start = end + 1;
+    }
+  }
+  assert.ok(best, `${label} has one stable, complete 3.8–6.45 second compositor rest with approach and departure`);
+  return best;
+}
+
+async function assertCompositorPerches(page, duration, label) {
+  const geometry = await page.evaluate(() => {
+    const rect = selector => { const value = document.querySelector(selector).getBoundingClientRect(); return {x: value.x, y: value.y, width: value.width, height: value.height}; };
+    const study = rect("[data-capybara-art='study']"), nook = rect("[data-capybara-art='nook']");
+    return [{x: study.x + study.width * .60, y: study.y + study.height * .354}, {x: nook.x + nook.width * .75, y: nook.y + nook.height * .196}];
+  });
+  const samples = [], started = Date.now();
+  do { samples.push({at: Date.now() - started, patches: await capturePerchPatches(page, geometry)}); await page.waitForTimeout(160); } while (Date.now() - started < duration);
+  completeCompositorRest(samples, 0, `${label} books`); completeCompositorRest(samples, 1, `${label} owl`);
+}
+
+test("Capybara Light bee visibly rests on books and owl", {timeout: 210_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 683, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page);
+    await expectAmbient(page, "light", "running");
+    await page.waitForTimeout(450);
+    await assertCompositorPerches(page, 34_000, "683px");
+    await page.setViewportSize({width: 1200, height: 900});
+    await settle(page);
+    await assertCompositorPerches(page, 34_000, "desktop");
+    assertDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+function joinedSpriteComponents(components, maximumGap = 54) {
+  const joined = [];
+  for (let leftIndex = 0; leftIndex < components.length; leftIndex++) {
+    const left = components[leftIndex];
+    joined.push(left);
+    for (let rightIndex = leftIndex + 1; rightIndex < components.length; rightIndex++) {
+      const right = components[rightIndex];
+      if (distance(left, right) > maximumGap) continue;
+      const count = left.count + right.count;
+      const minX = Math.min(left.minX, right.minX);
+      const maxX = Math.max(left.maxX, right.maxX);
+      const minY = Math.min(left.minY, right.minY);
+      const maxY = Math.max(left.maxY, right.maxY);
+      joined.push({
+        count,
+        x: (left.x * left.count + right.x * right.count) / count,
+        y: (left.y * left.count + right.y * right.count) / count,
+        minX, maxX, minY, maxY,
+        width: maxX - minX, height: maxY - minY,
+      });
+    }
+  }
+  return joined.filter(component => component.count >= 4 && component.width >= 8 && component.width <= 96 && component.height >= 6 && component.height <= 88);
+}
+
+function trackSprite(componentFrames) {
+  return trackBody(componentFrames.map(components => joinedSpriteComponents(components)));
+}
+
+function violetComponents(frame) {
+  // Folded violet scales can overlap the later lavender catbeetle. Exclude
+  // only that independently observed painted island; the removed dragonfly is
+  // deliberately not a proximity exclusion, so violet stays observable after
+  // its removal.
+  const catbeetles = catbeetleCandidates(frame);
+  const overlapsCatbeetle = (component, catbeetle) => (
+    component.minX < catbeetle.maxX + 8 && component.maxX > catbeetle.minX - 8
+    && component.minY < catbeetle.maxY + 8 && component.maxY > catbeetle.minY - 8
+  );
+  return frame.butterflyViolet.filter(component => catbeetles.every(catbeetle => !overlapsCatbeetle(component, catbeetle)));
+}
+
+function trackViolet(frames) {
+  return trackSprite(frames.map(violetComponents));
+}
+
+function range(values) {
+  return Math.max(...values) - Math.min(...values);
+}
+
+function spriteFootprintChanges(track) {
+  const widths = track.map(sprite => sprite.width);
+  const heights = track.map(sprite => sprite.height);
+  const aspects = track.map(sprite => sprite.width / Math.max(1, sprite.height));
+  return {
+    width: range(widths),
+    height: range(heights),
+    aspect: range(aspects),
+  };
+}
+
+async function collectButterflyFrames(page, count, delay = 90) {
+  const frames = [];
+  for (let index = 0; index < count; index++) {
+    frames.push(await renderedAmbientFrame(page));
+    await page.waitForTimeout(delay);
+  }
+  return frames;
+}
+
+async function protectedButterflyGeometry(page) {
+  return page.evaluate(() => {
+    const rect = node => {
+      const value = node.getBoundingClientRect();
+      return {x: value.x, y: value.y, width: value.width, height: value.height};
+    };
+    const canvas = document.querySelector("[data-cattasks-ambient] canvas");
+    if (!canvas) throw new Error("ambient canvas is unavailable");
+    const selectors = [
+      "[data-cattasks-header] h1", "[data-v146-task-number]", "[data-cattasks-header] button",
+      "[data-cattasks-workspace-content]", "[aria-label='Task filters']",
+      "[aria-labelledby='taskListTitle']", "[aria-labelledby='taskSolutionHeading']",
+      "[aria-labelledby='taskOutputHeading']", ".monaco-editor", "#cattasks-theme-options",
+      "[aria-controls='cattasks-theme-options']", "[aria-label='Pet feeding strip']", "[role=dialog]",
+    ];
+    const workspace = [...document.querySelectorAll("[data-cattasks-workspace-content]")]
+      .map(rect).find(value => value.width > 0 && value.height > 0) ?? null;
+    return {
+      canvas: {...rect(canvas), bufferWidth: canvas.width, bufferHeight: canvas.height},
+      header: document.querySelector("header[data-cattasks-header='capybara']") ? rect(document.querySelector("header[data-cattasks-header='capybara']")) : null,
+      workspace,
+      compact: document.querySelector("header[data-cattasks-header='capybara']")?.getAttribute("data-capybara-compact"),
+      page: document.querySelector("[data-cattasks-theme]")?.getAttribute("data-cattasks-page"),
+      protectedRects: [...new Set(selectors.flatMap(selector => [...document.querySelectorAll(selector)]))]
+        .filter(node => {
+          const style = getComputedStyle(node);
+          return style.display !== "none" && style.visibility !== "hidden";
+        }).map(rect),
+    };
+  });
+}
+
+function spriteInPage(sprite, canvas) {
+  const scaleX = canvas.width / canvas.bufferWidth;
+  const scaleY = canvas.height / canvas.bufferHeight;
+  return {
+    // Framebuffer coordinates begin at the lower edge. Clearance uses the
+    // true connected-component bounds, while motion tracking continues to
+    // use the independent weighted centroid above.
+    x: canvas.x + sprite.minX * scaleX,
+    y: canvas.y + (canvas.bufferHeight - sprite.maxY) * scaleY,
+    width: (sprite.maxX - sprite.minX) * scaleX,
+    height: (sprite.maxY - sprite.minY) * scaleY,
+  };
+}
+
+function assertSpriteClearance(track, geometry, label) {
+  for (const sprite of track) {
+    const painted = spriteInPage(sprite, geometry.canvas);
+    const envelope = {x: painted.x - 8, y: painted.y - 8, width: painted.width + 16, height: painted.height + 16};
+    assert.ok(envelope.x >= 0 && envelope.y >= 0 && envelope.x + envelope.width <= geometry.canvas.x + geometry.canvas.width && envelope.y + envelope.height <= geometry.canvas.y + geometry.canvas.height, `${label} keeps its rendered envelope within the real canvas`);
+    assert.ok(geometry.protectedRects.every(rect => !overlaps(envelope, rect)), `${label} keeps its rendered envelope clear of working controls and content`);
+  }
+}
+
+function assertTwoWideButterflies(frames, geometry, label) {
+  const copperFrames = frames.map(frame => joinedSpriteComponents(frame.butterflyCopper));
+  const violetFrames = frames.map(violetComponents).map(components => joinedSpriteComponents(components));
+  const copperObserved = trackBodyWithFrame(copperFrames);
+  const violetObserved = trackBodyWithFrame(violetFrames);
+  const copper = copperObserved.map(observation => observation.sprite);
+  const violet = violetObserved.map(observation => observation.sprite);
+  // A near-front/folded wing can be nearly edge-on for one 120ms capture.
+  // Demand sustained direct observation rather than a brittle requirement
+  // that its chroma occupy the framebuffer in every individual sample.
+  assert.ok(copper.length >= frames.length * .9, `${label} sustains a warm copper butterfly through the real framebuffer sample`);
+  assert.ok(violet.length >= frames.length * .9, `${label} sustains a cool blue-violet butterfly through the real framebuffer sample`);
+  const copperSize = copper.map(sprite => sprite.width * sprite.height);
+  const violetSize = violet.map(sprite => sprite.width * sprite.height);
+  const copperMeanSize = copperSize.reduce((sum, value) => sum + value, 0) / copperSize.length;
+  const violetMeanSize = violetSize.reduce((sum, value) => sum + value, 0) / violetSize.length;
+  assert.ok(copperMeanSize > violetMeanSize * 1.22, `${label} paints a materially larger copper silhouette than the violet silhouette (copper=${copperMeanSize.toFixed(1)}, violet=${violetMeanSize.toFixed(1)})`);
+  // Compare only a shared rendered timestamp. Each species can be briefly
+  // occluded by a folded wing, so independently filtering the two tracks
+  // would compare different animation moments or dereference uneven arrays.
+  const violetByFrame = new Map(violetObserved.map(observation => [observation.frame, observation.sprite]));
+  const paired = copperObserved.flatMap(observation => {
+    const violetSprite = violetByFrame.get(observation.frame);
+    return violetSprite ? [{frame: observation.frame, first: observation.sprite, second: violetSprite}] : [];
+  });
+  assert.ok(paired.length >= frames.length * .8, `${label} has enough same-frame butterfly observations to compare the two routes without filling occlusion gaps`);
+  assert.ok(divergingPaths(paired), `${label} gives the two visible species independent routes rather than a translated shared trajectory`);
+  const pairedSteps = paired.slice(1).flatMap((pair, index) => pair.frame === paired[index].frame + 1
+    ? [{copper: distance(pair.first, paired[index].first), violet: distance(pair.second, paired[index].second)}]
+    : []);
+  assert.ok(pairedSteps.length >= 2, `${label} has consecutive same-frame observations for a fair cadence comparison`);
+  const copperSteps = pairedSteps.map(step => step.copper);
+  const violetSteps = pairedSteps.map(step => step.violet);
+  assert.ok(Math.abs(range(copperSteps) - range(violetSteps)) > .5 || Math.abs(copperSteps.reduce((sum, value) => sum + value, 0) - violetSteps.reduce((sum, value) => sum + value, 0)) > 18, `${label} gives copper and violet visibly different flight cadence`);
+  for (const [species, track] of [["copper", copper], ["violet", violet]]) {
+    const footprint = spriteFootprintChanges(track);
+    assert.ok(footprint.width > 2 && footprint.height > 1 && footprint.aspect > .12, `${label} ${species} has rendered local wing/turn footprint changes instead of a static icon moving as one piece`);
+    assertSpriteClearance(track, geometry, `${label} ${species}`);
+  }
+  return {copper, violet};
+}
+
+function sustainedSpriteSpecies(frames) {
+  return [["copper", trackSprite(frames.map(frame => frame.butterflyCopper))], ["violet", trackViolet(frames)]]
+    .filter(([, track]) => track.length >= frames.length * .75);
+}
+
+function butterflyRouteCandidates(frame, species, geometry) {
+  return joinedSpriteComponents(species === "copper" ? frame.butterflyCopper : violetComponents(frame)).filter(sprite => {
+    const painted = spriteInPage(sprite, geometry.canvas);
+    // The public lower-flight contract distinguishes these routes by their
+    // measured below-header lane, never by a private actor identity or
+    // waypoint. Do not use the broad bee colour predicate here: copper is a
+    // subset of it, so that would reject the butterfly being observed.
+    // Do not discard panel intersections here: assertSpriteClearance below
+    // must observe and reject a real butterfly painted through working UI.
+    return painted.y >= geometry.header.y + geometry.header.height - 2;
+  });
+}
+
+function visibleButterflySegments(frames, species, geometry) {
+  // Classify every public framebuffer sample independently.  Unlike
+  // trackBody, this intentionally retains null samples: a butterfly that is
+  // hidden beneath the opaque workspace has an observable absence, not a
+  // continuity error for a nearest-neighbour tracker to silently bridge.
+  const samples = frames.map(frame => {
+    const candidates = butterflyRouteCandidates(frame, species, geometry);
+    return candidates.length ? candidates.sort((left, right) => right.count - left.count)[0] : null;
+  });
+  const segments = [], gaps = [];
+  for (let index = 0; index < samples.length;) {
+    const visible = samples[index] !== null, start = index;
+    while (index < samples.length && (samples[index] !== null) === visible) index++;
+    const run = {start, end: index - 1, samples: samples.slice(start, index)};
+    (visible ? segments : gaps).push(run);
+  }
+  return {samples, segments, gaps};
+}
+
+function assertWideButterflyRoute(observation, geometry, label) {
+  // This is deliberately an outcome-level route oracle. It observes only
+  // framebuffer paint plus live DOM bounds: no actor, waypoint, or Pixi
+  // container is queried. The test permits one bounded visual absence when a
+  // route crosses beneath the opaque workspace, then requires a painted
+  // re-emergence beyond its opposite edge.
+  assert.ok(geometry.header, `${label} has its real Capybara header available for below-header clearance`);
+  assert.ok(geometry.workspace, `${label} has its real working panel available for occlusion routing`);
+  const visible = observation.samples.filter(Boolean);
+  assert.ok(visible.length >= 44, `${label} retains substantial direct paint outside its intentional workspace occlusion`);
+  assert.ok(observation.segments.length >= 2, `${label} has independently visible route segments on both sides of a hidden interval`);
+  assertSpriteClearance(visible, geometry, label);
+  const painted = visible.map(sprite => spriteInPage(sprite, geometry.canvas));
+  assert.ok(painted.every(sprite => sprite.y >= geometry.header.y + geometry.header.height - 2), `${label} stays on the lower workspace route rather than painting across the header`);
+  const horizontalSpan = range(painted.map(sprite => sprite.x));
+  const verticalSpan = range(painted.map(sprite => sprite.y));
+  assert.ok(horizontalSpan >= 120 && verticalSpan >= 28, `${label} follows a broad two-dimensional route (x=${horizontalSpan.toFixed(1)}, y=${verticalSpan.toFixed(1)})`);
+  const segmentPainted = observation.segments.map(segment => segment.samples.map(sprite => spriteInPage(sprite, geometry.canvas)));
+  const steps = segmentPainted.flatMap(segment => segment.slice(1).map((sprite, index) => distance(sprite, segment[index])));
+  const hasHover = segmentPainted.some(segment => segment.slice(1).some((sprite, index) => distance(sprite, segment[index]) <= 3));
+  assert.ok(hasHover, `${label} has repeated local core detections during a visible hover/slow interval rather than only one-pass travel`);
+  assert.ok(Math.max(...steps) >= 3 && range(steps) >= 2, `${label} visibly accelerates and slows along the route`);
+  const directions = segmentPainted.flatMap(segment => segment.slice(1).map((sprite, index) => sprite.x - segment[index].x)).filter(step => Math.abs(step) >= 1.2);
+  assert.ok(directions.some(step => step > 0) && directions.some(step => step < 0), `${label} makes a rendered horizontal turn and returns`);
+  const crossingGap = observation.gaps.find(gap => {
+    if (gap.start === 0 || gap.end === observation.samples.length - 1 || gap.samples.length < 5) return false;
+    const before = spriteInPage(observation.samples[gap.start - 1], geometry.canvas);
+    const after = spriteInPage(observation.samples[gap.end + 1], geometry.canvas);
+    const crossesLeftToRight = before.x + before.width <= geometry.workspace.x && after.x >= geometry.workspace.x + geometry.workspace.width;
+    const crossesRightToLeft = after.x + after.width <= geometry.workspace.x && before.x >= geometry.workspace.x + geometry.workspace.width;
+    return crossesLeftToRight || crossesRightToLeft;
+  });
+  assert.ok(crossingGap, `${label} has one bounded hidden channel beneath the working panel and painted re-emergence on the other edge`);
+}
+
+test("Capybara Light gives both wide pages two long lower butterfly routes", {timeout: 210_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  // 2560 x 900 is a screenshot-class wide workspace but its 2.304M-pixel
+  // framebuffer remains below the probe's explicit 2.4M readback guard.
+  const context = await browser.newContext({viewport: {width: 2560, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    await installAmbientFramebufferProbe(page, true);
+    const diagnostics = await prepare(page);
+    await expectAmbient(page, "light", "running");
+    await page.waitForTimeout(360);
+
+    for (const expectedPage of ["task", "all-tasks"]) {
+      if (expectedPage === "all-tasks") {
+        await page.getByRole("button", {name: "All tasks", exact: true}).click();
+        await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+        await expectAmbient(page, "light", "running");
+      }
+      const geometry = await protectedButterflyGeometry(page);
+      assert.equal(geometry.page, expectedPage, `2560px scenario reaches the real ${expectedPage === "task" ? "Task" : "All tasks"} page`);
+      assert.equal(geometry.compact, "false", `2560px ${expectedPage} retains the wide Capybara layout`);
+      assert.ok(geometry.workspace?.width > 0 && geometry.workspace.height > 0, `2560px ${expectedPage} measures its real nonzero working panel rather than a hidden marker`);
+      assert.equal(geometry.canvas.bufferWidth * geometry.canvas.bufferHeight, 2_304_000, `2560px ${expectedPage} keeps framebuffer observation within the bounded readback budget`);
+      // A 34-second window spans the approved 30–34s route cycle, including
+      // its deliberately hidden 6s workspace crossing. This is one focused
+      // browser scenario, not a repeat of the existing narrow regressions.
+      const frames = await collectButterflyFrames(page, 122, 280);
+      const copper = visibleButterflySegments(frames, "copper", geometry);
+      const violet = visibleButterflySegments(frames, "violet", geometry);
+      assertWideButterflyRoute(copper, geometry, `2560px ${expectedPage} copper butterfly`);
+      assertWideButterflyRoute(violet, geometry, `2560px ${expectedPage} violet butterfly`);
+      // Preserve original frame indices across workspace occlusion.  Filtering
+      // either species separately would turn unequal visible segments into a
+      // false same-time comparison.
+      const pairedPainted = copper.samples.flatMap((first, frame) => {
+        const second = violet.samples[frame];
+        return first && second ? [{frame, first, second}] : [];
+      });
+      assert.ok(pairedPainted.length >= 2, `2560px ${expectedPage} has direct same-frame paint from both butterfly routes for a route comparison`);
+      assert.ok(divergingPaths(pairedPainted), `2560px ${expectedPage} retains two separate painted routes rather than a translated pair`);
+    }
+    assertDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("Capybara Light butterflies use two real articulated sprite species and one safe compact fallback", {timeout: 150_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    await installAmbientFramebufferProbe(page);
+    const copperAsset = page.waitForResponse(response => new URL(response.url()).pathname === "/cattasks/ambient/butterfly-copper-atlas.webp");
+    const violetAsset = page.waitForResponse(response => new URL(response.url()).pathname === "/cattasks/ambient/butterfly-violet-atlas.webp");
+    const diagnostics = await prepare(page);
+    await expectAmbient(page, "light", "running");
+    assert.equal((await copperAsset).status(), 200, "Light fetches its supplied copper butterfly atlas");
+    assert.equal((await violetAsset).status(), 200, "Light fetches its supplied violet butterfly atlas");
+    await page.waitForTimeout(360);
+
+    const taskGeometry = await protectedButterflyGeometry(page);
+    assert.equal(taskGeometry.page, "task", "wide Task samples the real Task page");
+    assert.equal(taskGeometry.compact, "false", "wide Task is not compact");
+    assertTwoWideButterflies(await collectButterflyFrames(page, 30), taskGeometry, "wide Task");
+
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    await expectAmbient(page, "light", "running");
+    const allTasksGeometry = await protectedButterflyGeometry(page);
+    assert.equal(allTasksGeometry.page, "all-tasks", "wide All tasks samples the real list page");
+    assert.equal(allTasksGeometry.compact, "false", "wide All tasks is not compact");
+    assertTwoWideButterflies(await collectButterflyFrames(page, 30), allTasksGeometry, "wide All tasks");
+
+    // This is the intentional, measured handoff boundary—not a generic
+    // viewport heuristic. Keep the samples short because full route/cadence
+    // evidence has already been collected above.
+    await page.setViewportSize({width: 643, height: 900});
+    await settle(page);
+    const at643 = await protectedButterflyGeometry(page);
+    assert.equal(at643.compact, "true", "643px remains the compact Capybara header");
+    assert.equal(sustainedSpriteSpecies(await collectButterflyFrames(page, 8)).length, 1, "643px keeps exactly one fitting painted butterfly");
+
+    await page.setViewportSize({width: 644, height: 900});
+    await settle(page);
+    const at644 = await protectedButterflyGeometry(page);
+    assert.equal(at644.compact, "false", "644px restores the measured wide Capybara header");
+    assert.equal(sustainedSpriteSpecies(await collectButterflyFrames(page, 8)).length, 2, "644px restores both distinct painted butterfly species");
+    assertDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("Capybara Light compact All tasks keeps one isolated copper butterfly", {timeout: 90_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 390, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    // This is a narrow identity calibration, not the normal-asset proof above:
+    // the existing generic bee fallback remains rendered, while only its atlas
+    // is unavailable. Both supplied butterfly atlases must still load.
+    await page.route("**/cattasks/ambient/bee-flight-atlas.webp", route => route.fulfill({status: 204}));
+    await installAmbientFramebufferProbe(page);
+    const beeAsset = page.waitForResponse(response => new URL(response.url()).pathname === "/cattasks/ambient/bee-flight-atlas.webp");
+    const copperAsset = page.waitForResponse(response => new URL(response.url()).pathname === "/cattasks/ambient/butterfly-copper-atlas.webp");
+    const violetAsset = page.waitForResponse(response => new URL(response.url()).pathname === "/cattasks/ambient/butterfly-violet-atlas.webp");
+    const diagnostics = await prepare(page);
+    await expectAmbient(page, "light", "running");
+    assert.equal((await beeAsset).status(), 204, "only the compact calibration's bee atlas is unavailable");
+    assert.equal((await copperAsset).status(), 200, "compact calibration still loads the supplied copper butterfly atlas");
+    assert.equal((await violetAsset).status(), 200, "compact calibration still loads the supplied violet butterfly atlas");
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    await page.getByLabel("Task filters", {exact: true}).waitFor({state: "visible"});
+    await expectAmbient(page, "light", "running");
+    await settle(page);
+    const geometry = await protectedButterflyGeometry(page);
+    assert.equal(geometry.page, "all-tasks", "compact calibration reaches the real All tasks page");
+    assert.equal(geometry.compact, "true", "390px keeps the real compact Capybara header");
+    const frames = await collectButterflyFrames(page, 60);
+    const copper = trackSprite(frames.map(frame => frame.butterflyCopper));
+    const violet = trackViolet(frames);
+    assert.ok(copper.length >= frames.length * .8, "compact All tasks sustains an independently painted copper butterfly across its route");
+    assert.ok(violet.length < frames.length * .2, "compact All tasks does not paint a second violet butterfly");
+    assertSpriteClearance(copper, geometry, "isolated compact copper");
+    assertDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+function joinPigmentPair(left, right) {
+  const count = left.count + right.count;
+  const minX = Math.min(left.minX, right.minX), maxX = Math.max(left.maxX, right.maxX);
+  const minY = Math.min(left.minY, right.minY), maxY = Math.max(left.maxY, right.maxY);
+  return {
+    count,
+    x: (left.x * left.count + right.x * right.count) / count,
+    y: (left.y * left.count + right.y * right.count) / count,
+    minX, maxX, minY, maxY,
+    width: maxX - minX,
+    height: maxY - minY,
+    alphaSamples: [...left.alphaSamples, ...right.alphaSamples],
+  };
+}
+
+function catbeetleCandidates(frame) {
+  // A catbeetle must expose both the warm star-shell and lavender cat fur in
+  // one local painted island. This intentionally cannot be satisfied by the
+  // amber bee, copper butterfly, violet butterfly, or static Capybara art.
+  const pairs = [];
+  for (const amber of frame.catbeetleAmber) for (const lavender of frame.catbeetleLavender) {
+    if (distance(amber, lavender) > 58) continue;
+    const candidate = joinPigmentPair(amber, lavender);
+    if (candidate.count >= 7 && candidate.width >= 12 && candidate.width <= 88 && candidate.height >= 10 && candidate.height <= 82) pairs.push(candidate);
+  }
+  return pairs;
+}
+
+function catbeetleTorsoCandidates(frame) {
+  // Alpha is measured only after two visible pigments establish a local
+  // catbeetle body. A transparent wing alone, a warm bee, or a violet
+  // butterfly cannot therefore satisfy this torso observation.
+  return catbeetleCandidates(frame).map(candidate => {
+    const samples = [...candidate.alphaSamples].sort((left, right) => left - right);
+    return {...candidate, torsoAlpha90: samples[Math.floor((samples.length - 1) * .9)]};
+  });
+}
+
+function trackCatbeetle(frames) {
+  // The approved route owns the outer-right lower bay. Restricting selection
+  // to its measured visual bank prevents a retained upper butterfly from
+  // becoming a nearest-neighbour substitute during a folded pose.
+  return trackBody(frames.map(frame => catbeetleTorsoCandidates(frame)
+    .filter(candidate => candidate.x >= frame.bufferWidth * .58 && candidate.y <= frame.bufferHeight * .86)
+    .map(candidate => ({...candidate, observedAt: frame.observedAt}))));
+}
+
+async function renderedCatbeetleFrame(page) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    // A 120ms sample can consistently alias a narrow real yaw/wake fringe:
+    // the prior 40ms public-frame control exposes the same sub-230 torso
+    // alpha that the normal cadence sometimes misses. Keep this local to the
+    // Catbeetle cycle; other ambient contracts retain their 120ms cadence.
+    const frame = await renderedAmbientFrame(page, 40);
+    if (catbeetleCandidates(frame).length) return frame;
+  }
+  assert.fail("a real ambient frame contains a paired lavender-and-orange catbeetle paint island");
+}
+
+async function collectCatbeetleFrames(page, minimumDurationMs) {
+  const frames = [];
+  const started = Date.now();
+  // The visible cycle lasts 26 seconds.  A fixed 145-frame collection only
+  // observes about 17.4 seconds at the former 120ms real-frame
+  // cadence, which can end during shelf sleep before a later wake/takeoff.
+  // Keep sampling actual framebuffer paint past a complete cycle on every
+  // wide page; the outer test timeout remains the hard execution bound.
+  do frames.push({...await renderedCatbeetleFrame(page), observedAt: Date.now() - started}); while (Date.now() - started < minimumDurationMs);
+  assert.ok(Date.now() - started >= minimumDurationMs, `catbeetle frame collection reaches its ${minimumDurationMs}ms real-time cycle window`);
+  return frames;
+}
+
+async function catbeetleGeometry(page) {
+  const geometry = await protectedButterflyGeometry(page);
+  const support = await page.locator("[data-cato-sleep-support='shelf']").evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+  });
+  return {...geometry, support};
+}
+
+function catbeetleInPage(sprite, canvas) {
+  return spriteInPage(sprite, canvas);
+}
+
+function isSupportedCatbeetle(sprite, geometry) {
+  const painted = catbeetleInPage(sprite, geometry.canvas);
+  const feet = painted.y + painted.height;
+  const horizontalOverlap = painted.x < geometry.support.x + geometry.support.width
+    && painted.x + painted.width > geometry.support.x;
+  return horizontalOverlap && Math.abs(feet - geometry.support.y) <= 8;
+}
+
+function elapsedWindow(track, anchor, afterMs, beforeMs) {
+  return track.filter(sprite => sprite.observedAt >= anchor.observedAt + afterMs && sprite.observedAt <= anchor.observedAt + beforeMs);
+}
+
+function elapsedSpan(samples) {
+  return samples.length > 1 ? samples.at(-1).observedAt - samples[0].observedAt : 0;
+}
+
+function firstStableCatbeetleRest(track, geometry, label) {
+  for (let index = 0; index < track.length; index++) {
+    const rest = elapsedWindow(track, track[index], 0, 360);
+    const approach = elapsedWindow(track, track[index], -1_920, -1);
+    // A real All-tasks navigation intentionally preserves the active cycle.
+    // Its first capture can therefore begin during an already-established
+    // sleep. That cluster proves neither a descent nor its onset, so do not
+    // let it commit the later descent and wake checks to truncated evidence.
+    if (elapsedSpan(rest) < 240 || !rest.every(sprite => isSupportedCatbeetle(sprite, geometry) && distance(sprite, track[index]) <= 2)) continue;
+    if (elapsedSpan(approach) < 1_680 || !approach.some(sprite => !isSupportedCatbeetle(sprite, geometry))) continue;
+    return index;
+  }
+  assert.fail(`${label} establishes a stable painted shelf-sleep cluster`);
+}
+
+function assertCatbeetleWakesAfterRest(track, restIndex, geometry, label) {
+  // Keep wake/takeoff independent of selecting the shelf-contact onset. The
+  // planned six-second sleep and gradual wake can put a visible >10px
+  // departure beyond the former 6.96s sample horizon; it must still happen
+  // before the active 26s cycle can wrap into another sleep.
+  const departure = elapsedWindow(track, track[restIndex], 240, 10_000)
+    .some(sprite => !isSupportedCatbeetle(sprite, geometry) && distance(sprite, track[restIndex]) > 10);
+  assert.ok(departure, `${label} leaves its stable shelf sleep during the same bounded animation cycle`);
+}
+
+function assertCatbeetleCycle(track, geometry, label) {
+  assert.ok(track.length >= 105, `${label} retains the original minimum count of directly observed catbeetle frames`);
+  assert.ok(elapsedSpan(track) >= 12_480, `${label} sustains one visibly distinct lavender-and-orange catbeetle through the observed full cycle`);
+  assertSpriteClearance(track, geometry, label);
+  const restIndex = firstStableCatbeetleRest(track, geometry, label);
+  assertCatbeetleWakesAfterRest(track, restIndex, geometry, label);
+  const steps = track.slice(1).map((sprite, index) => distance(sprite, track[index]));
+  assert.ok(steps.some(step => step > 2.5), `${label} includes genuine flight between hover and sleep`);
+  assert.ok(steps.some(step => step > .15 && step < 1.45), `${label} includes a visibly slow aerial fatigue/hover interval rather than only fixed or fast motion`);
+  const resting = elapsedWindow(track, track[restIndex], 0, 360);
+  assert.ok(resting.length >= 3, `${label} retains the original three-sample stable shelf cluster`);
+  const flight = track.filter(sprite => !isSupportedCatbeetle(sprite, geometry));
+  const sleepingArea = resting.reduce((sum, sprite) => sum + sprite.width * sprite.height, 0) / resting.length;
+  const flightArea = flight.reduce((sum, sprite) => sum + sprite.width * sprite.height, 0) / Math.max(1, flight.length);
+  assert.ok(Math.abs(sleepingArea - flightArea) > 8, `${label} paints a distinct curled resting silhouette instead of freezing its flying pose on the shelf`);
+  const beforeRest = elapsedWindow(track, track[restIndex], -1_920, 0);
+  const restingFeet = resting.map(sprite => {
+    const painted = catbeetleInPage(sprite, geometry.canvas);
+    return painted.y + painted.height;
+  });
+  // The broad shelf-proximity predicate deliberately accepts an 8px contact
+  // envelope. It is right for locating a support, but it must not reclassify
+  // a visibly descending painted body as already resting before its feet reach
+  // the stable observed shelf pose. Measure descent against that actual pose.
+  const restingContact = restingFeet.reduce((sum, feet) => sum + feet, 0) / restingFeet.length;
+  assert.ok(Math.max(...restingFeet) - Math.min(...restingFeet) <= 2, `${label} establishes one stable painted shelf-contact cluster before comparing descent`);
+  const lowerAerial = beforeRest.filter(sprite => {
+    const painted = catbeetleInPage(sprite, geometry.canvas);
+    return painted.y + painted.height <= restingContact - 3;
+  });
+  assert.ok(lowerAerial.length >= 4 && elapsedSpan(lowerAerial) >= 360, `${label} visibly descends through a lower aerial tired stage before shelf sleep`);
+  const lowerFeet = lowerAerial.map(sprite => {
+    const painted = catbeetleInPage(sprite, geometry.canvas);
+    return painted.y + painted.height;
+  });
+  const earlierFlight = elapsedWindow(track, track[restIndex], -8_400, -3_000).filter(sprite => !isSupportedCatbeetle(sprite, geometry));
+  if (earlierFlight.length) {
+    const earlierFeet = earlierFlight.map(sprite => {
+      const painted = catbeetleInPage(sprite, geometry.canvas);
+      return painted.y + painted.height;
+    });
+    assert.ok(Math.max(...lowerFeet) >= Math.min(...earlierFeet) + 5, `${label} has a visibly lower tired descent before its supported rest`);
+  }
+  const footprint = spriteFootprintChanges(track);
+  assert.ok(footprint.width > 2 || footprint.height > 2 || footprint.aspect > .1, `${label} visibly changes its articulated painted silhouette across flight, fatigue, sleep, and wake`);
+  const airborne = track.filter(sprite => !isSupportedCatbeetle(sprite, geometry));
+  const airborneFootprint = spriteFootprintChanges(airborne);
+  assert.ok(airborne.length >= 12 && elapsedSpan(airborne) >= 1_320, `${label} observes enough real airborne torso samples to reject an endpoint-only opacity pass`);
+  assert.ok(airborneFootprint.width > 2 || airborneFootprint.height > 2 || airborneFootprint.aspect > .1, `${label} observes the torso through materially different real airborne poses`);
+  // A sampled fully painted torso core reaches 253–255 alpha.  230 leaves
+  // room for framebuffer sampling yet rejects the observed 185–191 alpha
+  // source-over midpoint from two half-alpha body cells.
+  assert.ok(airborne.every(sprite => sprite.torsoAlpha90 >= 230), `${label} keeps the visible paired orange-and-lavender torso core opaque through every observed airborne pose, rather than source-over fading it at a turn`);
+}
+
+test("Capybara Light catbeetle visibly tires, sleeps on the real shelf, and wakes safely", {timeout: 165_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    await installAmbientFramebufferProbe(page);
+    const catbeetleAsset = page.waitForResponse(response => new URL(response.url()).pathname === "/cattasks/ambient/catbeetle-flight-v2-atlas.webp");
+    const diagnostics = await prepare(page);
+    await expectAmbient(page, "light", "running");
+    assert.equal((await catbeetleAsset).status(), 200, "Light fetches its supplied catbeetle atlas before rendered-cycle evidence");
+    await page.waitForTimeout(300);
+
+    const taskGeometry = await catbeetleGeometry(page);
+    assert.equal(taskGeometry.page, "task", "wide cycle starts on the real Task page");
+    assert.equal(taskGeometry.compact, "false", "wide Task provides the measured shelf bank");
+    assert.ok(taskGeometry.support.width > 0 && taskGeometry.support.height > 0, "wide Task exposes the actual decorative shelf support marker");
+    assertCatbeetleCycle(trackCatbeetle(await collectCatbeetleFrames(page, 30_000)), taskGeometry, "wide Task catbeetle");
+
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    await expectAmbient(page, "light", "running");
+    // The catalogue remount replaces the canvas. Prime one bounded normal
+    // cadence public frame after that real page transition before the retained
+    // 40ms Catbeetle cadence begins; this changes no cycle/alpha assertion.
+    await settle(page);
+    await renderedAmbientFrame(page);
+    const allTasksGeometry = await catbeetleGeometry(page);
+    assert.equal(allTasksGeometry.page, "all-tasks", "wide cycle also visits the real All tasks page");
+    assert.equal(allTasksGeometry.compact, "false", "wide All tasks provides the measured shelf bank");
+    assert.ok(allTasksGeometry.support.width > 0 && allTasksGeometry.support.height > 0, "wide All tasks exposes the actual decorative shelf support marker");
+    // The actor keeps its active phase across the real route change.  Thirty
+    // seconds can start in sleep, then reach the next fully observed descent
+    // too late to witness its wake; 34s bounds that one phase-dependent gap.
+    assertCatbeetleCycle(trackCatbeetle(await collectCatbeetleFrames(page, 34_000)), allTasksGeometry, "wide All tasks catbeetle");
+
+    await page.setViewportSize({width: 390, height: 900});
+    await settle(page);
+    const compactGeometry = await protectedButterflyGeometry(page);
+    assert.equal(compactGeometry.compact, "true", "390px reaches a real compact Capybara header");
+    const compactFrames = [];
+    for (let index = 0; index < 18; index++) compactFrames.push(await renderedAmbientFrame(page));
+    assert.equal(compactFrames.some(frame => catbeetleCandidates(frame).length > 0), false, "compact non-fitting layout omits the catbeetle instead of clipping a partial flight or sleep in any independently observed frame");
+    assertDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+// The bee route is deliberately identified from its visible header-sized
+// honey/brown body, rather than actor state, a Pixi container, or a route
+// waypoint. WebGL y grows upward: the upper shelf/header is therefore the
+// high raw-y band, not raw y < 270.
+function headerBeeCandidates(frame) {
+  const parts = frame.bee.filter(component => (
+    // The real bee can expose two narrow visible body/wing islands. Admit a
+    // small raw island here, then require the public aggregate below to meet
+    // the normal sprite footprint rather than losing a genuine split body.
+    component.count >= 8 && component.width >= 6 && component.width <= 42
+      && component.height >= 12 && component.height <= 40
+      && component.y > frame.bufferHeight - 270
+  ));
+  const joined = [...parts];
+  for (let leftIndex = 0; leftIndex < parts.length; leftIndex++) for (let rightIndex = leftIndex + 1; rightIndex < parts.length; rightIndex++) {
+    const left = parts[leftIndex], right = parts[rightIndex];
+    if (distance(left, right) > 22) continue;
+    const count = left.count + right.count;
+    const minX = Math.min(left.minX, right.minX), maxX = Math.max(left.maxX, right.maxX);
+    const minY = Math.min(left.minY, right.minY), maxY = Math.max(left.maxY, right.maxY);
+    const width = maxX - minX, height = maxY - minY;
+    if (width > 42 || height > 40) continue;
+    joined.push({count, x: (left.x * left.count + right.x * right.count) / count, y: (left.y * left.count + right.y * right.count) / count, minX, maxX, minY, maxY, width, height});
+  }
+  // A sprite can expose both a body island and a joined wing/body island in
+  // one frame. Collapse only overlapping alternatives before looking for a
+  // second distinct visible bee.
+  const distinct = joined.sort((left, right) => right.count - left.count).reduce((unique, candidate) => (
+    unique.some(current => distance(current, candidate) < 14) ? unique : [...unique, candidate]
+  ), []);
+  // `bee` is intentionally a permissive honey/brown framebuffer classifier.
+  // Remove the other independently classified public paint islands before
+  // deciding whether a second compatible bee exists; neither test metadata
+  // nor a Pixi actor identity participates in this decision.
+  const copper = joinedSpriteComponents(frame.butterflyCopper);
+  return distinct.filter(candidate => (
+    candidate.width >= 16 && candidate.width <= 42 && candidate.height >= 12 && candidate.height <= 40
+      // A true bee can sit near copper-coloured wing paint: live captured
+      // frames have bee honey count ~66–75 beside a 43–45 copper island.
+      // Reject only an independently copper-dominant silhouette, whose close
+      // copper pigment is at least 78% of the amber candidate (the observed
+      // butterfly is 103–171 versus 97–149 copper pixels).
+      && !copper.some(sprite => distance(sprite, candidate) < 30 && sprite.count >= candidate.count * .78)
+  ));
+}
+
+async function publicBeeGeometry(page) {
+  return page.evaluate(() => {
+    const canvas = document.querySelector("[data-cattasks-ambient] canvas");
+    if (!canvas) throw new Error("ambient canvas is unavailable for the public bee route observation");
+    const rect = canvas.getBoundingClientRect();
+    const anchor = name => {
+      const node = name === "study" || name === "nook"
+        ? document.querySelector(`[data-capybara-art='${name}']`)
+        : document.querySelector(`[data-cattasks-bee-anchor='${name}']`);
+      if (!node) return null;
+      const art = node.getBoundingClientRect();
+      if (!art.width || !art.height) return null;
+      const contact = name === "sprout" ? {x: .49, y: .02}
+        : name === "yarn" ? {x: .47, y: .062}
+          : name === "study" ? {x: .60, y: .354} : {x: .75, y: .196};
+      return {x: art.x + art.width * contact.x, y: art.y + art.height * contact.y};
+    };
+    return {canvas: {x: rect.x, y: rect.y, width: rect.width, height: rect.height, bufferWidth: canvas.width, bufferHeight: canvas.height}, sprout: anchor("sprout"), yarn: anchor("yarn"), study: anchor("study"), nook: anchor("nook")};
+  });
+}
+
+function beePointInPage(candidate, canvas) {
+  return {
+    x: canvas.x + candidate.x * canvas.width / canvas.bufferWidth,
+    y: canvas.y + (canvas.bufferHeight - candidate.y) * canvas.height / canvas.bufferHeight,
+  };
+}
+
+function beeOverlapsCatbeetle(candidate, frame) {
+  return catbeetleCandidates(frame).some(catbeetle => (
+    candidate.minX < catbeetle.maxX + 4 && candidate.maxX > catbeetle.minX - 4
+      && candidate.minY < catbeetle.maxY + 4 && candidate.maxY > catbeetle.minY - 4
+  ));
+}
+
+async function capturePublicBee(page, reference, landing) {
+  const [frame, geometry] = await Promise.all([renderedAmbientFrame(page), publicBeeGeometry(page)]);
+  const catbeetles = catbeetleCandidates(frame);
+  const candidates = headerBeeCandidates(frame);
+  const target = reference ?? (landing ? geometry[landing] : null);
+  const catBody = candidate => catbeetles.some(catbeetle => distance(candidate, catbeetle) < 14);
+  const ordered = target ? [...candidates].sort((left, right) => distance(beePointInPage(left, geometry.canvas), target) - distance(beePointInPage(right, geometry.canvas), target)) : candidates;
+  const candidate = ordered.find(item => !catBody(item)) ?? null;
+  const compatible = candidates.filter(item => !catBody(item));
+  assert.ok(compatible.length <= 1, "one visible honey-and-brown bee track is painted in the measured header band, not a second distinct bee");
+  // A local orange Catbeetle shell can fall inside the broad honey classifier.
+  // Do not silently remove a nearby candidate: an exact-centroid match is
+  // ambiguous public paint and must fail rather than hide a true overlap;
+  // any separately resolved body still proceeds to the bounds overlap check.
+  if (target && ordered[0] && catBody(ordered[0]) && distance(beePointInPage(ordered[0], geometry.canvas), target) <= 48) {
+    assert.fail("the public honey candidate is inseparable from a visible paired-pigment Catbeetle body; collision cannot be passed under ambiguous paint");
+  }
+  const point = candidate ? beePointInPage(candidate, geometry.canvas) : null;
+  if (candidate) assert.equal(beeOverlapsCatbeetle(candidate, frame), false, "the visible bee never overlaps a visible paired-pigment Catbeetle");
+  return {at: Date.now(), frame, geometry, candidate, point, catbeetleObserved: catbeetles.length > 0, referenceDistance: point && reference ? distance(point, reference) : null};
+}
+
+async function waitForCatalogueBeeContact(page, width, contactName, label) {
+  await page.setViewportSize({width, height: 900});
+  await settle(page);
+  const started = Date.now();
+  let previous = null;
+  let sawCatbeetle = false;
+  while (Date.now() - started < 37_000) {
+    const sample = await capturePublicBee(page, previous?.point, contactName);
+    sawCatbeetle ||= sample.catbeetleObserved;
+    const contact = sample.geometry[contactName];
+    assert.ok(contact, `${label} exposes its real ${contactName} catalogue-art contact`);
+    if (sample.point) {
+      const stable = previous?.point && distance(sample.point, previous.point) <= 4;
+      if (distance(sample.point, contact) <= 32 && stable) return {...sample, contact, sawCatbeetle};
+    }
+    previous = sample;
+  }
+  assert.fail(`${label} visibly reaches and briefly rests on its real sprout or yarn contact`);
+}
+
+async function samplesAfterBeeLeaves(page, contact, label) {
+  let previous = contact;
+  const deadline = Date.now() + 24_000;
+  // A 50ms-clipped ticker can stretch a nominal hold well beyond forty
+  // framebuffer requests. Keep a real wall-clock ceiling as well as a hard
+  // request cap; departure itself is still a >10px observed movement.
+  for (let attempt = 0; attempt < 160 && Date.now() < deadline; attempt++) {
+    const sample = await capturePublicBee(page, previous.point);
+    if (!sample.point) continue;
+    if (distance(sample.point, contact.point) > 10) {
+      const flight = [previous, sample];
+      for (let attempts = 0; flight.length < 4 && attempts < 16; attempts++) {
+        const next = await capturePublicBee(page, flight.at(-1).point);
+        if (next.point) flight.push(next);
+      }
+      assert.equal(flight.length, 4, `${label} reaches four bounded visible flight samples`);
+      assert.ok(flight.slice(1).filter((entry, index) => distance(entry.point, flight[index].point) > 1).length >= 2, `${label} establishes two meaningful visible flight displacements before navigation`);
+      return flight;
+    }
+    previous = sample;
+  }
+  assert.fail(`${label} leaves the measured catalogue contact within the bounded 24-second observation window`);
+}
+
+async function waitForTaskBeeContact(page, label) {
+  const started = Date.now();
+  let previous = null;
+  while (Date.now() - started < 37_000) {
+    const sample = await capturePublicBee(page, previous?.point);
+    const contacts = [sample.geometry.study, sample.geometry.nook].filter(Boolean);
+    assert.equal(contacts.length, 2, `${label} exposes both real Task book and owl contacts`);
+    if (sample.point) {
+      const contact = contacts.sort((left, right) => distance(sample.point, left) - distance(sample.point, right))[0];
+      if (distance(sample.point, contact) <= 32 && previous?.point && distance(sample.point, previous.point) <= 4) return {...sample, contact};
+    }
+    previous = sample;
+  }
+  assert.fail(`${label} visibly reaches and briefly rests on its real books or owl contact`);
+}
+
+function assertBeeTransition(before, transition, label) {
+  const {samples: after, observations, navigatedAt} = transition;
+  assert.equal(after.length, 4, `${label} observes four post-navigation samples`);
+  const unclassifiable = observations.filter(sample => !sample.point);
+  assert.ok(unclassifiable.length <= 1, `${label} permits at most one independently unclassifiable post-navigation paint capture`);
+  if (unclassifiable.length) {
+    const missingIndex = observations.indexOf(unclassifiable[0]);
+    const next = observations[missingIndex + 1];
+    assert.ok(next?.point, `${label} resolves an unclassifiable paint capture on the immediately following real frame`);
+    // A folded wing can alias the public honey/brown classifier for one
+    // capture, but never authorizes dropping a longer disappearance. The
+    // 360ms bound is three 120ms framebuffer samples, independent of actor
+    // state, and preserves the missing observation for diagnosis.
+    assert.ok(next.at - unclassifiable[0].at <= 360, `${label} limits one unclassifiable colour-alias frame to 360ms`);
+  }
+  assert.ok(after[0].at - navigatedAt <= 600, `${label} reaches its first classifiable post-navigation bee frame within 600ms of the real action`);
+  assert.ok(new Set(after.map(sample => `${Math.round(sample.point.x)},${Math.round(sample.point.y)}`)).size >= 3, `${label} has at least three distinct post-navigation flight samples`);
+  const all = [...before.slice(-2), ...after];
+  for (let index = 1; index < all.length; index++) {
+    const gapSeconds = (all[index].at - all[index - 1].at) / 1_000;
+    const allowed = 24 + 260 * gapSeconds;
+    assert.ok(distance(all[index].point, all[index - 1].point) <= allowed, `${label} has no unoccluded bee teleport or snap (step <= 24px + 260px/s × elapsed)`);
+  }
+  const incoming = before.slice(1).map((sample, index) => ({x: sample.point.x - before[index].point.x, y: sample.point.y - before[index].point.y})).filter(step => Math.hypot(step.x, step.y) > 1).at(-1);
+  const outgoing = after.map((sample, index) => {
+    const prior = index ? after[index - 1] : before.at(-1);
+    return {x: sample.point.x - prior.point.x, y: sample.point.y - prior.point.y};
+  }).find(step => Math.hypot(step.x, step.y) > 1);
+  assert.ok(incoming && outgoing, `${label} has meaningful pre- and post-navigation direction evidence rather than stationary subpixel noise`);
+  assert.ok(incoming.x * outgoing.x + incoming.y * outgoing.y >= -2, `${label} preserves the initial flight direction until a visible bank rather than reversing at navigation`);
+}
+
+async function captureBeeAfterRealNavigation(page, buttonName, headingName, reference) {
+  const navigatedAt = Date.now();
+  await page.getByRole("button", {name: buttonName, exact: true}).click();
+  await page.getByRole("heading", {name: headingName, exact: true}).waitFor({state: "visible"});
+  await expectAmbient(page, "light", "running");
+  const samples = [], observations = [];
+  for (let attempts = 0; samples.length < 4 && attempts < 5; attempts++) {
+    const sample = await capturePublicBee(page, samples.at(-1)?.point ?? reference);
+    observations.push(sample);
+    if (sample.point) samples.push(sample);
+  }
+  assert.equal(samples.length, 4, `real ${buttonName} navigation reaches four bounded visible bee samples`);
+  return {samples, observations, navigatedAt};
+}
+
+test("Capybara Light keeps one continuous bee through real Task and All tasks navigation", {timeout: 210_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    await installAmbientFramebufferProbe(page);
+    const diagnostics = await prepare(page);
+    await expectAmbient(page, "light", "running");
+
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    await expectAmbient(page, "light", "running");
+    const contact1440 = await waitForCatalogueBeeContact(page, 1440, "sprout", "1440px All tasks");
+    const allTasksFlight = await samplesAfterBeeLeaves(page, contact1440, "1440px All tasks");
+
+    const back = await captureBeeAfterRealNavigation(page, "Back to task", "Ambient fixture", allTasksFlight.at(-1).point);
+    assert.ok(back.samples[0].at >= back.navigatedAt, "Back transition measures its first rendered arrival after the real action");
+    assertBeeTransition(allTasksFlight, back, "real All tasks → Back to task");
+
+    const taskContact = await waitForTaskBeeContact(page, "1440px Task");
+    const taskFlight = await samplesAfterBeeLeaves(page, taskContact, "1440px Task");
+    const returned = await captureBeeAfterRealNavigation(page, "All tasks", "All tasks", taskFlight.at(-1).point);
+    assert.ok(returned.samples[0].at >= returned.navigatedAt, "All tasks transition measures its first rendered arrival after the real action");
+    assertBeeTransition(taskFlight, returned, "real Task → All tasks");
+
+    const contact1440Yarn = await waitForCatalogueBeeContact(page, 1440, "yarn", "1440px All tasks");
+    assert.ok(contact1440Yarn.point, "1440px catalogue also proves the distinct yarn rest");
+    const contact1920 = await waitForCatalogueBeeContact(page, 1920, "sprout", "1920px All tasks");
+    assert.ok(contact1920.point, "1920px catalogue contact has visible bee paint");
+
+    const medium = await waitForCatalogueBeeContact(page, 820, "sprout", "820px medium All tasks");
+    assert.ok(medium.point, "medium catalogue visibly rests at its real safe sprout contact when its wide pair conflicts");
+
+    await page.setViewportSize({width: 390, height: 900});
+    await settle(page);
+    const compact = await capturePublicBee(page);
+    assert.ok(headerBeeCandidates(compact.frame).length <= 1, "compact catalogue either keeps one quiet hover or omits the non-fitting bee");
+    const wideSamples = [contact1440, ...allTasksFlight, ...back.samples, ...taskFlight, ...returned.samples, contact1440Yarn, contact1920];
+    assert.ok(wideSamples.some(sample => sample.catbeetleObserved || sample.sawCatbeetle), "wide route evidence directly observes a visible paired-pigment Catbeetle while enforcing bee clearance");
+    assertDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("Capybara Light medium sprout flight survives both real page directions", {timeout: 180_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 820, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    await installAmbientFramebufferProbe(page);
+    const diagnostics = await prepare(page);
+    await expectAmbient(page, "light", "running");
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    const sprout = await waitForCatalogueBeeContact(page, 820, "sprout", "820px All tasks");
+    const catalogueFlight = await samplesAfterBeeLeaves(page, sprout, "820px All tasks");
+    const back = await captureBeeAfterRealNavigation(page, "Back to task", "Ambient fixture", catalogueFlight.at(-1).point);
+    assertBeeTransition(catalogueFlight, back, "820px All tasks → Back to task");
+    const taskContact = await waitForTaskBeeContact(page, "820px Task");
+    const taskFlight = await samplesAfterBeeLeaves(page, taskContact, "820px Task");
+    const returned = await captureBeeAfterRealNavigation(page, "All tasks", "All tasks", taskFlight.at(-1).point);
+    assertBeeTransition(taskFlight, returned, "820px Task → All tasks");
+    assertDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+async function installTaskOnlyBeeObstacle(page, point) {
+  return page.evaluate(seed => {
+    const root = document.querySelector("[data-cattasks-page]");
+    if (!root) throw new Error("real CatTasks page root is unavailable for the controlled geometry fixture");
+    const style = document.createElement("style");
+    style.id = "cattasks-test-same-side-obstacle-style";
+    style.textContent = "#cattasks-test-same-side-obstacle{display:none}[data-cattasks-page='task']>#cattasks-test-same-side-obstacle{display:block}";
+    document.head.append(style);
+    const obstacle = document.createElement("div");
+    obstacle.id = "cattasks-test-same-side-obstacle";
+    obstacle.setAttribute("role", "dialog");
+    obstacle.setAttribute("aria-hidden", "true");
+    Object.assign(obstacle.style, {position: "fixed", left: `${seed.x - 26}px`, top: `${seed.y - 22}px`, width: "52px", height: "44px", pointerEvents: "none"});
+    root.append(obstacle);
+    return true;
+  }, point);
+}
+
+async function removeTaskOnlyBeeObstacle(page) {
+  await page.evaluate(() => {
+    document.querySelector("#cattasks-test-same-side-obstacle")?.remove();
+    document.querySelector("#cattasks-test-same-side-obstacle-style")?.remove();
+  });
+}
+
+test("Capybara Light handles a measured same-side reentry and rapid real-page reversal", {timeout: 210_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    await installAmbientFramebufferProbe(page);
+    const diagnostics = await prepare(page);
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    const sprout = await waitForCatalogueBeeContact(page, 1440, "sprout", "fixture All tasks");
+    await installTaskOnlyBeeObstacle(page, sprout.point);
+    assert.equal(await page.locator("#cattasks-test-same-side-obstacle").evaluate(node => getComputedStyle(node).display), "none", "the controlled obstacle is hidden before the real Back action");
+    const backStartedAt = Date.now();
+    await page.getByRole("button", {name: "Back to task", exact: true}).click();
+    await page.getByRole("heading", {name: "Ambient fixture", exact: true}).waitFor({state: "visible"});
+    const firstPostBack = await capturePublicBee(page, sprout.point);
+    const obstacle = await page.locator("#cattasks-test-same-side-obstacle").evaluate(node => {
+      const rect = node.getBoundingClientRect(); return {x: rect.x, y: rect.y, width: rect.width, height: rect.height, display: getComputedStyle(node).display};
+    });
+    assert.equal(obstacle.display, "block", "the controlled noninteractive obstacle becomes real geometry declaratively when Back reaches Task");
+    const samples = [firstPostBack];
+    for (let attempt = 0; attempt < 17; attempt++) samples.push(await capturePublicBee(page, sprout.point));
+    const missing = samples.findIndex(sample => !sample.point);
+    assert.ok(missing >= 0 && missing + 1 < samples.length, "the blocked same-side route has an actually observed missing paint interval");
+    const reentry = samples.slice(missing + 1).find(sample => sample.point);
+    const absentSince = missing ? samples[missing - 1].at : backStartedAt;
+    assert.ok(reentry.at - absentSince <= 550, "same-side reentry remains within the bounded 0.55s observable slack");
+    const centre = reentry.geometry.canvas.x + reentry.geometry.canvas.width / 2;
+    assert.equal(Math.sign(sprout.point.x - centre), Math.sign(reentry.point.x - centre), "reentry remains on the same visible side of the workspace");
+    const painted = spriteInPage(reentry.candidate, reentry.geometry.canvas);
+    assert.equal(overlaps(painted, obstacle), false, "reentered bee paints outside the controlled blocked rectangle");
+    await removeTaskOnlyBeeObstacle(page);
+
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    const moving = await samplesAfterBeeLeaves(page, await waitForCatalogueBeeContact(page, 1440, "sprout", "rapid-reversal All tasks"), "rapid-reversal All tasks");
+    await page.getByRole("button", {name: "Back to task", exact: true}).click();
+    await page.getByRole("heading", {name: "Ambient fixture", exact: true}).waitFor({state: "visible"});
+    const intermediateTask = await capturePublicBee(page, moving.at(-1).point);
+    assert.ok(intermediateTask.point, "rapid reversal includes one real rendered Task frame before returning to All tasks");
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    const reversal = [];
+    for (let attempt = 0; reversal.length < 4 && attempt < 20; attempt++) {
+      const sample = await capturePublicBee(page, reversal.at(-1)?.point ?? moving.at(-1).point);
+      if (sample.point) reversal.push(sample);
+    }
+    assert.equal(reversal.length, 4, "rapid reversal retains four bounded visible bee observations");
+    const rapidSequence = [moving.at(-1), intermediateTask, ...reversal];
+    for (let index = 1; index < rapidSequence.length; index++) {
+      const gap = (rapidSequence[index].at - rapidSequence[index - 1].at) / 1_000;
+      assert.ok(distance(rapidSequence[index].point, rapidSequence[index - 1].point) <= 24 + 260 * gap, "rapid real-page reversal has no visible jump or duplicate track across its real page boundaries");
+    }
+    assertDiagnostics(diagnostics);
+  } finally {
+    await removeTaskOnlyBeeObstacle(page).catch(() => undefined);
     await context.close();
     await browser.close();
   }
