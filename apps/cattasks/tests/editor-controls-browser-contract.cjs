@@ -187,7 +187,7 @@ async function assertNamedRunResult(page, actual) {
   assert.equal(await readRunDetail(results, "Actual"), JSON.stringify(actual), "Run Results serialize the entry-point value in the Actual detail row");
 }
 
-async function assertExactButtonGeometry(page, width, expectedWidth, expectedHeight) {
+async function assertDesktopButtonGeometry(page, width, expectedWidth, expectedHeight) {
   await page.setViewportSize({width, height: 900});
   const geometry = await page.evaluate(() => [...document.querySelectorAll("button[aria-label='Test solution'], button[aria-label='Run Code']")].map(node => {
     const rect = node.getBoundingClientRect();
@@ -226,9 +226,27 @@ async function pendingVisualState(button) {
       ringOpacity: ring.opacity,
       ringBorderTopWidth: ring.borderTopWidth,
       ringBorderTopColor: ring.borderTopColor,
+      ringTransform: ring.transform,
       animationName: ring.animationName,
+      animations: icon.getAnimations({subtree: true}).map(animation => {
+        const effect = animation.effect;
+        return {
+          playState: animation.playState,
+          pseudoElement: effect?.pseudoElement ?? null,
+          targetIsIcon: effect?.target === icon,
+          transforms: effect?.getKeyframes().map(keyframe => keyframe.transform ?? "none") ?? [],
+        };
+      }),
     };
   });
+}
+
+function assertRotatingLoadingPseudo(animations, label) {
+  const rings = animations.filter(animation => animation.pseudoElement === "::after" && animation.targetIsIcon);
+  assert.equal(rings.length, 1, `${label} has exactly one icon ::after animation effect`);
+  const [ring] = rings;
+  assert.equal(ring.playState, "running", `${label} icon ::after effect is actively running`);
+  assert.deepEqual(ring.transforms, ["none", "rotate(360deg)"], `${label} icon ::after effect rotates from none through one full turn`);
 }
 
 async function waitForBusyState(page, label, expected) {
@@ -247,8 +265,14 @@ async function assertLoadingVisual(button, {visible, motion, label}) {
   assert.equal(visual.svgOpacity, visible ? "0" : "1", `${label} ${visible ? "hides" : "retains"} its icon at this loading phase`);
   assert.equal(visual.ringOpacity, visible ? "1" : "0", `${label} ${visible ? "shows" : "hides"} its loading ring at this loading phase`);
   if (visible) {
-    if (motion) assert.match(visual.animationName, /textureActionSpin$/, `${label} animates its loading ring when motion is allowed`);
-    else assert.equal(visual.animationName, "none", `${label} keeps a static loading ring when motion is reduced`);
+    if (motion) {
+      assert.notEqual(visual.animationName, "none", `${label} exposes ordinary-motion loading feedback`);
+      assertRotatingLoadingPseudo(visual.animations, label);
+    } else {
+      assert.equal(visual.animationName, "none", `${label} keeps a static loading ring when motion is reduced`);
+      assert.equal(visual.ringTransform, "none", `${label} keeps the reduced-motion loading ring unrotated`);
+      assert.equal(visual.animations.filter(animation => animation.pseudoElement === "::after" && animation.targetIsIcon).length, 0, `${label} has no rotating icon ::after effect when motion is reduced`);
+    }
   }
 }
 
@@ -329,6 +353,8 @@ async function exerciseFastActions(page, testButton, runButton) {
 
 async function assertToolbarFits(page, width) {
   await page.setViewportSize({width, height: 900});
+  await page.getByRole("button", {name: testLabel, exact: true}).scrollIntoViewIfNeeded();
+  await page.getByRole("button", {name: runLabel, exact: true}).scrollIntoViewIfNeeded();
   const result = await page.evaluate(() => {
     const actionable = [...document.querySelectorAll("button:not([disabled])")];
     const controls = [
@@ -381,6 +407,13 @@ async function assertToolbarFits(page, width) {
     assert.ok(test.right <= run.left || run.right <= test.left, "Test and Run stay disjoint at 320px");
     assert.ok(test.height >= 44, "compact controls retain a 44px minimum hit height");
   }
+  if (width === 390) {
+    const [test, run] = result.controls;
+    assert.equal(test.width, run.width, "Test and Run keep equal flexible widths at 390px");
+    assert.equal(test.top, run.top, "Test and Run stay in one compact row at 390px");
+    assert.ok(test.right <= run.left || run.right <= test.left, "Test and Run stay disjoint at 390px");
+    assert.ok(test.width >= 44 && run.width >= 44 && test.height >= 44 && run.height >= 44, "390px compact controls retain 44px minimum hit areas");
+  }
   if ([1250, 1220, 1151, 600, 601].includes(width)) {
     const contains = (outer, inner) => inner.left >= outer.left && inner.right <= outer.right && inner.top >= outer.top && inner.bottom <= outer.bottom;
     const overlaps = (first, second) => first.left < second.right && first.right > second.left && first.top < second.bottom && first.bottom > second.top;
@@ -400,6 +433,34 @@ function hasCodeMarker(decoration) {
 
 assert.equal(hasCodeMarker({content: '"</>"'}), true, "code-marker classifier accepts a generated marker");
 assert.equal(hasCodeMarker({content: "none", text: ""}), false, "code-marker classifier rejects absent decoration");
+assert.throws(() => assertRotatingLoadingPseudo([], "absent animation control"), /exactly one icon ::after/, "loading-motion oracle rejects an absent pseudo animation");
+assert.throws(() => assertRotatingLoadingPseudo([{pseudoElement: "::after", targetIsIcon: false, playState: "running", transforms: ["none", "rotate(360deg)"]}], "wrong target control"), /::after/, "loading-motion oracle rejects an animation attached to a different target");
+assert.throws(() => assertRotatingLoadingPseudo([{pseudoElement: "::after", targetIsIcon: true, playState: "finished", transforms: ["none", "rotate(360deg)"]}], "static animation control"), /actively running/, "loading-motion oracle rejects a static icon ring");
+
+async function assertWorkbenchRails(page, width, {stacked}) {
+  await page.setViewportSize({width, height: 1024});
+  const layout = await page.evaluate(() => {
+    const solution = document.getElementById("taskSolutionHeading")?.closest("section");
+    const output = document.getElementById("taskOutputHeading")?.closest("section");
+    const editorRail = solution?.parentElement;
+    const main = editorRail?.parentElement;
+    const readerRail = main && [...main.children].find(child => child !== editorRail);
+    if (!solution || !output || !editorRail || !main || !readerRail) throw new Error("workbench rails unavailable");
+    const rect = node => { const box = node.getBoundingClientRect(); return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height}; };
+    return {main: rect(main), reader: rect(readerRail), editor: rect(editorRail), solution: rect(solution), output: rect(output)};
+  });
+  const contains = (outer, inner) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1 && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+  const overlaps = (first, second) => first.left < second.right && first.right > second.left && first.top < second.bottom && first.bottom > second.top;
+  assert.equal(contains(layout.main, layout.reader), true, `reader rail remains contained at ${width}px`);
+  assert.equal(contains(layout.main, layout.editor), true, `editor rail remains contained at ${width}px`);
+  assert.equal(overlaps(layout.reader, layout.editor), false, `reader and editor rails do not overlap at ${width}px`);
+  if (stacked) assert.ok(layout.editor.top >= layout.reader.bottom - 1, `Light workbench stacks the editor after the reader at ${width}px`);
+  else assert.ok(layout.reader.right <= layout.editor.left + 1, `desktop reader and editor retain distinct horizontal rails at ${width}px`);
+  assert.equal(contains(layout.editor, layout.solution), true, `solution stays in the editor rail at ${width}px`);
+  assert.equal(contains(layout.editor, layout.output), true, `Output stays in the editor rail at ${width}px`);
+  assert.ok(Math.abs(layout.solution.left - layout.output.left) <= 1 && Math.abs(layout.solution.right - layout.output.right) <= 1, `solution and Output share editor-rail edges at ${width}px`);
+  assert.ok(layout.output.top >= layout.solution.bottom, `Output follows the solution without overlapping it at ${width}px`);
+}
 
 async function assertVisibleFocusAndReducedMotion(button, label) {
   await button.focus();
@@ -422,7 +483,6 @@ test("CatTasks renders accessible editor controls and Output across responsive w
     const testButton = page.getByRole("button", {name: testLabel, exact: true});
     const runButton = page.getByRole("button", {name: runLabel, exact: true});
     const solutionHeading = page.getByRole("heading", {name: "Your solution", exact: true});
-    const outputHeading = page.getByRole("heading", {name: "Output", exact: true});
     const outputMessage = page.getByRole("tabpanel").locator("pre[aria-live='polite']");
 
     assert.equal(await testButton.isDisabled(), false, "valid inert catalog selection enables Test");
@@ -439,8 +499,8 @@ test("CatTasks renders accessible editor controls and Output across responsive w
     }, "Test renders the official decorative FlaskConical path set before its visible label");
 
     const desktop = await measuredControls(page);
-    assert.deepEqual([desktop.heading.fontSize, desktop.heading.fontWeight, desktop.heading.color], ["26px", "650", "rgb(35, 75, 54)"], "solution heading matches approved desktop type and ink");
-    assert.deepEqual([desktop.language.fontSize, desktop.language.fontWeight, desktop.language.color], ["20px", "400", "rgb(35, 75, 54)"], "language label matches approved desktop type and ink");
+    assert.deepEqual([desktop.heading.fontSize, desktop.heading.fontWeight, desktop.heading.color], ["22px", "650", "rgb(35, 75, 54)"], "solution heading matches accepted desktop type and ink");
+    assert.deepEqual([desktop.language.fontSize, desktop.language.fontWeight, desktop.language.color], ["14px", "400", "rgb(35, 75, 54)"], "language label matches accepted desktop type and ink");
     assert.equal(desktop.headingMarkers.some(hasCodeMarker), true, "solution heading draws a decorative code marker through CSS or aria-hidden decoration");
     assert.ok(desktop.headingMarkers.filter(hasCodeMarker).every(marker => marker.text === undefined || marker.text.includes("</>")), "code marker is either CSS-generated or contained by aria-hidden decoration");
     assert.equal((await testButton.innerText()).trim(), testLabel, "Test solution keeps a real visible text label after its decorative icon");
@@ -452,23 +512,33 @@ test("CatTasks renders accessible editor controls and Output across responsive w
     assert.ok(desktop.textureLayers.every(layer => /painted-wood-grain\.png/.test(layer.backgroundImage)), "both actions load only the painted wood PNG through their texture pseudo-layer");
     assert.ok(desktop.textureLayers.every(layer => layer.pointerEvents === "none"), "texture pseudo-layers cannot intercept action clicks");
     assert.deepEqual(desktop.textureLayers.map(layer => Number.parseFloat(layer.opacity)), [0.69, 0.46], "Test and Run retain the approved moderate wood texture strengths");
-    assert.match(desktop.test.backgroundImage, /rgb\(251, 246, 233\).*rgb\(236, 229, 208\)/, "Test retains the approved cream CSS face beneath wood texture");
-    assert.match(desktop.run.backgroundImage, /rgb\(87, 116, 95\).*rgb\(64, 91, 74\)/, "Run retains the approved calmer green CSS face beneath wood texture");
+    assert.match(desktop.test.backgroundImage, /rgb\(75, 116, 73\).*rgb\(53, 92, 56\)/, "Test retains the accepted green CSS face beneath wood texture");
+    assert.match(desktop.run.backgroundImage, /rgb\(251, 246, 233\).*rgb\(236, 229, 208\)/, "Run retains the accepted cream CSS face beneath wood texture");
     assertPaintedRunContrast(await paintedRunFace(runButton), "desktop Run");
     assert.match(desktop.test.border, /solid/, "Test keeps its visible CSS border");
     assert.match(desktop.test.boxShadow, /rgba/, "Test keeps its soft CSS shadow");
-    assert.ok(desktop.output.height >= 46, "Output header meets its minimum height");
-    assert.deepEqual([desktop.output.fontSize, desktop.output.color], ["26px", "rgb(35, 75, 54)"], "Output title matches approved type and ink");
+    const outputDisclosure = page.getByRole("button", {name: /Output.*Check result/i});
+    assert.equal(await outputDisclosure.count(), 1, "Output is exposed by one keyboard-operable disclosure");
+    assert.ok(await outputDisclosure.getAttribute("aria-controls"), "Output disclosure identifies its controlled details region");
+    assert.ok((await outputDisclosure.boundingBox()).height >= 46, "the actual Output disclosure meets its 46px minimum hit height");
+    await outputDisclosure.focus();
+    await page.keyboard.press("Space");
+    assert.equal(await outputDisclosure.getAttribute("aria-expanded"), "false", "Output disclosure responds to keyboard activation");
+    await page.keyboard.press("Space");
+    assert.equal(await outputDisclosure.getAttribute("aria-expanded"), "true", "Output disclosure restores its expanded state after keyboard activation");
+    assert.deepEqual([desktop.output.fontSize, desktop.output.color], ["18px", "rgb(35, 75, 54)"], "Output title matches accepted type and ink");
     assert.ok(desktop.languageBox.left > desktop.headingBox.right, "JavaScript stays inline after Your solution on desktop");
     assert.ok(desktop.languageBox.top >= desktop.header.top && desktop.languageBox.bottom <= desktop.header.bottom, "JavaScript remains inside the desktop editor header");
-    assert.ok(Math.abs(desktop.solutionCard.left - 509) <= 8 && Math.abs(desktop.solutionCard.right - 1384) <= 8 && Math.abs(desktop.solutionCard.top - 248) <= 8, "solution panel matches the approved aligned-shelf 1536px anchors");
+    await assertWorkbenchRails(page, 1536, {stacked: false});
+    await assertWorkbenchRails(page, 1151, {stacked: false});
+    await assertWorkbenchRails(page, 1150, {stacked: true});
+    await assertWorkbenchRails(page, 390, {stacked: true});
 
     await assertVisibleFocusAndReducedMotion(testButton, "Test");
     await assertVisibleFocusAndReducedMotion(runButton, "Run");
 
-    await assertExactButtonGeometry(page, 1440, 124, 48);
-    await assertExactButtonGeometry(page, 1268, 124, 48);
-    await assertExactButtonGeometry(page, 390, 100, 44);
+    await assertDesktopButtonGeometry(page, 1440, 124, 48);
+    await assertDesktopButtonGeometry(page, 1268, 124, 48);
     for (const width of [1536, 1250, 1220, 1151, 780, 768, 601, 600, 390, 320, 768, 780, 1151, 1220, 1250, 1536]) await assertToolbarFits(page, width);
     assert.equal(await outputMessage.getAttribute("aria-live"), "polite", "Output retains its live result semantics after selection changes");
     assert.match(await outputMessage.evaluate(node => getComputedStyle(node).overflowY), /auto|scroll/, "Output retains vertical overflow handling");
