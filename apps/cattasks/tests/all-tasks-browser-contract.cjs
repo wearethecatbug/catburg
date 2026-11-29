@@ -831,6 +831,80 @@ test("compact catalogue keeps management reachable while collapsed and retains r
   }
 });
 
+test("Slaanesh and Tzeentch catalogue reflow only the 841 through 859px workspace band", {timeout: 120_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+
+  try {
+    for (const theme of ["Slaanesh", "Tzeentch"]) {
+      for (const requestedWidth of [839, 841, 850, 858, 860]) {
+        const context = await browser.newContext({viewport: {width: 1536, height: 1100}});
+        const page = await context.newPage();
+        const diagnostics = await prepare(page, route => route.fulfill({contentType: "application/json", body: JSON.stringify(catalog)}));
+
+        try {
+          const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+          assert.equal(response.status(), 200, `${theme} ${requestedWidth}px starts from the inert catalogue fixture`);
+          await page.getByRole("button", {name: /Choose theme.*current:/i}).click();
+          await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: theme, exact: true}).click();
+          await page.getByRole("button", {name: "All tasks", exact: true}).click();
+          await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+
+          const actualWorkspaceWidth = await setCatalogueWorkspaceWidth(page, requestedWidth);
+          assert.ok(Math.abs(actualWorkspaceWidth - requestedWidth) <= 2, `${theme} calibrates the actual catalogue workspace for ${requestedWidth}px without treating the viewport as its breakpoint`);
+          const filters = page.getByRole("button", {name: "Filters", exact: true});
+          const search = page.getByRole("searchbox", {name: "Search tasks", exact: true});
+          const newTask = page.getByRole("button", {name: "New task", exact: true});
+          const importTasks = page.locator("label").filter({hasText: "Import tasks JSON"}).first();
+          const exportTasks = page.getByRole("button", {name: /Export tasks|Export recovery JSON/, exact: false});
+          const taskNumber = page.getByText("Task number", {exact: true});
+          const topics = page.getByRole("group", {name: "Topics", exact: true});
+          const rows = catalogueRows(page);
+
+          await Promise.all([search, newTask, importTasks, exportTasks, taskNumber, rows.first()].map(control => control.waitFor({state: "visible"})));
+          for (const [label, control] of [["Search", search], ["New task", newTask], ["Import", importTasks], ["Export", exportTasks], ["Task number", taskNumber]]) {
+            await assertInsideCatalogueWorkspace(page, control, `${theme} ${actualWorkspaceWidth}px ${label}`);
+          }
+
+          if (actualWorkspaceWidth <= 840) {
+            await filters.waitFor({state: "visible"});
+            assert.equal(await filters.getAttribute("aria-expanded"), "false", `${theme} ${actualWorkspaceWidth}px retains the existing collapsed Filters label at the compact edge`);
+            assert.equal(await topics.isVisible(), false, `${theme} ${actualWorkspaceWidth}px keeps filter choices inside the collapsed compact panel`);
+          } else if (actualWorkspaceWidth >= 860) {
+            assert.equal(await filters.isVisible(), false, `${theme} ${actualWorkspaceWidth}px retains the existing wide side-by-side filter treatment rather than the intermediate reflow`);
+            await topics.waitFor({state: "visible"});
+            const filterBox = await topics.boundingBox();
+            const firstRowBox = await rows.first().boundingBox();
+            assert.ok(filterBox && firstRowBox && (filterBox.x + filterBox.width <= firstRowBox.x || firstRowBox.x + firstRowBox.width <= filterBox.x), `${theme} ${actualWorkspaceWidth}px keeps visible filters beside the real task list`);
+          } else {
+            assert.equal(await filters.isVisible(), false, `${theme} ${actualWorkspaceWidth}px does not hide expanded filters behind the compact disclosure`);
+            await topics.waitFor({state: "visible"});
+            const controlBoxes = await Promise.all([search, newTask, importTasks, exportTasks, taskNumber, topics].map(control => control.boundingBox()));
+            const rowBoxes = await rows.evaluateAll(nodes => nodes.map(node => {
+              const box = node.getBoundingClientRect();
+              return {x: box.x, right: box.right, top: box.top};
+            }));
+            assert.ok(controlBoxes.every(Boolean) && rowBoxes.length > 0, `${theme} ${actualWorkspaceWidth}px exposes the public controls and real rows needed for reflow geometry`);
+            const controlsBottom = Math.max(...controlBoxes.map(box => box.y + box.height));
+            const listLeft = Math.min(...rowBoxes.map(box => box.x));
+            const listRight = Math.max(...rowBoxes.map(box => box.right));
+            assert.ok(rowBoxes.every(box => Math.abs(box.x - listLeft) <= 1 && Math.abs(box.right - listRight) <= 1), `${theme} ${actualWorkspaceWidth}px keeps catalogue rows in one inline column`);
+            assert.ok(Math.min(...rowBoxes.map(box => box.top)) >= controlsBottom - 1, `${theme} ${actualWorkspaceWidth}px places the real list below management and visible filters`);
+          }
+
+          assert.deepEqual(diagnostics.consoleErrors, []);
+          assert.deepEqual(diagnostics.pageErrors, []);
+          assert.deepEqual(diagnostics.failedRequests, []);
+          assert.deepEqual(diagnostics.failedResponses, []);
+        } finally {
+          await context.close();
+        }
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test("shared compact Filter Brackets public PNGs retain approved bytes and browser decodability", {timeout: 45_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   const context = await browser.newContext();

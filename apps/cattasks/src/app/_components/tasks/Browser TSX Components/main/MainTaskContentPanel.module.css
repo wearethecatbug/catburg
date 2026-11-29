@@ -93,11 +93,6 @@
     background: linear-gradient(180deg, var(--khorne-neutral-high, #29231f), var(--khorne-neutral-low, #1f1b18));
 }
 
-@container cattasks-workspace (max-width: 520px) {
-    .khorneTabBar { grid-template-columns: minmax(0, 1fr) 64px; }
-    .khorneTabBar > button { min-width: 64px; padding-inline: 3px; font-size: 12px; }
-}
-
 .khorneTabBar > button {
     min-height: 48px;
     min-width: 76px;
@@ -105,6 +100,11 @@
     border-color: #6c5940;
     background: transparent;
     color: #f4ead2;
+}
+
+@container cattasks-workspace (max-width: 520px) {
+    .khorneTabBar { grid-template-columns: minmax(0, 1fr) 64px; }
+    .khorneTabBar > button { min-width: 64px; padding-inline: 3px; font-size: 12px; }
 }
 
 .khorneTabs {

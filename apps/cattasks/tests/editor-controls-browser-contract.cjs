@@ -425,7 +425,7 @@ test("CatTasks renders accessible editor controls and Output across responsive w
     assert.ok(desktop.headingMarkers.filter(hasCodeMarker).every(marker => marker.text === undefined || marker.text.includes("</>")), "code marker is either CSS-generated or contained by aria-hidden decoration");
     assert.equal((await testButton.innerText()).trim(), testLabel, "Test solution keeps a real visible text label after its decorative icon");
     assert.equal((await runButton.innerText()).trim(), "Run", "Run keeps a real visible text label after its decorative icon");
-    assert.deepEqual(desktop.labels, [[testLabel], [runLabel]], "Test solution and Run labels remain ordinary interactive DOM content, not CSS-generated text");
+    assert.deepEqual(desktop.labels, [[testLabel], ["Run"]], "Test solution and Run labels remain ordinary interactive DOM content, not CSS-generated text while Run Code remains its accessible name");
     assert.deepEqual(desktop.icons.map(icons => icons.length), [1, 1], "each editor action has one separate aria-hidden decorative icon");
     assert.ok(desktop.icons.flat().every(icon => icon.tagName === "SPAN" || icon.tagName === "SVG"), "decorative editor icons remain DOM elements instead of button-image text");
     assert.deepEqual(desktop.materials, ["wood", "wood"], "the paired editor actions share the approved painted-wood material");
@@ -511,6 +511,42 @@ test("CatTasks keeps full Test solution and Run labels rendered, focusable, and 
       }
     }
     assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "theme-envelope presentation checks remain isolated to the inert catalogue");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("CatTasks keeps Khorne Hide task inside its real reader-control owner at compact and desktop widths", {timeout: 45_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page);
+    const trigger = page.getByRole("button", {name: /Choose theme.*current:/i});
+    await trigger.click();
+    await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: "Khorne", exact: true}).click();
+    await page.locator("[data-cattasks-theme='khorne']").waitFor({state: "visible"});
+    for (const width of [430, 1440]) {
+      await page.setViewportSize({width, height: 900});
+      const hide = page.getByRole("button", {name: /Hide task/, exact: false});
+      await hide.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      const measured = await hide.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        const owner = node.parentElement;
+        const ownerBox = owner?.getBoundingClientRect();
+        return {focused: document.activeElement === node, focusVisible: node.matches(":focus-visible"), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, box: {left: box.left, right: box.right, width: box.width, height: box.height}, owner: ownerBox && {left: ownerBox.left, right: ownerBox.right, width: ownerBox.width}};
+      });
+      assert.ok(measured.owner, `Khorne ${width}px Hide task has a real control owner`);
+      assert.ok(measured.box.width >= 44 && measured.box.height >= 44, `Khorne ${width}px Hide task retains a 44px hit target`);
+      assert.ok(measured.box.left >= measured.owner.left - 1 && measured.box.right <= measured.owner.right + 1, `Khorne ${width}px Hide task stays inside its own rendered control owner`);
+      assert.equal(measured.overflow, 0, `Khorne ${width}px Hide task does not create horizontal spill`);
+      assert.equal(measured.focused, true, `Khorne ${width}px Hide task is reached through native keyboard traversal`);
+      assert.equal(measured.focusVisible, true, `Khorne ${width}px Hide task exposes keyboard focus`);
+    }
+    assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "Khorne fit checks remain isolated to the inert catalogue");
   } finally {
     await context.close();
     await browser.close();

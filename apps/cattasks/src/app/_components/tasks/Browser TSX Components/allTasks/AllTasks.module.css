@@ -1456,7 +1456,7 @@
 @container (max-width: 859px) {
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .catalogueLayout {
         grid-template-columns: minmax(0, 1fr);
-        grid-template-areas: 'filters' 'list';
+        grid-template-areas: 'management' 'filters' 'list';
     }
 
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .rows { min-width: 0; }
