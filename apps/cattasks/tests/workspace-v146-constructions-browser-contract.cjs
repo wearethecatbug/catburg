@@ -522,6 +522,8 @@ test("v146 construction changes retain the real editor and selected task; unavai
     const search = page.getByRole("searchbox", {name: "Search tasks"});
     await search.fill("Scroll fixture");
     const notStarted = page.getByRole("radio", {name: "Not started", exact: true});
+    const filtersToggle = page.getByRole("button", {name: "Filters", exact: true});
+    if (await filtersToggle.isVisible() && await filtersToggle.getAttribute("aria-expanded") === "false") await filtersToggle.click();
     await notStarted.check();
     const list = page.locator("section[aria-labelledby='taskListTitle']");
     await list.evaluate(node => { node.scrollTop = Math.min(80, Math.max(0, node.scrollHeight - node.clientHeight)); });

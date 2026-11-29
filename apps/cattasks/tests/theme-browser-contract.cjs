@@ -348,9 +348,9 @@ test("Light baseline and one pointer/keyboard switch preserve state and Monaco m
     assert.deepEqual({page: before.outer.backgroundColor, panel: before.panel.backgroundColor, editor: before.editorPaints[0].backgroundColor}, {page: light.page, panel: light.panel, editor: light.editor});
     assert.equal(before.solution.backgroundColor, light.panel); assert.equal(before.output.backgroundColor, light.panel); assert.equal(before.frame.backgroundColor, light.panel); assert.equal(before.pet.color, light.pet);
     assert.equal(before.theme, "light"); assert.equal(before.overflow, 0);
-    await page.getByRole("button", {name: "Give up: Показать решение", exact: true}).click();
+    await page.getByRole("button", {name: "Reveal solution", exact: true}).click();
     await page.locator("[class*='taskSolutionContainer'] .monaco-editor").waitFor({state: "visible"});
-    const activeGiveUp = page.getByRole("button", {name: "Give up: Показано решение", exact: true});
+    const activeGiveUp = page.getByRole("button", {name: "Reveal solution", exact: true});
     assert.equal(await activeGiveUp.getAttribute("aria-pressed"), "true", "opening the readonly solution selects the real Give up control");
     assert.equal(await activeGiveUp.evaluate(element => getComputedStyle(element).color), "rgb(23, 61, 40)", "Light retains the approved active Give up ink");
     const withSolution = await surface(page);
@@ -594,7 +594,7 @@ test("Slaanesh v146 body keeps its violet workspace materials across the three r
           const editor = required("section[aria-labelledby='taskSolutionHeading']", "real editor section");
           const output = required("section[aria-labelledby='taskOutputHeading']", "real Output section");
           const run = required("button[aria-label='Run Code']", "real Run action");
-          const test = required("button[aria-label='Test Code']", "real Test action");
+          const test = required("button[aria-label='Test solution']", "real Test action");
           return {
             reader: paint(reader), editor: paint(editor), output: paint(output),
             readerToolbar: paint(readerControls),
@@ -760,7 +760,7 @@ test("Nurgle is the fourth native choice with real Task/catalogue state, one rai
     assert.equal(await page.getByRole("tab", {name: "Hint", exact: true}).getAttribute("aria-selected"), "true", "Nurgle retains the real task tab state");
     await page.getByRole("tab", {name: "My solution", exact: true}).click();
     await page.getByRole("button", {name: "Save current code", exact: true}).click();
-    await page.getByRole("button", {name: "Test Code", exact: true}).click();
+    await page.getByRole("button", {name: "Test solution", exact: true}).click();
     await page.locator("[data-variant='test'][data-result='success']").waitFor({state: "attached"});
 
     await page.getByRole("button", {name: "All tasks", exact: true}).click();
@@ -935,7 +935,7 @@ test("Khorne replaces the legacy header with live navigation, runner controls, a
     assert.equal(await solutionPanel.getAttribute("aria-labelledby"), await solutionTab.getAttribute("id"), "the selected panel points back to its tab");
     assert.equal(await solutionPanel.getAttribute("hidden"), null, "the selected panel is available to the user");
 
-    const testCode = page.getByRole("button", {name: "Test Code", exact: true});
+    const testCode = page.getByRole("button", {name: "Test solution", exact: true});
     const runCode = page.getByRole("button", {name: "Run Code", exact: true});
     for (const control of [testCode, runCode]) {
       const box = await control.boundingBox();
@@ -1273,8 +1273,8 @@ test("Khorne keeps real hints, active Give up, and enabled Restore readable", {t
     assertNormalTextContrast(openHint.summary, [openHint.background], "open Khorne hint summary");
     assertNormalTextContrast(openHint.body, [openHint.background], "open Khorne hint body");
 
-    await page.getByRole("button", {name: "Give up: Показать решение", exact: true}).click();
-    const giveUp = page.getByRole("button", {name: "Give up: Показано решение", exact: true});
+    await page.getByRole("button", {name: "Reveal solution", exact: true}).click();
+    const giveUp = page.getByRole("button", {name: "Reveal solution", exact: true});
     const taskTabs = page.getByRole("tablist", {name: "Task panel", exact: true});
     const taskTab = taskTabs.getByRole("tab", {name: "Task", exact: true});
     const taskPanelId = await taskTab.getAttribute("aria-controls");
@@ -1933,7 +1933,7 @@ test("v146 body separates the live reader, editor and output while retaining tab
           const outputTitle = required("#taskOutputHeading", "output heading");
           const editorSurface = required(".monaco-editor", "editable Monaco surface");
           const run = required("button[aria-label='Run Code']", "Run action");
-          const test = required("button[aria-label='Test Code']", "Test action");
+          const test = required("button[aria-label='Test solution']", "Test action");
           const pet = required("[aria-label='Pet feeding strip']", "Pet feeding strip");
           const toolbar = element => paint(element.closest("header") ?? element);
           const box = element => {
@@ -2089,7 +2089,7 @@ test("Tzeentch is the sixth native theme with real v146 Task and catalogue surfa
           const output = required("section[aria-labelledby='taskOutputHeading']", "live Output");
           const monaco = required(".monaco-editor", "live Monaco editor");
           const run = required("button[aria-label='Run Code']", "live Run control");
-          const test = required("button[aria-label='Test Code']", "live Test control");
+          const test = required("button[aria-label='Test solution']", "live Test control");
           if (!reader) throw new Error("reader controls have no live reader panel");
           return {
             reader: paint(reader),

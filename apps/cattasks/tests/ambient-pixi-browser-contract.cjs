@@ -1337,7 +1337,7 @@ test("Capybara Light compact All tasks keeps one isolated copper butterfly", {ti
     assert.equal((await violetAsset).status(), 200, "compact calibration still loads the supplied violet butterfly atlas");
     await page.getByRole("button", {name: "All tasks", exact: true}).click();
     await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
-    await page.getByLabel("Task filters", {exact: true}).waitFor({state: "visible"});
+    await page.getByRole("searchbox", {name: "Search tasks", exact: true}).waitFor({state: "visible"});
     await expectAmbient(page, "light", "running");
     await settle(page);
     const geometry = await protectedButterflyGeometry(page);

@@ -8,7 +8,7 @@ import {CustomTaskControls} from '../../customTasks/CustomTaskControls';
 import styles from './AllTasks.module.css';
 import {isWarhammerTheme, useCatTasksTheme} from '../taskDashboard/CatTasksTheme';
 import {WarhammerCatalogHeader} from '../header/KhorneHeader';
-import {CatalogueFieldArt, CatalogueHeadingArt, CatalogueMetalButton, CatalogueOpenArrow, CatalogueSelectedRowArt} from './controlsV3/AllTasksControlsV3';
+import {CatalogueFieldArt, CatalogueHeadingArt, CatalogueMetalButton} from './controlsV3/AllTasksControlsV3';
 
 type AllTasksProps = {
     readonly className?: string;
@@ -70,6 +70,7 @@ export default function AllTasks({className, onBack, isOpen = true}: AllTasksPro
     const searchRef = useRef<HTMLInputElement>(null);
     const taskListRef = useRef<HTMLElement>(null);
     const filtersToggleRef = useRef<HTMLButtonElement>(null);
+    const filtersRef = useRef<HTMLElement>(null);
 
     useEffect(() => {
         if (isOpen && !window.matchMedia('(max-width: 639px)').matches) {
@@ -122,7 +123,7 @@ export default function AllTasks({className, onBack, isOpen = true}: AllTasksPro
         !allDifficultiesSelected ? `Difficulty: ${selectedDifficulties.size === 0 ? 'none' : Array.from(selectedDifficulties).join(', ')}` : null,
     ].filter((value): value is string => value !== null);
     const closeCompactFiltersOnEscape = (event: KeyboardEvent<HTMLElement>) => {
-        if ((theme !== 'slaanesh' && theme !== 'tzeentch') || !filtersOpen || event.key !== 'Escape' || !filtersToggleRef.current || filtersToggleRef.current.offsetParent === null) return;
+        if (!filtersOpen || event.key !== 'Escape' || !filtersToggleRef.current || filtersToggleRef.current.offsetParent === null || !(event.target instanceof Node) || !filtersRef.current?.contains(event.target)) return;
         event.preventDefault();
         event.stopPropagation();
         setFiltersOpen(false);
@@ -203,11 +204,7 @@ export default function AllTasks({className, onBack, isOpen = true}: AllTasksPro
                 <span className={styles.filtersToggleLabel}>Filters</span>
                 <span className={styles.filtersToggleArrow} aria-hidden="true">⌄</span>
             </button>
-            <aside
-                id="khorne-task-filters"
-                className={`${styles.filters} ${filtersOpen ? styles.filtersOpen : ''}`}
-                aria-label="Task filters"
-            >
+            <section className={styles.catalogueManagement} aria-label="Task catalogue controls">
                 <label className={styles.searchLabel}>
                     <span>Search tasks</span>
                     <span className={styles.searchField}>
@@ -224,6 +221,17 @@ export default function AllTasks({className, onBack, isOpen = true}: AllTasksPro
                         />
                     </span>
                 </label>
+                <div className={styles.catalogueManagementMeta}>
+                    <p className={styles.taskNumberContext}>Task number</p>
+                    <CustomTaskControls className={styles.catalogueCustomControls} useV3Controls={useV3Controls}/>
+                </div>
+            </section>
+            <aside
+                id="khorne-task-filters"
+                ref={filtersRef}
+                className={`${styles.filters} ${filtersOpen ? styles.filtersOpen : ''}`}
+                aria-label="Task filters"
+            >
                 <fieldset className={styles.difficultyFilter}>
                     <legend className={styles.visuallyHidden}>Difficulty</legend>
                     <div className={styles.difficultyFilterHeader}>
@@ -299,7 +307,6 @@ export default function AllTasks({className, onBack, isOpen = true}: AllTasksPro
                         </label>
                     ))}
                 </fieldset>
-                <CustomTaskControls useV3Controls={useV3Controls}/>
                 <fieldset className={styles.filterGroup}>
                     <legend>Status</legend>
                     {statusFilters.map(option => (
@@ -355,7 +362,6 @@ export default function AllTasks({className, onBack, isOpen = true}: AllTasksPro
                                 key={row.id}
                                 aria-current={row.isCurrent ? 'true' : undefined}
                             >
-                                {useV3Controls && row.isCurrent && <CatalogueSelectedRowArt/>}
                                 <span className={styles.ordinal} data-task-ordinal>{String(row.ordinal).padStart(2, '0')}</span>
                                 <div className={styles.taskDescription}>
                                     <h3>{row.title}</h3>
@@ -368,21 +374,9 @@ export default function AllTasks({className, onBack, isOpen = true}: AllTasksPro
                                         {row.isCurrent && <span className={styles.currentMarker}>Current task</span>}
                                     </span>
                                 </div>
-                                {row.isCurrent ? (
-                                    useV3Controls ? (
-                                        <CatalogueMetalButton type="button" className={styles.openButton} frame="wide" tone="accent" onClick={() => openTask(row.id)}>
-                                            Open <CatalogueOpenArrow full/>
-                                        </CatalogueMetalButton>
-                                    ) : (
-                                        <button type="button" className={styles.openButton} onClick={() => openTask(row.id)}>
-                                            Open <span aria-hidden="true">→</span>
-                                        </button>
-                                    )
-                                ) : (
-                                    <button type="button" className={styles.openIcon} onClick={() => openTask(row.id)} aria-label={`Open ${row.title}`}>
-                                        <span aria-hidden="true">›</span>
-                                    </button>
-                                )}
+                                <button type="button" className={styles.openIcon} onClick={() => openTask(row.id)} aria-label={`Open ${row.title}`}>
+                                    <span aria-hidden="true">›</span>
+                                </button>
                             </li>
                             ))}</ul></section>)}
                         </div>

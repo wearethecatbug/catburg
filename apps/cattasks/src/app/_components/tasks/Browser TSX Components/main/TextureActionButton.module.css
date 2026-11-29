@@ -97,6 +97,18 @@
     --action-rim-bottom: rgb(15 43 24 / 22%);
 }
 
+.button[data-variant="test"] {
+    gap: 3px;
+    padding-inline: 4px;
+    font-size: 14px;
+}
+
+.button[data-variant="test"] .icon {
+    flex-basis: 14px;
+    inline-size: 14px;
+    block-size: 14px;
+}
+
 .button[data-material="linen"] {
     --action-texture-image: url("/cattasks/button-textures/linen-fibers.png");
     --action-texture-size: 300% auto;
@@ -304,6 +316,22 @@
     background: transparent;
     box-shadow: none;
     font-size: 16px;
+}
+
+:global([data-cattasks-theme='nurgle']) .button[data-variant='test'],
+:global([data-cattasks-theme='khorne']) .button[data-variant='test'] {
+    flex-basis: 152px;
+    width: 152px;
+}
+
+:global([data-cattasks-theme='nurgle']) .button[data-variant='run'] {
+    --action-face-top: #596747;
+    --action-face-bottom: #303b25;
+    --action-hover-top: #6b7a54;
+    --action-hover-bottom: #3a492d;
+    --action-border: #c2bd79;
+    --action-hover-border: #e1dc98;
+    --action-ink: #fffdf3;
 }
 
 :global([data-cattasks-theme='nurgle']) .button[data-variant]::before,

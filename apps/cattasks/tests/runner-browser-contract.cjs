@@ -79,7 +79,7 @@ test("CatTasks executes Test and Run through a browser-isolated runner with term
   try {
     const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
     assert.equal(response.status(), 200);
-    const testButton = page.getByRole("button", {name: "Test Code"});
+    const testButton = page.getByRole("button", {name: "Test solution"});
     const runButton = page.getByRole("button", {name: "Run Code"});
     await assert.doesNotReject(testButton.waitFor({state: "visible", timeout: 10_000}));
     await assert.doesNotReject(runButton.waitFor({state: "visible", timeout: 10_000}));

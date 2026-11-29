@@ -69,14 +69,7 @@ async function selectPage(page, view) {
   await page.waitForFunction(expected => document.querySelector("[data-cattasks-page]")?.getAttribute("data-cattasks-page") === expected, view === "all" ? "all-tasks" : "task");
   if (view === "all") {
     await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible", timeout: 10_000});
-    const filters = page.getByLabel("Task filters", {exact: true});
-    if (!await filters.isVisible()) {
-      const compactToggle = page.getByRole("button", {name: "Filters", exact: true});
-      await compactToggle.waitFor({state: "visible", timeout: 10_000});
-      await compactToggle.click();
-    }
-    await filters.waitFor({state: "visible", timeout: 10_000});
-    await filters.getByRole("searchbox").waitFor({state: "visible", timeout: 10_000});
+    await page.getByRole("searchbox", {name: "Search tasks", exact: true}).waitFor({state: "visible", timeout: 10_000});
   } else {
     await page.getByLabel("User JavaScript code").waitFor({state: "visible", timeout: 10_000});
     await page.locator("section[aria-labelledby='taskOutputHeading']").waitFor({state: "visible", timeout: 10_000});

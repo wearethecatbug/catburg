@@ -47,7 +47,7 @@ export default function MainBtnTest({isDisabled, isPending = false, material, ex
         <button
             type="button"
             className={styles.button}
-            aria-label="Test Code"
+            aria-label="Test solution"
             onClick={handleRunTestsClick}
             disabled={isDisabled || !selectedTask || isPending}
             aria-busy={isPending || undefined}
@@ -77,7 +77,7 @@ export default function MainBtnTest({isDisabled, isPending = false, material, ex
                     <path d="M8.5 2h7" />
                 </svg>
             </span>
-            <span className={styles.label}>Test</span>
+            <span className={styles.label}>Test solution</span>
         </button>
     );
 }

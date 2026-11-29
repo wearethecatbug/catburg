@@ -3,6 +3,8 @@ const test = require("node:test");
 const playwright = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 
 const baseUrl = process.env.CATTASKS_BASE_URL || "http://127.0.0.1:43850";
+const testLabel = "Test solution";
+const runLabel = "Run Code";
 const catalog = {version: 1, tasks: [{
   id: "editor-fixture",
   title: "Editor fixture",
@@ -12,6 +14,55 @@ const catalog = {version: 1, tasks: [{
   solution: "function echo(value) { return value; }",
   tests: [{args: ["fixture"], expected: "fixture"}],
 }]};
+
+function contrastRatio(foreground, background) {
+  const rgb = value => (value.match(/\d+(?:\.\d+)?/g) ?? []).slice(0, 3).map(Number);
+  const luminance = channels => {
+    const linear = channels.map(channel => {
+      const normalized = channel / 255;
+      return normalized <= .04045 ? normalized / 12.92 : ((normalized + .055) / 1.055) ** 2.4;
+    });
+    return .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2];
+  };
+  const [lighter, darker] = [luminance(rgb(foreground)), luminance(rgb(background))].sort((a, b) => b - a);
+  return (lighter + .05) / (darker + .05);
+}
+
+function assertPaintedRunContrast(face, label) {
+  const colors = face.backgroundImage.match(/rgba?\([^)]*\)/g) ?? [];
+  assert.ok(colors.length >= 2, `${label} exposes an opaque gradient face in the effective paint layer`);
+  assert.ok(colors.every(color => !/rgba\([^,]+,[^,]+,[^,]+,\s*(?:0(?:\.\d+)?|\.\d+)\s*\)/.test(color)), `${label} does not substitute a transparent face for its rendered background`);
+  if (face.transparentTexture) {
+    assert.notEqual(face.transparentTexture.backgroundImage, "none", `${label} retains a separate decorative texture layer`);
+    assert.ok(Number.parseFloat(face.transparentTexture.opacity) < 1, `${label} texture remains translucent and is not treated as the face itself`);
+  }
+  assert.ok(colors.every(color => contrastRatio(face.color, color) >= 4.5), `${label} foreground meets the normal-text 4.5:1 contrast minimum against every opaque stop of its painted face`);
+}
+
+async function paintedRunFace(runButton) {
+  return runButton.evaluate(node => {
+    const button = getComputedStyle(node);
+    const before = getComputedStyle(node, "::before");
+    const after = getComputedStyle(node, "::after");
+    const topmostOpaqueFace = [after, before].find(style => style.backgroundImage !== "none" && style.opacity === "1" && style.mixBlendMode === "normal");
+    const face = topmostOpaqueFace ?? button;
+    return {
+      color: button.color,
+      backgroundImage: face.backgroundImage,
+      // The ordinary themes retain this translucent texture above the opaque
+      // button gradient. It is recorded rather than treated as a black fill.
+      transparentTexture: topmostOpaqueFace ? null : {backgroundImage: before.backgroundImage, opacity: before.opacity, mixBlendMode: before.mixBlendMode},
+    };
+  });
+}
+
+test("CatTasks painted Run contrast oracle rejects an insufficient opaque face", () => {
+  assert.throws(
+    () => assertPaintedRunContrast({color: "rgb(255, 255, 255)", backgroundImage: "linear-gradient(rgb(255, 255, 255), rgb(250, 250, 250))", transparentTexture: null}, "negative control"),
+    /4\.5:1/,
+    "the painted-face oracle rejects a plausible low-contrast regression",
+  );
+});
 
 function diagnosticsFor(page) {
   const diagnostics = {console: [], page: [], request: [], response: [], catalogRequests: []};
@@ -32,8 +83,8 @@ async function prepare(page) {
   });
   const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
   assert.equal(response?.status(), 200, "the isolated dashboard route responds successfully");
-  await page.getByRole("button", {name: "Test Code", exact: true}).waitFor();
-  await page.getByRole("button", {name: "Run Code", exact: true}).waitFor();
+  await page.getByRole("button", {name: testLabel, exact: true}).waitFor();
+  await page.getByRole("button", {name: runLabel, exact: true}).waitFor();
   await page.getByLabel("User JavaScript code").waitFor();
   return diagnostics;
 }
@@ -43,7 +94,7 @@ async function measuredControls(page) {
     const heading = document.getElementById("taskSolutionHeading");
     const language = heading?.parentElement?.querySelector("p");
     const output = document.getElementById("taskOutputHeading");
-    const test = document.querySelector("button[aria-label='Test Code']");
+    const test = document.querySelector("button[aria-label='Test solution']");
     const run = document.querySelector("button[aria-label='Run Code']");
     if (!heading || !language || !output || !test || !run) throw new Error("editor controls unavailable");
     const read = node => {
@@ -123,7 +174,7 @@ async function readTerminalOutput(page, expected) {
 
 async function assertExactButtonGeometry(page, width, expectedWidth, expectedHeight) {
   await page.setViewportSize({width, height: 900});
-  const geometry = await page.evaluate(() => [...document.querySelectorAll("button[aria-label='Test Code'], button[aria-label='Run Code']")].map(node => {
+  const geometry = await page.evaluate(() => [...document.querySelectorAll("button[aria-label='Test solution'], button[aria-label='Run Code']")].map(node => {
     const rect = node.getBoundingClientRect();
     return {width: rect.width, height: rect.height, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom};
   }));
@@ -239,7 +290,7 @@ function assertFastTrace(samples, label) {
 
 async function exerciseFastActions(page, testButton, runButton) {
   await replaceEditor(page, "function echo(value) { return value; } console.log('fast-run');");
-  const testTrace = traceFastPendingVisual(page, "Test Code");
+  const testTrace = traceFastPendingVisual(page, testLabel);
   await testButton.focus();
   await page.keyboard.press("Space");
   assert.match(await readTerminalOutput(page, /^All tests passed: 1\/1$/), /^All tests passed: 1\/1$/, "fast Test completes with its ordinary result");
@@ -247,7 +298,7 @@ async function exerciseFastActions(page, testButton, runButton) {
   assert.equal(await testButton.getAttribute("aria-busy"), null, "fast Test no longer announces busy after its ordinary result");
   await assertLoadingVisual(testButton, {visible: false, motion: false, label: "fast Test after completion"});
 
-  const runTrace = traceFastPendingVisual(page, "Run Code");
+  const runTrace = traceFastPendingVisual(page, runLabel);
   await runButton.focus();
   await page.keyboard.press("Enter");
   assert.match(await readTerminalOutput(page, /^fast-run$/), /^fast-run$/, "fast Run completes with its ordinary result");
@@ -261,7 +312,7 @@ async function assertToolbarFits(page, width) {
   const result = await page.evaluate(() => {
     const actionable = [...document.querySelectorAll("button:not([disabled])")];
     const controls = [
-      document.querySelector("button[aria-label='Test Code']"),
+      document.querySelector("button[aria-label='Test solution']"),
       document.querySelector("button[aria-label='Run Code']"),
     ];
     const heading = document.getElementById("taskSolutionHeading");
@@ -348,8 +399,8 @@ test("CatTasks renders accessible editor controls and Output across responsive w
   const page = await context.newPage();
   try {
     const diagnostics = await prepare(page);
-    const testButton = page.getByRole("button", {name: "Test Code", exact: true});
-    const runButton = page.getByRole("button", {name: "Run Code", exact: true});
+    const testButton = page.getByRole("button", {name: testLabel, exact: true});
+    const runButton = page.getByRole("button", {name: runLabel, exact: true});
     const solutionHeading = page.getByRole("heading", {name: "Your solution", exact: true});
     const outputHeading = page.getByRole("heading", {name: "Output", exact: true});
     const outputMessage = page.getByRole("tabpanel").locator("pre[aria-live='polite']");
@@ -372,9 +423,9 @@ test("CatTasks renders accessible editor controls and Output across responsive w
     assert.deepEqual([desktop.language.fontSize, desktop.language.fontWeight, desktop.language.color], ["20px", "400", "rgb(35, 75, 54)"], "language label matches approved desktop type and ink");
     assert.equal(desktop.headingMarkers.some(hasCodeMarker), true, "solution heading draws a decorative code marker through CSS or aria-hidden decoration");
     assert.ok(desktop.headingMarkers.filter(hasCodeMarker).every(marker => marker.text === undefined || marker.text.includes("</>")), "code marker is either CSS-generated or contained by aria-hidden decoration");
-    assert.equal((await testButton.innerText()).trim(), "Test", "Test keeps a real visible text label after its decorative icon");
+    assert.equal((await testButton.innerText()).trim(), testLabel, "Test solution keeps a real visible text label after its decorative icon");
     assert.equal((await runButton.innerText()).trim(), "Run", "Run keeps a real visible text label after its decorative icon");
-    assert.deepEqual(desktop.labels, [["Test"], ["Run"]], "Test and Run labels remain ordinary interactive DOM content, not CSS-generated text");
+    assert.deepEqual(desktop.labels, [[testLabel], [runLabel]], "Test solution and Run labels remain ordinary interactive DOM content, not CSS-generated text");
     assert.deepEqual(desktop.icons.map(icons => icons.length), [1, 1], "each editor action has one separate aria-hidden decorative icon");
     assert.ok(desktop.icons.flat().every(icon => icon.tagName === "SPAN" || icon.tagName === "SVG"), "decorative editor icons remain DOM elements instead of button-image text");
     assert.deepEqual(desktop.materials, ["wood", "wood"], "the paired editor actions share the approved painted-wood material");
@@ -383,6 +434,7 @@ test("CatTasks renders accessible editor controls and Output across responsive w
     assert.deepEqual(desktop.textureLayers.map(layer => Number.parseFloat(layer.opacity)), [0.69, 0.46], "Test and Run retain the approved moderate wood texture strengths");
     assert.match(desktop.test.backgroundImage, /rgb\(251, 246, 233\).*rgb\(236, 229, 208\)/, "Test retains the approved cream CSS face beneath wood texture");
     assert.match(desktop.run.backgroundImage, /rgb\(87, 116, 95\).*rgb\(64, 91, 74\)/, "Run retains the approved calmer green CSS face beneath wood texture");
+    assertPaintedRunContrast(await paintedRunFace(runButton), "desktop Run");
     assert.match(desktop.test.border, /solid/, "Test keeps its visible CSS border");
     assert.match(desktop.test.boxShadow, /rgba/, "Test keeps its soft CSS shadow");
     assert.ok(desktop.output.height >= 46, "Output header meets its minimum height");
@@ -407,6 +459,64 @@ test("CatTasks renders accessible editor controls and Output across responsive w
   }
 });
 
+test("CatTasks keeps full Test solution and Run labels rendered, focusable, and contrast-safe in the approved theme envelope", {timeout: 120_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1600, height: 1000}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page);
+    async function selectTheme(name) {
+      const trigger = page.getByRole("button", {name: /Choose theme.*current:/i});
+      if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+      await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name, exact: true}).click();
+      await page.locator(`[data-cattasks-theme='${name.toLowerCase()}']`).waitFor({state: "visible"});
+    }
+    async function selectGothic() {
+      const trigger = page.getByRole("button", {name: /Choose theme.*current:/i});
+      if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+      await page.getByRole("group", {name: "Header construction", exact: true}).getByRole("button", {name: "Gothic", exact: true}).click();
+      await page.getByRole("group", {name: "Header construction", exact: true}).getByRole("button", {name: "Gothic", exact: true}).waitFor();
+    }
+    for (const theme of ["Light", "Dark", "Nurgle"]) {
+      await selectTheme(theme);
+      if (theme === "Nurgle") await selectGothic();
+      for (const width of [320, 430, 834, 1600]) {
+        await page.setViewportSize({width, height: 1000});
+        const controls = [page.getByRole("button", {name: testLabel, exact: true}), page.getByRole("button", {name: runLabel, exact: true})];
+        assertPaintedRunContrast(await paintedRunFace(controls[1]), `${theme} ${width}px Run`);
+        for (const [name, control] of [[testLabel, controls[0]], [runLabel, controls[1]]]) {
+          await control.focus();
+          // Run is first in DOM order; Test solution is second. Move through
+          // the adjacent real keyboard stop and back, rather than letting
+          // pointer modality make programmatic focus look keyboard-visible.
+          if (name === runLabel) {
+            await page.keyboard.press("Tab");
+            await page.keyboard.press("Shift+Tab");
+          } else {
+            await page.keyboard.press("Shift+Tab");
+            await page.keyboard.press("Tab");
+          }
+          const measured = await control.evaluate(node => {
+            const box = node.getBoundingClientRect();
+            const style = getComputedStyle(node);
+            return {active: document.activeElement === node, focusVisible: node.matches(":focus-visible"), text: node.innerText.trim(), clientWidth: node.clientWidth, scrollWidth: node.scrollWidth, box: {left: box.left, right: box.right, width: box.width, height: box.height}, color: style.color, backgroundColor: style.backgroundColor, outline: style.outlineStyle};
+          });
+          assert.equal(measured.text, name === runLabel ? "Run" : name, `${theme} ${width}px ${name} renders its approved visible label`);
+          assert.ok(measured.scrollWidth <= measured.clientWidth, `${theme} ${width}px ${name} label is not clipped`);
+          assert.ok(measured.box.left >= 0 && measured.box.right <= width && measured.box.width >= 44 && measured.box.height >= 44, `${theme} ${width}px ${name} remains a fully visible 44px hit target`);
+          assert.equal(measured.active, true, `${theme} ${width}px ${name} remains keyboard focusable`);
+          assert.equal(measured.focusVisible, true, `${theme} ${width}px ${name} receives real keyboard-visible focus`);
+          assert.notEqual(measured.outline, "none", `${theme} ${width}px ${name} retains a visible keyboard focus indication`);
+        }
+      }
+    }
+    assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "theme-envelope presentation checks remain isolated to the inert catalogue");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
 test("CatTasks delays loading visuals for fast and slow Test and Run actions", {timeout: 35_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   try {
@@ -416,19 +526,19 @@ test("CatTasks delays loading visuals for fast and slow Test and Run actions", {
       const page = await context.newPage();
       try {
         const diagnostics = await prepare(page);
-        const testButton = page.getByRole("button", {name: "Test Code", exact: true});
-        const runButton = page.getByRole("button", {name: "Run Code", exact: true});
+        const testButton = page.getByRole("button", {name: testLabel, exact: true});
+        const runButton = page.getByRole("button", {name: runLabel, exact: true});
 
         await exerciseFastActions(page, testButton, runButton);
 
         await replaceEditor(page, finiteSlowFixture);
         const initialTestBox = await testButton.boundingBox();
-        await exerciseDelayedAction(page, testButton, {key: "Space", label: "Test Code", motion});
+        await exerciseDelayedAction(page, testButton, {key: "Space", label: testLabel, motion});
         assert.deepEqual(await testButton.boundingBox(), initialTestBox, `${reducedMotion} pending Test preserves its button geometry and label slot`);
-        assert.equal((await testButton.innerText()).trim(), "Test", `${reducedMotion} pending Test preserves its visible label`);
+        assert.equal((await testButton.innerText()).trim(), testLabel, `${reducedMotion} pending Test solution preserves its visible label`);
 
         await replaceEditor(page, finiteSlowFixture);
-        await exerciseDelayedAction(page, runButton, {key: "Enter", label: "Run Code", motion});
+        await exerciseDelayedAction(page, runButton, {key: "Enter", label: runLabel, motion});
         assert.equal(await testButton.isDisabled(), false, `${reducedMotion} completed Run does not disable Test`);
         assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, `${reducedMotion} delayed-loading checks make one inert catalogue request without browser diagnostics`);
       } finally {
@@ -446,20 +556,20 @@ test("CatTasks keeps pending state with the newest Test or Run action", {timeout
   const page = await context.newPage();
   try {
     const diagnostics = await prepare(page);
-    const testButton = page.getByRole("button", {name: "Test Code", exact: true});
-    const runButton = page.getByRole("button", {name: "Run Code", exact: true});
+    const testButton = page.getByRole("button", {name: testLabel, exact: true});
+    const runButton = page.getByRole("button", {name: runLabel, exact: true});
     const finiteSlowFixture = "const until = performance.now() + 750; while (performance.now() < until) {} function echo(value) { return value; }";
 
     await replaceEditor(page, finiteSlowFixture);
     await testButton.focus();
     await page.keyboard.press("Space");
-    await waitForBusyState(page, "Test Code", true);
+    await waitForBusyState(page, testLabel, true);
     assert.equal(await runButton.isDisabled(), false, "Run remains available to supersede a pending Test action");
     assert.equal(await runButton.getAttribute("aria-busy"), null, "the inactive Run action is not announced busy");
 
     await runButton.focus();
     await page.keyboard.press("Enter");
-    await waitForBusyState(page, "Run Code", true);
+    await waitForBusyState(page, runLabel, true);
     await page.waitForTimeout(120);
     assert.equal(await testButton.getAttribute("aria-busy"), null, "the superseded Test action clears its own busy state");
     assert.equal(await testButton.isDisabled(), false, "the superseded Test action becomes available again");
@@ -467,7 +577,7 @@ test("CatTasks keeps pending state with the newest Test or Run action", {timeout
     assert.equal(await runButton.getAttribute("aria-busy"), "true", "a stale Test finalizer cannot clear newer Run busy state");
 
     await replaceEditor(page, "console.log('fresh-after-edit');");
-    await waitForBusyState(page, "Run Code", false);
+    await waitForBusyState(page, runLabel, false);
     assert.equal(await runButton.isDisabled(), false, "editing cancels the active Run action and restores native availability");
     await assertLoadingVisual(runButton, {visible: false, motion: false, label: "Run after editing cancellation"});
 
@@ -490,7 +600,7 @@ test("CatTasks retains completed Test success and failure feedback while hovered
   const page = await context.newPage();
   try {
     const diagnostics = await prepare(page);
-    const testButton = page.getByRole("button", {name: "Test Code", exact: true});
+    const testButton = page.getByRole("button", {name: testLabel, exact: true});
     await page.mouse.move(0, 0);
     const idle = await measuredTestFace(testButton);
 

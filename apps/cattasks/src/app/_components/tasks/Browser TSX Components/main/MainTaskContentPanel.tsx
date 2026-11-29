@@ -19,15 +19,13 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
 
     const {
         selectedTask,
-        selectedWorkspace,
         activeContentTab,
         selectContentTab,
-        setSelectedDraft,
     } = useTaskContext();
 
     const isTaskSelected = Boolean(selectedTask);
     const useKhorneTabs = isWarhammerTheme(theme);
-    // The reference solution is opened by the existing Give up action, not by a
+    // The reference solution is opened by the existing Reveal solution action, not by a
     // separate tab. Keep that action/state intact while exposing its containing
     // Task tab as the active tab to assistive technology.
     const khorneSelectedTab = activeContentTab === 'solution' ? 'description' : activeContentTab;
@@ -166,6 +164,7 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                             aria-label={useKhorneTabs ? 'Hide task' : 'Hide task: Свернуть панель'}
                         >
                             <span>Hide task</span>
+                            <span className={styles.collapseIcon} aria-hidden="true"/>
                         </button>
                     </div>
                 )}
@@ -230,21 +229,13 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                         </div>
                     )}
 
-                    {activeContentTab === 'mySolution' && selectedTask && selectedWorkspace && (
-                        <MainTaskSavedSolution
-                            key={selectedTask.id}
-                            taskId={selectedTask.id}
-                            draft={selectedWorkspace.draft}
-                            onRestore={setSelectedDraft}
-                        />
-                    )}
+                    {activeContentTab === 'mySolution' && selectedTask && <MainTaskSavedSolution/>}
                 </div>
                 {!isMinimized && (
                     <MainBtnShowSolution
                         isActive={activeContentTab === 'solution'}
                         isDisabled={!isTaskSelected}
                         onClick={handleShowSolution}
-                        ariaLabel={activeContentTab === 'solution' ? 'Показано решение' : 'Показать решение'}
                         className={styles.mainBtnSolution}
                     />
                 )}

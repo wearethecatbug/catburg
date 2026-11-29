@@ -66,7 +66,7 @@ test("CatTasks reaches session Test/Run/failure/edit/switch/stale paths through 
     const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
     assert.equal(response.status(), 200);
     const editor = page.getByLabel("User JavaScript code");
-    const testButton = page.getByRole("button", {name: "Test Code"});
+    const testButton = page.getByRole("button", {name: "Test solution"});
     const runButton = page.getByRole("button", {name: "Run Code"});
     const hintButton = page.getByLabel(/Hint: Показать подсказки|Hint: Показаны подсказки/);
     await editor.waitFor({state: "visible"});
@@ -161,7 +161,7 @@ test("All tasks groups the already filtered collection by difficulty without cha
   });
   try {
     await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
-    await page.getByRole("button", {name: "Test Code"}).click();
+    await page.getByRole("button", {name: "Test solution"}).click();
     assert.equal(await outputText(page, "All tests passed: 1/1"), "All tests passed: 1/1", "the inert selected fixture establishes the Completed status control");
     await page.getByRole("button", {name: "All tasks"}).click();
     await page.getByRole("heading", {name: "All tasks"}).waitFor({state: "visible"});
