@@ -370,3 +370,161 @@ test("Hint uses independent native disclosures and tab changes preserve the sele
     await browser.close();
   }
 });
+
+test("CatTasks restores the latest per-task draft and exposes one truthful autosave status", {timeout: 45_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const diagnostics = {console: [], page: [], failed: [], responses: []};
+  page.on("console", message => { if (message.type() === "error") diagnostics.console.push(message.text()); });
+  page.on("pageerror", error => diagnostics.page.push(error.message));
+  page.on("requestfailed", request => diagnostics.failed.push(request.url()));
+  page.on("response", response => { if (response.status() >= 400) diagnostics.responses.push(`${response.status()} ${response.url()}`); });
+  await context.addInitScript(() => {
+    const storage = Storage.prototype;
+    const originalSetItem = storage.setItem;
+    storage.setItem = function(key, value) {
+      if (window.__blockDraftWrites && String(key).startsWith("cattasks:task-draft:v1:")) {
+        throw new DOMException("quota", "QuotaExceededError");
+      }
+      return originalSetItem.call(this, key, value);
+    };
+  });
+  await context.route("**/task-catalog.v1.json", route => route.fulfill({contentType: "application/json", body: JSON.stringify(catalog)}));
+
+  try {
+    const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+    assert.equal(response.status(), 200, "the isolated CatTasks page loads");
+    await page.getByLabel("User JavaScript code").waitFor({state: "visible"});
+    await page.waitForFunction(() => Boolean(window.monaco?.editor.getModels().length));
+
+    const autosave = page.getByRole("status", {name: "Draft autosave status", exact: true});
+    await autosave.waitFor({state: "visible"});
+    assert.equal(await autosave.count(), 1, "the editor has one persistently named autosave status region");
+    assert.equal(await autosave.getAttribute("aria-live"), "polite", "autosave updates are politely announced");
+    assert.equal(await autosave.getAttribute("aria-atomic"), "true", "each autosave update is announced as one message");
+    assert.notEqual((await autosave.innerText()).trim(), "", "the initial unsaved autosave state is exposed before any edit");
+
+    const durableDraft = "function echo(value) { return `durable:${value}`; }";
+    await setActiveDraft(page, catalog.tasks[0].starterCode, durableDraft);
+    await page.getByRole("status", {name: "Draft autosave status", exact: true}).filter({hasText: "Draft saved automatically"}).waitFor();
+    const stored = await page.evaluate(() => Object.entries(localStorage)
+      .filter(([key]) => key.startsWith("cattasks:task-draft:v1:"))
+      .map(([key, value]) => ({key, value: JSON.parse(value)})));
+    assert.deepEqual(stored.map(({key, value}) => ({key, version: value.version, taskId: value.taskId, draft: value.draft})), [{
+      key: `cattasks:task-draft:v1:${encodeURIComponent(catalog.tasks[0].id)}`,
+      version: 1,
+      taskId: catalog.tasks[0].id,
+      draft: durableDraft,
+    }], "the latest edited task owns one versioned durable draft envelope");
+
+    await autosave.evaluate(node => {
+      window.__autosaveNode = node;
+      window.__autosaveMutated = false;
+      new MutationObserver(() => { window.__autosaveMutated = true; }).observe(node, {childList: true, characterData: true, subtree: true});
+    });
+    const secondDurableDraft = "function echo(value) { return `latest:${value}`; }";
+    await setActiveDraft(page, durableDraft, secondDurableDraft);
+    await page.waitForFunction(({key, draft}) => JSON.parse(localStorage.getItem(key)).draft === draft, {
+      key: `cattasks:task-draft:v1:${encodeURIComponent(catalog.tasks[0].id)}`,
+      draft: secondDurableDraft,
+    });
+    assert.equal(await page.evaluate(() => window.__autosaveMutated), false, "another successful edit does not recreate or reannounce an unchanged saved state");
+
+    await page.reload({waitUntil: "domcontentloaded"});
+    await page.getByLabel("User JavaScript code").waitFor({state: "visible"});
+    await page.waitForFunction(expected => (window.monaco?.editor.getModels() ?? []).some(model => model.getValue() === expected), secondDurableDraft);
+    assert.equal((await visibleEditorText(page)).replace(/\s/g, ""), secondDurableDraft.replace(/\s/g, ""), "reload hydrates the latest valid draft before the visible editor becomes authoritative");
+
+    await page.evaluate(() => { window.__blockDraftWrites = true; });
+    const liveOnlyDraft = "function echo(value) { return `tab:${value}`; }";
+    await setActiveDraft(page, secondDurableDraft, liveOnlyDraft);
+    await page.getByRole("status", {name: "Draft autosave status", exact: true}).filter({hasText: "Draft kept in this tab"}).waitFor();
+    await selectTaskFromCatalogue(page, "Other task");
+    await selectTaskFromCatalogue(page, "Unsafe ID task");
+    assert.equal((await visibleEditorText(page)).replace(/\s/g, ""), liveOnlyDraft.replace(/\s/g, ""), "a failed durable write retains the newer live draft through task navigation");
+    assert.deepEqual(diagnostics, {console: [], page: [], failed: [], responses: []}, "the isolated autosave scenario has no browser diagnostics");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("CatTasks ignores a malformed initial draft without replacing it before the user edits", {timeout: 45_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const draftKey = `cattasks:task-draft:v1:${encodeURIComponent(catalog.tasks[0].id)}`;
+  const malformed = "{not valid JSON";
+  const savedKey = `cattasks:saved-solution:v1:${encodeURIComponent(catalog.tasks[0].id)}`;
+  await context.addInitScript(({draftKey, malformed}) => localStorage.setItem(draftKey, malformed), {draftKey, malformed});
+  await context.route("**/task-catalog.v1.json", route => route.fulfill({contentType: "application/json", body: JSON.stringify(catalog)}));
+
+  try {
+    const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+    assert.equal(response.status(), 200, "the isolated CatTasks page with a malformed draft loads");
+    await page.getByLabel("User JavaScript code").waitFor({state: "visible"});
+    await page.waitForFunction(() => Boolean(window.monaco?.editor.getModels().length));
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), draftKey), malformed, "initial hydration leaves malformed browser data untouched");
+    assert.equal((await visibleEditorText(page)).replace(/\s/g, ""), catalog.tasks[0].starterCode.replace(/\s/g, ""), "malformed initial data falls back to the selected task starter draft");
+
+    const automaticDraft = "function echo(value) { return `manual-snapshot:${value}`; }";
+    await setActiveDraft(page, catalog.tasks[0].starterCode, automaticDraft);
+    await page.getByRole("status", {name: "Draft autosave status", exact: true}).filter({hasText: "Draft saved automatically"}).waitFor();
+    await page.getByRole("button", {name: "Save", exact: true}).click();
+    await page.getByRole("status").filter({hasText: "Solution saved."}).waitFor();
+    const storage = await page.evaluate(({draftKey, savedKey}) => ({draft: JSON.parse(localStorage.getItem(draftKey)), saved: localStorage.getItem(savedKey)}), {draftKey, savedKey});
+    assert.equal(storage.draft.draft, automaticDraft, "autosave keeps its own versioned envelope after the manual snapshot is saved");
+    assert.equal(storage.saved, automaticDraft, "manual Save keeps its independent per-task snapshot key");
+
+    const argumentsInput = page.locator("#task-run-arguments");
+    await argumentsInput.fill('["manual"]');
+    await selectTaskFromCatalogue(page, "Other task");
+    assert.equal(await page.locator("#task-run-arguments").inputValue(), '["second"]', "switching tasks resets Arguments JSON to the selected fixture");
+    await selectTaskFromCatalogue(page, "Unsafe ID task");
+    assert.equal(await page.locator("#task-run-arguments").inputValue(), '["first"]', "returning to a task restores its current fixture arguments rather than a previous input");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("CatTasks retains a live draft while reads fail and resumes autosave after storage returns", {timeout: 45_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const draftKey = `cattasks:task-draft:v1:${encodeURIComponent(catalog.tasks[0].id)}`;
+  await context.addInitScript(() => {
+    const storage = Storage.prototype;
+    const originalGetItem = storage.getItem;
+    storage.getItem = function(key) {
+      if (window.__blockDraftReads && String(key).startsWith("cattasks:task-draft:v1:")) {
+        throw new DOMException("denied", "SecurityError");
+      }
+      return originalGetItem.call(this, key);
+    };
+    window.__blockDraftReads = true;
+  });
+  await context.route("**/task-catalog.v1.json", route => route.fulfill({contentType: "application/json", body: JSON.stringify(catalog)}));
+
+  try {
+    const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+    assert.equal(response.status(), 200, "the isolated CatTasks page with denied draft reads loads");
+    await page.getByLabel("User JavaScript code").waitFor({state: "visible"});
+    await page.waitForFunction(() => Boolean(window.monaco?.editor.getModels().length));
+    await page.getByRole("status", {name: "Draft autosave status", exact: true}).filter({hasText: "Draft kept in this tab"}).waitFor();
+
+    const liveDraft = "function echo(value) { return `read-denied:${value}`; }";
+    await setActiveDraft(page, catalog.tasks[0].starterCode, liveDraft);
+    assert.equal((await visibleEditorText(page)).replace(/\s/g, ""), liveDraft.replace(/\s/g, ""), "a denied storage read does not discard the live editor draft");
+    await page.evaluate(() => { window.__blockDraftReads = false; });
+    const recoveredDraft = "function echo(value) { return `read-restored:${value}`; }";
+    await setActiveDraft(page, liveDraft, recoveredDraft);
+    await page.getByRole("status", {name: "Draft autosave status", exact: true}).filter({hasText: "Draft saved automatically"}).waitFor();
+    const stored = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), draftKey);
+    assert.deepEqual({version: stored.version, taskId: stored.taskId, draft: stored.draft}, {version: 1, taskId: catalog.tasks[0].id, draft: recoveredDraft}, "the next user edit resumes durable autosave after browser storage recovers");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});

@@ -11,6 +11,7 @@ import {
     clearTaskSelection,
     completeTaskRun,
     createTaskWorkspaceState,
+    hydrateTaskDraft,
     type ContentTab,
     type TaskRunRecord,
     type TaskRunToken,
@@ -20,6 +21,7 @@ import {
     setTaskDraft as setTaskDraftState,
 } from './taskWorkspaceState';
 import type {IsolatedTaskResult} from '../lib/IsolatedTaskRunner';
+import {readTaskDraft, type DraftStorageState, writeTaskDraft} from './taskDraftStorage';
 
 type TaskContextValue = {
     tasks: readonly CatalogTask[];
@@ -34,7 +36,8 @@ type TaskContextValue = {
     selectNextTask: () => void;
     activeContentTab: ContentTab;
     selectContentTab: (tab: ContentTab) => void;
-    setSelectedDraft: (draft: string) => void;
+    setSelectedDraft: (draft: string, taskId?: string) => boolean;
+    selectedDraftStorage: DraftStorageState;
     beginSelectedRun: (mode: TaskRunRecord['mode']) => TaskRunToken | null;
     completeRun: (token: TaskRunToken, result: IsolatedTaskResult) => void;
     customTasks: readonly CustomTaskRecord[];
@@ -53,6 +56,8 @@ const modulo = (value: number, divisor: number) => ((value % divisor) + divisor)
 export function TaskProvider({children}: { children: React.ReactNode }) {
     const {tasks, error: catalogError, retry: retryCatalog} = useTasksArr();
     const [workspaceState, setWorkspaceState] = useState<TaskWorkspaceState>(createTaskWorkspaceState);
+    const [draftStorageStates, setDraftStorageStates] = useState<ReadonlyMap<string, DraftStorageState>>(new Map());
+    const blockedDraftReads = useRef(new Set<string>());
     const workspaceStateRef = useRef(workspaceState);
     workspaceStateRef.current = workspaceState;
     const [customTasks, setCustomTasks] = useState<readonly CustomTaskRecord[]>([]);
@@ -86,6 +91,9 @@ export function TaskProvider({children}: { children: React.ReactNode }) {
     const selectedWorkspace = selectedTask
         ? workspaceState.workspaces.get(selectedTask.id) ?? {draft: selectedTask.starterCode, draftGeneration: 0, runGeneration: 0}
         : null;
+    const selectedDraftStorage: DraftStorageState = selectedTask
+        ? draftStorageStates.get(selectedTask.id) ?? {kind: 'ready'}
+        : {kind: 'ready'};
     const catalogueRows = useMemo(
         () => getTaskCatalogueRows(allTasks, workspaceState, customTopics),
         [allTasks, customTopics, workspaceState],
@@ -148,7 +156,19 @@ export function TaskProvider({children}: { children: React.ReactNode }) {
     const selectTask = useCallback((id: string) => {
         const task = allTasks.find(candidate => candidate.id === id);
         if (!task) return;
-        commitState(selectTaskState(workspaceStateRef.current, task.id, task.starterCode));
+        const selection = selectTaskState(workspaceStateRef.current, task.id, task.starterCode);
+        if (selection === workspaceStateRef.current) return;
+        if (workspaceStateRef.current.workspaces.has(task.id)) {
+            commitState(selection);
+            return;
+        }
+        const restored = readTaskDraft(task.id);
+        if (restored.storage.kind === 'session') blockedDraftReads.current.add(task.id);
+        else blockedDraftReads.current.delete(task.id);
+        setDraftStorageStates(current => new Map(current).set(task.id, restored.storage));
+        commitState(restored.kind === 'found'
+            ? hydrateTaskDraft(selection, task.id, task.starterCode, restored.draft)
+            : selection);
     }, [allTasks, commitState]);
 
     useEffect(() => {
@@ -177,10 +197,26 @@ export function TaskProvider({children}: { children: React.ReactNode }) {
         commitState({...current, activeContentTab});
     }, [commitState]);
 
-    const setSelectedDraft = useCallback((draft: string) => {
+    const setSelectedDraft = useCallback((draft: string, expectedTaskId?: string) => {
         const task = allTasks.find(candidate => candidate.id === workspaceStateRef.current.selectedId);
-        if (!task) return;
-        commitState(setTaskDraftState(workspaceStateRef.current, task.id, draft, task.starterCode));
+        if (!task || expectedTaskId !== undefined && task.id !== expectedTaskId) return false;
+        const next = setTaskDraftState(workspaceStateRef.current, task.id, draft, task.starterCode);
+        if (next === workspaceStateRef.current) return true;
+        let storage: DraftStorageState;
+        if (blockedDraftReads.current.has(task.id)) {
+            const rechecked = readTaskDraft(task.id);
+            if (rechecked.storage.kind === 'session') {
+                storage = rechecked.storage;
+            } else {
+                blockedDraftReads.current.delete(task.id);
+                storage = writeTaskDraft(task.id, draft);
+            }
+        } else {
+            storage = writeTaskDraft(task.id, draft);
+        }
+        setDraftStorageStates(current => new Map(current).set(task.id, storage));
+        commitState(next);
+        return true;
     }, [allTasks, commitState]);
 
     const beginSelectedRun = useCallback((mode: TaskRunRecord['mode']) => {
@@ -267,6 +303,7 @@ export function TaskProvider({children}: { children: React.ReactNode }) {
         activeContentTab: workspaceState.activeContentTab,
         selectContentTab,
         setSelectedDraft,
+        selectedDraftStorage,
         beginSelectedRun,
         completeRun,
         customTasks,

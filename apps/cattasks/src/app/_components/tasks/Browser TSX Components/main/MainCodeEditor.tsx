@@ -33,6 +33,7 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
         setSelectedDraft,
         beginSelectedRun,
         completeRun,
+        selectedDraftStorage,
     } = useTaskContext();
     const activeAbortController = useRef<AbortController | null>(null);
     const configuredJavaScriptDefaults = useRef<unknown>(null);
@@ -99,9 +100,8 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
     }, [abortActiveRun, beginSelectedRun, completeRun]);
 
     const handleEditorChange = (editorValue: string | undefined) => {
-        abortActiveRun();
         const safeEditorValue = editorValue ?? '';
-        setSelectedDraft(safeEditorValue);
+        if (setSelectedDraft(safeEditorValue, selectedTask?.id)) abortActiveRun();
     };
     const runWithArguments = useCallback(async (): Promise<boolean> => {
         if (!selectedTask || !selectedWorkspace) return false;
@@ -115,6 +115,11 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
         await execute({requestId: crypto.randomUUID(), mode: 'run', code: selectedWorkspace.draft, entryPoint: selectedTask.entryPoint, args: parsed.args, tests: selectedTask.tests});
         return true;
     }, [argumentsText, execute, selectedTask, selectedWorkspace]);
+    const draftStatus = selectedDraftStorage.kind === 'saved'
+        ? 'Draft saved automatically'
+        : selectedDraftStorage.kind === 'session'
+            ? selectedDraftStorage.message
+            : 'No saved draft yet';
     const runWithArgumentsRef = useRef(runWithArguments);
     runWithArgumentsRef.current = runWithArguments;
 
@@ -192,6 +197,9 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
                         }}
                     />
                 </div>
+                <p className={styles.languageLabel} role="status" aria-live="polite" aria-atomic="true" aria-label="Draft autosave status">
+                    {draftStatus}
+                </p>
                 <div className={styles.runBar}>
                     <div className={styles.argumentsField}>
                         <label htmlFor="task-run-arguments">Arguments <span>JSON array</span></label>
