@@ -172,6 +172,21 @@ async function readTerminalOutput(page, expected) {
   return (await output.textContent()).trim();
 }
 
+async function readRunDetail(panel, label) {
+  return panel.locator("dt").evaluateAll((terms, expectedLabel) => {
+    const term = terms.find(node => node.textContent?.trim() === expectedLabel);
+    const definition = term?.nextElementSibling;
+    if (!term || definition?.tagName !== "DD") throw new Error(`missing ${expectedLabel} detail row`);
+    return definition.textContent?.trim() ?? "";
+  }, label);
+}
+
+async function assertNamedRunResult(page, actual) {
+  const results = page.getByRole("tabpanel", {name: "Tests", exact: true});
+  await results.getByText("Run completed", {exact: true}).waitFor({state: "visible"});
+  assert.equal(await readRunDetail(results, "Actual"), JSON.stringify(actual), "Run Results serialize the entry-point value in the Actual detail row");
+}
+
 async function assertExactButtonGeometry(page, width, expectedWidth, expectedHeight) {
   await page.setViewportSize({width, height: 900});
   const geometry = await page.evaluate(() => [...document.querySelectorAll("button[aria-label='Test solution'], button[aria-label='Run Code']")].map(node => {
@@ -289,7 +304,7 @@ function assertFastTrace(samples, label) {
 }
 
 async function exerciseFastActions(page, testButton, runButton) {
-  await replaceEditor(page, "function echo(value) { return value; } console.log('fast-run');");
+  await replaceEditor(page, "function echo(value) { console.log('fast-run'); return value; }");
   const testTrace = traceFastPendingVisual(page, testLabel);
   await testButton.focus();
   await page.keyboard.press("Space");
@@ -301,7 +316,12 @@ async function exerciseFastActions(page, testButton, runButton) {
   const runTrace = traceFastPendingVisual(page, runLabel);
   await runButton.focus();
   await page.keyboard.press("Enter");
-  assert.match(await readTerminalOutput(page, /^fast-run$/), /^fast-run$/, "fast Run completes with its ordinary result");
+  await assertNamedRunResult(page, "fixture");
+  const consoleTab = page.getByRole("tab", {name: "Console", exact: true});
+  await consoleTab.click();
+  const consolePanel = page.getByRole("tabpanel", {name: "Console", exact: true});
+  assert.match(await consolePanel.innerText(), /fast-run/, "fast Run keeps its log distinct in Console");
+  assert.doesNotMatch(await consolePanel.innerText(), /\bActual\b|\bFixture\b/, "fast Run Console does not duplicate Result fields");
   assertFastTrace(await runTrace, "fast Run");
   assert.equal(await runButton.getAttribute("aria-busy"), null, "fast Run no longer announces busy after its ordinary result");
   await assertLoadingVisual(runButton, {visible: false, motion: false, label: "fast Run after completion"});
@@ -612,14 +632,16 @@ test("CatTasks keeps pending state with the newest Test or Run action", {timeout
     assert.equal(await runButton.isDisabled(), true, "the newer Run action is natively disabled while pending");
     assert.equal(await runButton.getAttribute("aria-busy"), "true", "a stale Test finalizer cannot clear newer Run busy state");
 
-    await replaceEditor(page, "console.log('fresh-after-edit');");
+    await replaceEditor(page, "function echo(value) { console.log('fresh-after-edit'); return value; }");
     await waitForBusyState(page, runLabel, false);
     assert.equal(await runButton.isDisabled(), false, "editing cancels the active Run action and restores native availability");
     await assertLoadingVisual(runButton, {visible: false, motion: false, label: "Run after editing cancellation"});
 
     await runButton.focus();
     await page.keyboard.press("Enter");
-    assert.match(await readTerminalOutput(page, /^fresh-after-edit$/), /^fresh-after-edit$/, "keyboard Run executes the newest inert program after pending cancellation");
+    await assertNamedRunResult(page, "fixture");
+    await page.getByRole("tab", {name: "Console", exact: true}).click();
+    assert.match(await page.getByRole("tabpanel", {name: "Console", exact: true}).innerText(), /fresh-after-edit/, "keyboard Run retains the newest inert log in Console after pending cancellation");
     assert.equal(await runButton.getAttribute("aria-busy"), null, "completed Run no longer announces busy");
     assert.equal(await runButton.isDisabled(), false, "completed Run restores native availability");
     assert.equal(await testButton.isDisabled(), false, "completed Run does not disable Test");

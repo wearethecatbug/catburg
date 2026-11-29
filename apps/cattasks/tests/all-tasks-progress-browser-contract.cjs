@@ -52,7 +52,9 @@ test("All tasks reflects successful Test completion through Run and invalidates 
 
     await page.getByRole("button", {name: "Back to task"}).click();
     await page.getByRole("button", {name: "Run Code"}).click();
-    await page.getByRole("tabpanel", {name: "Console"}).getByText("Code executed.", {exact: true}).waitFor({state: "visible"});
+    const runResults = page.getByRole("tabpanel", {name: "Tests", exact: true});
+    await runResults.getByText("Run completed", {exact: true}).waitFor({state: "visible"});
+    assert.match(await runResults.innerText(), /\bActual\b[\s\S]*race/, "Run completion records the selected entry-point's actual default-fixture result before navigation");
     await page.getByRole("button", {name: "All tasks"}).click();
     await currentRow.getByText("Completed", {exact: true}).waitFor({state: "visible"});
 

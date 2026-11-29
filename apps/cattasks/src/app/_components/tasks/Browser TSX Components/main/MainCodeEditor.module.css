@@ -101,6 +101,26 @@
     background: var(--workspace-action-surface, var(--cattasks-panel-subtle));
 }
 
+.runBar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 56px;
+    padding: 6px 16px;
+    border-top: 1px solid var(--workspace-panel-border, var(--cattasks-border));
+    border-radius: 0 0 var(--workspace-panel-radius, 22px) var(--workspace-panel-radius, 22px);
+    background: var(--workspace-action-surface, var(--cattasks-panel-subtle));
+}
+.argumentsField { display: grid; flex: 1 1 220px; min-width: 0; gap: 3px; }
+.argumentsField label, .argumentsError { font: 600 12px/1.3 system-ui, sans-serif; }
+.argumentsField label { color: var(--cattasks-ink-strong); }
+.argumentsField label span { color: var(--cattasks-muted-ink); font-weight: 400; }
+.argumentsField input { width: 100%; min-height: 30px; box-sizing: border-box; border: 1px solid var(--workspace-panel-border, var(--cattasks-border)); border-radius: 5px; background: var(--workspace-editor-surface, var(--cattasks-panel)); color: var(--workspace-panel-ink, var(--cattasks-ink-strong)); font: 13px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace; padding: 4px 8px; }
+.argumentsField input:focus-visible { outline: 3px solid var(--cattasks-accent); outline-offset: 1px; }
+.argumentsField input[aria-invalid='true'] { border-color: var(--cattasks-danger, #b53935); }
+.argumentsError { margin: 0; color: var(--cattasks-danger, #b53935); }
+
 .codeEditorFrame {
     display: flex; /* чтобы .editor растягивался */
     width: 100%;
@@ -156,6 +176,7 @@
     .buttonsRow {
         margin-left: auto;
     }
+    .runBar { flex-wrap: wrap; }
 }
 
 @media (max-width: 632px) {
@@ -173,6 +194,17 @@
         gap: 8px;
         height: auto;
         flex-wrap: wrap;
+    }
+
+    .runBar {
+        box-sizing: border-box;
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .argumentsField {
+        flex: 0 0 auto;
+        width: 100%;
     }
 
     .codeEditorContainer {
@@ -203,6 +235,11 @@
         width: 100%;
         align-items: stretch;
         justify-content: stretch;
+        min-height: 0;
+        padding: 0;
+        border-top: 0;
+        border-radius: 0;
+        background: transparent;
     }
 
     .buttonsRow > button {
@@ -290,5 +327,14 @@
     .buttonsRow {
         min-height: 56px;
         padding: 6px 12px;
+    }
+
+    .runBar {
+        padding: 6px 12px;
+    }
+
+    .runBar .buttonsRow {
+        min-height: 0;
+        padding: 0;
     }
 }

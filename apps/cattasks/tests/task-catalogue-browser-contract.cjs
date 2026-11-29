@@ -80,10 +80,13 @@ test("CatTasks reaches session Test/Run/failure/edit/switch/stale paths through 
     await testButton.click();
     assert.equal(await outputText(page, "All tests passed: 1/1"), "All tests passed: 1/1");
     assert.match(await hintButton.getAttribute("aria-label"), /Показаны подсказки/, "Test preserves the active content tab");
+    await page.waitForFunction(() => document.activeElement === document.querySelector('button[aria-label="Test solution"]'), undefined, {timeout: 1_000});
     assert.equal(await testButton.evaluate(node => node === document.activeElement), true, "Test leaves keyboard focus on its activating control");
 
     await runButton.click();
-    assert.equal(await outputText(page, "Code executed."), "Code executed.", "Run produces its own visible output");
+    const runResults = page.getByRole("tabpanel", {name: "Tests", exact: true});
+    await runResults.getByText("Run completed", {exact: true}).waitFor({state: "visible"});
+    assert.match(await runResults.innerText(), /\bActual\b[\s\S]*race/, "Run exposes the default fixture's actual entry-point result in Results");
     assert.match(await hintButton.getAttribute("aria-label"), /Показаны подсказки/, "Run preserves the active tab");
     assert.equal(await runButton.evaluate(node => node === document.activeElement), true, "Run leaves focus on its activating control");
 
