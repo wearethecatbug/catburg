@@ -440,6 +440,59 @@
     background-color: var(--workspace-heading-surface);
 }
 
+/* Tzeentch uses the shared Warhammer tab semantics, but not Khorne's red
+ * selected paint. Keep the active state as a restrained blue inset so it
+ * remains readable against the header material. */
+:global([data-cattasks-theme='tzeentch']) .khorneTabs {
+    grid-template-columns: minmax(44px, .85fr) minmax(44px, .85fr) minmax(76px, 1.3fr);
+}
+
+:global([data-cattasks-theme='tzeentch']) .khorneTab[aria-selected='true'] {
+    border-bottom-color: #a58b54;
+    background: linear-gradient(180deg, #24375f, #141d36);
+    box-shadow: inset 0 1px rgb(232 233 241 / .18);
+}
+
+:global([data-cattasks-theme='tzeentch']) .khorneTab[aria-selected='true']:hover:not(:disabled) {
+    background: linear-gradient(180deg, #2d477a, #1a2551);
+}
+
+:global([data-cattasks-theme='tzeentch']) .khorneTab:focus-visible {
+    outline-color: #83cee6;
+}
+
+/* There is room for the text at normal workspace widths. At compact widths
+ * the visible label yields to the existing aria-label, retaining a 44px
+ * touch target and the same collapse/focus behaviour. */
+:global([data-cattasks-theme='tzeentch']) .khorneTabBar {
+    grid-template-columns: minmax(0, 1fr) 96px;
+}
+
+:global([data-cattasks-theme='tzeentch']) .khorneTabBar > .buttonMinimizeBase {
+    min-width: 96px;
+}
+
+@container cattasks-workspace (max-width: 520px) {
+    :global([data-cattasks-theme='tzeentch']) .khorneTabBar {
+        grid-template-columns: minmax(0, 1fr) 44px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']) .khorneTabBar > .buttonMinimizeBase {
+        min-width: 44px;
+        padding-inline: 0;
+    }
+
+    :global([data-cattasks-theme='tzeentch']) .buttonMinimizeBase > span:first-child {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+}
+
 @container cattasks-workspace (max-width: 520px) {
     .taskDetailsContainer {
         border-radius: 22px;

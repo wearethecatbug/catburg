@@ -73,6 +73,19 @@
 .dashboardShell :global([data-v146-header][data-v146-mode='task'][data-warhammer-variant='tzeentch']) [data-v146-task-number] { color: var(--v146-header-muted); }
 .dashboardShell :global([data-v146-header][data-v146-mode='task'][data-warhammer-variant='tzeentch']) button:focus-visible { outline: 3px solid var(--v146-header-focus); outline-offset: 3px; }
 
+/* Industrial SVG already supplies the measured blue navigation housings.
+ * Make only Tzeentch's native hit overlays transparent so they no longer
+ * cover that artwork, while preserving their DOM, geometry and focus ring. */
+.dashboardShell :global([data-v146-header][data-v146-construction='industrial'][data-warhammer-variant='tzeentch']) :is([data-v146-back], [data-v146-nav]) {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+}
+
+.dashboardShell :global([data-v146-header][data-v146-construction='industrial'][data-warhammer-variant='tzeentch']) :is([data-v146-back], [data-v146-nav]):hover:not(:disabled) {
+    box-shadow: inset 0 0 0 1px rgb(131 206 230 / .58);
+}
+
 @media (forced-colors: active) {
     .dashboardShell :global([data-v146-header][data-v146-mode='task'][data-warhammer-variant='slaanesh']) :is(h1, button, [data-v146-task-number]) { color: CanvasText; }
     .dashboardShell :global([data-v146-header][data-v146-mode='task'][data-warhammer-variant='slaanesh']) button:focus-visible { outline-color: Highlight; }

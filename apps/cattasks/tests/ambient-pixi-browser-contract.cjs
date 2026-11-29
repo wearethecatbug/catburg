@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const {createHash} = require("node:crypto");
 const test = require("node:test");
 const playwright = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 
@@ -16,6 +17,29 @@ const lightAmbientAtlasPaths = [
   "/cattasks/ambient/butterfly-copper-atlas.webp",
   "/cattasks/ambient/butterfly-violet-atlas.webp",
 ];
+// Public, approved Nurgle v2 art manifest. These bytes are intentionally
+// checked at the browser response boundary, not by reading a production
+// module or Pixi actor. Each artist has a 32-frame flight and a 24-frame
+// direction-turn sheet; the content hashes bind the rendered scene to the
+// accepted source rather than the retired procedural green-grey flies.
+const nurgleV2Assets = new Map([
+  ["/cattasks/ambient/nurgle/mokhovik/fly.png", "80ABA0A9EED5CCA3EFAB505929D5CB0D6C11F82CFD99A279F6CF9D8168EA89E8"],
+  ["/cattasks/ambient/nurgle/mokhovik/turn.png", "CE6DBC528866B4195DD1772F4010A07AE0D08942142FCADEECDF301694946E1E"],
+  ["/cattasks/ambient/nurgle/puzan/fly.png", "D72362D2E5A44DC6E9659F6FBE828CCC40A98064CCD7C67B6B8EF6F232FDA3FF"],
+  ["/cattasks/ambient/nurgle/puzan/turn.png", "25AFD8DDFE476AF67A75C68978CB9E8EE41630C00F788F195250A37993231CE6"],
+]);
+const nurgleV2SheetGeometry = new Map([
+  ["/cattasks/ambient/nurgle/mokhovik/fly.png", {width: 2048, height: 1024, frames: 32, fps: 32}],
+  ["/cattasks/ambient/nurgle/mokhovik/turn.png", {width: 2048, height: 768, frames: 24, fps: 24}],
+  ["/cattasks/ambient/nurgle/puzan/fly.png", {width: 2048, height: 1024, frames: 32, fps: 32}],
+  ["/cattasks/ambient/nurgle/puzan/turn.png", {width: 2048, height: 768, frames: 24, fps: 24}],
+]);
+
+function pngDimensions(bytes) {
+  assert.equal(bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", "approved Nurgle asset remains a PNG sheet");
+  assert.equal(bytes.subarray(12, 16).toString("ascii"), "IHDR", "approved Nurgle PNG exposes an IHDR header");
+  return {width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20)};
+}
 const catalog = {version: 1, tasks: [
   {
     id: "ambient-fixture",
@@ -346,8 +370,8 @@ test("ambient binds the current theme, respects reduced and controlled hidden st
 
 // This observes the composited WebGL framebuffer at the canvas boundary.  It
 // deliberately knows no AmbientController state or route implementation.
-async function installAmbientFramebufferProbe(page, captureAfterFrame = false) {
-  await page.addInitScript(afterFrame => {
+async function installAmbientFramebufferProbe(page, captureAfterFrame = false, includeMotifProbe = false) {
+  await page.addInitScript(({afterFrame, includeMotifProbe}) => {
     const sample = canvas => {
       const host = canvas.parentElement;
       if (!host?.hasAttribute("data-cattasks-ambient")) return false;
@@ -446,7 +470,46 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false) {
         return minX === width ? component : {...component, seedWidth: component.width, seedHeight: component.height, minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY};
       };
       const warm = (r, g, b, a) => a > 30 && Math.abs(r * 255 / a - 241) < 12 && Math.abs(g * 255 / a - 217) < 12 && Math.abs(b * 255 / a - 111) < 12;
+      const brightWarm = (r, g, b, a) => {
+        if (a < 70) return false;
+        const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+        return red >= 180 && green >= 135 && blue <= 235 && red >= green * .9 && green >= blue * .9;
+      };
       const fireflyCore = (r, g, b, a) => a >= 100 && warm(r, g, b, a);
+      const brightestWarmCenters = () => {
+        const scale = width / Math.max(1, canvas.getBoundingClientRect().width), candidates = [];
+        for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+          const offset = (y * width + x) * 4;
+          if (brightWarm(pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3])) candidates.push({x, y, signal: Math.max(pixels[offset], pixels[offset + 1], pixels[offset + 2])});
+        }
+        candidates.sort((left, right) => right.signal - left.signal);
+        const centers = [];
+        for (const candidate of candidates) {
+          if (centers.some(center => Math.hypot(center.x - candidate.x, center.y - candidate.y) <= 12 * scale)) continue;
+          let weight = 0, x = 0, y = 0;
+          for (let sampleY = Math.max(0, Math.floor(candidate.y - 5 * scale)); sampleY <= Math.min(height - 1, Math.ceil(candidate.y + 5 * scale)); sampleY++) for (let sampleX = Math.max(0, Math.floor(candidate.x - 5 * scale)); sampleX <= Math.min(width - 1, Math.ceil(candidate.x + 5 * scale)); sampleX++) {
+            if (Math.hypot(sampleX - candidate.x, sampleY - candidate.y) > 5 * scale) continue;
+            const offset = (sampleY * width + sampleX) * 4;
+            if (!brightWarm(pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3])) continue;
+            const signal = Math.max(pixels[offset], pixels[offset + 1], pixels[offset + 2]);
+            weight += signal; x += sampleX * signal; y += sampleY * signal;
+          }
+          if (weight) centers.push({...candidate, x: x / weight, y: y / weight});
+          if (centers.length === 12) break;
+        }
+        const annulus = (center, innerCssPx, outerCssPx) => {
+          const inner = innerCssPx * scale, outer = outerCssPx * scale;
+          let total = 0, samples = 0;
+          for (let y = Math.max(0, Math.floor(center.y - outer)); y <= Math.min(height - 1, Math.ceil(center.y + outer)); y++) for (let x = Math.max(0, Math.floor(center.x - outer)); x <= Math.min(width - 1, Math.ceil(center.x + outer)); x++) {
+            const radius = Math.hypot(x - center.x, y - center.y);
+            if (radius < inner || radius > outer) continue;
+            const offset = (y * width + x) * 4;
+            total += Math.max(pixels[offset], pixels[offset + 1], pixels[offset + 2]); samples++;
+          }
+          return samples ? total / samples : 0;
+        };
+        return centers.map(center => ({...center, shoulder: annulus(center, 3, 5), tail: annulus(center, 6, 8)}));
+      };
       const withGlow = component => {
         let intensity = 0;
         for (let sampleY = Math.max(0, Math.floor(component.y - 18)); sampleY <= Math.min(height - 1, Math.ceil(component.y + 18)); sampleY++) for (let sampleX = Math.max(0, Math.floor(component.x - 18)); sampleX <= Math.min(width - 1, Math.ceil(component.x + 18)); sampleX++) {
@@ -521,8 +584,53 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false) {
           const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
           return red >= 215 && green >= 230 && blue >= 235 && blue >= green && green >= red;
         }),
+        ...(includeMotifProbe ? {nurgleGreen: components((r, g, b, a) => {
+          if (a <= 42) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return green > red * 1.16 && green > blue * .92 && green > 68;
+        }),
+        nurglePaleWing: components((r, g, b, a) => {
+          if (a <= 42) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red > 175 && green > 182 && blue > 165 && Math.max(red, green, blue) - Math.min(red, green, blue) < 75;
+        }),
+        khorneCopper: components((r, g, b, a) => {
+          if (a <= 42) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red > 165 && green > 58 && green < 180 && blue < 125 && red > green * 1.28;
+        }),
+        tzeentchCyan: components((r, g, b, a) => {
+          if (a <= 42) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return green > 125 && blue > 160 && red < 145 && blue > red * 1.25;
+        }),
+        tzeentchViolet: components((r, g, b, a) => {
+          if (a <= 42) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red > 115 && blue > 150 && green < blue * .92 && blue > red * 1.08;
+        }),
+        slaaneshLilac: components((r, g, b, a) => {
+          if (a <= 42) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red > 118 && blue > 125 && Math.abs(red - blue) < 80 && green > 70 && green < red * 1.08;
+        }),
+        slaaneshSilver: components((r, g, b, a) => {
+          if (a <= 42) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red > 180 && green > 180 && blue > 180 && Math.max(red, green, blue) - Math.min(red, green, blue) < 48;
+        }),
+        // Dust is intentionally sparse and may occupy fewer than the three
+        // 2px-grid cells required for a stable connected-shape component.
+        // Observe its real rendered pigment separately without pretending a
+        // point-sized dust mote has the ribbon's geometry.
+        slaaneshSilverPaint: centroid((r, g, b, a) => {
+          if (a <= 28) return false;
+          const red = r * 255 / a, green = g * 255 / a, blue = b * 255 / a;
+          return red > 180 && green > 180 && blue > 180 && Math.max(red, green, blue) - Math.min(red, green, blue) < 58;
+        })} : {}),
         firefly: centroid(warm),
         fireflyCores: components(fireflyCore).map(withGlow),
+        ...(includeMotifProbe ? {fireflyHalos: brightestWarmCenters()} : {}),
       };
       return true;
     };
@@ -552,7 +660,7 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false) {
         };
       }
     }
-  }, captureAfterFrame);
+  }, {afterFrame: captureAfterFrame, includeMotifProbe});
 }
 
 async function renderedAmbientFrame(page, delay = 120) {
@@ -1948,6 +2056,223 @@ test("Capybara Light handles a measured same-side reentry and rapid real-page re
     assertDiagnostics(diagnostics);
   } finally {
     await removeTaskOnlyBeeObstacle(page).catch(() => undefined);
+    await context.close();
+    await browser.close();
+  }
+});
+
+// This deliberately samples the public composited canvas rather than PIXI
+// containers, texture names, actors, or route waypoints.  The groups are wide
+// enough to tolerate antialiasing/premultiplied alpha, but each later shape
+// assertion requires a different observable geometry or phase outcome.
+async function motifSamples(page, count = 4, delay = 280) {
+  const samples = [];
+  for (let index = 0; index < count; index++) {
+    samples.push(await renderedAmbientFrame(page, delay));
+    if (index + 1 < count) await page.waitForTimeout(delay);
+  }
+  return samples;
+}
+
+function visibleGroup(samples, name, label) {
+  const present = samples.map(sample => sample[name]).filter(group => group?.length);
+  assert.ok(present.length >= Math.ceil(samples.length / 2), `${label} paints its required ${name} family in independently sampled real frames`);
+  return present.flat();
+}
+
+function moves(points) {
+  return points.slice(1).map((point, index) => Math.hypot(point.x - points[index].x, point.y - points[index].y));
+}
+
+function dominantComponents(samples, name, label) {
+  return samples.map(sample => {
+    const components = sample[name] ?? [];
+    return components.length ? [...components].sort((left, right) => right.count - left.count)[0] : null;
+  }).filter(Boolean);
+}
+
+function assertApprovedMotif(samples, theme, label) {
+  if (theme === "Nurgle") {
+    const green = visibleGroup(samples, "nurgleGreen", label);
+    // The v2 bodies are exact approved PNG assets, verified separately at the
+    // browser response boundary below.  Green remains a distinct lower-scene
+    // moss observation; it must not become an obsolete colour proxy for the
+    // two illustrated fly bodies.
+    // WebGL readPixels coordinates start at the bottom. Convert a component's
+    // bounding box before making the wide-screen lower-scene assertion: the
+    // previous raw maxY comparison accidentally tested the upper half.
+    const mossStreak = point => point.width >= 8 && point.height <= 10 && point.width >= point.height * 1.4;
+    assert.ok(green.some(mossStreak), `${label} retains a distinct compact horizontal moss-paint footprint rather than a broad green wash`);
+    if (samples[0].bufferWidth >= 1200) {
+      assert.ok(green.some(point => (
+        mossStreak(point) && samples[0].bufferHeight - point.maxY > samples[0].bufferHeight * .42
+      )), `${label} keeps broken moss paint in the lower CSS-coordinate scene instead of replacing it with header-only colour`);
+    }
+    return;
+  }
+  if (theme === "Khorne") {
+    const copper = visibleGroup(samples, "khorneCopper", label);
+    assert.ok(copper.some(point => point.height > point.width * 1.18 && point.height >= 10), `${label} paints a vertically tapered copper spark footprint, not a round halo`);
+    assert.ok(copper.some(point => point.height < samples[0].bufferHeight * .55), `${label} keeps the spark treatment local to its existing anchor rather than filling the scene`);
+    assert.ok(moves(dominantComponents(samples, "khorneCopper", label)).some(step => step > .5), `${label} shows an upward/fading spark phase in real frames`);
+    return;
+  }
+  if (theme === "Tzeentch") {
+    const cyan = visibleGroup(samples, "tzeentchCyan", label), violet = visibleGroup(samples, "tzeentchViolet", label);
+    assert.ok(cyan.some(point => point.width > 6 || point.height > 6) && violet.some(point => point.width > 6 || point.height > 6), `${label} paints two short unequal cyan and violet glints rather than one merged colour spot`);
+    const cyanSteps = moves(dominantComponents(samples, "tzeentchCyan", label)), violetSteps = moves(dominantComponents(samples, "tzeentchViolet", label));
+    assert.ok(cyanSteps.some(step => step > .4) && violetSteps.some(step => step > .4), `${label} gives both coloured glints observable live phases`);
+    assert.ok(cyanSteps.some((step, index) => Math.abs(step - (violetSteps[index] ?? 0)) > .35), `${label} keeps cyan and violet glints independently phased rather than synchronized`);
+    return;
+  }
+  const lilac = visibleGroup(samples, "slaaneshLilac", label);
+  const silver = samples.map(sample => sample.slaaneshSilverPaint).filter(Boolean);
+  assert.ok(lilac.some(point => Math.max(point.width, point.height) > Math.min(point.width, point.height) * 1.7), `${label} paints a thin grey-lilac ribbon footprint rather than a circular haze`);
+  assert.ok(silver.length >= 1, `${label} retains an actual sparse silver-dust paint observation beside the ribbon`);
+  const ribbonTrack = trackCore(samples.map(sample => sample.slaaneshLilac.filter(point => (
+    Math.max(point.width, point.height) > Math.min(point.width, point.height) * 1.7
+  ))), samples[0].slaaneshLilac.find(point => Math.max(point.width, point.height) > Math.min(point.width, point.height) * 1.7), 44);
+  const ribbonSteps = moves(ribbonTrack);
+  assert.ok(ribbonTrack.length >= 3 && ribbonSteps.some(step => step > .15) && ribbonSteps.every(step => step < 44), `${label} keeps one observed ribbon visibly slow without a static or teleporting phase`);
+}
+
+test("Nurgle Motion loads the approved Mokhovik and Puzan v2 sheets across real Task and All tasks", {timeout: 75_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1920, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    // Register these before the app loads so a future preload cannot evade
+    // observation. The isolated fixture prevents any task-provided code from
+    // running while the real route, canvas and navigation remain exercised.
+    const assets = new Map();
+    const assetResponses = new Map([...nurgleV2Assets.keys()].map(path => [path, page.waitForResponse(response => (
+      new URL(response.url()).pathname === path
+    ), {timeout: 10_000})]));
+    await installAmbientFramebufferProbe(page, true, true);
+    const diagnostics = await prepare(page);
+    await chooseTheme(page, "Nurgle");
+    await expectAmbient(page, "nurgle", "running");
+
+    // Join every waiter before observing any one response: on a deliberately
+    // old build all four are still handled as one clean, discriminating RED.
+    const responses = await Promise.all([...assetResponses.entries()].map(async ([path, responsePromise]) => [path, await responsePromise]));
+    for (const [path, response] of responses) {
+      assert.equal(response.status(), 200, `Nurgle Motion serves ${path} to the real browser`);
+      const body = await response.body();
+      const hash = createHash("sha256").update(body).digest("hex").toUpperCase();
+      assets.set(path, hash);
+      const {width, height} = pngDimensions(body);
+      const expectedSheet = nurgleV2SheetGeometry.get(path);
+      assert.deepEqual({width, height}, {width: expectedSheet.width, height: expectedSheet.height}, `${path} retains its approved ${expectedSheet.frames}-frame ${expectedSheet.fps}fps sheet geometry`);
+    }
+    assert.deepEqual(assets, nurgleV2Assets, "Nurgle Motion receives exactly the approved Mokhovik and Puzan v2 flight/turn sheets");
+
+    const taskFrames = await motifSamples(page, 4, 280);
+    assertApprovedMotif(taskFrames, "Nurgle", "1920px Nurgle Task");
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    await expectAmbient(page, "nurgle", "running");
+    const allTasksFrames = await motifSamples(page, 4, 280);
+    assertApprovedMotif(allTasksFrames, "Nurgle", "1920px Nurgle All tasks");
+
+    const surface = await ambientSurface(page);
+    assert.equal(surface.canvasCount, 1, "Nurgle navigation preserves one real ambient canvas rather than leaving a ghost layer");
+    assertDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("Nurgle Motion keeps one nonblocking ambient surface when an approved turn sheet is unavailable", {timeout: 45_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1600, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    // A zero-content success response is a controlled, harmless decoder
+    // failure: it exercises the app's asset fallback without a real network
+    // outage or any production implementation knowledge.
+    await page.route("**/cattasks/ambient/nurgle/mokhovik/turn.png", route => route.fulfill({status: 204}));
+    const missingTurn = page.waitForRequest(request => (
+      new URL(request.url()).pathname === "/cattasks/ambient/nurgle/mokhovik/turn.png"
+    ), {timeout: 10_000});
+    await installAmbientFramebufferProbe(page, true, true);
+    const diagnostics = await prepare(page);
+    await chooseTheme(page, "Nurgle");
+    await missingTurn;
+    await expectAmbient(page, "nurgle", "running");
+    let surface = await ambientSurface(page);
+    assert.equal(surface.canvasCount, 1, "a missing Nurgle turn sheet leaves exactly one fallback ambient canvas on Task");
+    assert.equal(surface.pointerEvents, "none", "the fallback ambient layer cannot intercept Task controls");
+
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    await expectAmbient(page, "nurgle", "running");
+    surface = await ambientSurface(page);
+    assert.equal(surface.canvasCount, 1, "a missing Nurgle turn sheet leaves no ghost canvas after real Task to All tasks navigation");
+    await page.getByRole("button", {name: "Back to task", exact: true}).click();
+    await page.getByRole("heading", {name: "Ambient fixture", exact: true}).waitFor({state: "visible"});
+    assertDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("approved Dark halo and four deity motifs remain distinguishable across the representative responsive matrix", {timeout: 150_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "no-preference"});
+  const page = await context.newPage();
+  try {
+    await installAmbientFramebufferProbe(page, true, true);
+    const diagnostics = await prepare(page);
+    await page.setViewportSize({width: 1440, height: 900});
+    await chooseTheme(page, "Dark");
+    const darkFrames = await motifSamples(page, 4, 300);
+    const cores = darkFrames.flatMap(frame => frame.fireflyCores);
+    const halos = darkFrames.flatMap(frame => frame.fireflyHalos);
+    assert.ok(cores.length >= 4, "1440px Dark exposes real bounded warm cores before evaluating their halo profile");
+    assert.ok(cores.some(point => point.width >= 3 && point.width <= 18 && point.height >= 3 && point.height <= 18), "1440px Dark keeps a compact 3–5 CSS px-scale core rather than only broad ambient paint");
+    // Main's old concentric Graphics rings produce a hollow/broad public
+    // profile. A smooth radial halo must retain a locally balanced footprint
+    // at this bounded scale; this is a geometry negative, not a PIXI-type
+    // or texture implementation assertion.
+    assert.ok(halos.some(halo => halo.shoulder >= 20 && halo.tail >= 22 && halo.shoulder > halo.tail * 1.3), "1440px Dark rejects the old hollow/concentric profile and retains a real-inner, smoothly decaying outer radial tail");
+    // These eight cases collectively cover every required breakpoint, both
+    // actual routes, and each existing construction, without manufacturing a
+    // width × theme × construction × route cross-product.
+    const cases = [
+      {theme: "Nurgle", construction: "Industrial", width: 360, page: "task"},
+      {theme: "Khorne", construction: "Gothic", width: 430, page: "all"},
+      {theme: "Tzeentch", construction: "Armor", width: 622, page: "task"},
+      {theme: "Slaanesh", construction: "Industrial", width: 623, page: "all"},
+      {theme: "Nurgle", construction: "Gothic", width: 683, page: "all"},
+      {theme: "Khorne", construction: "Armor", width: 834, page: "task"},
+      {theme: "Tzeentch", construction: "Industrial", width: 933, page: "all"},
+      {theme: "Slaanesh", construction: "Gothic", width: 1440, page: "task"},
+    ];
+    for (const entry of cases) {
+      await page.setViewportSize({width: entry.width, height: 900});
+      await chooseTheme(page, entry.theme);
+      await chooseConstruction(page, entry.construction);
+      const onAllTasks = await page.getByRole("heading", {name: "All tasks", exact: true}).count() > 0;
+      if ((entry.page === "all") !== onAllTasks) {
+        await page.getByRole("button", {name: entry.page === "all" ? "All tasks" : "Back to task", exact: true}).click();
+        await page.getByRole("heading", {name: entry.page === "all" ? "All tasks" : "Ambient fixture", exact: true}).waitFor({state: "visible"});
+      }
+      await expectAmbient(page, entry.theme.toLowerCase(), "running");
+      const surface = await ambientSurface(page);
+      assert.ok(surface.width > 0 && surface.height > 0 && surface.canvasCount === 1, `${entry.width}px ${entry.theme} has one bounded real ambient surface on ${entry.page}`);
+      // The approved Slaanesh ribbon is deliberately slower than the other
+      // motifs. Give its public phase a longer bounded observation window,
+      // rather than mistaking two near-identical short samples for a static
+      // effect or weakening its distinct-motion contract.
+      const samples = await motifSamples(page, entry.theme === "Slaanesh" ? 6 : 4, entry.theme === "Slaanesh" ? 400 : 280);
+      assertApprovedMotif(samples, entry.theme, `${entry.width}px ${entry.construction} ${entry.theme} ${entry.page}`);
+    }
+
+    assertDiagnostics(diagnostics);
+  } finally {
     await context.close();
     await browser.close();
   }

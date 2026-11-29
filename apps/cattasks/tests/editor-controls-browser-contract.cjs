@@ -768,3 +768,229 @@ test("CatTasks retains completed Test success and failure feedback while hovered
     await browser.close();
   }
 });
+
+test("CatTasks Tzeentch controls keep their violet slate treatment, tab state, and compact reader geometry", {timeout: 75_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 900, height: 1000}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page);
+    const trigger = page.getByRole("button", {name: /Choose theme.*current:/i});
+    await trigger.click();
+    await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: "Tzeentch", exact: true}).click();
+    await page.locator("[data-cattasks-theme='tzeentch']").waitFor({state: "visible"});
+
+    for (const width of [320, 430, 622, 623, 834, 900, 1440]) {
+      await page.setViewportSize({width, height: 1000});
+      const task = page.getByRole("tab", {name: "Task", exact: true});
+      await task.click();
+      await task.hover();
+      const selected = await task.evaluate(node => {
+        const style = getComputedStyle(node);
+        const before = getComputedStyle(node, "::before");
+        const after = getComputedStyle(node, "::after");
+        return {
+          selected: node.getAttribute("aria-selected"),
+          paint: [style.backgroundImage, style.backgroundColor, before.backgroundImage, before.backgroundColor, after.backgroundImage, after.backgroundColor].join(" "),
+        };
+      });
+      assert.equal(selected.selected, "true", `Tzeentch ${width}px Task click selects the real tab before its hover paint is read`);
+      assert.doesNotMatch(selected.paint, /rgb\(171,\s*43,\s*34\)|rgb\(90,\s*26,\s*22\)/, `Tzeentch ${width}px selected Task hover does not regress to the Khorne red face`);
+
+      const hide = page.getByRole("button", {name: /Hide task/, exact: false});
+      const hideGeometry = await hide.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        const owner = node.parentElement?.getBoundingClientRect();
+        const label = node.querySelector("span:not([aria-hidden='true'])")?.getBoundingClientRect();
+        const icon = node.querySelector("[aria-hidden='true']")?.getBoundingClientRect();
+        const visible = rect => Boolean(rect && rect.width > .5 && rect.height > .5);
+        const inside = rect => !rect || !visible(rect) || (rect.left >= box.left - 1 && rect.right <= box.right + 1 && rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1);
+        return {
+          box: {left: box.left, right: box.right, width: box.width, height: box.height},
+          owner: owner && {left: owner.left, right: owner.right},
+          label: label && {visible: visible(label), inside: inside(label)},
+          icon: icon && {visible: visible(icon), inside: inside(icon)},
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      });
+      assert.ok(hideGeometry.box.width >= 44 && hideGeometry.box.height >= 44, `Tzeentch ${width}px Hide task retains a 44px target`);
+      assert.ok(hideGeometry.owner && hideGeometry.box.left >= hideGeometry.owner.left - 1 && hideGeometry.box.right <= hideGeometry.owner.right + 1, `Tzeentch ${width}px Hide task stays in its reader-control owner`);
+      assert.equal(hideGeometry.overflow, 0, `Tzeentch ${width}px Hide task creates no horizontal spill`);
+      assert.ok(hideGeometry.icon?.visible && hideGeometry.icon.inside, `Tzeentch ${width}px Hide task keeps its chevron entirely inside the hit target`);
+      if (width >= 622) assert.ok(hideGeometry.label?.visible && hideGeometry.label.inside, `Tzeentch ${width}px keeps the full Hide task label inside its action`);
+      else assert.ok(!hideGeometry.label?.visible || hideGeometry.label.inside, `Tzeentch ${width}px either fits Hide task text or intentionally reduces to its accessible icon action`);
+
+      const run = page.getByRole("button", {name: runLabel, exact: true});
+      const testButton = page.getByRole("button", {name: testLabel, exact: true});
+      assertPaintedRunContrast(await paintedRunFace(run), `Tzeentch ${width}px Run`);
+      const actionPaint = await page.evaluate(() => [...document.querySelectorAll("button[aria-label='Run Code'], button[aria-label='Test solution']")].map(node => {
+        const style = getComputedStyle(node);
+        const box = node.getBoundingClientRect();
+        return {name: node.getAttribute("aria-label"), radius: style.borderTopLeftRadius, color: style.color, paint: `${style.backgroundImage} ${style.backgroundColor}`, text: node.innerText.trim(), clientWidth: node.clientWidth, scrollWidth: node.scrollWidth, box: {left: box.left, right: box.right, width: box.width, height: box.height}};
+      }));
+      const tzeentchRun = actionPaint.find(action => action.name === runLabel);
+      const tzeentchTest = actionPaint.find(action => action.name === testLabel);
+      for (const action of [tzeentchRun, tzeentchTest]) {
+        assert.ok(action && action.box.width >= 44 && action.box.height >= 44 && action.box.left >= 0 && action.box.right <= width, `Tzeentch ${width}px ${action?.name ?? "action"} remains a visible 44px target`);
+        assert.ok(action.scrollWidth <= action.clientWidth, `Tzeentch ${width}px ${action.name} visible label is not clipped`);
+        assert.ok(Number.parseFloat(action.radius) <= 3.1, `Tzeentch ${width}px ${action.name} keeps the approved near-square control geometry`);
+      }
+      assert.equal(tzeentchRun.text, "Run", `Tzeentch ${width}px Run remains ordinary visible DOM text`);
+      assert.equal(tzeentchTest.text, testLabel, `Tzeentch ${width}px Test solution remains ordinary visible DOM text`);
+      assert.match(tzeentchRun.paint, /rgb\(.*\)/, `Tzeentch ${width}px Run exposes a rendered slate/gold CSS face`);
+      assert.match(tzeentchTest.paint, /rgb\(.*\)/, `Tzeentch ${width}px Test solution exposes a rendered violet CSS face`);
+    }
+
+    const hide = page.getByRole("button", {name: /Hide task/, exact: false});
+    await hide.focus();
+    await page.keyboard.press("Enter");
+    const show = page.getByRole("button", {name: "Show task", exact: true});
+    await show.waitFor({state: "visible"});
+    assert.equal(await show.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, "Tzeentch collapse restores keyboard focus to the replacement Show task control");
+    await page.keyboard.press("Enter");
+    const restored = page.getByRole("button", {name: /Hide task/, exact: false});
+    await restored.waitFor({state: "visible"});
+    assert.equal(await restored.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, "Tzeentch expansion restores keyboard focus to Hide task");
+    assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "Tzeentch control regression checks use only the inert catalogue and never execute editor code");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("CatTasks Tzeentch Industrial keeps the registered header art exposed through real inert task navigation", {timeout: 60_000}, async () => {
+  const navigationCatalog = {
+    version: 1,
+    tasks: [catalog.tasks[0], {
+      ...catalog.tasks[0],
+      id: "editor-navigation-fixture",
+      title: "Second inert editor fixture",
+      description: "A second inert catalog task used only to prove native header navigation.",
+    }],
+  };
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 900, height: 1000}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = diagnosticsFor(page);
+    await page.route("**/task-catalog.v1.json", route => {
+      diagnostics.catalogRequests.push(`${route.request().method()} ${route.request().url()}`);
+      return route.fulfill({contentType: "application/json", body: JSON.stringify(navigationCatalog)});
+    });
+    const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+    assert.equal(response?.status(), 200, "the inert Tzeentch navigation route responds successfully");
+    await page.getByRole("button", {name: runLabel, exact: true}).waitFor();
+
+    const chooser = page.getByRole("button", {name: /Choose theme.*current:/i});
+    await chooser.click();
+    await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: "Tzeentch", exact: true}).click();
+    await chooser.click();
+    await page.getByRole("group", {name: "Header construction", exact: true}).getByRole("button", {name: "Industrial", exact: true}).click();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector("button[aria-label*='Choose theme']")?.getAttribute("aria-expanded") === "false");
+    const header = page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'][data-v146-mode='task']");
+    await header.waitFor({state: "visible"});
+
+    for (const width of [430, 900]) {
+      await page.setViewportSize({width, height: 1000});
+      const controls = await header.evaluate(node => {
+        const headerBox = node.getBoundingClientRect();
+        const read = (nativeSelector, artworkSelector) => {
+          const native = node.querySelector(nativeSelector);
+          const artwork = node.querySelector(artworkSelector);
+          if (!native || !artwork) throw new Error(`missing ${nativeSelector} or ${artworkSelector}`);
+          const style = getComputedStyle(native);
+          const box = native.getBoundingClientRect();
+          const art = artwork.getBoundingClientRect();
+          const center = {x: box.left + box.width / 2, y: box.top + box.height / 2};
+          const centerHit = document.elementFromPoint(center.x, center.y);
+          return {
+            backgroundColor: style.backgroundColor,
+            backgroundImage: style.backgroundImage,
+            borderColor: style.borderColor,
+            focusOutline: style.outlineStyle,
+            disabled: native.hasAttribute("disabled"),
+            centerHitsNative: centerHit !== null && native.contains(centerHit),
+            centerHit: centerHit?.getAttribute("aria-label") ?? centerHit?.tagName ?? null,
+            nativeCenterWithinArt: center.x >= art.left - 1 && center.x <= art.right + 1 && center.y >= art.top - 1 && center.y <= art.bottom + 1,
+            native: {left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height},
+            art: {left: art.left, right: art.right, top: art.top, bottom: art.bottom, width: art.width, height: art.height},
+          };
+        };
+        return {
+          header: {top: headerBox.top, bottom: headerBox.bottom},
+          back: read("[data-v146-back]", "[data-wh7-control='back']"),
+          previous: read("[data-v146-nav='previous']", "[data-wh7-control='previous']"),
+          next: read("[data-v146-nav='next']", "[data-wh7-control='next']"),
+        };
+      });
+      for (const [name, control] of Object.entries(controls).filter(([name]) => name !== "header")) {
+        assert.equal(control.backgroundImage, "none", `Tzeentch Industrial ${width}px ${name} leaves the registered control painting visible`);
+        assert.match(control.backgroundColor, /rgba?\(0,\s*0,\s*0,\s*0\)/, `Tzeentch Industrial ${width}px ${name} keeps a transparent native face`);
+        assert.match(control.borderColor, /rgba?\(0,\s*0,\s*0,\s*0\)/, `Tzeentch Industrial ${width}px ${name} keeps a transparent native border`);
+        assert.ok(control.native.width >= 44 && control.native.height >= 44, `Tzeentch Industrial ${width}px ${name} retains a 44px native hit target`);
+        assert.ok(control.art.width > 0 && control.art.height > 0, `Tzeentch Industrial ${width}px ${name} retains its registered decorative art`);
+        assert.ok(control.nativeCenterWithinArt, `Tzeentch Industrial ${width}px ${name} centers its native hit target within the registered art bounds`);
+        assert.ok(control.centerHitsNative, `Tzeentch Industrial ${width}px ${name} receives pointer hit testing at the native target center instead of ${control.centerHit}`);
+      }
+      assert.equal(controls.previous.disabled, true, `Tzeentch Industrial ${width}px first task disables Previous`);
+      const nextControl = page.getByRole("button", {name: "Select next task", exact: true});
+      await nextControl.focus();
+      assert.equal(await nextControl.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, `Tzeentch Industrial ${width}px enabled Next exposes keyboard focus`);
+    }
+
+    const next = page.getByRole("button", {name: "Select next task", exact: true});
+    await next.click();
+    await page.getByRole("heading", {name: "Second inert editor fixture", exact: true}).waitFor({state: "visible"});
+    assert.equal(await page.getByRole("button", {name: "Select previous task", exact: true}).isDisabled(), false, "Second inert task enables Previous through the native header route");
+    await page.getByRole("button", {name: "Select previous task", exact: true}).click();
+    await page.getByRole("heading", {name: "Editor fixture", exact: true}).waitFor({state: "visible"});
+
+    const allTasks = page.getByRole("button", {name: "All tasks", exact: true});
+    await allTasks.focus();
+    const taskHeaderBottom = await header.evaluate(node => node.getBoundingClientRect().bottom);
+    await page.keyboard.press("Enter");
+    const back = page.getByRole("button", {name: "Back to task", exact: true});
+    await back.waitFor({state: "visible"});
+    const catalogueHeader = page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'][data-v146-mode='catalogue']");
+    const catalogueHeaderBottom = await catalogueHeader.evaluate(node => node.getBoundingClientRect().bottom);
+    assert.ok(Math.abs(catalogueHeaderBottom - taskHeaderBottom) <= 1, "Tzeentch Industrial Task and catalogue share one aligned header baseline");
+    const catalogueBack = await catalogueHeader.evaluate(node => {
+      const native = node.querySelector("[data-v146-back]");
+      const artwork = node.querySelector("[data-wh7-control='back']");
+      if (!native || !artwork) throw new Error("catalogue Back control or art unavailable");
+      const style = getComputedStyle(native);
+      const box = native.getBoundingClientRect();
+      const art = artwork.getBoundingClientRect();
+      const center = {x: box.left + box.width / 2, y: box.top + box.height / 2};
+      const centerHit = document.elementFromPoint(center.x, center.y);
+      return {
+        backgroundColor: style.backgroundColor,
+        backgroundImage: style.backgroundImage,
+        borderColor: style.borderColor,
+        centerHitsNative: centerHit !== null && native.contains(centerHit),
+        centerHit: centerHit?.getAttribute("aria-label") ?? centerHit?.tagName ?? null,
+        nativeCenterWithinArt: center.x >= art.left - 1 && center.x <= art.right + 1 && center.y >= art.top - 1 && center.y <= art.bottom + 1,
+        native: {width: box.width, height: box.height},
+        art: {width: art.width, height: art.height},
+      };
+    });
+    assert.equal(catalogueBack.backgroundImage, "none", "Tzeentch Industrial catalogue Back leaves the registered control painting visible");
+    assert.match(catalogueBack.backgroundColor, /rgba?\(0,\s*0,\s*0,\s*0\)/, "Tzeentch Industrial catalogue Back keeps a transparent native face");
+    assert.match(catalogueBack.borderColor, /rgba?\(0,\s*0,\s*0,\s*0\)/, "Tzeentch Industrial catalogue Back keeps a transparent native border");
+    assert.ok(catalogueBack.native.width >= 44 && catalogueBack.native.height >= 44, "Tzeentch Industrial catalogue Back retains a 44px native hit target");
+    assert.ok(catalogueBack.art.width > 0 && catalogueBack.art.height > 0, "Tzeentch Industrial catalogue Back retains its registered decorative art");
+    assert.ok(catalogueBack.nativeCenterWithinArt, "Tzeentch Industrial catalogue Back centers its native hit target within the registered art bounds");
+    assert.ok(catalogueBack.centerHitsNative, `Tzeentch Industrial catalogue Back receives pointer hit testing at the native target center instead of ${catalogueBack.centerHit}`);
+    await back.focus();
+    assert.equal(await back.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, "Tzeentch Industrial catalogue Back exposes keyboard focus");
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", {name: "Editor fixture", exact: true}).waitFor({state: "visible"});
+    const restoredAllTasks = page.getByRole("button", {name: "All tasks", exact: true});
+    assert.equal(await restoredAllTasks.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, "Tzeentch catalogue Back returns keyboard focus to All tasks on the selected task");
+    assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "Tzeentch Industrial navigation stays on the inert catalogue and never executes editor code");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
