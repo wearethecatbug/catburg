@@ -854,7 +854,6 @@
 :global([data-cattasks-theme='khorne']) .pageControls .currentPage { border-color: var(--khorne-metal-bright); background: var(--khorne-primary); color: #fff2cf; }
 
 @container (max-width: 859px) {
-    :global([data-cattasks-theme='khorne']) .catalogueLayout { grid-template-columns: 1fr; }
     :global([data-cattasks-theme='khorne']) .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
     :global([data-cattasks-theme='khorne']) .searchLabel { grid-column: 1 / -1; }
     :global([data-cattasks-theme='khorne']) .difficultyFilter { grid-column: 1; }
@@ -988,7 +987,6 @@
 }
 
 @container (max-width: 859px) {
-    :global([data-cattasks-theme='nurgle']) .catalogueLayout { grid-template-columns: 1fr; }
     :global([data-cattasks-theme='nurgle']) .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
     :global([data-cattasks-theme='nurgle']) .searchLabel { grid-column: 1 / -1; }
     :global([data-cattasks-theme='nurgle']) .difficultyFilter { grid-column: 1; }
@@ -1236,11 +1234,6 @@
 }
 
 @container (max-width: 859px) {
-    :global([data-cattasks-theme='light']) .catalogueLayout,
-    :global([data-cattasks-theme='dark']) .catalogueLayout {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
     :global([data-cattasks-theme='light']) .filters,
     :global([data-cattasks-theme='dark']) .filters {
         border-right: 0;
@@ -1365,10 +1358,6 @@
 }
 
 @container (max-width: 859px) {
-    :global([data-khorne-workspace]) .catalogueLayout {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
     :global([data-khorne-workspace]) .filters {
         border-right: 0;
         border-bottom: 1px solid var(--cattasks-catalogue-border);
@@ -1454,11 +1443,6 @@
 :global([data-cattasks-theme='tzeentch']) .pageControls .currentPage { border-color: #67519a; background: #233f81; color: #e8e9f1; }
 
 @container (max-width: 859px) {
-    :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .catalogueLayout {
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-areas: 'management' 'filters' 'list';
-    }
-
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .rows { min-width: 0; }
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .row { grid-template-columns: minmax(28px, auto) minmax(0, 1fr) minmax(0, auto); }
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .pagination { flex-wrap: wrap; justify-content: center; gap: 8px; }
@@ -1564,6 +1548,14 @@
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .filters.filtersOpen { border-color: ButtonText; background: Canvas; box-shadow: none; }
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .pageControls button { color: ButtonText; }
     :global(:is([data-cattasks-theme='slaanesh'], [data-cattasks-theme='tzeentch'])) .pageControls .currentPage { border-color: Highlight; background: Highlight; color: HighlightText; }
+}
+
+@container (max-width: 859px) {
+    :global([data-cattasks-theme]) .catalogueLayout,
+    :global([data-khorne-workspace]) .catalogueLayout {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: 'management' 'filters' 'list';
+    }
 }
 
 /* Keep the compact catalogue order deterministic after every theme cascade. */

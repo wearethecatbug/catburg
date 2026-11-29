@@ -831,23 +831,24 @@ test("compact catalogue keeps management reachable while collapsed and retains r
   }
 });
 
-test("Slaanesh and Tzeentch catalogue reflow only the 841 through 859px workspace band", {timeout: 120_000}, async () => {
+test("all six theme catalogues reflow only the 841 through 859px workspace band", {timeout: 120_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
 
   try {
-    for (const theme of ["Slaanesh", "Tzeentch"]) {
-      for (const requestedWidth of [839, 841, 850, 858, 860]) {
-        const context = await browser.newContext({viewport: {width: 1536, height: 1100}});
-        const page = await context.newPage();
-        const diagnostics = await prepare(page, route => route.fulfill({contentType: "application/json", body: JSON.stringify(catalog)}));
+    for (const theme of ["Light", "Dark", "Khorne", "Nurgle", "Slaanesh", "Tzeentch"]) {
+      const context = await browser.newContext({viewport: {width: 1536, height: 1100}});
+      const page = await context.newPage();
+      const diagnostics = await prepare(page, route => route.fulfill({contentType: "application/json", body: JSON.stringify(catalog)}));
 
-        try {
-          const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
-          assert.equal(response.status(), 200, `${theme} ${requestedWidth}px starts from the inert catalogue fixture`);
-          await page.getByRole("button", {name: /Choose theme.*current:/i}).click();
-          await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: theme, exact: true}).click();
-          await page.getByRole("button", {name: "All tasks", exact: true}).click();
-          await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+      try {
+        const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+        assert.equal(response.status(), 200, `${theme} starts from the inert catalogue fixture`);
+        await page.getByRole("button", {name: /Choose theme.*current:/i}).click();
+        await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: theme, exact: true}).click();
+        await page.getByRole("button", {name: "All tasks", exact: true}).click();
+        await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+
+        for (const requestedWidth of [839, 841, 850, 858, 860]) {
 
           const actualWorkspaceWidth = await setCatalogueWorkspaceWidth(page, requestedWidth);
           assert.ok(Math.abs(actualWorkspaceWidth - requestedWidth) <= 2, `${theme} calibrates the actual catalogue workspace for ${requestedWidth}px without treating the viewport as its breakpoint`);
@@ -891,13 +892,13 @@ test("Slaanesh and Tzeentch catalogue reflow only the 841 through 859px workspac
             assert.ok(Math.min(...rowBoxes.map(box => box.top)) >= controlsBottom - 1, `${theme} ${actualWorkspaceWidth}px places the real list below management and visible filters`);
           }
 
-          assert.deepEqual(diagnostics.consoleErrors, []);
-          assert.deepEqual(diagnostics.pageErrors, []);
-          assert.deepEqual(diagnostics.failedRequests, []);
-          assert.deepEqual(diagnostics.failedResponses, []);
-        } finally {
-          await context.close();
         }
+        assert.deepEqual(diagnostics.consoleErrors, []);
+        assert.deepEqual(diagnostics.pageErrors, []);
+        assert.deepEqual(diagnostics.failedRequests, []);
+        assert.deepEqual(diagnostics.failedResponses, []);
+      } finally {
+        await context.close();
       }
     }
   } finally {
