@@ -503,3 +503,70 @@
         --action-face-top: #44245d; --action-face-bottom: #2f183f; --action-hover-top: #5c327a; --action-hover-bottom: #3b204f; --action-border: #8f74aa; --action-hover-border: #c9b6dd; --action-ink: #fff8ff;
     }
 }
+
+/* The Tzeentch reference uses compact metal controls, not the Capybara
+ * pill silhouette. These remain native buttons so pending, result and focus
+ * behavior stay shared with every other theme. */
+:global([data-cattasks-theme='tzeentch']) .button[data-variant] {
+    flex-basis: 100px;
+    width: 100px;
+    min-height: 44px;
+    padding: 4px 12px;
+    border-radius: 3px;
+    font-size: 16px;
+}
+
+:global([data-cattasks-theme='tzeentch']) .button[data-variant='test'] {
+    flex-basis: 152px;
+    width: 152px;
+}
+
+:global([data-cattasks-theme='tzeentch']) .button[data-variant='run'] {
+    --action-face-top: #333936;
+    --action-face-bottom: #1b211f;
+    --action-hover-top: #414945;
+    --action-hover-bottom: #252d2a;
+    --action-border: #a58b54;
+    --action-hover-border: #d4bd7b;
+    --action-ink: #f4e9d3;
+    --action-rim-top: rgb(244 233 211 / 22%);
+    --action-rim-bottom: rgb(0 0 0 / 48%);
+}
+
+:global([data-cattasks-theme='tzeentch']) .button[data-variant='test']:not([data-result]) {
+    --action-face-top: #44245d;
+    --action-face-bottom: #2f183f;
+    --action-hover-top: #5c327a;
+    --action-hover-bottom: #3b204f;
+    --action-border: #a789c4;
+    --action-hover-border: #d1bce5;
+    --action-ink: #fff8ff;
+}
+
+:global([data-cattasks-theme='tzeentch']) .button:focus-visible {
+    outline-color: #83cee6;
+}
+
+@media (forced-colors: active) {
+    :global([data-cattasks-theme='tzeentch']) .button[data-variant],
+    :global([data-cattasks-theme='tzeentch']) .button[data-variant]:not(:disabled):hover,
+    :global([data-cattasks-theme='tzeentch']) .button[data-variant]:not(:disabled):active {
+        border-color: ButtonText;
+        background: ButtonFace;
+        color: ButtonText;
+    }
+
+    :global([data-cattasks-theme='tzeentch']) .button[data-variant]::before,
+    :global([data-cattasks-theme='tzeentch']) .button[data-variant]::after {
+        display: none;
+    }
+
+    :global([data-cattasks-theme='tzeentch']) .button[data-variant]:focus-visible {
+        outline-color: Highlight;
+    }
+
+    :global([data-cattasks-theme='tzeentch']) .button[data-variant]:disabled {
+        border-color: GrayText;
+        color: GrayText;
+    }
+}
