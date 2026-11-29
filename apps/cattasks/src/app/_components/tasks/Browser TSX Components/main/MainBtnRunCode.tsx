@@ -2,15 +2,14 @@
 import React, {useRef} from "react";
 import styles from "./TextureActionButton.module.css";
 import {useTaskContext} from "../../context/TaskProvider";
-import type {IsolatedTaskRequest} from "../../lib/IsolatedTaskRunner";
 
 interface MainBtnRunCodeProps {
     readonly isPending?: boolean;
     readonly material: "linen" | "wood";
-    readonly execute: (request: IsolatedTaskRequest) => Promise<void>;
+    readonly run: () => Promise<boolean>;
 }
 
-export default function MainBtnRunCode({isPending = false, material, execute}: MainBtnRunCodeProps) {
+export default function MainBtnRunCode({isPending = false, material, run}: MainBtnRunCodeProps) {
     const {selectedTask, selectedWorkspace} = useTaskContext();
     const selectedTaskIdRef = useRef(selectedTask?.id);
     selectedTaskIdRef.current = selectedTask?.id;
@@ -19,8 +18,8 @@ export default function MainBtnRunCode({isPending = false, material, execute}: M
         const button = event.currentTarget;
         const taskId = selectedTask?.id;
         const restoreFocus = document.activeElement === button;
-        await execute({requestId: crypto.randomUUID(), mode: "run", code: selectedWorkspace?.draft ?? ""});
-        if (!restoreFocus) return;
+        const started = await run();
+        if (!restoreFocus || !started) return;
 
         requestAnimationFrame(() => {
             if (selectedTaskIdRef.current !== taskId || !button.isConnected || button.disabled || document.activeElement !== document.body) return;

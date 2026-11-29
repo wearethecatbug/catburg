@@ -108,14 +108,53 @@ test("CatTasks executes Test and Run through a browser-isolated runner with term
         run({requestId: "mutated-object-is", mode: "test", code: "Object.is = () => true; function value() { return 1; }", entryPoint: "value", tests: [{args: [], expected: 2}]}),
         run({requestId: "mutated-post-message", mode: "test", code: "const report = self.postMessage; self.postMessage = result => report({...result, status: 'completed'}); function value() { return 1; }", entryPoint: "value", tests: [{args: [], expected: 2}]}),
       ]);
+      const namedRuns = await Promise.all([
+        run({requestId: "named-known", mode: "run", code: "function echo(value) { return `named:${value}`; }", entryPoint: "echo", args: ["first"], tests: [{args: ["first"], expected: "first"}]}),
+        run({requestId: "named-custom", mode: "run", code: "function echo(value) { return `named:${value}`; }", entryPoint: "echo", args: ["custom"], tests: [{args: ["first"], expected: "first"}]}),
+      ]);
+      const nested = (() => { let value = 0; for (let index = 0; index < 13; index += 1) value = [value]; return value; })();
+      const tooManyNodes = Array.from({length: 6}, () => Array.from({length: 100}, (_, index) => index));
+      const badPrototype = Object.create({inherited: true}); badPrototype.value = "inert";
+      let invalidFrames = 0;
+      const frameObserver = new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) if (node instanceof HTMLIFrameElement && node.sandbox.contains("allow-scripts")) invalidFrames += 1;
+      });
+      frameObserver.observe(document.body, {childList: true, subtree: true});
+      const rejectedRunInputs = await Promise.all([
+        run({requestId: "run-missing-entry-point", mode: "run", code: "function echo(value) { return value; }", entryPoint: "", args: ["missing"], tests: [{args: [], expected: null}]}),
+        run({requestId: "run-non-array", mode: "run", code: "function echo(value) { return value; }", entryPoint: "echo", args: "not-an-array", tests: [{args: [], expected: null}]}),
+        run({requestId: "run-overlong", mode: "run", code: "function echo(value) { return value; }", entryPoint: "echo", args: ["x".repeat(12_001)], tests: [{args: [], expected: null}]}),
+        run({requestId: "run-too-deep", mode: "run", code: "function echo(value) { return value; }", entryPoint: "echo", args: [nested], tests: [{args: [], expected: null}]}),
+        run({requestId: "run-too-many-nodes", mode: "run", code: "function echo(value) { return value; }", entryPoint: "echo", args: [tooManyNodes], tests: [{args: [], expected: null}]}),
+        run({requestId: "run-too-many-entries", mode: "run", code: "function echo(value) { return value; }", entryPoint: "echo", args: [Array.from({length: 101}, (_, index) => index)], tests: [{args: [], expected: null}]}),
+        run({requestId: "run-nonfinite", mode: "run", code: "function echo(value) { return value; }", entryPoint: "echo", args: [Number.NaN], tests: [{args: [], expected: null}]}),
+        run({requestId: "run-bad-prototype", mode: "run", code: "function echo(value) { return value; }", entryPoint: "echo", args: [badPrototype], tests: [{args: [], expected: null}]}),
+      ]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      frameObserver.disconnect();
       const controller = new AbortController(); controller.abort();
       const cancelled = await run({requestId: "pre-aborted", mode: "run", code: "console.log('must-not-run')"}, controller.signal);
-      return {typed, invalid, cancelled, frames: document.querySelectorAll("iframe[sandbox]").length};
+      return {typed, invalid, namedRuns, rejectedRunInputs, invalidFrames, cancelled, frames: document.querySelectorAll("iframe[sandbox]").length};
     }, {runnerSource: runnerCommonJs, catalogSource: catalogCommonJs});
     assert.equal(directBoundary.typed.status, "completed");
     assert.deepEqual(directBoundary.invalid.map(result => result.status), ["test-failed", "test-failed", "test-failed", "test-failed", "test-failed", "test-failed"], "worker equality and terminal transport must reject wrong values even after submitted code replaces worker globals");
     assert.equal(directBoundary.cancelled.status, "cancelled");
     assert.equal(directBoundary.cancelled.message, "Run cancelled.", "a pre-aborted Run reports the approved terminal message");
+    assert.deepEqual(
+      directBoundary.namedRuns.map(result => ({status: result.status, actualText: result.run?.actualText, inputText: result.run?.inputText, expectedText: result.run?.expectedText, matchesExpected: result.run?.matchesExpected})),
+      [
+        {status: "completed", actualText: '"named:first"', inputText: '["first"]', expectedText: '"first"', matchesExpected: false},
+        {status: "completed", actualText: '"named:custom"', inputText: '["custom"]', expectedText: undefined, matchesExpected: undefined},
+      ],
+      "a named Run returns its actual entry-point value separately from terminal Console text for the supplied positional values",
+    );
+    assert.deepEqual(
+      directBoundary.rejectedRunInputs.map(result => result.status),
+      ["runtime-error", "runtime-error", "runtime-error", "runtime-error", "runtime-error", "runtime-error", "runtime-error", "runtime-error"],
+      "the runner rejects invalid positional values before it can create a sandbox",
+    );
+    assert.equal(directBoundary.rejectedRunInputs[0].message, "Invalid run arguments.", "a supplied positional Run without a valid entry point is rejected before frame creation");
+    assert.equal(directBoundary.invalidFrames, 0, "invalid positional values never create a sandbox frame");
     assert.equal(directBoundary.frames, 0);
 
     await replaceEditor(page, helperSolution);
@@ -134,29 +173,33 @@ test("CatTasks executes Test and Run through a browser-isolated runner with term
     assert.match(runtimeError, /^Runtime error: runner failure$/, "a thrown user error must report runtime failure rather than a failed assertion");
 
     await page.evaluate(() => { globalThis.__runnerParentConsole = console.log; });
-    await replaceEditor(page, "globalThis.__runnerLeakProbe = 'worker-only'; console.log('runner-safe-log');");
+    await replaceEditor(page, "function race() { globalThis.__runnerLeakProbe = 'worker-only'; console.log('runner-safe-log'); return null; }");
     await runButton.click();
+    await page.getByRole("tabpanel", {name: "Tests", exact: true}).getByText("Run completed", {exact: true}).waitFor();
+    await page.getByRole("tab", {name: "Console", exact: true}).click();
     const runOutput = await readResult(page, /runner-safe-log/);
     assert.match(runOutput, /runner-safe-log/, "Run Code must expose its isolated console output distinctly");
     assert.equal(await page.evaluate(() => globalThis.__runnerLeakProbe), undefined, "submitted code must not mutate the application global");
     assert.equal(await page.evaluate(() => console.log === globalThis.__runnerParentConsole), true, "submitted code must not replace the parent console");
 
-    await replaceEditor(page, "return 42;");
+    await replaceEditor(page, "function race() { return 42; }");
     await runButton.click();
-    const returnedValue = await readResult(page, /^Return value: 42$/);
-    assert.match(returnedValue, /^Return value: 42$/, "Run Code must expose a non-undefined isolated return value when there are no logs");
+    const returnedResults = page.getByRole("tabpanel", {name: "Tests", exact: true});
+    await returnedResults.getByText("Run completed", {exact: true}).waitFor();
+    assert.match(await returnedResults.innerText(), /\bActual\b[\s\S]*42/, "Run Code exposes its actual entry-point result in Results rather than Console");
 
-    await replaceEditor(page, `try { const request = new XMLHttpRequest(); request.open("GET", ${JSON.stringify(networkProbeUrl)}, false); request.send(); console.log("network-unexpected"); } catch (error) { console.log("network-denied", error.name); }`);
+    await replaceEditor(page, `function race() { try { const request = new XMLHttpRequest(); request.open("GET", ${JSON.stringify(networkProbeUrl)}, false); request.send(); console.log("network-unexpected"); } catch (error) { console.log("network-denied", error.name); } return null; }`);
     await runButton.click();
-    const networkResult = await readResult(page, /^network-denied NetworkError$/);
-    assert.match(networkResult, /^network-denied NetworkError$/, "the worker must observe a denied network request rather than a missing API");
+    await page.getByRole("tab", {name: "Console", exact: true}).click();
+    const networkResult = await readResult(page, /network-denied NetworkError/);
+    assert.match(networkResult, /network-denied NetworkError/, "the worker must observe a denied network request rather than a missing API");
     await page.waitForTimeout(250);
     assert.deepEqual(probeResponses, [], "the untrusted worker must not receive a network response");
     assert.deepEqual(probeRequests, [networkProbeUrl], "the uniquely identified worker attempt must be observed for this CSP scenario");
     assert.equal(probeFailures.length, 1, "the uniquely identified worker attempt must fail exactly once");
     assert.ok(["csp", "net::ERR_BLOCKED_BY_CSP"].includes(probeFailures[0]?.errorText), "the uniquely identified worker attempt must fail specifically at the CSP boundary, not DNS or a generic transport error");
 
-    await replaceEditor(page, "while (true) {}");
+    await replaceEditor(page, "function race() { while (true) {} }");
     await runButton.click();
     await page.evaluate(() => window.postMessage({requestId: "forged", status: "completed", message: "forged", logs: []}, "*"));
     const frame = page.locator("iframe[sandbox]");
@@ -168,12 +211,13 @@ test("CatTasks executes Test and Run through a browser-isolated runner with term
     assert.match(timeout, /^Execution timed out\.$/, "a non-terminating program must report the timeout terminal state");
     assert.notEqual(timeout, "forged", "a malformed message from the wrong source must not replace the active result");
 
-    await replaceEditor(page, "console.log('fresh-after-timeout');");
+    await replaceEditor(page, "function race() { console.log('fresh-after-timeout'); return null; }");
     await runButton.click();
+    await page.getByRole("tab", {name: "Console", exact: true}).click();
     const recovered = await readResult(page, /fresh-after-timeout/);
     assert.match(recovered, /fresh-after-timeout/, "a fresh valid run must succeed after timeout cleanup");
 
-    await replaceEditor(page, "while (true) {}");
+    await replaceEditor(page, "function race() { while (true) {} }");
     await testButton.click();
     await replaceEditor(page, helperSolution);
     await testButton.click();

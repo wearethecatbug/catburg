@@ -9,6 +9,8 @@ type OutputView = 'tests' | 'console';
 type TaskOutputProps = {
     readonly taskId: string | undefined;
     readonly record: TaskRunRecord | undefined;
+    readonly isRunning?: boolean;
+    readonly launchId: string | null;
 };
 
 function hasValidCounts(record: TaskRunRecord) {
@@ -19,11 +21,11 @@ function hasValidCounts(record: TaskRunRecord) {
 
 function consoleText(record: TaskRunRecord): string {
     const {result} = record;
-    if (record.mode === 'run' && result.status === 'completed') return result.message;
     return [result.message, ...result.logs].filter(Boolean).join('\n\n');
 }
 
-function statusText(record: TaskRunRecord | undefined): string {
+function statusText(record: TaskRunRecord | undefined, isRunning: boolean): string {
+    if (isRunning) return 'Running';
     if (!record) return 'No result';
     if (record.mode === 'test' && record.result.status === 'test-failed') return 'Stopped at the first failing test';
     if (record.result.status === 'runtime-error') return 'Runtime error';
@@ -32,8 +34,9 @@ function statusText(record: TaskRunRecord | undefined): string {
     return record.mode === 'test' ? 'Tests completed' : 'Run completed';
 }
 
-export default function TaskOutput({taskId, record}: TaskOutputProps) {
+export default function TaskOutput({taskId, record, isRunning = false, launchId}: TaskOutputProps) {
     const [view, setView] = useState<OutputView>('tests');
+    const [collapsed, setCollapsed] = useState(false);
     const testsRef = useRef<HTMLButtonElement>(null);
     const consoleRef = useRef<HTMLButtonElement>(null);
     const uid = useId();
@@ -41,9 +44,10 @@ export default function TaskOutput({taskId, record}: TaskOutputProps) {
     const consolePanelId = `${uid}-console`;
 
     useEffect(() => {
-        // A new task or run opens its relevant output view instead of retaining a tab from the previous result.
-        setView(record?.mode === 'run' ? 'console' : 'tests');
-    }, [taskId, record?.result.requestId]);
+        // A task launch must reveal the Tests panel; a finished run keeps that truthful detail in view.
+        setView('tests');
+        setCollapsed(false);
+    }, [taskId, launchId]);
 
     const selectView = (next: OutputView) => setView(next);
     const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -54,16 +58,36 @@ export default function TaskOutput({taskId, record}: TaskOutputProps) {
         (next === 'tests' ? testsRef : consoleRef).current?.focus();
     };
 
-    const message = record?.result.message ?? 'Run code or tests to see output.';
-    const testsMessage = record?.mode === 'run' ? 'Run results are available in Console.' : message;
-    const count = record && record.mode === 'test' && hasValidCounts(record)
-        ? `Passed: ${record.result.passedCount}/${record.result.totalTests}`
+    // Workspace state retains the last completed result while a new request is in flight.
+    // That result is no longer current, so don't surface its details until the new request settles.
+    const displayedRecord = isRunning ? undefined : record;
+    const message = displayedRecord?.result.message ?? (isRunning ? 'Running code…' : 'Run code or tests to see output.');
+    const count = displayedRecord && displayedRecord.mode === 'test' && hasValidCounts(displayedRecord)
+        ? `Passed: ${displayedRecord.result.passedCount}/${displayedRecord.result.totalTests}`
         : null;
-    const terminalConsole = record ? consoleText(record) : 'No console output captured.';
+    const terminalConsole = displayedRecord ? consoleText(displayedRecord) : (isRunning ? 'Running code…' : 'No console output captured.');
+    const run = displayedRecord?.mode === 'run' ? displayedRecord.result.run : undefined;
 
+    const status = statusText(displayedRecord, isRunning);
+    const contentId = `${uid}-content`;
     return (
         <section className={styles.outputPanel} aria-labelledby="taskOutputHeading">
-            <h2 id="taskOutputHeading" className={styles.outputHeading}>Output</h2>
+            <header className={styles.outputHeader}>
+                <h2 className={styles.headingReset}>
+                    <button
+                        type="button"
+                        className={styles.collapseButton}
+                        aria-expanded={!collapsed}
+                        aria-controls={contentId}
+                        onClick={() => setCollapsed(current => !current)}
+                    >
+                        <span id="taskOutputHeading" className={styles.outputHeading}>Output</span>
+                        <span className={styles.outputStatus}>{displayedRecord || isRunning ? status : 'Check result'}</span>
+                        <span className={styles.collapseIcon} aria-hidden="true">⌄</span>
+                    </button>
+                </h2>
+            </header>
+            <div id={contentId} className={styles.outputContent} hidden={collapsed} tabIndex={0} aria-label="Output details">
             <div className={styles.tabList} role="tablist" aria-label="Output view">
                 <button
                     ref={testsRef}
@@ -95,13 +119,22 @@ export default function TaskOutput({taskId, record}: TaskOutputProps) {
                 </button>
             </div>
             <div id={testsPanelId} role="tabpanel" aria-labelledby={`${uid}-tests-tab`} className={styles.panel} hidden={view !== 'tests'}>
-                    <p className={styles.status}>{statusText(record)}</p>
+                    <p className={styles.status}>{status}</p>
                     {count && <p className={styles.count}>{count}</p>}
-                    <pre className={styles.message} aria-live="polite">{testsMessage}</pre>
+                    {run ? (
+                        <dl className={styles.runDetails} aria-live="polite">
+                            <div><dt>Input</dt><dd>{run.inputText}</dd></div>
+                            {run.expectedText !== undefined && <div><dt>Expected</dt><dd>{run.expectedText}</dd></div>}
+                            <div><dt>Actual</dt><dd>{run.actualText ?? 'No return value'}</dd></div>
+                            {typeof run.matchesExpected === 'boolean' && <div><dt>Fixture</dt><dd>{run.matchesExpected ? 'Matches expected result' : 'Does not match expected result'}</dd></div>}
+                            <div><dt>Duration</dt><dd>{run.durationMs} ms</dd></div>
+                        </dl>
+                    ) : <pre className={styles.message} aria-live="polite">{message}</pre>}
             </div>
             <div id={consolePanelId} role="tabpanel" aria-labelledby={`${uid}-console-tab`} className={styles.panel} hidden={view !== 'console'}>
-                <p className={styles.status}>{statusText(record)}</p>
+                <p className={styles.status}>{status}</p>
                 <pre className={styles.message} aria-live="polite">{terminalConsole}</pre>
+            </div>
             </div>
         </section>
     );

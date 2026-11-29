@@ -64,6 +64,85 @@ async function firstTextLineFitsScrollViewport(locator) {
   });
 }
 
+async function assertNamedRunResult(page, {input, actual, knowsFixture}) {
+  const testsPanel = page.getByRole("tabpanel", {name: "Tests", exact: true});
+  await testsPanel.getByText("Run completed", {exact: true}).waitFor({state: "visible"});
+  const text = await testsPanel.innerText();
+  assert.match(text, /\bInput\b/, "a completed named Run discloses its supplied positional input in Results");
+  assert.match(text, new RegExp(input), "Results preserve the actual supplied positional value");
+  assert.match(text, /\bActual\b/, "a completed named Run labels its actual result in Results");
+  assert.match(text, new RegExp(actual), "Results preserve the actual entry-point result");
+  assert.equal((text.match(/\bActual\b/g) ?? []).length, 1, "Results render the actual value exactly once rather than duplicating it in Console");
+  if (knowsFixture) {
+    assert.match(text, /\bExpected\b/, "a recognized fixture exposes its expected value");
+    assert.match(text, /\bFixture\b/, "a recognized fixture exposes its fixture identity");
+  } else {
+    assert.doesNotMatch(text, /\bExpected\b|\bFixture\b/, "a custom Run input does not invent fixture-only expected data");
+  }
+  assert.match(text, /\bDuration\b/, "Results disclose the completed Run duration");
+  return testsPanel;
+}
+
+async function exerciseRunDisclosure(page, panel) {
+  const output = page.getByRole("region", {name: "Output"});
+  const disclosure = output.getByRole("button", {name: /Output/});
+  await disclosure.waitFor({state: "visible"});
+  const contentId = await disclosure.getAttribute("aria-controls");
+  assert.ok(contentId, "Output control identifies the panel it reveals");
+  const content = page.locator(`#${contentId}`);
+  await content.waitFor({state: "attached"});
+  assert.equal(await disclosure.getAttribute("aria-expanded"), "true", "a completed Run reveals Output");
+  assert.equal(await content.getAttribute("hidden"), null, "the expanded Output control exposes its controlled panel");
+  await disclosure.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await disclosure.getAttribute("aria-expanded"), "false", "keyboard Output control collapses its panel");
+  assert.notEqual(await content.getAttribute("hidden"), null, "the collapsed Output control hides its controlled panel");
+  assert.equal(await disclosure.evaluate(node => node === document.activeElement), true, "keyboard Output toggle retains focus on its activating control");
+  await page.keyboard.press("Space");
+  assert.equal(await disclosure.getAttribute("aria-expanded"), "true", "keyboard Output control reopens its panel");
+  assert.equal(await content.getAttribute("hidden"), null, "the reopened Output control exposes its controlled panel");
+  for (const width of [320, 430, 1280]) {
+    await page.setViewportSize({width, height: 900});
+    const geometry = await disclosure.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return {left: rect.left, right: rect.right, width: rect.width, viewport: window.innerWidth, spill: document.documentElement.scrollWidth - document.documentElement.clientWidth};
+    });
+    assert.ok(geometry.width > 0 && geometry.left >= 0 && geometry.right <= geometry.viewport, `Output control remains reachable at ${width}px`);
+    assert.equal(geometry.spill, 0, `Output control adds no horizontal spill at ${width}px`);
+  }
+}
+
+async function assertLongRunDetailsRemainReachable(page, longValue) {
+  const panel = page.getByRole("tabpanel", {name: "Tests", exact: true});
+  const duration = panel.getByText(/ms$/, {exact: false});
+  await duration.waitFor({state: "attached"});
+  const scrollTarget = await panel.locator("dl").evaluate(node => {
+    const output = node.closest('[aria-label="Output details"]');
+    for (let current = node.parentElement; current && output?.contains(current); current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (current.scrollHeight > current.clientHeight && ["auto", "scroll"].includes(style.overflowY)) {
+        const rect = current.getBoundingClientRect();
+        return {id: current.id, left: rect.left, top: rect.top, width: rect.width, height: rect.height, scrollHeight: current.scrollHeight, clientHeight: current.clientHeight};
+      }
+    }
+    return null;
+  });
+  assert.ok(scrollTarget, "long Run details have an on-screen user-scrollable Results container");
+  assert.ok(scrollTarget.id, "the user-scrollable Results container has a stable controlled element");
+  assert.ok(scrollTarget.width > 0 && scrollTarget.height > 0 && scrollTarget.left >= 0 && scrollTarget.top >= 0, "the long Run Results container is on screen");
+  const scrollable = page.locator(`#${scrollTarget.id}`);
+  await scrollable.focus();
+  await page.keyboard.press("End");
+  await page.waitForFunction(({contentId, value}) => {
+    const content = document.getElementById(contentId);
+    const panel = [...document.querySelectorAll('[role="tabpanel"]')].find(node => !node.hidden && node.getAttribute("aria-labelledby")?.includes("tests-tab"));
+    const duration = [...(panel?.querySelectorAll("dd") ?? [])].find(node => /ms$/.test(node.textContent?.trim() ?? ""));
+    if (!content || !panel || !duration) return false;
+    const contentRect = content.getBoundingClientRect(), durationRect = duration.getBoundingClientRect();
+    return content.scrollTop > 0 && panel.textContent?.includes(value) && durationRect.top >= contentRect.top && durationRect.bottom <= contentRect.bottom;
+  }, {contentId: scrollTarget.id, value: longValue}, {timeout: 5_000});
+}
+
 function renderTaskOutputRecord(record) {
   const sourcePath = path.join(__dirname, "..", "src", "app", "_components", "tasks", "Browser TSX Components", "main", "TaskOutput.tsx");
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cattasks-task-output-contract-"));
@@ -126,6 +205,8 @@ test("TaskOutput presents only the selected latest runner record through accessi
     const output = page.getByRole("region", {name: "Output"});
     const testButton = page.getByRole("button", {name: "Test solution", exact: true});
     const runButton = page.getByRole("button", {name: "Run Code", exact: true});
+    const argumentsField = page.getByLabel("Arguments JSON array", {exact: true});
+    const consolePanel = page.getByRole("tabpanel", {name: "Console", exact: true});
     await Promise.all([testsTab.waitFor(), consoleTab.waitFor(), output.waitFor()]);
     assert.equal(await testsTab.getAttribute("aria-selected"), "true", "Tests is the deterministic initial Output view");
     const tabWiring = await page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].map(tab => {
@@ -143,6 +224,53 @@ test("TaskOutput presents only the selected latest runner record through accessi
     await page.keyboard.press("ArrowLeft");
     assert.equal(await testsTab.evaluate(node => node === document.activeElement), true, "left arrow returns tab focus to Tests");
 
+    await argumentsField.waitFor({state: "visible"});
+    assert.equal(await argumentsField.inputValue(), '["first"]', "Arguments JSON initializes from the selected task's first canonical fixture");
+    await replaceActiveDraft(page, "function echo(value) { return value; }", "function echo(value) { return value; }");
+    await runButton.click();
+    const knownResult = await assertNamedRunResult(page, {input: "first", actual: "first", knowsFixture: true});
+    await exerciseRunDisclosure(page, knownResult);
+    await consoleTab.click();
+    await consolePanel.waitFor();
+    assert.match(await consolePanel.innerText(), /Run completed\./, "Console retains the Run terminal status independently of Results");
+    assert.doesNotMatch(await consolePanel.innerText(), /\bActual\b|\bFixture\b/, "Console does not duplicate Result-only actual or fixture fields");
+
+    await argumentsField.fill('["custom"]');
+    const outputDisclosure = output.getByRole("button", {name: /Output/});
+    await outputDisclosure.click();
+    assert.equal(await outputDisclosure.getAttribute("aria-expanded"), "false", "the Output control can be collapsed before a new Run");
+    await page.getByLabel("User JavaScript code").focus();
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
+    const customResult = await assertNamedRunResult(page, {input: "custom", actual: "custom", knowsFixture: false});
+    assert.equal(await outputDisclosure.getAttribute("aria-expanded"), "true", "the next Run reopens Output after a prior collapse");
+    assert.equal(await testsTab.getAttribute("aria-selected"), "true", "valid dashboard Run returns browsing focus to Results rather than Console");
+    assert.match(await customResult.innerText(), /custom/, "Ctrl/Cmd+Enter shares the named Run route and applies the edited positional JSON array");
+
+    const longArgument = "x".repeat(1_800);
+    await argumentsField.fill(JSON.stringify([longArgument]));
+    await runButton.click();
+    await assertNamedRunResult(page, {input: longArgument, actual: longArgument, knowsFixture: false});
+    await assertLongRunDetailsRemainReachable(page, longArgument);
+
+    await argumentsField.fill("not json");
+    await testButton.click();
+    await page.getByText(/^Passed:\s*2\/2$/).waitFor();
+    assert.equal(await argumentsField.inputValue(), "not json", "Test leaves editable Run arguments untouched and still uses the full canonical suite");
+    assert.equal(await argumentsField.getAttribute("aria-describedby"), null, "Test does not validate or associate a Run-only arguments error");
+    assert.equal(await page.locator("#task-run-arguments-error").count(), 0, "Test does not surface the editable Run-only arguments error");
+
+    await runButton.click();
+    const argumentError = page.locator("#task-run-arguments-error");
+    await argumentError.waitFor({state: "visible"});
+    assert.match(await argumentError.innerText(), /JSON|array/i, "invalid Run arguments expose an associated accessible inline error");
+    assert.equal(await argumentsField.evaluate(node => node === document.activeElement), true, "invalid Run restores focus to Arguments JSON");
+    assert.equal(await page.locator("iframe[sandbox]").count(), 0, "invalid Run creates no sandbox frame");
+    await consoleTab.click();
+    assert.doesNotMatch(await consolePanel.innerText(), /JSON|array/i, "invalid Run validation does not overwrite the prior truthful Console output");
+    await testsTab.click();
+    assert.match(await output.innerText(), /Passed:\s*2\/2/, "invalid Run cannot replace the prior truthful Test output");
+
+    await argumentsField.fill('["first"]');
     await replaceActiveDraft(page, "function echo(value) { return value; }", "function echo(value) { console.log(value); return value; }");
     await testButton.click();
     await page.getByText(/^Passed:\s*2\/2$/).waitFor();
@@ -156,7 +284,6 @@ test("TaskOutput presents only the selected latest runner record through accessi
     );
 
     await consoleTab.click();
-    const consolePanel = page.getByRole("tabpanel", {name: "Console", exact: true});
     await consolePanel.waitFor();
     assert.equal(await textOccurrences(consolePanel, "first"), 1, "the first captured test log appears exactly once in Console");
     assert.equal(await textOccurrences(consolePanel, "second"), 1, "the second captured test log appears exactly once in Console");
@@ -171,16 +298,18 @@ test("TaskOutput presents only the selected latest runner record through accessi
     assert.doesNotMatch(await output.innerText(), /Test 2 failed\.\s*(?:\n|\s)*Passed:/, "failure text does not duplicate the structured passed count");
     assert.doesNotMatch(await output.innerText(), /2\s*\/\s*2/, "first-failure output cannot claim later tests passed");
 
-    await replaceActiveDraft(page, "function echo(value) { return value === 'first' ? value : 'wrong'; }", "console.log('trusted-run-log'); return 42;");
+    await replaceActiveDraft(page, "function echo(value) { return value === 'first' ? value : 'wrong'; }", "function echo(value) { console.log('trusted-run-log'); return 42; }");
     await runButton.click();
-    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "tab" && document.activeElement?.textContent === "Console" || document.querySelector('[role="tab"][aria-selected="true"]')?.textContent === "Console", undefined, {timeout: 10_000});
+    await assertNamedRunResult(page, {input: "first", actual: "42", knowsFixture: true});
     await consoleTab.click();
     await page.waitForFunction(() => [...document.querySelectorAll('[role="tabpanel"] pre')].some(node => node.textContent?.includes("trusted-run-log")));
-    assert.equal(await textOccurrences(consolePanel, "trusted-run-log"), 1, "Run log is not duplicated between terminal message and Console");
-    assert.match(await consolePanel.innerText(), /42/, "Run return terminal information remains visible in Console");
+    assert.equal(await textOccurrences(consolePanel, "trusted-run-log"), 1, "Run log is captured once in Console");
+    assert.match(await consolePanel.innerText(), /\bRun completed\b/, "Console retains the Run terminal status");
+    assert.doesNotMatch(await consolePanel.innerText(), /\bActual\b|\bFixture\b|42/, "Console does not duplicate Result-only actual data");
 
-    await replaceActiveDraft(page, "console.log('trusted-run-log'); return 42;", "throw new Error('trusted-runtime-error');");
+    await replaceActiveDraft(page, "function echo(value) { console.log('trusted-run-log'); return 42; }", "function echo() { throw new Error('trusted-runtime-error'); }");
     await runButton.click({timeout: 10_000});
+    await consoleTab.click();
     const visibleConsole = page.getByRole("tabpanel", {name: "Console", exact: true});
     await visibleConsole.getByText(/Runtime error: trusted-runtime-error/).waitFor({timeout: 10_000});
     assert.match(await visibleConsole.innerText(), /Runtime error/, "runtime error has an explicit status distinct from failed tests");

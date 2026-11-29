@@ -7,7 +7,7 @@ import styles from './MainCodeEditor.module.css';
 import MainBtnRunCode from "@/app/_components/tasks/Browser TSX Components/main/MainBtnRunCode";
 import MainBtnTest from "@/app/_components/tasks/Browser TSX Components/main/MainBtnTest";
 import TaskOutput from "@/app/_components/tasks/Browser TSX Components/main/TaskOutput";
-import {runIsolatedTask, type IsolatedTaskRequest} from "../../lib/IsolatedTaskRunner";
+import {parseTaskRunArguments, runIsolatedTask, type IsolatedTaskRequest} from "../../lib/IsolatedTaskRunner";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {useCatTasksTheme} from '../taskDashboard/CatTasksTheme';
 import {defineCatTasksThemes, getMonacoThemeName} from './monacoTheme';
@@ -39,8 +39,14 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
     const codeEditor = useRef<editor.IStandaloneCodeEditor | null>(null);
     const ownedModels = useRef(new Set<editor.ITextModel>());
     const modelChangeSubscription = useRef<IDisposable | null>(null);
+    const runActionSubscription = useRef<IDisposable | null>(null);
     const mounted = useRef(true);
+    const argumentsInput = useRef<HTMLInputElement>(null);
     const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+    const [outputLaunchId, setOutputLaunchId] = useState<string | null>(null);
+    const [argumentsText, setArgumentsText] = useState('[]');
+    const [argumentsError, setArgumentsError] = useState<string | null>(null);
+    const defaultArgumentsText = JSON.stringify(selectedTask?.tests[0]?.args ?? []);
 
     const abortActiveRun = useCallback(() => {
         activeAbortController.current?.abort();
@@ -55,6 +61,7 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
             activeAbortController.current?.abort();
             activeAbortController.current = null;
             modelChangeSubscription.current?.dispose();
+            runActionSubscription.current?.dispose();
             const activeModel = codeEditor.current?.getModel();
             for (const model of ownedModels.current) {
                 if (model !== activeModel && !model.isDisposed()) model.dispose();
@@ -66,6 +73,10 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
     useEffect(() => () => {
         abortActiveRun();
     }, [abortActiveRun, selectedTask?.id]);
+    useEffect(() => {
+        setArgumentsText(defaultArgumentsText);
+        setArgumentsError(null);
+    }, [defaultArgumentsText, selectedTask?.id]);
 
     const execute = useCallback(async (request: IsolatedTaskRequest): Promise<void> => {
         const token = beginSelectedRun(request.mode);
@@ -73,6 +84,7 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
         abortActiveRun();
         const controller = new AbortController();
         activeAbortController.current = controller;
+        setOutputLaunchId(request.requestId);
         setPendingAction({taskId: token.taskId, mode: request.mode});
         try {
             const result = await runIsolatedTask(request, controller.signal);
@@ -91,6 +103,20 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
         const safeEditorValue = editorValue ?? '';
         setSelectedDraft(safeEditorValue);
     };
+    const runWithArguments = useCallback(async (): Promise<boolean> => {
+        if (!selectedTask || !selectedWorkspace) return false;
+        const parsed = parseTaskRunArguments(argumentsText);
+        if (!parsed.ok) {
+            setArgumentsError(parsed.message);
+            argumentsInput.current?.focus();
+            return false;
+        }
+        setArgumentsError(null);
+        await execute({requestId: crypto.randomUUID(), mode: 'run', code: selectedWorkspace.draft, entryPoint: selectedTask.entryPoint, args: parsed.args, tests: selectedTask.tests});
+        return true;
+    }, [argumentsText, execute, selectedTask, selectedWorkspace]);
+    const runWithArgumentsRef = useRef(runWithArguments);
+    runWithArgumentsRef.current = runWithArguments;
 
     const configureJavaScriptDefaults = useCallback<BeforeMount>((monaco) => {
         defineCatTasksThemes(monaco);
@@ -108,7 +134,7 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
         configuredJavaScriptDefaults.current = javascriptDefaults;
     }, []);
 
-    const trackOwnedModel = useCallback<OnMount>((editorInstance) => {
+    const trackOwnedModel = useCallback<OnMount>((editorInstance, monaco) => {
         codeEditor.current = editorInstance;
         const registerCurrentModel = () => {
             const model = editorInstance.getModel();
@@ -118,6 +144,8 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
         registerCurrentModel();
         modelChangeSubscription.current?.dispose();
         modelChangeSubscription.current = editorInstance.onDidChangeModel(registerCurrentModel);
+        runActionSubscription.current?.dispose();
+        runActionSubscription.current = editorInstance.addAction({id: 'cattasks-run-code', label: 'Run Code', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter], run: async () => { await runWithArgumentsRef.current(); }});
     }, []);
 
     const value = selectedWorkspace?.draft ?? "";
@@ -164,12 +192,19 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
                         }}
                     />
                 </div>
-                <div className={styles.buttonsRow} data-material={actionMaterial}>
-                    <MainBtnRunCode execute={execute} isPending={pendingAction?.mode === "run" && pendingAction.taskId === selectedTask?.id} material={actionMaterial}/>
-                    <MainBtnTest execute={execute} isDisabled={!selectedTask} isPending={pendingAction?.mode === "test" && pendingAction.taskId === selectedTask?.id} material={actionMaterial}/>
+                <div className={styles.runBar}>
+                    <div className={styles.argumentsField}>
+                        <label htmlFor="task-run-arguments">Arguments <span>JSON array</span></label>
+                        <input ref={argumentsInput} id="task-run-arguments" type="text" value={argumentsText} onChange={(event) => { setArgumentsText(event.target.value); if (argumentsError) setArgumentsError(null); }} aria-invalid={argumentsError ? true : undefined} aria-describedby={argumentsError ? 'task-run-arguments-error' : undefined} spellCheck={false}/>
+                        {argumentsError && <p id="task-run-arguments-error" className={styles.argumentsError} role="alert">{argumentsError}</p>}
+                    </div>
+                    <div className={styles.buttonsRow} data-material={actionMaterial}>
+                        <MainBtnRunCode run={runWithArguments} isPending={pendingAction?.mode === "run" && pendingAction.taskId === selectedTask?.id} material={actionMaterial}/>
+                        <MainBtnTest execute={execute} isDisabled={!selectedTask} isPending={pendingAction?.mode === "test" && pendingAction.taskId === selectedTask?.id} material={actionMaterial}/>
+                    </div>
                 </div>
             </section>
-            <TaskOutput taskId={selectedTask?.id} record={selectedWorkspace?.result}/>
+            <TaskOutput taskId={selectedTask?.id} record={selectedWorkspace?.result} isRunning={Boolean(pendingAction && selectedTask && pendingAction.taskId === selectedTask.id)} launchId={outputLaunchId}/>
         </div>
     );
 }
