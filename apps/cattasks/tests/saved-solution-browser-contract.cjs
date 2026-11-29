@@ -171,9 +171,12 @@ test("CatTasks keeps one saved solution per task, restores only after confirmati
     await savedCodeVisible(page, replacementSaved);
     assert.equal(await page.locator("pre").filter({hasText: firstSaved}).count(), 0, "a later Save replaces this task's sole earlier snapshot");
 
+    const currentDraft = "function echo(value) { return `current:${value}`; }";
+    await page.getByLabel(/Task:/).click();
+    await replaceDraft(page, replacementSaved, currentDraft);
     await page.reload({waitUntil: "domcontentloaded"});
     await page.getByLabel("User JavaScript code").waitFor();
-    await editorHas(page, catalog.tasks[0].starterCode);
+    await editorHas(page, currentDraft);
     await openSavedSolution(page);
     await savedCodeVisible(page, replacementSaved);
 
@@ -183,7 +186,7 @@ test("CatTasks keeps one saved solution per task, restores only after confirmati
 
     await selectTaskFromCatalogue(page, "Saved A");
     const divergent = "function echo(value) { return `draft:${value}`; }";
-    await replaceDraft(page, catalog.tasks[0].starterCode, divergent);
+    await replaceDraft(page, currentDraft, divergent);
     await openSavedSolution(page);
     let dialogs = 0;
     const dialogDecisions = ["dismiss", "accept"];
