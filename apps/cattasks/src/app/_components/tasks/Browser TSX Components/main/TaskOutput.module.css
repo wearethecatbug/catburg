@@ -10,6 +10,7 @@
     flex: 0 0 auto;
 }
 .outputContent { min-height: 0; }
+.statusAnnouncement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 .outputHeader { min-height: 46px; border-bottom: 1px solid var(--workspace-panel-border, var(--cattasks-border)); background: var(--workspace-heading-surface, var(--cattasks-panel-subtle)); }
 .headingReset { margin: 0; }
 .collapseButton { display: flex; align-items: center; width: 100%; min-height: 46px; gap: 12px; padding: 0 15px; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }

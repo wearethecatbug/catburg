@@ -64,22 +64,33 @@ async function firstTextLineFitsScrollViewport(locator) {
   });
 }
 
-async function assertNamedRunResult(page, {input, actual, knowsFixture}) {
+async function readRunDetail(panel, label) {
+  return panel.locator("dt").evaluateAll((terms, expectedLabel) => {
+    const term = terms.find(node => node.textContent?.trim() === expectedLabel);
+    const definition = term?.nextElementSibling;
+    if (!term || definition?.tagName !== "DD") throw new Error(`missing ${expectedLabel} detail row`);
+    return definition.textContent?.trim() ?? "";
+  }, label);
+}
+
+async function runDetailCount(panel, label) {
+  return panel.locator("dt").evaluateAll((terms, expectedLabel) => terms.filter(node => node.textContent?.trim() === expectedLabel).length, label);
+}
+
+async function assertNamedRunResult(page, {input, actual, expected, knowsFixture}) {
   const testsPanel = page.getByRole("tabpanel", {name: "Tests", exact: true});
   await testsPanel.getByText("Run completed", {exact: true}).waitFor({state: "visible"});
-  const text = await testsPanel.innerText();
-  assert.match(text, /\bInput\b/, "a completed named Run discloses its supplied positional input in Results");
-  assert.match(text, new RegExp(input), "Results preserve the actual supplied positional value");
-  assert.match(text, /\bActual\b/, "a completed named Run labels its actual result in Results");
-  assert.match(text, new RegExp(actual), "Results preserve the actual entry-point result");
-  assert.equal((text.match(/\bActual\b/g) ?? []).length, 1, "Results render the actual value exactly once rather than duplicating it in Console");
+  assert.equal(await readRunDetail(testsPanel, "Input"), JSON.stringify(input), "Results serialize the supplied positional input in its Input detail row");
+  assert.equal(await readRunDetail(testsPanel, "Actual"), JSON.stringify(actual), "Results serialize the entry-point result in its Actual detail row");
+  assert.equal(await runDetailCount(testsPanel, "Actual"), 1, "Results render one Actual detail row rather than duplicating it in Console");
   if (knowsFixture) {
-    assert.match(text, /\bExpected\b/, "a recognized fixture exposes its expected value");
-    assert.match(text, /\bFixture\b/, "a recognized fixture exposes its fixture identity");
+    assert.equal(await readRunDetail(testsPanel, "Expected"), JSON.stringify(expected), "a recognized fixture serializes its expected value in the Expected detail row");
+    assert.equal(await runDetailCount(testsPanel, "Fixture"), 1, "a recognized fixture exposes one fixture identity detail row");
   } else {
-    assert.doesNotMatch(text, /\bExpected\b|\bFixture\b/, "a custom Run input does not invent fixture-only expected data");
+    assert.equal(await runDetailCount(testsPanel, "Expected"), 0, "a custom Run input does not invent fixture-only expected data");
+    assert.equal(await runDetailCount(testsPanel, "Fixture"), 0, "a custom Run input does not invent a fixture identity");
   }
-  assert.match(text, /\bDuration\b/, "Results disclose the completed Run duration");
+  assert.equal(await runDetailCount(testsPanel, "Duration"), 1, "Results disclose one completed Run duration detail row");
   return testsPanel;
 }
 
@@ -228,7 +239,7 @@ test("TaskOutput presents only the selected latest runner record through accessi
     assert.equal(await argumentsField.inputValue(), '["first"]', "Arguments JSON initializes from the selected task's first canonical fixture");
     await replaceActiveDraft(page, "function echo(value) { return value; }", "function echo(value) { return value; }");
     await runButton.click();
-    const knownResult = await assertNamedRunResult(page, {input: "first", actual: "first", knowsFixture: true});
+    const knownResult = await assertNamedRunResult(page, {input: ["first"], actual: "first", expected: "first", knowsFixture: true});
     await exerciseRunDisclosure(page, knownResult);
     await consoleTab.click();
     await consolePanel.waitFor();
@@ -241,15 +252,33 @@ test("TaskOutput presents only the selected latest runner record through accessi
     assert.equal(await outputDisclosure.getAttribute("aria-expanded"), "false", "the Output control can be collapsed before a new Run");
     await page.getByLabel("User JavaScript code").focus();
     await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
-    const customResult = await assertNamedRunResult(page, {input: "custom", actual: "custom", knowsFixture: false});
+    const customResult = await assertNamedRunResult(page, {input: ["custom"], actual: "custom", knowsFixture: false});
     assert.equal(await outputDisclosure.getAttribute("aria-expanded"), "true", "the next Run reopens Output after a prior collapse");
     assert.equal(await testsTab.getAttribute("aria-selected"), "true", "valid dashboard Run returns browsing focus to Results rather than Console");
     assert.match(await customResult.innerText(), /custom/, "Ctrl/Cmd+Enter shares the named Run route and applies the edited positional JSON array");
 
+    await replaceActiveDraft(page, "function echo(value) { return value; }", "const until = performance.now() + 750; while (performance.now() < until) {} function echo(value) { return value; }");
+    await runButton.click();
+    await page.waitForFunction(() => document.querySelector("button[aria-label='Run Code']")?.getAttribute("aria-busy") === "true", null, {timeout: 5_000});
+    await output.getByRole("button", {name: /^Output Running/}).waitFor({state: "visible"});
+    const outputContentId = await outputDisclosure.getAttribute("aria-controls");
+    assert.ok(outputContentId, "Output disclosure retains its controlled content while Run is pending");
+    await outputDisclosure.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await outputDisclosure.getAttribute("aria-expanded"), "false", "keyboard Output control can collapse a pending safe Run");
+    assert.equal(await outputDisclosure.evaluate(node => node === document.activeElement), true, "collapsing Output during a Run retains focus on its activating control");
+    await page.waitForFunction(contentId => {
+      const content = document.getElementById(contentId);
+      return Boolean(content && [...document.querySelectorAll("[role='status'][aria-live='polite']")].some(status => !content.contains(status) && status.textContent?.trim() === "Run completed"));
+    }, outputContentId, {timeout: 5_000});
+    assert.equal(await outputDisclosure.getAttribute("aria-expanded"), "false", "the persistent completion status does not force a keyboard-collapsed Output open");
+    assert.equal(await outputDisclosure.evaluate(node => node === document.activeElement), true, "the persistent completion status leaves keyboard focus on the collapsed Output control");
+    await replaceActiveDraft(page, "const until = performance.now() + 750; while (performance.now() < until) {} function echo(value) { return value; }", "function echo(value) { return value; }");
+
     const longArgument = "x".repeat(1_800);
     await argumentsField.fill(JSON.stringify([longArgument]));
     await runButton.click();
-    await assertNamedRunResult(page, {input: longArgument, actual: longArgument, knowsFixture: false});
+    await assertNamedRunResult(page, {input: [longArgument], actual: longArgument, knowsFixture: false});
     await assertLongRunDetailsRemainReachable(page, longArgument);
 
     await argumentsField.fill("not json");
@@ -300,7 +329,7 @@ test("TaskOutput presents only the selected latest runner record through accessi
 
     await replaceActiveDraft(page, "function echo(value) { return value === 'first' ? value : 'wrong'; }", "function echo(value) { console.log('trusted-run-log'); return 42; }");
     await runButton.click();
-    await assertNamedRunResult(page, {input: "first", actual: "42", knowsFixture: true});
+    await assertNamedRunResult(page, {input: ["first"], actual: 42, expected: "first", knowsFixture: true});
     await consoleTab.click();
     await page.waitForFunction(() => [...document.querySelectorAll('[role="tabpanel"] pre')].some(node => node.textContent?.includes("trusted-run-log")));
     assert.equal(await textOccurrences(consolePanel, "trusted-run-log"), 1, "Run log is captured once in Console");

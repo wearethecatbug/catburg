@@ -146,7 +146,7 @@ self.onmessage = ({data}) => {
       if (++state.nodes > MAX_DISPLAY_NODES) return '[Truncated]';
       if (current === undefined) return 'undefined'; if (current === null) return 'null';
       const kind = typeof current;
-      if (kind === 'string') return JSON.stringify(cut(current)); if (kind === 'boolean') return current ? 'true' : 'false'; if (kind === 'number') return numberIsNaN(current) ? 'NaN' : current === Infinity ? 'Infinity' : current === -Infinity ? '-Infinity' : string(current); if (kind === 'bigint') return string(current) + 'n'; if (kind === 'symbol') return '[Symbol]'; if (kind === 'function') return '[Function]'; if (kind !== 'object') return '[Unsupported]';
+      if (kind === 'string') return jsonStringify(cut(current)); if (kind === 'boolean') return current ? 'true' : 'false'; if (kind === 'number') return numberIsNaN(current) ? 'NaN' : current === Infinity ? 'Infinity' : current === -Infinity ? '-Infinity' : string(current); if (kind === 'bigint') return string(current) + 'n'; if (kind === 'symbol') return '[Symbol]'; if (kind === 'function') return '[Function]'; if (kind !== 'object') return '[Unsupported]';
       if (seen.has(current)) return '[Circular]'; if (depth >= MAX_DISPLAY_DEPTH) return arrayIsArray(current) ? '[Array]' : '[Object]'; seen.add(current);
       try {
         if (arrayIsArray(current)) { const values = [], limit = mathMin(current.length, MAX_DISPLAY_ENTRIES); for (let index = 0; index < limit; index += 1) values.push(inspect(current[index], depth + 1)); if (current.length > limit) values.push('…'); return '[' + reflectApply(arrayJoin, values, [', ']) + ']'; }

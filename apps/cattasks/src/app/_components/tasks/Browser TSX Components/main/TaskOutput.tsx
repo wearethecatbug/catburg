@@ -87,6 +87,9 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                     </button>
                 </h2>
             </header>
+            <span className={styles.statusAnnouncement} role="status" aria-live="polite" aria-atomic="true">
+                {collapsed && (displayedRecord || isRunning) ? status : ''}
+            </span>
             <div id={contentId} className={styles.outputContent} hidden={collapsed} tabIndex={0} aria-label="Output details">
             <div className={styles.tabList} role="tablist" aria-label="Output view">
                 <button

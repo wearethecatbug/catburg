@@ -172,13 +172,19 @@ async function readTerminalOutput(page, expected) {
   return (await output.textContent()).trim();
 }
 
+async function readRunDetail(panel, label) {
+  return panel.locator("dt").evaluateAll((terms, expectedLabel) => {
+    const term = terms.find(node => node.textContent?.trim() === expectedLabel);
+    const definition = term?.nextElementSibling;
+    if (!term || definition?.tagName !== "DD") throw new Error(`missing ${expectedLabel} detail row`);
+    return definition.textContent?.trim() ?? "";
+  }, label);
+}
+
 async function assertNamedRunResult(page, actual) {
   const results = page.getByRole("tabpanel", {name: "Tests", exact: true});
   await results.getByText("Run completed", {exact: true}).waitFor({state: "visible"});
-  const text = await results.innerText();
-  assert.match(text, /\bActual\b/, "Run reports its actual entry-point value in Results");
-  assert.match(text, new RegExp(actual), "Run Results retain the expected inert actual value");
-  assert.equal((text.match(/\bActual\b/g) ?? []).length, 1, "Run Results expose the actual value once");
+  assert.equal(await readRunDetail(results, "Actual"), JSON.stringify(actual), "Run Results serialize the entry-point value in the Actual detail row");
 }
 
 async function assertExactButtonGeometry(page, width, expectedWidth, expectedHeight) {
