@@ -518,6 +518,7 @@ test("CatTasks retains a live draft while reads fail and resumes autosave after 
 
     const liveDraft = "function echo(value) { return `read-denied:${value}`; }";
     await setActiveDraft(page, catalog.tasks[0].starterCode, liveDraft);
+    await page.waitForFunction(expected => document.querySelector(".monaco-editor .view-lines")?.textContent?.replace(/\s/g, "") === expected.replace(/\s/g, ""), liveDraft);
     assert.equal((await visibleEditorText(page)).replace(/\s/g, ""), liveDraft.replace(/\s/g, ""), "a denied storage read does not discard the live editor draft");
     await page.evaluate(() => { window.__blockDraftReads = false; });
     const recoveredDraft = "function echo(value) { return `read-restored:${value}`; }";
