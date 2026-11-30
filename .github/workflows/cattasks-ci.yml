@@ -65,3 +65,119 @@ jobs:
           set -euo pipefail
           # Default Next lint targets omit tests; retain explicit CJS coverage.
           node node_modules/next/dist/bin/next lint --no-cache --file tests/shelf-composition-browser-contract.cjs
+
+  cattasks-browser-regressions:
+    name: CatTasks browser regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      CATTASKS_BASE_URL: http://127.0.0.1:43852
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+
+      - name: Select pinned pnpm
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global corepack@0.35.0
+          corepack enable
+          corepack pnpm --version
+
+      - name: Install CatTasks dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          corepack pnpm --filter cattasks... install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+
+      - name: Install isolated Playwright and verify Chrome
+        env:
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/cattasks-playwright/node_modules/playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/cattasks-playwright" --ignore-scripts --no-save --no-package-lock playwright@1.62.1
+          test -d "$PLAYWRIGHT_MODULE"
+          node -e 'const pkg = require(process.env.PLAYWRIGHT_MODULE + "/package.json"); const core = require(require.resolve("playwright-core/package.json", {paths: [process.env.PLAYWRIGHT_MODULE]})); if (pkg.version !== "1.62.1" || core.version !== "1.62.1") throw new Error(`Unexpected Playwright versions: ${pkg.version}/${core.version}`); require(process.env.PLAYWRIGHT_MODULE);'
+          google-chrome --version
+
+      - name: Build CatTasks for browser regressions
+        working-directory: apps/cattasks
+        shell: bash
+        run: |
+          set -euo pipefail
+          node node_modules/next/dist/bin/next build
+
+      - name: Run browser regressions against production loopback
+        working-directory: apps/cattasks
+        env:
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/cattasks-playwright/node_modules/playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          server_log="$RUNNER_TEMP/cattasks-next.log"
+          tap_log="$RUNNER_TEMP/cattasks-browser-regressions.tap"
+          server_pid=""
+
+          cleanup() {
+            local status=$?
+            local server_status=0
+            local term_delivered=false
+            trap - EXIT
+            if [[ -n "$server_pid" ]]; then
+              if kill -TERM "$server_pid" 2>/dev/null; then
+                term_delivered=true
+              fi
+              wait "$server_pid" || server_status=$?
+              if [[ "$term_delivered" != true ]] || { [[ "$server_status" -ne 0 ]] && [[ "$server_status" -ne 143 ]]; }; then
+                echo "CatTasks Next server exited unexpectedly (TERM delivered: $term_delivered; status: $server_status)."
+                if [[ "$status" -eq 0 ]]; then
+                  if [[ "$server_status" -ne 0 ]]; then
+                    status=$server_status
+                  else
+                    status=1
+                  fi
+                fi
+              fi
+            fi
+            if [[ "$status" -ne 0 ]]; then
+              echo "CatTasks Next server log:"
+              cat "$server_log" || true
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+
+          node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 43852 > "$server_log" 2>&1 &
+          server_pid=$!
+
+          ready=false
+          for attempt in {1..30}; do
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              echo "CatTasks server exited before readiness."
+              exit 1
+            fi
+            if curl --connect-timeout 2 --max-time 3 --fail --silent --show-error "$CATTASKS_BASE_URL/" > /dev/null; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != true ]]; then
+            echo "CatTasks server did not become ready within 30 attempts."
+            exit 1
+          fi
+
+          node --test --test-concurrency=1 --test-reporter=tap \
+            --test-name-pattern='^CatTasks initial dashboard|^Nurgle is the fourth native choice|^Tzeentch is the sixth native theme' \
+            tests/runtime-regression.cjs tests/theme-browser-contract.cjs | tee "$tap_log"
+
+          for expected in '# tests 9' '# pass 9' '# fail 0' '# cancelled 0' '# skipped 0' '# todo 0'; do
+            grep -Fx "$expected" "$tap_log"
+          done
