@@ -123,7 +123,11 @@ export default function AllTasks({className, onBack, isOpen = true}: AllTasksPro
         !allDifficultiesSelected ? `Difficulty: ${selectedDifficulties.size === 0 ? 'none' : Array.from(selectedDifficulties).join(', ')}` : null,
     ].filter((value): value is string => value !== null);
     const closeCompactFiltersOnEscape = (event: KeyboardEvent<HTMLElement>) => {
-        if (!filtersOpen || event.key !== 'Escape' || !filtersToggleRef.current || filtersToggleRef.current.offsetParent === null || !(event.target instanceof Node) || !filtersRef.current?.contains(event.target)) return;
+        if (event.nativeEvent.isComposing) return;
+        const target = event.target;
+        const isCompactSearch = target === searchRef.current;
+        const isFilterControl = target instanceof Node && filtersRef.current?.contains(target);
+        if (!filtersOpen || event.key !== 'Escape' || !filtersToggleRef.current || filtersToggleRef.current.offsetParent === null || (!isCompactSearch && !isFilterControl)) return;
         event.preventDefault();
         event.stopPropagation();
         setFiltersOpen(false);

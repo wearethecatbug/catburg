@@ -294,7 +294,10 @@ async function figurePaintChanges(page, selector, strips) {
     element.style.setProperty("visibility", "hidden", "important");
   }));
   let unpainted;
-  try { unpainted = await capture(); }
+  try {
+    await nextPaint(page);
+    unpainted = await capture();
+  }
   finally {
     await page.locator(selector).evaluateAll(elements => elements.forEach(element => {
       const saved = element.__themeOracleVisibility;
@@ -306,19 +309,39 @@ async function figurePaintChanges(page, selector, strips) {
 }
 
 async function sampledPanelColor(page, locator) {
-  const box = await locator.boundingBox();
-  assert.ok(box && box.width >= 24 && box.height >= 24, "a real painted panel is available for contrast sampling");
-  const clip = {x: Math.floor(box.x + box.width - 18), y: Math.floor(box.y + box.height - 18), width: 12, height: 12};
-  const image = await page.screenshot({clip, caret: "hide"});
-  return page.evaluate(async encoded => {
-    const source = new Image(); source.src = `data:image/png;base64,${encoded}`; await source.decode();
-    const canvas = document.createElement("canvas"); canvas.width = source.width; canvas.height = source.height;
-    const context = canvas.getContext("2d"); context.drawImage(source, 0, 0);
-    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-    const sums = [0, 0, 0];
-    for (let index = 0; index < pixels.length; index += 4) for (let channel = 0; channel < 3; channel += 1) sums[channel] += pixels[index + channel];
-    return `rgb(${sums.map(value => Math.round(value / (pixels.length / 4))).join(", ")})`;
-  }, image.toString("base64"));
+  const scrollPosition = await page.evaluate(() => ({x: window.scrollX, y: window.scrollY}));
+  try {
+    await locator.scrollIntoViewIfNeeded();
+    const sample = await locator.evaluate(panel => {
+      const box = panel.getBoundingClientRect();
+      const inset = 18;
+      const size = 12;
+      const clip = {
+        x: Math.floor(box.width - 100),
+        y: Math.floor(box.height / 2),
+        width: size,
+        height: size,
+      };
+      const containsClip = clip.x >= inset && clip.y >= inset
+        && clip.x + clip.width <= box.width - inset && clip.y + clip.height <= box.height - inset;
+      return {box, clip, containsClip};
+    });
+    assert.ok(sample.box.width >= 24 && sample.box.height >= 24, "a real painted panel is available for contrast sampling");
+    assert.equal(sample.containsClip, true, "the 12px contrast patch stays inside the blank inset panel interior");
+    const image = await locator.screenshot({caret: "hide", scale: "css"});
+    return page.evaluate(async ({encoded, clip}) => {
+      const source = new Image(); source.src = `data:image/png;base64,${encoded}`; await source.decode();
+      const canvas = document.createElement("canvas"); canvas.width = source.width; canvas.height = source.height;
+      const context = canvas.getContext("2d"); context.drawImage(source, 0, 0);
+      if (clip.x < 0 || clip.y < 0 || clip.x + clip.width > canvas.width || clip.y + clip.height > canvas.height) throw new Error("the panel-local contrast clip is outside the captured image");
+      const pixels = context.getImageData(clip.x, clip.y, clip.width, clip.height).data;
+      const sums = [0, 0, 0];
+      for (let index = 0; index < pixels.length; index += 4) for (let channel = 0; channel < 3; channel += 1) sums[channel] += pixels[index + channel];
+      return `rgb(${sums.map(value => Math.round(value / (pixels.length / 4))).join(", ")})`;
+    }, {encoded: image.toString("base64"), clip: sample.clip});
+  } finally {
+    await page.evaluate(position => window.scrollTo(position.x, position.y), scrollPosition);
+  }
 }
 
 function luminance(color) {
@@ -2158,16 +2181,51 @@ test("Tzeentch is the sixth native theme with real v146 Task and catalogue surfa
       assert.equal(await filters.getAttribute("aria-expanded"), "true", `${width}px Tzeentch opens real Filters from the keyboard`);
       const search = page.getByRole("searchbox", {name: "Search tasks", exact: true});
       await search.fill("fixture 1");
+      const composingEscape = await search.evaluate(element => {
+        const event = new KeyboardEvent("keydown", {
+          key: "Escape",
+          isComposing: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        element.dispatchEvent(event);
+        return {isComposing: event.isComposing, defaultPrevented: event.defaultPrevented};
+      });
+      assert.deepEqual(
+        composingEscape,
+        {isComposing: true, defaultPrevented: false},
+        `${width}px composing Escape remains owned by the Search field`,
+      );
+      assert.equal(await filters.getAttribute("aria-expanded"), "true", `${width}px composing Escape leaves Tzeentch Filters open`);
+      assert.equal(await search.evaluate(element => element === document.activeElement), true, `${width}px composing Escape keeps focus in Tzeentch Search`);
+      assert.equal(await search.inputValue(), "fixture 1", `${width}px composing Escape retains the real Search value`);
       await page.keyboard.press("Escape");
       assert.equal(await filters.getAttribute("aria-expanded"), "false", `${width}px Escape closes Tzeentch Filters`);
       assert.equal(await filters.evaluate(element => element === document.activeElement), true, `${width}px Escape restores focus to Tzeentch Filters`);
       await page.keyboard.press("Enter");
       assert.equal(await search.inputValue(), "fixture 1", `${width}px reopening Tzeentch Filters retains its real Search value`);
+      const statusFilter = page.getByRole("radio", {name: "Not started", exact: true});
+      await statusFilter.focus(); await page.keyboard.press("Escape");
+      assert.equal(await filters.getAttribute("aria-expanded"), "false", `${width}px Escape from a Tzeentch filter descendant closes Filters`);
+      assert.equal(await filters.evaluate(element => element === document.activeElement), true, `${width}px Escape from a Tzeentch filter descendant restores focus to Filters`);
+      await page.keyboard.press("Enter");
+      assert.equal(await search.inputValue(), "fixture 1", `${width}px reopening after filter-descendant Escape retains Search`);
       await page.getByRole("button", {name: "Reset filters", exact: true}).click();
       assert.equal(await search.inputValue(), "", `${width}px Reset filters clears the real search state`);
       await filters.focus(); await page.keyboard.press("Enter");
       assert.equal(await filters.getAttribute("aria-expanded"), "false", `${width}px closes Tzeentch Filters before the next compact viewport`);
+      await search.fill("fixture 1");
+      await page.keyboard.press("Escape");
+      assert.equal(await filters.getAttribute("aria-expanded"), "false", `${width}px closed compact Filters stays closed when Search receives native Escape`);
+      assert.equal(await search.inputValue(), "", `${width}px closed compact Search retains its native Escape clear behavior`);
+      assert.equal(await search.evaluate(element => element === document.activeElement), true, `${width}px closed compact Search retains focus after native Escape`);
     }
+    await page.setViewportSize({width: 1440, height: 900}); await nextPaint(page);
+    const desktopSearch = page.getByRole("searchbox", {name: "Search tasks", exact: true});
+    await desktopSearch.fill("fixture 1");
+    await page.keyboard.press("Escape");
+    assert.equal(await desktopSearch.inputValue(), "", "desktop Tzeentch Search retains native Escape clear behavior");
+    assert.equal(await desktopSearch.evaluate(element => element === document.activeElement), true, "desktop Tzeentch Search retains focus after native Escape");
     await page.getByRole("button", {name: "Back to task", exact: true}).click();
     assert.deepEqual((await surface(page)).models, initialModels, "Task/catalogue round trip retains the same Monaco model state");
     assertDiagnostics(diagnostics);
