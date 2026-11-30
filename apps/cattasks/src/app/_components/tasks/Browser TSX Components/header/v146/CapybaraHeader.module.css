@@ -16,8 +16,18 @@
 .poseNormal,.poseReveal { position:absolute; inset:0; width:var(--capy-pose-width); height:var(--capy-pose-height); background:center / contain no-repeat; transition:opacity .16s; }
 .poseNormal { background-image:url('/cattasks/capybara-navigation-normal.png'); }
 .poseReveal { background-image:url('/cattasks/capybara-navigation-reveal.png'); opacity:0; }
-.nav:has(button:not(:disabled):hover,button:not(:disabled):focus-visible) .poseNormal { opacity:0; }
-.nav:has(button:not(:disabled):hover,button:not(:disabled):focus-visible) .poseReveal { opacity:1; }
+.nav:has(> button:enabled:focus-visible) .poseNormal { opacity:0; }
+.nav:has(> button:enabled:focus-visible) .poseReveal { opacity:1; }
+
+@media (hover: hover) and (pointer: fine) {
+    .nav:has(> button:enabled) > .mascot { pointer-events:auto; }
+    .nav:has(> button:enabled):hover .poseNormal { opacity:0; }
+    .nav:has(> button:enabled):hover .poseReveal { opacity:1; }
+}
+
+@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    .nav:has(> button:enabled):hover > button { background:linear-gradient(180deg,#ffffff40,transparent 42%),linear-gradient(180deg,var(--capy-nav-top),var(--capy-nav-bottom)); filter:brightness(1.08) saturate(1.04); }
+}
 .art,.vignette { position:absolute; z-index:2; display:block; pointer-events:none; user-select:none; background:center / contain no-repeat; filter:var(--capy-art-filter); }
 .fox { z-index:3; background-image:url('/cattasks/themes/capybara/fox-button-lean.webp'); }
 .vignette { overflow:hidden; }

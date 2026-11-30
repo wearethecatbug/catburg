@@ -128,7 +128,7 @@ async function assertFrame(page, width, pageName) {
   return frame;
 }
 
-async function clickWithKeyboard(page, locator, key, {theme, width, target}) {
+async function clickWithKeyboard(page, locator, key, {theme, width, target, activate = true}) {
   const anchorId = `v146-keyboard-anchor-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const context = `${theme} ${width}px ${target}`;
   await page.evaluate(({anchorId}) => {
@@ -157,7 +157,7 @@ async function clickWithKeyboard(page, locator, key, {theme, width, target}) {
       await page.keyboard.press("Tab");
       if (await locator.evaluate(node => node === document.activeElement)) {
         assert.equal(await locator.evaluate(node => node.matches(":focus-visible")), true, `${context} receives visible focus through real Tab navigation`);
-        await page.keyboard.press(key);
+        if (activate) await page.keyboard.press(key);
         return;
       }
     }
@@ -201,6 +201,113 @@ async function assertDiagnostics(diagnostics) {
   assert.deepEqual(diagnostics.catalogRequests, [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]);
 }
 
+// This observes the public native controls first, then their deliberately
+// decorative aria-hidden sibling by the two supplied pose resources. It does
+// not depend on module-scoped CSS names or infer behavior from layout code.
+async function capybaraArrowState(page, name) {
+  return page.getByRole("button", {name, exact: true}).evaluate(button => {
+    const rect = node => {
+      const box = node.getBoundingClientRect();
+      return {x: box.x, y: box.y, width: box.width, height: box.height};
+    };
+    const style = getComputedStyle(button);
+    const buttonRect = rect(button);
+    const point = {x: buttonRect.x + buttonRect.width / 2, y: buttonRect.y + buttonRect.height / 2};
+    const centerHit = document.elementFromPoint(point.x, point.y);
+    const paint = [style.backgroundColor, style.backgroundImage, style.borderColor, style.boxShadow, style.color, style.filter];
+    const sibling = [...button.parentElement.children].find(node => node !== button && node.getAttribute("aria-hidden") === "true");
+    if (!sibling) return {
+      disabled: button.disabled, button: buttonRect, mascot: {x: 0, y: 0, width: 0, height: 0},
+      mascotAriaHidden: null, normalOpacity: 0, revealOpacity: 0, poseTransitions: [], paint,
+      centerOwnedByButton: Boolean(centerHit && (centerHit === button || button.contains(centerHit))),
+      mascotPoint: {x: 0, y: 0}, mascotCenterOwned: false, mascotHasFocusableDescendant: false,
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+    const poses = [...sibling.children].filter(node => {
+      const image = getComputedStyle(node).backgroundImage;
+      return image.includes("capybara-navigation-normal.png") || image.includes("capybara-navigation-reveal.png");
+    });
+    const normal = poses.find(node => getComputedStyle(node).backgroundImage.includes("capybara-navigation-normal.png"));
+    const reveal = poses.find(node => getComputedStyle(node).backgroundImage.includes("capybara-navigation-reveal.png"));
+    if (!normal || !reveal) throw new Error(`${button.getAttribute("aria-label")} decorative sibling does not expose both supplied capybara poses`);
+    const mascotRect = rect(sibling);
+    const mascotPoint = {x: mascotRect.x + mascotRect.width / 2, y: Math.min(mascotRect.y + mascotRect.height / 2, buttonRect.y - 2)};
+    const mascotHit = document.elementFromPoint(mascotPoint.x, mascotPoint.y);
+    return {
+      disabled: button.disabled,
+      button: buttonRect,
+      mascot: mascotRect,
+      mascotAriaHidden: sibling.getAttribute("aria-hidden"),
+      normalOpacity: Number.parseFloat(getComputedStyle(normal).opacity),
+      revealOpacity: Number.parseFloat(getComputedStyle(reveal).opacity),
+      poseTransitions: [getComputedStyle(normal).transitionDuration, getComputedStyle(reveal).transitionDuration],
+      paint,
+      centerOwnedByButton: Boolean(centerHit && (centerHit === button || button.contains(centerHit))),
+      mascotPoint,
+      mascotCenterOwned: Boolean(mascotHit && (mascotHit === sibling || sibling.contains(mascotHit))),
+      mascotHasFocusableDescendant: Boolean(sibling.querySelector("a[href], button, input, select, textarea, [tabindex]:not([tabindex='-1'])")),
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+}
+
+function assertCapybaraIdle(state, label) {
+  assert.ok(state.normalOpacity >= .99, `${label} paints its normal pose while idle`);
+  assert.ok(state.revealOpacity <= .01, `${label} hides its reveal pose while idle`);
+}
+
+async function neutralizePointer(page) {
+  await page.mouse.move(1, 1);
+  await settle(page);
+}
+
+async function revealCapybaraHeader(page) {
+  const header = page.locator("[data-cattasks-header='capybara']");
+  await header.evaluate(node => node.scrollIntoView({block: "start", inline: "nearest", behavior: "instant"}));
+  await settle(page);
+  const box = await header.boundingBox();
+  assert.ok(box && box.y >= -1, "the live Capybara header starts in the viewport before sampling a mascot hover point");
+}
+
+async function assertMascotHoverPair(page, name, other, label) {
+  await revealCapybaraHeader(page);
+  const idle = await capybaraArrowState(page, name);
+  assert.ok(idle.mascot.width > 0 && idle.mascot.height > 0, `${label} renders ${name} mascot`);
+  assert.equal(idle.mascotCenterOwned, true, `${label} mascot has its own hover hit point above the native button`);
+  await page.mouse.move(idle.button.x + idle.button.width / 2, idle.button.y + idle.button.height / 2);
+  await settle(page);
+  const buttonHover = await capybaraArrowState(page, name);
+  assert.ok(buttonHover.normalOpacity <= .01 && buttonHover.revealOpacity >= .99, `${label} native arrow hover reveals its capybara`);
+  assert.notDeepEqual(buttonHover.paint, idle.paint, `${label} native arrow hover changes actual arrow paint`);
+  await neutralizePointer(page);
+  await page.mouse.move(idle.mascotPoint.x, idle.mascotPoint.y);
+  await settle(page);
+  const mascotHover = await capybaraArrowState(page, name);
+  assert.ok(mascotHover.normalOpacity <= .01 && mascotHover.revealOpacity >= .99, `${label} mascot hover reveals its matching pose`);
+  assert.deepEqual(mascotHover.paint, buttonHover.paint, `${label} mascot hover applies its native arrow hover paint`);
+  const otherState = await capybaraArrowState(page, other);
+  if (!otherState.disabled && otherState.mascot.width > 0 && otherState.mascot.height > 0) assertCapybaraIdle(otherState, `${label} other arrow remains idle`);
+  await neutralizePointer(page);
+  assertCapybaraIdle(await capybaraArrowState(page, name), `${label} mascot returns to idle after pointer leave`);
+  return buttonHover.paint;
+}
+
+async function assertCapybaraMascotWidths(page, theme) {
+  for (const width of [320, 622, 623]) {
+    await setOwningContainerWidth(page, width);
+    await revealCapybaraHeader(page);
+    for (const name of ["Select previous task", "Select next task"]) {
+      const state = await capybaraArrowState(page, name);
+      if (state.disabled || state.mascot.width <= 0 || state.mascot.height <= 0) continue;
+      assert.equal(state.mascotAriaHidden, "true", `${theme} ${width}px ${name} mascot remains decorative`);
+      assert.equal(state.mascotHasFocusableDescendant, false, `${theme} ${width}px ${name} mascot adds no focus stop`);
+      assert.equal(state.centerOwnedByButton, true, `${theme} ${width}px ${name} native hit area remains above all decoration`);
+      assert.equal(state.overflow, 0, `${theme} ${width}px rendered ${name} mascot creates no horizontal overflow`);
+      await assertMascotHoverPair(page, name, name === "Select previous task" ? "Select next task" : "Select previous task", `${theme} ${width}px`);
+    }
+  }
+}
+
 async function waitForFocus(page, locator, message) {
   const element = await locator.elementHandle();
   assert.ok(element, `${message}: focus target exists`);
@@ -235,6 +342,107 @@ test("v146 foundation measures Task and All tasks from the owning container at e
         await clickWithKeyboard(page, back, "Space", {theme, width, target: "Back to task"});
         await page.getByRole("heading", {name: "Short", exact: true}).waitFor();
       }
+    }
+    assertDiagnostics(diagnostics);
+  } finally { await context.close(); await browser.close(); }
+});
+
+test("v146 Capybara arrow mascots reveal only with their native Light and Dark arrows", {timeout: 180_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1800, height: 1100}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page);
+    for (const theme of ["Light", "Dark"]) {
+      const previous = page.getByRole("button", {name: "Select previous task", exact: true});
+      const next = page.getByRole("button", {name: "Select next task", exact: true});
+      for (let step = 0; step < catalog.tasks.length && !(await previous.isDisabled()); step += 1) await previous.click();
+      await chooseTheme(page, theme);
+      await setOwningContainerWidth(page, 1440);
+      await revealCapybaraHeader(page);
+      const disabledEndpoint = await capybaraArrowState(page, "Select previous task");
+      assert.equal(disabledEndpoint.disabled, true, `${theme} first-task Previous endpoint remains disabled`);
+      await page.mouse.move(disabledEndpoint.mascotPoint.x, disabledEndpoint.mascotPoint.y);
+      await settle(page);
+      const disabledHover = await capybaraArrowState(page, "Select previous task");
+      assertCapybaraIdle(disabledHover, `${theme} disabled Previous endpoint remains inert on mascot hover`);
+      assert.deepEqual(disabledHover.paint, disabledEndpoint.paint, `${theme} disabled Previous mascot does not apply button hover paint`);
+      await neutralizePointer(page);
+      await next.click();
+      await page.getByRole("heading", {name: catalog.tasks[1].title, exact: true}).waitFor();
+      await neutralizePointer(page);
+      assert.equal(await previous.isDisabled(), false, `${theme} exposes an enabled Previous arrow away from the endpoint`);
+      assert.equal(await next.isDisabled(), false, `${theme} exposes an enabled Next arrow away from the endpoint`);
+
+      const idle = {previous: await capybaraArrowState(page, "Select previous task"), next: await capybaraArrowState(page, "Select next task")};
+      for (const [name, state] of Object.entries(idle)) {
+        assert.equal(state.mascotAriaHidden, "true", `${theme} ${name} mascot is hidden from the accessibility tree`);
+        assert.equal(state.mascotHasFocusableDescendant, false, `${theme} ${name} mascot adds no focus stop`);
+        assertCapybaraIdle(state, `${theme} ${name}`);
+        assert.ok(state.poseTransitions.every(value => Number.parseFloat(value) === 0), `${theme} reduced motion removes ${name} pose transitions`);
+      }
+
+      const hoverPaint = new Map();
+      hoverPaint.set("Select previous task", await assertMascotHoverPair(page, "Select previous task", "Select next task", `${theme} 1440px`));
+      hoverPaint.set("Select next task", await assertMascotHoverPair(page, "Select next task", "Select previous task", `${theme} 1440px`));
+      assert.deepEqual(hoverPaint.get("Select previous task"), hoverPaint.get("Select next task"), `${theme} enabled native arrows share the same hover paint treatment`);
+
+      const mascot = await capybaraArrowState(page, "Select previous task");
+      const mascotPoint = mascot.mascotPoint;
+      assert.ok(mascotPoint.y < mascot.button.y - 1, `${theme} samples the visible mascot above its native button, not the button itself`);
+      const titleBeforeMascotClick = await page.getByRole("heading").first().innerText();
+      await page.mouse.click(mascotPoint.x, mascotPoint.y);
+      await settle(page);
+      assert.equal(await page.getByRole("heading").first().innerText(), titleBeforeMascotClick, `${theme} clicking above the native arrow mascot does not navigate`);
+      assert.notEqual(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Select previous task", `${theme} clicking the mascot does not focus the native Previous arrow`);
+      await neutralizePointer(page);
+
+      const titleBeforeNativeClick = await page.getByRole("heading").first().innerText();
+      await next.click();
+      await page.waitForFunction(previousTitle => document.querySelector("h1")?.textContent !== previousTitle, titleBeforeNativeClick);
+      await previous.click();
+      await page.getByRole("heading", {name: titleBeforeNativeClick, exact: true}).waitFor();
+      await clickWithKeyboard(page, next, "Enter", {theme, width: 1440, target: "Select next task"});
+      await page.getByRole("heading").first().waitFor();
+      await previous.focus();
+      await settle(page);
+      assert.equal(await previous.evaluate(node => node.matches(":focus-visible")), true, `${theme} native Previous arrow retains visible focus`);
+      const focused = await capybaraArrowState(page, "Select previous task");
+      assert.ok(focused.normalOpacity <= .01 && focused.revealOpacity >= .99, `${theme} native keyboard focus reveals its matching capybara pose`);
+      await page.keyboard.press("Space");
+      await settle(page);
+      await page.keyboard.press("Tab");
+      await neutralizePointer(page);
+      await assertCapybaraMascotWidths(page, theme);
+
+      for (let step = 0; step < catalog.tasks.length && !(await next.isDisabled()); step += 1) await next.click();
+      const disabledLast = await capybaraArrowState(page, "Select next task");
+      assert.equal(disabledLast.disabled, true, `${theme} last-task Next endpoint remains disabled`);
+      await page.mouse.move(disabledLast.mascotPoint.x, disabledLast.mascotPoint.y);
+      await settle(page);
+      const disabledLastHover = await capybaraArrowState(page, "Select next task");
+      assertCapybaraIdle(disabledLastHover, `${theme} disabled Next endpoint remains inert on mascot hover`);
+      assert.deepEqual(disabledLastHover.paint, disabledLast.paint, `${theme} disabled Next mascot does not apply button hover paint`);
+      await neutralizePointer(page);
+
+      await page.emulateMedia({forcedColors: "active"});
+      await settle(page);
+      await neutralizePointer(page);
+      await revealCapybaraHeader(page);
+      await clickWithKeyboard(page, previous, "Space", {theme, width: 623, target: "Select previous task forced colors", activate: false});
+      assert.equal(await previous.evaluate(node => node === document.activeElement && node.matches(":focus-visible")), true, `${theme} forced-colors sample keeps native Previous focused`);
+      const forced = await previous.evaluate(node => {
+        const reference = document.createElement("button");
+        reference.style.background = "ButtonFace";
+        document.body.append(reference);
+        try {
+          const style = getComputedStyle(node);
+          return {background: style.backgroundColor, buttonFace: getComputedStyle(reference).backgroundColor, outline: style.outlineStyle};
+        } finally { reference.remove(); }
+      });
+      assert.equal(forced.background, forced.buttonFace, `${theme} forced colors restores the native arrow ButtonFace paint`);
+      assert.notEqual(forced.outline, "none", `${theme} forced-colors focus-visible native arrow keeps an outline`);
+      await page.emulateMedia({forcedColors: "none"});
     }
     assertDiagnostics(diagnostics);
   } finally { await context.close(); await browser.close(); }
