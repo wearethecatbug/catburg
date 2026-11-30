@@ -403,14 +403,14 @@ test("v146 Capybara arrow mascots reveal only with their native Light and Dark a
       await previous.click();
       await page.getByRole("heading", {name: titleBeforeNativeClick, exact: true}).waitFor();
       await clickWithKeyboard(page, next, "Enter", {theme, width: 1440, target: "Select next task"});
-      await page.getByRole("heading").first().waitFor();
+      await page.getByRole("heading", {name: catalog.tasks[2].title, exact: true}).waitFor();
       await previous.focus();
       await settle(page);
       assert.equal(await previous.evaluate(node => node.matches(":focus-visible")), true, `${theme} native Previous arrow retains visible focus`);
       const focused = await capybaraArrowState(page, "Select previous task");
       assert.ok(focused.normalOpacity <= .01 && focused.revealOpacity >= .99, `${theme} native keyboard focus reveals its matching capybara pose`);
       await page.keyboard.press("Space");
-      await settle(page);
+      await page.getByRole("heading", {name: catalog.tasks[1].title, exact: true}).waitFor();
       await page.keyboard.press("Tab");
       const allTasks = page.getByRole("button", {name: "All tasks", exact: true});
       await allTasks.focus();
