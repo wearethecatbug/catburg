@@ -40,6 +40,7 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
     const codeEditor = useRef<editor.IStandaloneCodeEditor | null>(null);
     const ownedModels = useRef(new Set<editor.ITextModel>());
     const modelChangeSubscription = useRef<IDisposable | null>(null);
+    const cursorPositionSubscription = useRef<IDisposable | null>(null);
     const runActionSubscription = useRef<IDisposable | null>(null);
     const mounted = useRef(true);
     const argumentsInput = useRef<HTMLInputElement>(null);
@@ -47,6 +48,7 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
     const [outputLaunchId, setOutputLaunchId] = useState<string | null>(null);
     const [argumentsText, setArgumentsText] = useState('[]');
     const [argumentsError, setArgumentsError] = useState<string | null>(null);
+    const [cursorPosition, setCursorPosition] = useState<{lineNumber: number; column: number} | null>(null);
     const defaultArgumentsText = JSON.stringify(selectedTask?.tests[0]?.args ?? []);
 
     const abortActiveRun = useCallback(() => {
@@ -62,6 +64,7 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
             activeAbortController.current?.abort();
             activeAbortController.current = null;
             modelChangeSubscription.current?.dispose();
+            cursorPositionSubscription.current?.dispose();
             runActionSubscription.current?.dispose();
             const activeModel = codeEditor.current?.getModel();
             for (const model of ownedModels.current) {
@@ -145,10 +148,25 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
             const model = editorInstance.getModel();
             if (model) ownedModels.current.add(model);
         };
+        const sampleCursorPosition = () => {
+            const position = editorInstance.getPosition();
+            setCursorPosition(position ? {lineNumber: position.lineNumber, column: position.column} : null);
+        };
+        const subscribeToCursorPosition = () => {
+            cursorPositionSubscription.current?.dispose();
+            cursorPositionSubscription.current = editorInstance.onDidChangeCursorPosition(event => {
+                setCursorPosition({lineNumber: event.position.lineNumber, column: event.position.column});
+            });
+            sampleCursorPosition();
+        };
 
         registerCurrentModel();
+        subscribeToCursorPosition();
         modelChangeSubscription.current?.dispose();
-        modelChangeSubscription.current = editorInstance.onDidChangeModel(registerCurrentModel);
+        modelChangeSubscription.current = editorInstance.onDidChangeModel(() => {
+            registerCurrentModel();
+            subscribeToCursorPosition();
+        });
         runActionSubscription.current?.dispose();
         runActionSubscription.current = editorInstance.addAction({id: 'cattasks-run-code', label: 'Run Code', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter], run: async () => { await runWithArgumentsRef.current(); }});
     }, []);
@@ -169,7 +187,11 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
                             <span className={styles.codeMarker} aria-hidden="true" />
                             Your solution
                         </h2>
-                        <p className={styles.languageLabel}>JavaScript</p>
+                        <div className={styles.editorContext} role="group" aria-label="Editor context">
+                            <span>solution.js</span>
+                            <span>JavaScript</span>
+                            {cursorPosition ? <span>Ln {cursorPosition.lineNumber}, Col {cursorPosition.column}</span> : null}
+                        </div>
                     </div>
                     <SavedSolutionToolbar/>
                 </header>

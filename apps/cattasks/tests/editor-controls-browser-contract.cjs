@@ -13,6 +13,14 @@ const catalog = {version: 1, tasks: [{
   starterCode: "function echo(value) { return value; }",
   solution: "function echo(value) { return value; }",
   tests: [{args: ["fixture"], expected: "fixture"}],
+}, {
+  id: "editor-second-fixture",
+  title: "Second editor fixture",
+  description: "A second inert task used only to prove current Monaco context.",
+  entryPoint: "echo",
+  starterCode: "function echo(value) { return value + '!'; }",
+  solution: "function echo(value) { return value + '!'; }",
+  tests: [{args: ["fixture"], expected: "fixture!"}],
 }]};
 
 function contrastRatio(foreground, background) {
@@ -92,7 +100,8 @@ async function prepare(page) {
 async function measuredControls(page) {
   return page.evaluate(() => {
     const heading = document.getElementById("taskSolutionHeading");
-    const language = heading?.parentElement?.querySelector("p");
+    const editorContext = heading?.parentElement?.querySelector("[role='group'][aria-label='Editor context']");
+    const language = [...(editorContext?.querySelectorAll("span") ?? [])].find(node => node.textContent?.trim() === "JavaScript");
     const output = document.getElementById("taskOutputHeading");
     const test = document.querySelector("button[aria-label='Test solution']");
     const run = document.querySelector("button[aria-label='Run Code']");
@@ -362,7 +371,8 @@ async function assertToolbarFits(page, width) {
       document.querySelector("button[aria-label='Run Code']"),
     ];
     const heading = document.getElementById("taskSolutionHeading");
-    const language = heading?.parentElement?.querySelector("p");
+    const editorContext = heading?.parentElement?.querySelector("[role='group'][aria-label='Editor context']");
+    const language = [...(editorContext?.querySelectorAll("span") ?? [])].find(node => node.textContent?.trim() === "JavaScript");
     const headingGroup = heading?.parentElement;
     const header = heading?.closest("header");
     const marker = heading?.querySelector("[aria-hidden='true']");
@@ -1018,6 +1028,39 @@ test("CatTasks Tzeentch Industrial keeps the registered header art exposed throu
     const restoredAllTasks = page.getByRole("button", {name: "All tasks", exact: true});
     assert.equal(await restoredAllTasks.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, "Tzeentch catalogue Back returns keyboard focus to All tasks on the selected task");
     assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "Tzeentch Industrial navigation stays on the inert catalogue and never executes editor code");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("CatTasks reports the live active Monaco filename, language, and cursor after keyboard and task-model changes", {timeout: 45_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 900, height: 1000}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page);
+    const editor = page.getByLabel("User JavaScript code");
+    await page.getByText("solution.js", {exact: true}).waitFor({state: "visible"});
+    await page.getByText("JavaScript", {exact: true}).first().waitFor({state: "visible"});
+    const initialCursor = page.getByText(/^Ln 1, Col 1$/, {exact: true});
+    await initialCursor.waitFor({state: "visible"});
+    await editor.focus();
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("ArrowRight");
+    await page.getByText(/^Ln 1, Col 2$/, {exact: true}).waitFor({state: "visible"});
+
+    await page.getByRole("button", {name: "Select next task", exact: true}).click();
+    await page.getByRole("heading", {name: "Second editor fixture", exact: true}).waitFor({state: "visible"});
+    await page.getByText(/^Ln 1, Col 1$/, {exact: true}).waitFor({state: "visible"});
+    const active = await page.evaluate(() => {
+      const textarea = document.querySelector("textarea[aria-label='User JavaScript code']");
+      const editor = (window.monaco?.editor.getEditors() ?? []).find(candidate => candidate.getDomNode()?.contains(textarea));
+      return {uri: editor?.getModel()?.uri.path ?? null, position: editor?.getPosition() ?? null};
+    });
+    assert.match(active.uri ?? "", /editor-second-fixture/, "the displayed cursor belongs to the newly selected task's actual Monaco model");
+    assert.deepEqual(active.position, {lineNumber: 1, column: 1}, "the current editor model position agrees with the visible reset cursor context");
+    assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "cursor context checks use only the inert catalogue and never execute editor code");
   } finally {
     await context.close();
     await browser.close();

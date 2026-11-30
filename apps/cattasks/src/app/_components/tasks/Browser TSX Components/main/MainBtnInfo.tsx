@@ -10,6 +10,7 @@ type MainBtnInfoProps = {
     isDisabled: boolean;
     onClick: () => void;
     ariaLabel: string;
+    hintCount: number;
 };
 
 export default function MainBtnInfo({
@@ -18,6 +19,7 @@ export default function MainBtnInfo({
                                         isDisabled,
                                         onClick,
                                         ariaLabel,
+                                        hintCount,
                                     }: MainBtnInfoProps) {
     const getBtnClassName = combineClassNames(
         styles.btnTestInfo,
@@ -31,13 +33,13 @@ export default function MainBtnInfo({
         <button
             type="button"
             className={getBtnClassName}
-            aria-label={`Hint: ${ariaLabel}`}
+            aria-label={`Hints (${hintCount}): ${ariaLabel}`}
             aria-pressed={isActive}
             disabled={isDisabled}
             aria-disabled={isDisabled}
             onClick={onClick}
         >
-            <span>Hint</span>
+            <span>Hints ({hintCount})</span>
         </button>
     );
 }

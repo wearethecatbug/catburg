@@ -260,7 +260,7 @@ test("All tasks uses real catalogue rows, combined filters, and preserves the Pr
     await page.getByLabel("User JavaScript code").waitFor({state: "visible"});
     await page.waitForFunction(() => Boolean(window.monaco?.editor.getModels().length));
     await setDraft(page, catalog.tasks[0].starterCode, "function echo(value) { return value + '!'; }");
-    await page.getByLabel(/Hint: Показать подсказки|Hint: Показаны подсказки/).click();
+    await page.getByLabel(/Hints \(\d+\): Показать подсказки|Hints \(\d+\): Показаны подсказки/).click();
     await page.getByRole("button", {name: "All tasks"}).click();
 
     await page.getByRole("heading", {name: "All tasks"}).waitFor({state: "visible"});
@@ -286,7 +286,7 @@ test("All tasks uses real catalogue rows, combined filters, and preserves the Pr
     assert.equal(await page.getByText("In progress", {exact: true}).count(), 1, "the current task status is derived from its edited real workspace");
     await catalogueRowAction(currentRow).click();
     await page.getByRole("button", {name: "All tasks"}).waitFor({state: "visible"});
-    assert.equal(await page.getByLabel("Hint: Показаны подсказки").getAttribute("aria-label"), "Hint: Показаны подсказки", "Back preserves the active tab");
+    assert.equal(await page.getByLabel("Hints (0): Показаны подсказки").getAttribute("aria-label"), "Hints (0): Показаны подсказки", "Back preserves the active tab");
     await revealSolution(page);
     await assertActiveEditorDraft(page, "function echo(value) { return value + '!'; }", "Open restores the Tortoise draft in the rendered active editor");
 

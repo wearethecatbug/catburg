@@ -336,7 +336,7 @@ test("Hint uses independent native disclosures and tab changes preserve the sele
     assert.deepEqual(await analyses.allInnerTexts(), ["Time complexity\nO(1)\nSpace complexity\nO(1)\nRationale\nIt returns one value.", "Time complexity\nO(n)\nSpace complexity\nO(n)\nRationale\nString conversion copies the input representation."], "each code block is followed by its own time, space, and rationale in source order");
     await page.getByLabel(/Task: Показано описание|Task: Показать описание/).click();
 
-    const hintButton = page.getByLabel(/Hint: Показать подсказки|Hint: Показаны подсказки/);
+    const hintButton = page.getByLabel(/Hints \(\d+\): Показать подсказки|Hints \(\d+\): Показаны подсказки/);
     await hintButton.click();
     const summaries = page.getByRole("group").getByText(/^Hint [1-3]$/, {exact: true});
     assert.equal(await summaries.count(), 3, "each normalized hint gets its own native disclosure summary");

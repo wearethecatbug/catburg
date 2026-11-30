@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const playwright = require(process.env.PLAYWRIGHT_MODULE || "playwright");
+const publishedCatalog = require("../public/task-catalog.v1.json");
 
 // This is deliberately a browser contract: it only intercepts the catalogue and
 // never invokes the task runner.  The product must expose a real measured
@@ -465,6 +466,79 @@ test("v146 foundation presents the genuine unavailable-catalogue fallback for an
     await assertFrame(page, 834, "Khorne unavailable catalogue");
     await clickWithKeyboard(page, page.getByRole("button", {name: "All tasks", exact: true}), "Enter", {theme: "Khorne", width: 834, target: "All tasks"});
     await page.getByRole("alert").getByText("Tasks could not be loaded.", {exact: true}).waitFor();
+    assertDiagnostics(diagnostics);
+  } finally { await context.close(); await browser.close(); }
+});
+
+test("v146 reader projects finite task facts, counted hints, and a long first example without inventing metadata", {timeout: 90_000}, async () => {
+  const publishedTwoSum = publishedCatalog.tasks.find(task => task.id === "ct-js-07");
+  assert.ok(publishedTwoSum, "the checked-in public catalogue contains the published Two Sum task");
+  const readerFixture = {
+    version: 1,
+    tasks: [...publishedCatalog.tasks, {
+      id: "reader-facts",
+      title: "Reader facts fixture",
+      description: "An inert reader fixture with one finite JSON example.",
+      entryPoint: "collect",
+      starterCode: "function collect(values, options) { return values; }",
+      solution: "function collect(values, options) { return values; }",
+      hints: ["Inspect the array first.", "Keep the result finite."],
+      tests: [{args: [[2, 7, 11, 15], {label: "a deliberately long finite JSON value that must wrap without disappearing", flags: [true, false, null]}], expected: [0, 1]}],
+    }],
+  };
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1440, height: 1000}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page, {payload: readerFixture});
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    const search = page.getByRole("searchbox", {name: "Search tasks", exact: true});
+    await search.fill("Two Sum");
+    await page.getByRole("button", {name: "Open Two Sum", exact: true}).click();
+    await page.getByRole("heading", {name: "Two Sum", exact: true}).waitFor({state: "visible"});
+    const metadataValue = label => page.locator("dt", {hasText: label}).filter({hasText: label}).locator("xpath=following-sibling::dd");
+    assert.equal(await metadataValue("Difficulty").getByText("Easy", {exact: true}).count(), 1, "published Two Sum keeps its real Easy difficulty");
+    assert.equal(await metadataValue("Topic").getByText("Arrays", {exact: true}).count(), 1, "published Two Sum keeps the matching Arrays catalogue projection");
+    const twoSumExample = page.getByRole("region", {name: "Examples", exact: true});
+    await twoSumExample.waitFor({state: "visible"});
+    assert.equal(await twoSumExample.getByText(/twoSum\(\[2,\s*7,\s*11,\s*15\],\s*9\)/).count(), 1, "published Two Sum formats its first real finite JSON input");
+    assert.equal(await twoSumExample.getByText("Output", {exact: true}).count(), 1, "published Two Sum labels its expected value as Output inside Examples");
+    assert.equal(await twoSumExample.getByText(/^\[0,\s*1\]$/, {exact: true}).count(), 1, "published Two Sum retains its real [0,1] expected value");
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await search.fill("Reader facts fixture");
+    await page.getByRole("button", {name: "Open Reader facts fixture", exact: true}).click();
+    await page.getByRole("heading", {name: "Reader facts fixture", exact: true}).waitFor({state: "visible"});
+    const genericHint = page.getByRole("button", {name: "Hints (2): Показать подсказки", exact: true});
+    await genericHint.waitFor({state: "visible"});
+    assert.equal(await genericHint.getAttribute("aria-label"), "Hints (2): Показать подсказки", "generic reader names the real two-hint count before activation");
+    assert.equal(await metadataValue("Topic").getByText("Uncategorized", {exact: true}).count(), 1, "reader keeps the explicit Uncategorized projection for a fixture without a taxonomy row");
+    assert.equal(await metadataValue("Difficulty").count(), 0, "reader does not fabricate a Difficulty value when the selected task has none");
+    const longExample = page.getByRole("region", {name: "Examples", exact: true});
+    assert.equal(await longExample.count(), 1, "reader exposes the real first finite case under Examples");
+    assert.equal(await longExample.getByText(/collect\(\[2,\s*7,\s*11,\s*15\],/).count(), 1, "reader formats the real entry point and first finite JSON arguments");
+    assert.equal(await longExample.getByText("Output", {exact: true}).count(), 1, "reader labels the first expected value as Output inside Examples");
+    assert.equal(await longExample.getByText(/^\[0,\s*1\]$/, {exact: true}).count(), 1, "reader renders the real expected finite JSON value without a sample substitute");
+    await genericHint.click();
+    assert.equal(await page.getByRole("button", {name: "Hints (2): Показаны подсказки", exact: true}).count(), 1, "generic reader retains its current-state marker while keeping the actual hint count");
+
+    await chooseTheme(page, "Tzeentch");
+    const nativeHint = page.getByRole("tab", {name: "Hints (2)", exact: true});
+    await nativeHint.click();
+    assert.equal(await nativeHint.getAttribute("aria-selected"), "true", "Warhammer reader keeps the native selected tab semantics with the counted name");
+    await page.getByRole("tab", {name: "Task", exact: true}).click();
+    await longExample.waitFor({state: "visible"});
+    await settle(page);
+
+    for (const width of [320, 430, 622, 623, 834, 1440]) {
+      await page.setViewportSize({width, height: 1000});
+      const measures = await page.evaluate(() => ({
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        reader: document.querySelector("[data-cattasks-workspace-content]")?.firstElementChild?.getBoundingClientRect().width ?? 0,
+        examples: [...document.querySelectorAll("h1,h2,h3,h4,p,pre,code")].some(node => node.textContent?.includes("deliberately long finite JSON value")),
+      }));
+      assert.equal(measures.overflow, 0, `Tzeentch ${width}px wraps the long finite example without page overflow`);
+      assert.ok(measures.reader > 0 && measures.examples, `Tzeentch ${width}px retains a measurable reader and complete long example text`);
+    }
     assertDiagnostics(diagnostics);
   } finally { await context.close(); await browser.close(); }
 });
