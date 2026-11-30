@@ -97,6 +97,13 @@ async function prepare(page) {
   return diagnostics;
 }
 
+async function visibleCursor(page, text) {
+  const cursor = page.getByText(text, {exact: true}).filter({visible: true});
+  await cursor.waitFor({state: "visible"});
+  assert.equal(await cursor.count(), 1, `one visible cursor context reports ${text}`);
+  return cursor;
+}
+
 async function measuredControls(page) {
   return page.evaluate(() => {
     const heading = document.getElementById("taskSolutionHeading");
@@ -789,6 +796,8 @@ test("CatTasks Tzeentch controls keep their violet slate treatment, tab state, a
     await trigger.click();
     await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: "Tzeentch", exact: true}).click();
     await page.locator("[data-cattasks-theme='tzeentch']").waitFor({state: "visible"});
+    const industrialHeader = page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial']");
+    await industrialHeader.waitFor({state: "visible"});
 
     for (const width of [320, 430, 622, 623, 834, 900, 1440]) {
       await page.setViewportSize({width, height: 1000});
@@ -853,11 +862,9 @@ test("CatTasks Tzeentch controls keep their violet slate treatment, tab state, a
       assert.equal(hideGeometry.overflow, 0, `Tzeentch ${width}px Hide task creates no horizontal spill`);
       assert.ok(hideGeometry.icon?.visible && hideGeometry.icon.inside, `Tzeentch ${width}px Hide task keeps its chevron entirely inside the hit target`);
       assert.ok(hideGeometry.workspace, `Tzeentch ${width}px exposes a measured workspace for its responsive reader contract`);
-      if (hideGeometry.workspace.width <= 520) {
-        assert.equal(hideGeometry.label?.state, "deliberately-hidden", `Tzeentch ${width}px uses the approved one-pixel clipped accessible label only in its compact workspace`);
-      } else {
-        assert.equal(hideGeometry.label?.state, "painted", `Tzeentch ${width}px keeps the full Range-measured Hide task text uncut inside its roomy action`);
-      }
+      assert.equal(await industrialHeader.count(), 1, `Tzeentch ${width}px verifies the Industrial-specific reader composition`);
+      assert.equal(Math.round(hideGeometry.box.width), 44, `Tzeentch Industrial ${width}px keeps Hide task as one compact 44px target`);
+      assert.equal(hideGeometry.label?.state, "deliberately-hidden", `Tzeentch Industrial ${width}px keeps the accessible Hide task label visually clipped beside its chevron`);
 
       const run = page.getByRole("button", {name: runLabel, exact: true});
       const testButton = page.getByRole("button", {name: testLabel, exact: true});
@@ -879,6 +886,26 @@ test("CatTasks Tzeentch controls keep their violet slate treatment, tab state, a
       assert.match(tzeentchRun.paint, /rgb\(.*\)/, `Tzeentch ${width}px Run exposes a rendered slate/gold CSS face`);
       assert.match(tzeentchTest.paint, /rgb\(.*\)/, `Tzeentch ${width}px Test solution exposes a rendered violet CSS face`);
     }
+
+    for (const construction of ["Gothic", "Armor"]) {
+      if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+      await page.getByRole("group", {name: "Header construction", exact: true}).getByRole("button", {name: construction, exact: true}).click();
+      await page.locator(`[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='${construction.toLowerCase()}']`).waitFor({state: "visible"});
+      const alternativeHide = page.getByRole("button", {name: /Hide task/, exact: false});
+      const alternative = await alternativeHide.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        const label = node.querySelector("span:not([aria-hidden='true'])");
+        const labelBox = label?.getBoundingClientRect();
+        return {width: box.width, labelWidth: labelBox?.width ?? 0, labelText: label?.textContent?.trim() ?? ""};
+      });
+      assert.ok(alternative.width >= 96, `Tzeentch ${construction} retains its roomy Hide task control`);
+      assert.ok(alternative.labelWidth > 1 && alternative.labelText === "Hide task", `Tzeentch ${construction} retains its painted Hide task label`);
+    }
+
+    if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+    await page.getByRole("group", {name: "Header construction", exact: true}).getByRole("button", {name: "Industrial", exact: true}).click();
+    await industrialHeader.waitFor({state: "visible"});
+    await page.keyboard.press("Escape");
 
     const hide = page.getByRole("button", {name: /Hide task/, exact: false});
     await hide.focus();
@@ -1043,16 +1070,15 @@ test("CatTasks reports the live active Monaco filename, language, and cursor aft
     const editor = page.getByLabel("User JavaScript code");
     await page.getByText("solution.js", {exact: true}).waitFor({state: "visible"});
     await page.getByText("JavaScript", {exact: true}).first().waitFor({state: "visible"});
-    const initialCursor = page.getByText(/^Ln 1, Col 1$/, {exact: true});
-    await initialCursor.waitFor({state: "visible"});
+    await visibleCursor(page, "Ln 1, Col 1");
     await editor.focus();
     await page.keyboard.press("Control+Home");
     await page.keyboard.press("ArrowRight");
-    await page.getByText(/^Ln 1, Col 2$/, {exact: true}).waitFor({state: "visible"});
+    await visibleCursor(page, "Ln 1, Col 2");
 
     await page.getByRole("button", {name: "Select next task", exact: true}).click();
     await page.getByRole("heading", {name: "Second editor fixture", exact: true}).waitFor({state: "visible"});
-    await page.getByText(/^Ln 1, Col 1$/, {exact: true}).waitFor({state: "visible"});
+    await visibleCursor(page, "Ln 1, Col 1");
     const active = await page.evaluate(() => {
       const textarea = document.querySelector("textarea[aria-label='User JavaScript code']");
       const editor = (window.monaco?.editor.getEditors() ?? []).find(candidate => candidate.getDomNode()?.contains(textarea));
@@ -1061,6 +1087,111 @@ test("CatTasks reports the live active Monaco filename, language, and cursor aft
     assert.match(active.uri ?? "", /editor-second-fixture/, "the displayed cursor belongs to the newly selected task's actual Monaco model");
     assert.deepEqual(active.position, {lineNumber: 1, column: 1}, "the current editor model position agrees with the visible reset cursor context");
     assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "cursor context checks use only the inert catalogue and never execute editor code");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("CatTasks Tzeentch Industrial keeps the editor workbench truthful and responsive without running fixture code", {timeout: 60_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 834, height: 1000}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page);
+    const chooser = page.getByRole("button", {name: /Choose theme.*current:/i});
+    await chooser.click();
+    await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: "Tzeentch", exact: true}).click();
+    await chooser.click();
+    await page.getByRole("group", {name: "Header construction", exact: true}).getByRole("button", {name: "Industrial", exact: true}).click();
+    await page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial']").waitFor();
+
+    const argumentsField = page.getByLabel("Arguments JSON array", {exact: true});
+    const run = page.getByRole("button", {name: runLabel, exact: true});
+    const testButton = page.getByRole("button", {name: testLabel, exact: true});
+    const editorContext = page.getByRole("group", {name: "Editor context", exact: true});
+    const draftStatus = page.getByRole("status", {name: "Draft autosave status", exact: true});
+    const cursor = page.locator("[role='status'][aria-label='Draft autosave status'] + *").filter({hasText: /^Ln 1, Col 1$/});
+    const savedControls = page.locator("[aria-label='Saved solution controls']");
+    const starterRestore = savedControls.getByRole("button", {name: "Restore", exact: true});
+    const save = savedControls.getByRole("button", {name: "Save", exact: true});
+    const output = page.getByRole("region", {name: "Output", exact: true});
+
+    await Promise.all([
+      argumentsField.waitFor(), run.waitFor(), testButton.waitFor(), editorContext.waitFor(), draftStatus.waitFor(), cursor.waitFor(), starterRestore.waitFor(), save.waitFor(), output.waitFor(),
+    ]);
+    assert.equal(await editorContext.getByText("solution.js", {exact: true}).count(), 1, "the active editor truthfully identifies solution.js");
+    assert.equal(await editorContext.getByText("JavaScript", {exact: true}).count(), 1, "the active editor truthfully identifies its language");
+    assert.match((await draftStatus.innerText()).trim(), /\S/, "the lower metadata row retains its distinct draft autosave label");
+    assert.equal(await cursor.count(), 1, "the active editor exposes one visible lower cursor context beside autosave");
+    assert.equal(await cursor.innerText(), "Ln 1, Col 1", "the lower cursor context starts at the actual Monaco position");
+    for (const width of [622, 700, 834, 1600]) {
+      await page.setViewportSize({width, height: 1000});
+      const geometry = await page.evaluate(() => {
+        const read = selector => {
+          const node = document.querySelector(selector);
+          if (!node) throw new Error(`missing ${selector}`);
+          const box = node.getBoundingClientRect();
+          return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height};
+        };
+        const context = document.querySelector("[role='group'][aria-label='Editor context']");
+        const autosave = document.querySelector("[role='status'][aria-label='Draft autosave status']");
+        const cursor = autosave?.nextElementSibling;
+        const saved = document.querySelector("[aria-label='Saved solution controls']");
+        if (!context || !autosave || !cursor || !saved || cursor.textContent?.trim() !== "Ln 1, Col 1") throw new Error("editor metadata controls unavailable");
+        const rect = node => { const box = node.getBoundingClientRect(); return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height}; };
+        return {
+          arguments: read("#task-run-arguments"), run: read("button[aria-label='Run Code']"), test: read("button[aria-label='Test solution']"),
+          context: rect(context), autosave: rect(autosave), cursor: rect(cursor), saved: rect(saved), spill: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      });
+      for (const [label, control] of [["Run", geometry.run], ["Test", geometry.test]]) {
+        assert.ok(control.height >= 44 && control.left >= 0 && control.right <= width, `Tzeentch Industrial ${width}px ${label} remains a visible 44px action target`);
+      }
+      assert.ok(geometry.arguments.height >= 44, `Tzeentch Industrial ${width}px Arguments has the desktop 44px control height`);
+      assert.ok(Math.abs((geometry.arguments.top + geometry.arguments.bottom) / 2 - (geometry.run.top + geometry.run.bottom) / 2) <= 1, `Tzeentch Industrial ${width}px Arguments and Run share one control row`);
+      assert.ok(Math.abs(geometry.run.top - geometry.test.top) <= 1, `Tzeentch Industrial ${width}px Run and Test share one control row`);
+      assert.ok(geometry.arguments.right <= geometry.run.left || geometry.run.right <= geometry.arguments.left, `Tzeentch Industrial ${width}px Arguments and Run remain disjoint`);
+      assert.ok(geometry.run.right <= geometry.test.left || geometry.test.right <= geometry.run.left, `Tzeentch Industrial ${width}px Run and Test remain disjoint`);
+      assert.ok(geometry.saved.left >= geometry.context.right - 1, `Tzeentch Industrial ${width}px snapshot controls stay to the right of truthful editor metadata`);
+      assert.ok(Math.abs((geometry.cursor.top + geometry.cursor.bottom) / 2 - (geometry.autosave.top + geometry.autosave.bottom) / 2) <= 1, `Tzeentch Industrial ${width}px Ln/Col shares the lower metadata row with draft autosave`);
+      assert.ok(geometry.cursor.left >= geometry.autosave.right - 1, `Tzeentch Industrial ${width}px cursor context stays beside rather than inside the draft autosave live region`);
+      assert.equal(geometry.spill, 0, `Tzeentch Industrial ${width}px editor controls create no document horizontal overflow`);
+    }
+
+    for (const width of [320, 360, 430]) {
+      await page.setViewportSize({width, height: 1000});
+      const geometry = await page.evaluate(() => {
+        const read = selector => {
+          const node = document.querySelector(selector);
+          if (!node) throw new Error(`missing ${selector}`);
+          const box = node.getBoundingClientRect();
+          return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height};
+        };
+        return {arguments: read("#task-run-arguments"), run: read("button[aria-label='Run Code']"), test: read("button[aria-label='Test solution']"), spill: document.documentElement.scrollWidth - document.documentElement.clientWidth};
+      });
+      for (const [label, control] of [["Run", geometry.run], ["Test", geometry.test]]) {
+        assert.ok(control.height >= 44 && control.left >= 0 && control.right <= width, `Tzeentch Industrial ${width}px ${label} remains a visible 44px compact action target`);
+      }
+      assert.ok(geometry.run.top >= geometry.arguments.bottom, `Tzeentch Industrial ${width}px moves Run below Arguments`);
+      assert.ok(Math.abs(geometry.run.top - geometry.test.top) <= 1, `Tzeentch Industrial ${width}px keeps Run and Test together on their compact action row`);
+      assert.equal(geometry.spill, 0, `Tzeentch Industrial ${width}px editor controls create no document horizontal overflow`);
+    }
+    assert.match(await output.getByRole("button").innerText(), /\bReady\b/, "idle Output uses the concise Ready state rather than an imperative placeholder");
+    assert.match(await output.getByRole("tabpanel", {name: "Tests", exact: true}).innerText(), /Run code or tests to see output\./, "idle Output gives meaningful next-step guidance");
+    const consoleTab = output.getByRole("tab", {name: "Console", exact: true});
+    const testsTab = output.getByRole("tab", {name: "Tests", exact: true});
+    await consoleTab.click();
+    const consolePanel = output.getByRole("tabpanel", {name: "Console", exact: true});
+    const consoleMessage = consolePanel.getByText("No console output captured.", {exact: true}).filter({visible: true});
+    await consoleMessage.waitFor({state: "visible"});
+    assert.equal(await consoleMessage.count(), 1, "idle Console exposes one meaningful empty-state message");
+    assert.equal(await consoleMessage.innerText(), "No console output captured.", "idle Console names the absent console output directly");
+    assert.equal(await output.getByText("No result", {exact: true}).filter({visible: true}).count(), 0, "idle Console does not expose the superseded No result placeholder");
+    assert.equal(await consoleTab.getAttribute("aria-selected"), "true", "the Console tab reports its active state");
+    await testsTab.click();
+    assert.equal(await testsTab.getAttribute("aria-selected"), "true", "the Tests tab remains available after inspecting idle Console");
+    assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "Tzeentch Industrial editor presentation checks use only the inert catalogue and never execute fixture code");
   } finally {
     await context.close();
     await browser.close();

@@ -43,10 +43,16 @@ async function visibleEditorText(page) {
 }
 
 async function setActiveDraft(page, starterCode, value) {
+  await page.waitForFunction(expected => {
+    const input = document.querySelector('textarea[aria-label="User JavaScript code"]');
+    const editor = (window.monaco?.editor.getEditors() ?? []).find(candidate => candidate.getDomNode()?.contains(input));
+    return editor?.getModel()?.getValue() === expected;
+  }, starterCode);
   const changed = await page.evaluate(({starterCode, value}) => {
-    const models = window.monaco?.editor.getModels() ?? [];
-    const current = models.find(model => model.getValue() === starterCode);
-    if (!current) return false;
+    const input = document.querySelector('textarea[aria-label="User JavaScript code"]');
+    const editor = (window.monaco?.editor.getEditors() ?? []).find(candidate => candidate.getDomNode()?.contains(input));
+    const current = editor?.getModel();
+    if (!current || current.getValue() !== starterCode) return false;
     current.setValue(value);
     return true;
   }, {starterCode, value});
@@ -55,6 +61,12 @@ async function setActiveDraft(page, starterCode, value) {
     const models = window.monaco?.editor.getModels() ?? [];
     return models.some(model => model.getValue() === expected);
   }, value);
+}
+
+async function assertHintProgress(page, revealed, total, message) {
+  const progress = page.getByRole("status", {name: "Hint progress", exact: true});
+  await progress.waitFor({state: "visible"});
+  assert.match(await progress.innerText(), new RegExp(`${revealed}\\s*(?:\\/|of)\\s*${total}`, "i"), message);
 }
 
 async function waitForReferenceSolutionsLayout(page, expectedCodes, finalLineMarker) {
@@ -267,7 +279,7 @@ test("CatTasks shows a retryable catalog failure without claiming that it is sti
   }
 });
 
-test("Hint uses independent native disclosures and tab changes preserve the selected draft without producing Output", {timeout: 30_000}, async () => {
+test("Hint reveals only the next source-ordered fact and keeps its selected-task boundary without producing Output", {timeout: 45_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -292,6 +304,8 @@ test("Hint uses independent native disclosures and tab changes preserve the sele
     tasks: [
       {id: "ct-js-01", slug: "first-hint-task", title: "First hint task", description: "First fixture.", hints: ["Identify the input first.", "Then keep the return value deterministic.", "Finally check the empty case."], entryPoint: "echo", starterCode: "function echo(value) { return value; }", solution: "function echo(value) { return value; }", tests: [{args: ["first"], expected: "first"}], solutions: [{id: "reference", label: "Reference", code: longReferenceCode, timeComplexity: "O(1)", spaceComplexity: "O(1)", rationale: "It returns one value."}, {id: "variant", label: "Variant", code: "function echo(value) { return String(value); }", timeComplexity: "O(n)", spaceComplexity: "O(n)", rationale: "String conversion copies the input representation."}], difficulty: "Easy"},
       {id: "ct-js-02", slug: "second-hint-task", title: "Second hint task", description: "Second fixture.", hints: ["Read the input shape.", "Use a direct comparison."], entryPoint: "echo", starterCode: "function echo(value) { return `${value}!`; }", solution: "function echo(value) { return `${value}!`; }", tests: [{args: ["second"], expected: "second!"}], solutions: [{id: "reference", label: "Reference", code: "function echo(value) { return `${value}!`; }", timeComplexity: "O(1)", spaceComplexity: "O(1)", rationale: "It appends one character."}], difficulty: "Easy"},
+      {id: "fixture-one-hint", slug: "one-hint-task", title: "One hint task", description: "Third fixture.", hints: ["Use the single source fact."], entryPoint: "echo", starterCode: "function echo(value) { return value; }", solution: "function echo(value) { return value; }", tests: [{args: ["one"], expected: "one"}], difficulty: "Easy"},
+      {id: "fixture-zero-hint", slug: "zero-hint-task", title: "Zero hint task", description: "Fourth fixture.", hints: [], entryPoint: "echo", starterCode: "function echo(value) { return value; }", solution: "function echo(value) { return value; }", tests: [{args: ["zero"], expected: "zero"}], difficulty: "Easy"},
     ],
   };
   const catalogRequests = [];
@@ -338,33 +352,90 @@ test("Hint uses independent native disclosures and tab changes preserve the sele
 
     const hintButton = page.getByLabel(/Hints \(\d+\): Показать подсказки|Hints \(\d+\): Показаны подсказки/);
     await hintButton.click();
-    const summaries = page.getByRole("group").getByText(/^Hint [1-3]$/, {exact: true});
-    assert.equal(await summaries.count(), 3, "each normalized hint gets its own native disclosure summary");
-    const first = page.locator("details").filter({has: page.getByText("Identify the input first.")});
-    const second = page.locator("details").filter({has: page.getByText("Then keep the return value deterministic.")});
-    assert.equal(await first.getAttribute("open"), null, "Hint pane mounts closed");
-    await first.locator("summary").click();
-    assert.equal(await first.getAttribute("open"), "", "opening one hint is a native details interaction");
-    assert.equal(await second.getAttribute("open"), null, "opening one hint does not reveal another");
-    await second.locator("summary").focus();
-    assert.equal(await second.locator("summary").evaluate(node => node === document.activeElement), true, "the native summary receives keyboard focus without focus theft");
+    const nextHint = page.getByRole("button", {name: /Reveal next hint/i});
+    const firstHint = page.getByText("Identify the input first.", {exact: true});
+    const secondHint = page.getByText("Then keep the return value deterministic.", {exact: true});
+    const thirdHint = page.getByText("Finally check the empty case.", {exact: true});
+    await nextHint.waitFor({state: "visible"});
+    await assertHintProgress(page, 0, 3, "the one reachable action starts with truthful zero-of-three progress");
+    assert.equal(await firstHint.isVisible(), false, "an unopened task exposes no first hint body");
+    assert.equal(await secondHint.isVisible(), false, "an unopened task cannot expose Hint 2 first");
+    assert.equal(await thirdHint.isVisible(), false, "an unopened task cannot expose Hint 3 first");
+    await nextHint.focus();
     await page.keyboard.press("Enter");
-    assert.equal(await second.getAttribute("open"), "", "Enter independently opens a second native hint disclosure");
-    await page.keyboard.press("Space");
-    assert.equal(await second.getAttribute("open"), null, "Space independently closes the focused native disclosure");
-    assert.equal(await first.getAttribute("open"), "", "keyboard operation does not close an already opened sibling hint");
+    await firstHint.waitFor({state: "visible"});
+    assert.equal(await secondHint.isVisible(), false, "the first activation reveals exactly one source-ordered hint");
+    await assertHintProgress(page, 1, 3, "the reveal action advances truthful progress after keyboard activation");
 
     await page.getByLabel(/Task: Показано описание|Task: Показать описание/).click();
     await hintButton.click();
-    assert.equal(await first.getAttribute("open"), null, "remounting Hint resets disclosure state without a React/storage open-state owner");
+    await firstHint.waitFor({state: "visible"});
+    await assertHintProgress(page, 1, 3, "the same selected task retains revealed progress across a tab round trip");
+    const hideTask = page.getByRole("button", {name: /Hide task/, exact: false});
+    await hideTask.click();
+    await page.getByRole("button", {name: "Show task", exact: true}).click();
+    await firstHint.waitFor({state: "visible"});
+    await assertHintProgress(page, 1, 3, "reader collapse keeps the selected task's in-memory progress");
+
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+    await page.getByRole("button", {name: "Back to task", exact: true}).click();
+    await firstHint.waitFor({state: "visible"});
+    await assertHintProgress(page, 1, 3, "catalogue round trip keeps the same selected task's progress");
+
+    await nextHint.click();
+    await secondHint.waitFor({state: "visible"});
+    assert.equal(await thirdHint.isVisible(), false, "the second activation still withholds the third hint");
+    await nextHint.click();
+    await thirdHint.waitFor({state: "visible"});
+    const completedControl = page.getByRole("button", {name: "All hints revealed", exact: true});
+    await completedControl.waitFor({state: "visible"});
+    assert.equal(await completedControl.isDisabled(), true, "the completed hint action is unavailable after the final source hint");
+    await assertHintProgress(page, 3, 3, "the unavailable action retains its truthful completed count");
+    assert.equal(await completedControl.evaluate(node => document.activeElement === node), true, "completion does not steal keyboard focus from the reveal action");
+
+    for (const width of [320, 430, 834, 1600]) {
+      await page.setViewportSize({width, height: 900});
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.equal(overflow, 0, `${width}px sequential hint view has no horizontal overflow`);
+      const box = await completedControl.boundingBox();
+      assert.ok(box && box.width >= 44 && box.height >= 40, `${width}px completed hint control remains a usable target`);
+    }
+    await page.setViewportSize({width: 1536, height: 1024});
+
     await selectTaskFromCatalogue(page, "Second hint task");
+    await hintButton.click();
+    const secondTaskAction = page.getByRole("button", {name: /Reveal next hint/i});
+    await secondTaskAction.waitFor({state: "visible"});
+    await assertHintProgress(page, 0, 2, "a new selected task resets its own in-memory reveal count");
+    assert.equal(await page.getByText("Read the input shape.", {exact: true}).isVisible(), false, "a newly selected task starts with no disclosed hint content");
+    await selectTaskFromCatalogue(page, "One hint task");
+    await hintButton.click();
+    const oneHintAction = page.getByRole("button", {name: /Reveal next hint/i});
+    await oneHintAction.waitFor({state: "visible"});
+    await assertHintProgress(page, 0, 1, "the dedicated one-hint task reports its exact source total");
+    await oneHintAction.click();
+    await page.getByText("Use the single source fact.", {exact: true}).waitFor({state: "visible"});
+    const oneHintComplete = page.getByRole("button", {name: "All hints revealed", exact: true});
+    await oneHintComplete.waitFor({state: "visible"});
+    assert.equal(await oneHintComplete.isDisabled(), true, "the one-hint action becomes a truthful unavailable completion control");
+    await assertHintProgress(page, 1, 1, "the one-hint task reaches its exact completed count");
+    await selectTaskFromCatalogue(page, "Zero hint task");
+    await hintButton.click();
+    assert.equal(await page.getByRole("button", {name: /Reveal next hint/i}).count(), 0, "a zero-hint task has no inert reveal action");
+    await page.getByText(/No hint available/i).waitFor({state: "visible"});
     await selectTaskFromCatalogue(page, "First hint task");
     await hintButton.click();
-    assert.equal(await first.getAttribute("open"), null, "A→B→A cannot leak an old disclosure state");
+    await assertHintProgress(page, 0, 3, "switching away and back resets the selected task's local count");
     await page.waitForFunction(expected => document.querySelector(".monaco-editor .view-lines")?.textContent?.replace(/\s/g, "") === expected.replace(/\s/g, ""), editedDraft);
     assert.equal((await visibleEditorText(page)).replace(/\s/g, ""), editedDraft.replace(/\s/g, ""), "Hint interactions and task switches retain the independently owned Monaco draft");
     assert.equal(await page.getByRole("tabpanel").locator("pre").innerText(), "Run code or tests to see output.", "Hint ownership never writes result output");
-    assert.deepEqual(catalogRequests, ["GET"]);
+    await page.reload({waitUntil: "domcontentloaded"});
+    await page.getByRole("heading", {name: "First hint task", exact: true}).waitFor({state: "visible"});
+    await page.getByLabel(/Hints \(3\): Показать подсказки|Hints \(3\): Показаны подсказки/).click();
+    await assertHintProgress(page, 0, 3, "reload resets the selected task's in-memory hint count");
+    assert.equal(await firstHint.isVisible(), false, "reload does not persist disclosed hint bodies");
+    assert.deepEqual(catalogRequests, ["GET", "GET"]);
   } finally {
     await context.close();
     await browser.close();

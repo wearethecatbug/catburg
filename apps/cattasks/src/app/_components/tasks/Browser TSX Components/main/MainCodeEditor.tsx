@@ -190,7 +190,7 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
                         <div className={styles.editorContext} role="group" aria-label="Editor context">
                             <span>solution.js</span>
                             <span>JavaScript</span>
-                            {cursorPosition ? <span>Ln {cursorPosition.lineNumber}, Col {cursorPosition.column}</span> : null}
+                            {cursorPosition ? <span className={styles.contextCursor}>Ln {cursorPosition.lineNumber}, Col {cursorPosition.column}</span> : null}
                         </div>
                     </div>
                     <SavedSolutionToolbar/>
@@ -219,9 +219,12 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
                         }}
                     />
                 </div>
-                <p className={styles.languageLabel} role="status" aria-live="polite" aria-atomic="true" aria-label="Draft autosave status">
-                    {draftStatus}
-                </p>
+                <div className={styles.editorMetadata}>
+                    <p className={styles.languageLabel} role="status" aria-live="polite" aria-atomic="true" aria-label="Draft autosave status">
+                        {draftStatus}
+                    </p>
+                    {cursorPosition ? <p className={styles.cursorStatus}>Ln {cursorPosition.lineNumber}, Col {cursorPosition.column}</p> : null}
+                </div>
                 <div className={styles.runBar}>
                     <div className={styles.argumentsField}>
                         <label htmlFor="task-run-arguments">Arguments <span>JSON array</span></label>
@@ -233,6 +236,7 @@ export default function MainCodeEditor({className}: MainCodeEditorProps) {
                         <MainBtnTest execute={execute} isDisabled={!selectedTask} isPending={pendingAction?.mode === "test" && pendingAction.taskId === selectedTask?.id} material={actionMaterial}/>
                     </div>
                 </div>
+                <span className={styles.runShortcut}>Ctrl/Cmd + Enter to run</span>
             </section>
             <TaskOutput taskId={selectedTask?.id} record={selectedWorkspace?.result} isRunning={Boolean(pendingAction && selectedTask && pendingAction.taskId === selectedTask.id)} launchId={outputLaunchId}/>
         </div>

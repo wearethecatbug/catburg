@@ -67,6 +67,7 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
         : null;
     const terminalConsole = displayedRecord ? consoleText(displayedRecord) : (isRunning ? 'Running code…' : 'No console output captured.');
     const run = displayedRecord?.mode === 'run' ? displayedRecord.result.run : undefined;
+    const isIdle = !displayedRecord && !isRunning;
 
     const status = statusText(displayedRecord, isRunning);
     const contentId = `${uid}-content`;
@@ -82,7 +83,12 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                         onClick={() => setCollapsed(current => !current)}
                     >
                         <span id="taskOutputHeading" className={styles.outputHeading}>Output</span>
-                        <span className={styles.outputStatus}>{displayedRecord || isRunning ? status : 'Check result'}</span>
+                        <span className={styles.outputStatus}>
+                            {isIdle ? <>
+                                <span className={styles.defaultIdleStatus}>Check result</span>
+                                <span className={styles.industrialIdleStatus}>Ready</span>
+                            </> : status}
+                        </span>
                         <span className={styles.collapseIcon} aria-hidden="true">⌄</span>
                     </button>
                 </h2>
@@ -122,7 +128,7 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                 </button>
             </div>
             <div id={testsPanelId} role="tabpanel" aria-labelledby={`${uid}-tests-tab`} className={styles.panel} hidden={view !== 'tests'}>
-                    <p className={styles.status}>{status}</p>
+                    <p className={`${styles.status} ${isIdle ? styles.idleStatus : ''}`}>{status}</p>
                     {count && <p className={styles.count}>{count}</p>}
                     {run ? (
                         <dl className={styles.runDetails} aria-live="polite">
@@ -135,7 +141,7 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                     ) : <pre className={styles.message} aria-live="polite">{message}</pre>}
             </div>
             <div id={consolePanelId} role="tabpanel" aria-labelledby={`${uid}-console-tab`} className={styles.panel} hidden={view !== 'console'}>
-                <p className={styles.status}>{status}</p>
+                <p className={`${styles.status} ${isIdle ? styles.idleStatus : ''}`}>{status}</p>
                 <pre className={styles.message} aria-live="polite">{terminalConsole}</pre>
             </div>
             </div>

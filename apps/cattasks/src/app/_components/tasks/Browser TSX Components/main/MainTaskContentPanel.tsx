@@ -10,16 +10,25 @@ import {combineClassNames} from '@/app/_components/tasks/shared/utils/combineCla
 import CollapsedTaskSpine from './CollapsedTaskSpine';
 import MainTaskSavedSolution from './MainTaskSavedSolution';
 import {isWarhammerTheme, useCatTasksTheme} from '../taskDashboard/CatTasksTheme';
+import {declaredBuiltInExamples, type DeclaredBuiltInExample} from '../../catalog/declaredBuiltInExamples';
 
 type Props = React.HTMLAttributes<HTMLDivElement>;
 
+function getDeclaredBuiltInExamples(taskId: string): readonly DeclaredBuiltInExample[] | undefined {
+    return Object.prototype.hasOwnProperty.call(declaredBuiltInExamples, taskId)
+        ? declaredBuiltInExamples[taskId]
+        : undefined;
+}
+
 export default function MainTaskContentPanel({className, ...rest}: Props) {
     const [isMinimized, setIsMinimized] = useState(false);
+    const [revealedHints, setRevealedHints] = useState<{taskId: string | undefined; count: number}>({taskId: undefined, count: 0});
     const {theme} = useCatTasksTheme();
 
     const {
         selectedTask,
         catalogueRows,
+        customTasks,
         activeContentTab,
         selectContentTab,
     } = useTaskContext();
@@ -34,14 +43,23 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
     const descriptionText = selectedTask?.description ?? 'No task selected.';
     const solutions = selectedTask?.solutions ?? [];
     const hints = selectedTask?.hints ?? [];
+    const visibleHintCount = revealedHints.taskId === selectedTask?.id
+        ? Math.min(revealedHints.count, hints.length)
+        : 0;
+    const hasRevealedAllHints = hints.length > 0 && visibleHintCount === hints.length;
     const catalogueRow = selectedTask
         ? catalogueRows.find(row => row.id === selectedTask.id)
         : undefined;
     const firstTest = selectedTask?.tests[0];
-    const exampleInput = firstTest && selectedTask
-        ? `${selectedTask.entryPoint}(${firstTest.args.map(value => JSON.stringify(value)).join(', ')})`
+    const firstTestExample: DeclaredBuiltInExample | null = firstTest && selectedTask
+        ? {input: `${selectedTask.entryPoint}(${firstTest.args.map(value => JSON.stringify(value)).join(', ')})`, output: JSON.stringify(firstTest.expected)}
         : null;
-    const exampleOutput = firstTest ? JSON.stringify(firstTest.expected) : null;
+    const isCurrentCustomTask = Boolean(selectedTask && customTasks.some(task => task.id === selectedTask.id));
+    const builtInExamples = selectedTask && !isCurrentCustomTask
+        ? getDeclaredBuiltInExamples(selectedTask.id)
+        : undefined;
+    const displayExamples: readonly DeclaredBuiltInExample[] = builtInExamples
+        ?? (firstTestExample ? [firstTestExample] : []);
 
     const minimizeButtonRef = useRef<HTMLButtonElement | null>(null);
     const shouldRestoreToggleFocus = useRef(false);
@@ -65,6 +83,10 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                 taskDescriptionElement.focus();
             }
         });
+    }, [selectedTask?.id]);
+
+    useEffect(() => {
+        setRevealedHints({taskId: selectedTask?.id, count: 0});
     }, [selectedTask?.id]);
 
     useEffect(() => {
@@ -92,6 +114,12 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
     const handleShowMySolution = () => {
         if (!isTaskSelected) return;
         selectContentTab('mySolution');
+    };
+    const handleRevealNextHint = () => {
+        if (hasRevealedAllHints) return;
+        setRevealedHints(current => current.taskId === selectedTask?.id
+            ? {...current, count: Math.min(current.count + 1, hints.length)}
+            : {taskId: selectedTask?.id, count: Math.min(1, hints.length)});
     };
 
     const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -220,19 +248,15 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                                 >
                                     {descriptionText}
                                 </pre>
-                                {exampleInput !== null && exampleOutput !== null ? (
+                                {displayExamples.length ? (
                                     <section className={styles.example} aria-labelledby="taskExampleHeading">
                                         <h3 id="taskExampleHeading">Examples</h3>
-                                        <dl>
-                                            <div>
-                                                <dt>Input</dt>
-                                                <dd><code>{exampleInput}</code></dd>
-                                            </div>
-                                            <div>
-                                                <dt>Output</dt>
-                                                <dd><code>{exampleOutput}</code></dd>
-                                            </div>
-                                        </dl>
+                                        <div className={styles.exampleCards}>
+                                            {displayExamples.map((example, index) => <dl key={`${example.input}-${index}`} className={styles.exampleCard}>
+                                                <div><dt>Input</dt><dd><code>{example.input}</code></dd></div>
+                                                <div><dt>Output</dt><dd><code>{example.output}</code></dd></div>
+                                            </dl>)}
+                                        </div>
                                     </section>
                                 ) : null}
                             </div>
@@ -244,18 +268,30 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                             <div key={selectedTask?.id} className={styles.hintPanel}>
                                 <div className={styles.hintHeading}>
                                     <h2>Hints for this task</h2>
-                                    <span>{hints.length} available</span>
+                                    <span className={styles.hintProgress} role="status" aria-live="polite" aria-label="Hint progress">
+                                        {hints.length ? `${visibleHintCount}/${hints.length} hints revealed` : 'No hint available for this task.'}
+                                    </span>
                                 </div>
                                 {hints.length ? (
-                                    <div className={styles.hintList}>
-                                        {hints.map((hint, index) => (
-                                            <details key={index} className={styles.hint}>
-                                                <summary>Hint {index + 1}</summary>
-                                                <p>{hint}</p>
-                                            </details>
-                                        ))}
-                                    </div>
-                                ) : <p className={styles.noHints}>No hint available for this task.</p>}
+                                    <>
+                                        <div className={styles.hintList}>
+                                            {hints.slice(0, visibleHintCount).map((hint, index) => (
+                                                <article key={index} className={styles.hint}>
+                                                    <h3 className={styles.hintLabel}>Hint {index + 1}</h3>
+                                                    <p>{hint}</p>
+                                                </article>
+                                            ))}
+                                        </div>
+                                        <button
+                                            type="button"
+                                            className={styles.hintReveal}
+                                            onClick={handleRevealNextHint}
+                                            aria-disabled={hasRevealedAllHints}
+                                        >
+                                            {hasRevealedAllHints ? 'All hints revealed' : 'Reveal next hint'}
+                                        </button>
+                                    </>
+                                ) : null}
                             </div>
                         </div>
                     )}
@@ -263,12 +299,15 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                     {activeContentTab === 'mySolution' && selectedTask && <MainTaskSavedSolution/>}
                 </div>
                 {!isMinimized && (
-                    <MainBtnShowSolution
-                        isActive={activeContentTab === 'solution'}
-                        isDisabled={!isTaskSelected}
-                        onClick={handleShowSolution}
-                        className={styles.mainBtnSolution}
-                    />
+                    <div className={styles.solutionDisclosure}>
+                        <p className={styles.solutionDisclosureHint}>Compare your approach with the reference when you&apos;re ready.</p>
+                        <MainBtnShowSolution
+                            isActive={activeContentTab === 'solution'}
+                            isDisabled={!isTaskSelected}
+                            onClick={handleShowSolution}
+                            className={styles.mainBtnSolution}
+                        />
+                    </div>
                 )}
             </div>
         </div>

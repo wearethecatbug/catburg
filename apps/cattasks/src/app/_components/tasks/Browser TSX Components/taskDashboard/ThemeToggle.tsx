@@ -1,6 +1,7 @@
 'use client';
 
-import {useLayoutEffect, useRef, useState, type KeyboardEvent} from 'react';
+import {useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode} from 'react';
+import {createPortal} from 'react-dom';
 import {catTasksThemes, isWarhammerTheme, useCatTasksTheme, type CatTasksTheme} from './CatTasksTheme';
 import styles from './ThemeToggle.module.css';
 import Image from 'next/image';
@@ -11,6 +12,7 @@ type ThemeToggleProps = {
     readonly onConstructionChange: (construction: V146Construction) => void;
     readonly motionEnabled: boolean;
     readonly onMotionEnabledChange: (enabled: boolean) => void;
+    readonly host?: HTMLElement | null;
 };
 
 const themeIconSrc: Record<Exclude<CatTasksTheme, 'light' | 'dark'>, string> = {
@@ -20,22 +22,34 @@ const themeIconSrc: Record<Exclude<CatTasksTheme, 'light' | 'dark'>, string> = {
     tzeentch: '/cattasks/themes/tzeentch/emblem.png',
 };
 
-export default function ThemeToggle({construction, onConstructionChange, motionEnabled, onMotionEnabledChange}: ThemeToggleProps) {
+export default function ThemeToggle({construction, onConstructionChange, motionEnabled, onMotionEnabledChange, host}: ThemeToggleProps) {
     const {theme, setTheme} = useCatTasksTheme();
     const [isOpen, setIsOpen] = useState(false);
+    const shouldRestoreFocusRef = useRef(false);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const firstOptionRef = useRef<HTMLButtonElement>(null);
     const isDark = theme === 'dark';
     const label = theme[0].toUpperCase() + theme.slice(1);
 
     useLayoutEffect(() => {
-        if (isOpen) firstOptionRef.current?.focus();
-    }, [isOpen]);
+        if (isOpen) {
+            firstOptionRef.current?.focus();
+            return;
+        }
+        if (!shouldRestoreFocusRef.current) return;
+        const frame = requestAnimationFrame(() => {
+            triggerRef.current?.focus();
+            shouldRestoreFocusRef.current = false;
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [host, isOpen]);
 
     const chooseTheme = (nextTheme: CatTasksTheme) => {
+        const changesHost = construction === 'industrial' && (theme === 'tzeentch') !== (nextTheme === 'tzeentch');
         setTheme(nextTheme);
         setIsOpen(false);
-        triggerRef.current?.focus();
+        shouldRestoreFocusRef.current = changesHost;
+        if (!changesHost) triggerRef.current?.focus();
     };
 
     const openChooser = () => setIsOpen(open => !open);
@@ -44,11 +58,12 @@ export default function ThemeToggle({construction, onConstructionChange, motionE
         if (!isOpen || event.key !== 'Escape') return;
         event.preventDefault();
         setIsOpen(false);
+        shouldRestoreFocusRef.current = false;
         triggerRef.current?.focus();
     };
 
-    return (
-        <div className={styles.themeChooser} data-theme={theme} onKeyDown={closeChooser}>
+    const chooser: ReactNode = (
+        <div className={styles.themeChooser} data-theme={theme} data-embedded={host ? 'true' : undefined} onKeyDown={closeChooser}>
             <button
                 ref={triggerRef}
                 type="button"
@@ -96,4 +111,6 @@ export default function ThemeToggle({construction, onConstructionChange, motionE
             )}
         </div>
     );
+
+    return host ? createPortal(chooser, host) : chooser;
 }

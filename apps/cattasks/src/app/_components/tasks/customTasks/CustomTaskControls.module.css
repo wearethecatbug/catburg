@@ -205,3 +205,105 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+/* Catalogue density is only changed for the approved Tzeentch Industrial
+   construction. The native file input remains the label's control. */
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .controls { gap: 0; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions > button,
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileInput {
+    flex: 0 0 auto;
+    width: auto;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions > button {
+    min-height: 40px;
+    padding-inline: 12px;
+    color: #f4e9d3;
+    font: 400 14px/1 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions > button:first-child { min-width: 123px; }
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions > button:last-child { min-width: 91px; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileSelection {
+    width: 93px;
+    min-height: 40px;
+    padding-inline: 6px;
+}
+
+/* The native label remains the file control. Its accessible text shares the
+   painted face with the decorative frame, avoiding a second wrapped label. */
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileInput {
+    display: grid;
+    grid-template-areas: 'face';
+    width: 93px;
+    min-height: 40px;
+    height: 40px;
+    padding: 0;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileInput > span:first-child,
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileSelection {
+    grid-area: face;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileInput > span:first-child {
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    padding-inline: 3px;
+    color: #f4e9d3;
+    font: 400 11px/1 "Segoe UI", system-ui, sans-serif;
+    pointer-events: none;
+    text-align: center;
+    white-space: nowrap;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileSelection > span:nth-child(2) {
+    display: none;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileInput:not(:has(input:disabled)):hover .fileSelection {
+    filter: brightness(1.14);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileInput:not(:has(input:disabled)):has(input:active) .fileSelection {
+    filter: brightness(.86);
+    transform: translateY(1px);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileSelection > span:last-child { display: none; }
+
+@container (max-width: 840px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions { flex-wrap: wrap; }
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions > button:first-child { flex: 1 1 123px; }
+}
+
+@container (max-width: 430px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions > button:first-child { flex-basis: 100%; }
+}
+
+/* At tablet catalogue widths the real creation action aligns with Search;
+   import and export remain a separate compact pair beneath it. This is
+   deliberately independent from the Filters disclosure breakpoint. */
+@container (min-width: 600px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions {
+        display: grid;
+        grid-template-columns: 93px 91px;
+        grid-template-areas:
+            'new new'
+            'import export';
+        gap: 8px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions > button:first-child { grid-area: new; justify-self: start; min-height: 44px; }
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .fileInput { grid-area: import; }
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions > button:last-child { grid-area: export; }
+}

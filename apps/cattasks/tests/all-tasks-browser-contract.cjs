@@ -831,6 +831,170 @@ test("compact catalogue keeps management reachable while collapsed and retains r
   }
 });
 
+test("Tzeentch Industrial catalogue compacts its live management row and vertical filters at the 834px workspace", {timeout: 60_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1536, height: 1000}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  const diagnostics = await prepare(page, route => route.fulfill({contentType: "application/json", body: JSON.stringify(mixedDifficultyCatalog)}));
+
+  try {
+    const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+    assert.equal(response.status(), 200, "the Industrial scenario starts from the inert catalogue fixture");
+
+    const themeTrigger = page.getByRole("button", {name: /Choose theme.*current:/i});
+    await themeTrigger.click();
+    await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: "Tzeentch", exact: true}).click();
+    const constructions = page.getByRole("group", {name: "Header construction", exact: true});
+    if (!await constructions.isVisible()) await themeTrigger.click();
+    await constructions.getByRole("button", {name: "Industrial", exact: true}).click();
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+
+    const actualWorkspaceWidth = await setCatalogueWorkspaceWidth(page, 834);
+    assert.ok(Math.abs(actualWorkspaceWidth - 834) <= 2, "the scenario measures the actual 834px workspace rather than only its outer viewport");
+
+    const search = page.getByRole("searchbox", {name: "Search tasks", exact: true});
+    const taskNumber = page.getByText("Task number", {exact: true});
+    const newTask = page.getByRole("button", {name: "New task", exact: true});
+    const importTasks = page.locator("label").filter({hasText: "Import tasks JSON"}).first();
+    const exportTasks = page.getByRole("button", {name: /Export tasks|Export recovery JSON/, exact: false});
+    await Promise.all([search, taskNumber, newTask, importTasks, exportTasks].map(control => control.waitFor({state: "visible"})));
+    await assertInsideCatalogueWorkspace(page, search, "Tzeentch 834px Search");
+    await assertInsideCatalogueWorkspace(page, taskNumber, "Tzeentch 834px Task number context");
+    await assertInsideCatalogueWorkspace(page, newTask, "Tzeentch 834px New task");
+    await assertInsideCatalogueWorkspace(page, importTasks, "Tzeentch 834px Import");
+    await assertInsideCatalogueWorkspace(page, exportTasks, "Tzeentch 834px Export");
+
+    const management = await Promise.all([search, taskNumber, newTask].map(control => control.boundingBox()));
+    assert.ok(management.every(Boolean), "the public management controls have measurable boxes");
+    const [searchBox, taskNumberBox, newTaskBox] = management;
+    assert.ok(Math.max(searchBox.y, taskNumberBox.y, newTaskBox.y) - Math.min(searchBox.y, taskNumberBox.y, newTaskBox.y) <= 8, "Search, Task number context, and the real New task action share the compact management row when the 834px workspace can fit them");
+    assert.ok(searchBox.width < actualWorkspaceWidth * 0.65, "the compact Search field leaves room for its adjacent real management actions");
+    assert.ok(newTaskBox.width >= 80 && newTaskBox.width <= 180 && newTaskBox.height >= 44, "New task remains a compact, usable action instead of stretching across the management surface");
+
+    const filters = page.getByRole("button", {name: "Filters", exact: true});
+    const query = "Easy number race";
+    await search.fill(query);
+    await filters.click();
+    assert.equal(await filters.getAttribute("aria-expanded"), "true", "the compact Filters control reports its open state");
+    assert.equal(await filters.evaluate(node => document.activeElement === node), true, "opening compact Filters leaves focus on its live toggle");
+    await page.keyboard.press("Escape");
+    assert.equal(await filters.getAttribute("aria-expanded"), "false", "Escape from the open Filters toggle closes the compact panel");
+    assert.equal(await filters.evaluate(node => document.activeElement === node), true, "Escape from the Filters toggle restores focus to that same toggle");
+    assert.equal(await search.inputValue(), query, "Escape from the Filters toggle preserves the live Search query");
+
+    await filters.click();
+    await search.focus();
+    await page.keyboard.press("Escape");
+    assert.equal(await filters.getAttribute("aria-expanded"), "false", "Escape from compact Search closes the open Filters panel");
+    assert.equal(await filters.evaluate(node => document.activeElement === node), true, "Escape from compact Search returns focus to the Filters toggle");
+    assert.equal(await search.inputValue(), query, "Escape from compact Search preserves its query");
+
+    await filters.click();
+    const statusChoice = page.getByRole("group", {name: "Status", exact: true}).getByRole("radio", {name: "Not started", exact: true});
+    await statusChoice.focus();
+    await page.keyboard.press("Escape");
+    assert.equal(await filters.getAttribute("aria-expanded"), "false", "Escape from a compact filter descendant closes the open panel");
+    assert.equal(await filters.evaluate(node => document.activeElement === node), true, "Escape from a compact filter descendant returns focus to the Filters toggle");
+    assert.equal(await search.inputValue(), query, "Escape from a compact filter descendant preserves the Search query");
+
+    await newTask.focus();
+    await page.keyboard.press("Escape");
+    assert.equal(await filters.getAttribute("aria-expanded"), "false", "Escape outside a closed compact Filters context does not reopen or otherwise intercept Filters");
+    assert.equal(await newTask.evaluate(node => document.activeElement === node), true, "Escape outside a closed compact Filters context keeps focus with the outside control");
+    assert.equal(await search.inputValue(), query, "Escape outside a closed compact Filters context preserves the Search query");
+
+    await page.setViewportSize({width: 1600, height: 1000});
+    await page.evaluate(() => {
+      const workspace = document.querySelector("[data-cattasks-workspace]");
+      if (!workspace?.parentElement) throw new Error("catalogue workspace owner is unavailable");
+      Object.assign(workspace.parentElement.style, {inlineSize: "", maxInlineSize: "", minInlineSize: "", marginInline: ""});
+    });
+    await page.waitForFunction(() => document.querySelector("[data-cattasks-workspace]")?.getBoundingClientRect().width > 1000);
+
+    const wideWorkspace = page.locator("[data-cattasks-workspace]");
+    const wideWorkspaceBox = await wideWorkspace.boundingBox();
+    const wideControls = await Promise.all([search, taskNumber, newTask, importTasks, exportTasks].map(control => control.boundingBox()));
+    assert.ok(wideWorkspaceBox && wideControls.every(Boolean), "the 1600px Industrial workspace exposes all live catalogue management controls");
+    const [wideSearchBox, wideTaskNumberBox, wideNewTaskBox, wideImportBox, wideExportBox] = wideControls;
+    const firstRowTop = Math.min(wideSearchBox.y, wideTaskNumberBox.y, wideNewTaskBox.y);
+    assert.ok(Math.max(wideSearchBox.y, wideTaskNumberBox.y, wideNewTaskBox.y) - firstRowTop <= 8, "the 1600px Search, Task number context, and New task action share the first management row");
+    assert.ok(wideImportBox.height >= 40 && wideExportBox.height >= 40, "the 1600px Import and Export controls remain independently usable");
+    assert.ok(Math.abs(wideImportBox.y - wideExportBox.y) <= 8, "the 1600px Import and Export controls remain paired on one transfer row");
+    assert.ok(Math.min(wideImportBox.y, wideExportBox.y) >= Math.max(wideSearchBox.y + wideSearchBox.height, wideTaskNumberBox.y + wideTaskNumberBox.height, wideNewTaskBox.y + wideNewTaskBox.height) - 1, "the 1600px transfer pair occupies a distinct row below the primary management actions");
+    for (const [label, control] of [["1600px Search", search], ["1600px Task number context", taskNumber], ["1600px New task", newTask], ["1600px Import", importTasks], ["1600px Export", exportTasks]]) {
+      await assertInsideCatalogueWorkspace(page, control, `Tzeentch Industrial ${label}`);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, "the 1600px Industrial catalogue management rows create no horizontal page overflow");
+
+    await revealCompactFilters(page);
+    const difficulty = page.getByRole("group", {name: "Difficulty", exact: true});
+    const levels = ["Easy", "Medium", "Hard"].map(name => difficulty.getByRole("button", {name, exact: true}));
+    for (const level of levels) await level.waitFor({state: "visible"});
+    const levelBoxes = await Promise.all(levels.map(level => level.boundingBox()));
+    assert.ok(levelBoxes.every(Boolean), "the real Difficulty choices expose measured boxes");
+    assert.ok(levelBoxes.every(box => box.height >= 38), "each vertical Difficulty choice remains a usable compact target");
+    assert.ok(levelBoxes.every(box => Math.abs(box.x - levelBoxes[0].x) <= 1 && Math.abs(box.width - levelBoxes[0].width) <= 1), "Difficulty choices form one readable vertical group instead of a compressed horizontal strip");
+    assert.ok(levelBoxes[0].y < levelBoxes[1].y && levelBoxes[1].y < levelBoxes[2].y, "Difficulty choices retain their Easy, Medium, Hard vertical reading order");
+
+    const status = page.getByRole("group", {name: "Status", exact: true});
+    const statusChoices = ["All statuses", "Not started", "Completed"];
+    const radios = status.getByRole("radio");
+    assert.equal(await radios.count(), statusChoices.length, "the compact catalogue exposes exactly the three approved truthful status choices");
+    for (const name of statusChoices) {
+      const radio = status.getByRole("radio", {name, exact: true});
+      const label = radio.locator("xpath=ancestor::label[1]");
+      assert.equal(await radio.count(), 1, `${name} remains one unambiguous status radio`);
+      assert.equal(await radio.isEnabled(), true, `${name} remains an enabled status control`);
+      assert.equal(await label.isVisible(), true, `${name} keeps its associated label visibly available in the compact filter`);
+      assert.equal((await label.innerText()).trim(), name, `${name} keeps its visible associated label`);
+    }
+    await status.getByRole("radio", {name: "Not started", exact: true}).check();
+    assert.equal(await status.getByRole("radio", {name: "Not started", exact: true}).isChecked(), true, "the visible Not started label controls its real radio");
+    await status.getByRole("radio", {name: "All statuses", exact: true}).check();
+    assert.equal(await status.getByRole("radio", {name: "All statuses", exact: true}).isChecked(), true, "the visible All statuses label restores the unfiltered catalogue");
+    await search.fill("Easy");
+    assert.deepEqual(await page.locator("[data-task-ordinal]").allTextContents(), ["01", "04", "07"], "querying the live fixture retains source ordinals instead of relabelling matching rows");
+    const currentRow = page.locator("li[aria-current='true']");
+    const currentTitle = currentRow.getByRole("heading", {name: "Easy number race", exact: true});
+    const visibleCurrentMarker = currentRow.locator("[aria-hidden='true']").filter({hasText: /^Current task$/});
+    const statusCurrentMarker = currentRow.locator("[class*='status'] > :not([aria-hidden='true'])").filter({hasText: /^Current task$/});
+    await currentTitle.waitFor({state: "visible"});
+    assert.equal(await currentTitle.innerText(), "Easy number race", "the accessible task heading contains only the source task title");
+    await currentRow.getByText("Numbers", {exact: true}).waitFor({state: "visible"});
+    await currentRow.getByText("Not started", {exact: true}).waitFor({state: "visible"});
+    assert.equal(await visibleCurrentMarker.count(), 1, "the current row has one decorative near-title marker without duplicating its accessible heading");
+    assert.equal(await visibleCurrentMarker.isVisible(), true, "the decorative current-task marker is actually rendered beside the title");
+    assert.equal(await statusCurrentMarker.count(), 1, "the current row retains one semantic current-task marker beside status metadata");
+    const currentDescription = currentRow.getByText("Easy race search needle.", {exact: true});
+    const currentTopic = currentRow.getByText("Numbers", {exact: true});
+    const currentStatus = currentRow.getByText("Not started", {exact: true});
+    const currentDifficulty = currentRow.getByText("Easy", {exact: true});
+    const currentAction = catalogueRowAction(currentRow);
+    const [descriptionBox, topicBox, statusBox, difficultyBox, actionBox] = await Promise.all([
+      currentDescription.boundingBox(), currentTopic.boundingBox(), currentStatus.boundingBox(), currentDifficulty.boundingBox(), currentAction.boundingBox(),
+    ]);
+    assert.ok(descriptionBox && topicBox && statusBox && difficultyBox && actionBox, "the 1600px current row exposes measured description, metadata, difficulty, and action geometry");
+    assert.ok(topicBox.y >= descriptionBox.y + descriptionBox.height - 1 && statusBox.y >= descriptionBox.y + descriptionBox.height - 1, "the 1600px current row returns Topic and Status metadata below its description");
+    assert.ok(difficultyBox.x >= descriptionBox.x + descriptionBox.width - 1 && actionBox.x >= difficultyBox.x + difficultyBox.width - 1, "the 1600px current row keeps Difficulty and its action at the right of task text");
+    await catalogueRowAction(currentRow).click();
+    await page.getByRole("button", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await newTask.waitFor({state: "visible"});
+    await focusWithKeyboard(page, newTask, "Tzeentch Industrial New task at 834px");
+    await newTask.hover();
+    assert.equal(await newTask.evaluate(node => node.matches(":hover")), true, "the full New task target receives real pointer hover");
+    assert.deepEqual(diagnostics.consoleErrors, []);
+    assert.deepEqual(diagnostics.pageErrors, []);
+    assert.deepEqual(diagnostics.failedRequests, []);
+    assert.deepEqual(diagnostics.failedResponses, []);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
 test("all six theme catalogues reflow only the 841 through 859px workspace band", {timeout: 120_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
 

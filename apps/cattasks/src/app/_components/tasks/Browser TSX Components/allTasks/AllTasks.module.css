@@ -408,6 +408,7 @@
 .topic { justify-self: start; padding: 4px 10px; border-radius: 999px; background: #e6eee4; color: #38552f; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
 .status { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 14px; overflow-wrap: anywhere; }
 .currentMarker { justify-self: start; padding: 2px 8px; border-radius: 999px; background: #dae8d8; color: #375823; font-size: 12px; font-weight: 800; }
+.currentMarkerNearTitle, .rowDifficulty { display: none; }
 .openButton, .openIcon, .message button { border: 0; font: inherit; font-weight: 800; cursor: pointer; }
 .openButton, .openIcon { min-width: 44px; min-height: 44px; border-radius: 999px; justify-self: end; }
 .openButton { position: relative; display: inline-flex; width: min(100%, 104px); min-height: 48px; align-items: center; justify-content: center; gap: 9px; padding-inline: 8px; overflow: hidden; border: 1px solid #547447; border-radius: 15px; background: radial-gradient(ellipse at 112% -35%, #c1cb8052, transparent 48%), linear-gradient(174deg, #527540 0%, #43663a 55%, #365530 100%); box-shadow: inset 0 1px 0 #e9efbb99, 0 2px 0 #354f2f, 0 4px 8px #3d542b24; color: #fff9e8; font-size: 15px; white-space: nowrap; }
@@ -1521,6 +1522,199 @@
     :global([data-cattasks-theme='tzeentch']) .pageControls { max-width: 100%; flex-wrap: wrap; justify-content: center; }
 }
 
+/* Catalogue layout overrides are scoped to the Tzeentch Industrial header so
+   other theme and construction variants retain their existing presentation. */
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .catalogueManagement {
+    display: grid;
+    grid-template-columns: minmax(240px, 1fr) auto;
+    align-items: end;
+    gap: 12px 18px;
+    padding: 10px 12px 12px;
+    border-bottom: 1px solid rgb(165 139 84 / .48);
+    background: linear-gradient(180deg, rgb(14 18 35 / .78), rgb(24 31 49 / .72));
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .searchLabel {
+    gap: 4px;
+    color: #e0c58a;
+    font: 400 14px/1.2 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .searchLabel input {
+    min-height: 46px;
+    border-color: #67519a;
+    border-radius: 4px;
+    background: #11152b;
+    color: #f4e9d3;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .catalogueManagementMeta {
+    display: flex;
+    align-items: end;
+    gap: 10px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .taskNumberContext {
+    padding-bottom: 14px;
+    color: #e0c58a;
+    font: 400 13px/1 "Segoe UI", system-ui, sans-serif;
+    white-space: nowrap;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .filters {
+    gap: 12px;
+    padding: 16px;
+    border-color: #67519a;
+    border-radius: 0;
+    background: linear-gradient(180deg, rgb(17 21 43 / .95), rgb(24 31 49 / .92));
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .difficultyFilter,
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .filterGroup { margin-top: 0; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .difficultyOptions {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    margin-top: 8px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .difficultyOption {
+    display: flex;
+    min-height: 38px;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 0 12px;
+    text-align: left;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .filterOption {
+    min-height: 38px;
+    padding-inline: 4px;
+    border-bottom: 1px solid rgb(103 81 154 / .36);
+    border-radius: 0;
+    font-size: 14px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .filterSummary {
+    margin-top: 0;
+    font: 400 13px/1.35 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .filterSummary button {
+    min-height: 38px;
+    background: #44245d;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .columnHeadings,
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .difficultyHeading { display: none; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .row {
+    grid-template-columns: 30px minmax(0, 1fr) 72px 44px;
+    grid-template-areas: 'number title difficulty action' '. meta difficulty action';
+    gap: 8px;
+    min-height: 72px;
+    padding: 10px 8px;
+    border-top-color: rgb(103 81 154 / .38);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .ordinal {
+    grid-area: number;
+    width: auto;
+    height: auto;
+    background: transparent;
+    color: #e0c58a;
+    font: 400 13px/1 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .taskDescription h3 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    color: #f4e9d3;
+    font: 400 16px/1.25 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .taskDescription { grid-area: title; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .taskDescription p,
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) :is(.topic, .status) {
+    color: #c9c1b4;
+    font: 400 13px/1.35 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .topic {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .rowMeta {
+    display: flex;
+    grid-area: meta;
+    min-width: 0;
+    flex-direction: column;
+    gap: 3px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .currentMarker {
+    display: none;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .currentMarkerNearTitle {
+    display: inline;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: #e0c58a;
+    font: 400 12px/1 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .rowDifficulty {
+    display: block;
+    grid-area: difficulty;
+    color: #e0c58a;
+    font: 400 13px/1 "Segoe UI", system-ui, sans-serif;
+    text-align: end;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .openIcon {
+    grid-area: action;
+    min-width: 44px;
+    min-height: 44px;
+    color: #e0c58a;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) :is(.openIcon, .filtersToggle):hover:not(:disabled) {
+    outline: 1px solid #e0c58a;
+    background: rgb(68 36 93 / .72);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) :is(.openIcon, .filtersToggle):active:not(:disabled) {
+    outline: 1px solid #e0c58a;
+    background: rgb(36 25 70 / .92);
+    transform: translateY(1px);
+}
+
+@container (max-width: 840px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .catalogueManagement {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+        padding: 10px;
+    }
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .catalogueManagementMeta { align-items: center; }
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .taskNumberContext { padding-bottom: 0; }
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .row {
+        grid-template-columns: 28px minmax(0, 1fr) 44px;
+        grid-template-areas: 'number title action' '. meta action' '. difficulty action';
+    }
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .rowMeta { display: flex; grid-area: meta; gap: 8px; }
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .rowDifficulty { grid-area: difficulty; text-align: start; }
+}
+
 @container (max-width: 480px) {
     :global([data-cattasks-theme='slaanesh']) .filtersToggle {
         min-height: 54px;
@@ -1602,6 +1796,51 @@
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         gap: 12px;
+    }
+}
+
+/* The filter disclosure begins at the measured 840px container boundary, but
+   the management controls still fit beside one another above the narrow
+   handset range. Keep those two responsive decisions independent. This must
+   follow the shared compact cascade above. */
+@container (min-width: 600px) and (max-width: 840px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .catalogueManagement {
+        grid-template-columns: minmax(220px, 365px) minmax(0, 1fr);
+        align-items: start;
+        gap: 10px 12px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .catalogueManagementMeta {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        align-items: start;
+        gap: 10px;
+        padding-top: 21px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .taskNumberContext {
+        padding-bottom: 0;
+    }
+}
+
+/* Keep the Search input, task number and compact creation action on the
+   same management row whenever the catalogue has room for its desktop grid.
+   The transfer pair remains below that row inside its own responsive control. */
+@container (min-width: 600px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .catalogueManagement {
+        align-items: start;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .catalogueManagementMeta {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        align-items: start;
+        gap: 10px;
+        padding-top: 21px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .taskNumberContext {
+        padding-bottom: 0;
     }
 }
 

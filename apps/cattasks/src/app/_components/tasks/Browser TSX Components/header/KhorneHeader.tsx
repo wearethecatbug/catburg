@@ -1,6 +1,6 @@
 'use client';
 
-import type {RefObject} from 'react';
+import type {RefCallback, RefObject} from 'react';
 import {useTaskContext} from '../../context/TaskProvider';
 import styles from './KhorneHeader.module.css';
 import type {WarhammerTheme} from '../taskDashboard/CatTasksTheme';
@@ -15,6 +15,7 @@ type KhorneDashboardHeaderProps = {
     readonly theme?: WarhammerTheme;
     readonly construction?: V146Construction;
     readonly workspaceWidth?: number;
+    readonly appearanceHostRef?: RefCallback<HTMLDivElement>;
 };
 
 type KhorneHeaderProps = {
@@ -26,6 +27,7 @@ type KhorneHeaderProps = {
     readonly theme?: WarhammerTheme;
     readonly construction?: V146Construction;
     readonly workspaceWidth?: number;
+    readonly appearanceHostRef?: RefCallback<HTMLDivElement>;
 };
 
 type WarhammerCatalogHeaderProps = {
@@ -41,7 +43,7 @@ export function WarhammerCatalogHeader({className, onBack, theme = 'khorne'}: Wa
     return <KhorneDashboardHeader className={className} isAllTasksOpen onAllTasks={noop} onBack={onBack ?? noop} allTasksButtonRef={emptyButtonRef} theme={theme}/>;
 }
 
-export function KhorneDashboardHeader({className, isAllTasksOpen, onAllTasks, onBack, allTasksButtonRef, theme = 'khorne', construction = 'industrial', workspaceWidth = 320}: KhorneDashboardHeaderProps) {
+export function KhorneDashboardHeader({className, isAllTasksOpen, onAllTasks, onBack, allTasksButtonRef, theme = 'khorne', construction = 'industrial', workspaceWidth = 320, appearanceHostRef}: KhorneDashboardHeaderProps) {
     const {tasks, catalogError, selectedTask, selectPreviousTask, selectNextTask} = useTaskContext();
     const hasTasks = tasks.length > 0;
     const selectedIndex = selectedTask ? tasks.findIndex(task => task.id === selectedTask.id) : -1;
@@ -56,11 +58,11 @@ export function KhorneDashboardHeader({className, isAllTasksOpen, onAllTasks, on
                 : 'Loading tasks…';
 
     return <div className={`${styles.dashboardShell} ${isAllTasksOpen ? styles.catalogueDashboardShell : ''} ${className ?? ''}`} data-cattasks-v146-shell="" data-warhammer-variant={theme}>
-        <V146Header width={workspaceWidth} construction={construction} theme={theme} mode={isAllTasksOpen ? 'catalogue' : 'task'} title={title} taskNumber={selectedTask?.ordinal} onBack={isAllTasksOpen ? onBack : onAllTasks} onPrevious={() => { if (!previousDisabled) selectPreviousTask(); }} onNext={() => { if (!nextDisabled) selectNextTask(); }} previousDisabled={previousDisabled} nextDisabled={nextDisabled} backButtonRef={allTasksButtonRef}/>
+        <V146Header width={workspaceWidth} construction={construction} theme={theme} mode={isAllTasksOpen ? 'catalogue' : 'task'} title={title} taskNumber={selectedTask?.ordinal} onBack={isAllTasksOpen ? onBack : onAllTasks} onPrevious={() => { if (!previousDisabled) selectPreviousTask(); }} onNext={() => { if (!nextDisabled) selectNextTask(); }} previousDisabled={previousDisabled} nextDisabled={nextDisabled} backButtonRef={allTasksButtonRef} appearanceHostRef={appearanceHostRef}/>
     </div>;
 }
 
-export default function KhorneHeader({className, mode, onAllTasks, onBack, allTasksButtonRef, theme = 'khorne', construction = 'industrial', workspaceWidth = 320}: KhorneHeaderProps) {
+export default function KhorneHeader({className, mode, onAllTasks, onBack, allTasksButtonRef, theme = 'khorne', construction = 'industrial', workspaceWidth = 320, appearanceHostRef}: KhorneHeaderProps) {
     return <KhorneDashboardHeader
         className={className}
         isAllTasksOpen={mode === 'catalogue'}
@@ -70,5 +72,6 @@ export default function KhorneHeader({className, mode, onAllTasks, onBack, allTa
         theme={theme}
         construction={construction}
         workspaceWidth={workspaceWidth}
+        appearanceHostRef={appearanceHostRef}
     />;
 }

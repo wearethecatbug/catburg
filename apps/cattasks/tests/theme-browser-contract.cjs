@@ -1311,22 +1311,31 @@ test("Khorne keeps real hints, active Give up, and enabled Restore readable", {t
     await chooseTheme(page, "Khorne");
 
     await page.getByRole("tab", {name: "Hints (1)", exact: true}).click();
-    const hint = page.locator("details").filter({has: page.getByText("Hint 1", {exact: true})});
-    await hint.waitFor({state: "visible"});
-    const collapsedHint = await hint.evaluate(element => {
-      const style = getComputedStyle(element), summary = element.querySelector("summary");
-      if (!summary) throw new Error("the real hint accordion has no summary");
-      return {foreground: getComputedStyle(summary).color, background: style.backgroundColor};
+    const nextHint = page.getByRole("button", {name: /Reveal next hint/i});
+    const hintBody = page.getByText(catalog.tasks[0].hints[0], {exact: true});
+    const hintProgress = page.getByRole("status", {name: "Hint progress", exact: true});
+    await nextHint.waitFor({state: "visible"});
+    await hintProgress.waitFor({state: "visible"});
+    assert.match(await hintProgress.innerText(), /0\s*(?:\/|of)\s*1/i, "Khorne starts with one truthful undisclosed hint");
+    assert.equal(await hintBody.isVisible(), false, "Khorne does not disclose its only hint before the real reveal action");
+    const closedHint = await nextHint.evaluate(element => {
+      const panel = element.closest("[class*='hintPanel']");
+      if (!panel) throw new Error("the real Khorne hint action has no hint-panel owner");
+      return {foreground: getComputedStyle(element).color, background: getComputedStyle(panel).backgroundColor};
     });
-    assertNormalTextContrast(collapsedHint.foreground, [collapsedHint.background], "collapsed Khorne hint summary");
-    await hint.locator("summary").click();
-    const openHint = await hint.evaluate(element => {
-      const style = getComputedStyle(element), summary = element.querySelector("summary"), body = element.querySelector("p");
-      if (!summary || !body) throw new Error("the open real hint accordion is incomplete");
-      return {summary: getComputedStyle(summary).color, body: getComputedStyle(body).color, background: style.backgroundColor};
+    assertNormalTextContrast(closedHint.foreground, [closedHint.background], "unrevealed Khorne hint action");
+    await nextHint.click();
+    await hintBody.waitFor({state: "visible"});
+    const openHint = await hintBody.evaluate(element => {
+      const panel = element.closest("[class*='hintPanel']");
+      if (!panel) throw new Error("the revealed Khorne hint has no hint-panel owner");
+      return {foreground: getComputedStyle(element).color, background: getComputedStyle(panel).backgroundColor};
     });
-    assertNormalTextContrast(openHint.summary, [openHint.background], "open Khorne hint summary");
-    assertNormalTextContrast(openHint.body, [openHint.background], "open Khorne hint body");
+    assertNormalTextContrast(openHint.foreground, [openHint.background], "revealed Khorne hint body");
+    const completedHint = page.getByRole("button", {name: "All hints revealed", exact: true});
+    await completedHint.waitFor({state: "visible"});
+    assert.equal(await completedHint.isDisabled(), true, "Khorne disables the one-hint action once its source fact is visible");
+    assert.match(await hintProgress.innerText(), /1\s*(?:\/|of)\s*1/i, "Khorne preserves the truthful completed hint count");
 
     await page.getByRole("button", {name: "Reveal solution", exact: true}).click();
     const giveUp = page.getByRole("button", {name: "Reveal solution", exact: true});
