@@ -22,7 +22,7 @@ function artifactPath(name, extension) {
 
 async function observeReachability(page, selector, locator) {
   if (await locator.count() !== 1) return { selector, rendered: false, unclipped: false, receivesPointer: false };
-  await locator.scrollIntoViewIfNeeded();
+  await locator.evaluate(element => element.scrollIntoView({block: "end", inline: "nearest", behavior: "instant"}));
   const box = await locator.boundingBox();
   if (!box) return { selector, rendered: false, unclipped: false, receivesPointer: false };
   const hit = await locator.evaluate((element) => { const r = element.getBoundingClientRect(); const target = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { receivesPointer: target === element || element.contains(target), target: target && { tag: target.tagName, id: target.id, className: String(target.className) } }; });
@@ -88,7 +88,7 @@ async function observe(name, width, height) {
     const description = page.locator("pre[aria-label]").first(); const editor = page.locator(".monaco-editor").first(); const previous = page.locator("button[aria-label='Task: Показано описание']"); const next = page.locator("button[aria-label='Test solution']");
     await description.waitFor({ state: "visible", timeout: 10000 }); await editor.waitFor({ state: "visible", timeout: 10000 }); await previous.waitFor({ state: "visible", timeout: 10000 }); await next.waitFor({ state: "visible", timeout: 10000 });
     const controls = [
-      ["static task ordinal", "text=TASK 01", page.getByText("TASK 01", {exact: true})],
+      ["static task ordinal", "[data-cattasks-header='capybara'] [data-v146-task-number]", page.locator("[data-cattasks-header='capybara']:visible [data-v146-task-number]")],
       ["static task title", "h1", page.getByRole("heading", {name: initialTask.title, level: 1, exact: true})],
       ["minimize", "button[aria-label='Hide task: Свернуть панель']", page.locator("button[aria-label='Hide task: Свернуть панель']")],
       ["description tab", "button[aria-label='Task: Показано описание']", previous],
@@ -156,7 +156,15 @@ async function observe(name, width, height) {
       previous: await observeReachability(page, "Select previous task", headerArrows.previous),
       next: await observeReachability(page, "Select next task", headerArrows.next),
     };
-    const observation = { app: "cattasks", viewport: { name, width, height }, status: response && response.status(), scrollWidth: await page.evaluate(() => document.documentElement.scrollWidth), clientWidth: await page.evaluate(() => document.documentElement.clientWidth), requiredContent: { descriptionLength: descriptionCount ? (await description.innerText()).trim().length : 0, editorVisible: await editor.isVisible(), previousVisible: await previous.isVisible(), nextVisible: await next.isVisible(), staticIdentity: { ordinalCount: await page.getByText("TASK 01", {exact: true}).count(), titleCount: await page.getByRole("heading", {name: initialTask.title, level: 1, exact: true}).count(), retiredComboboxCount: await page.getByRole("combobox").count() }, arrowInventory, productControlInventory: controlInventory, restoreControl, mouseExpansion, enterExpansion, spaceCollapse, spaceExpansion }, reachability: { description: await observeReachability(page, "pre[aria-label]", description), editor: await observeReachability(page, ".monaco-editor", editor), arrows: arrowReachability, controls: controlReachability }, editorUsability: await observeEditorUsability(editor), consoleErrors, pageErrors, localRequestFailures, localHttpFailures, faviconExceptions };
+    const taskOrdinal = page.locator("[data-cattasks-header='capybara']:visible [data-v146-task-number]");
+    const staticIdentity = {
+      ordinalCount: await taskOrdinal.count(),
+      ordinalSourceText: await taskOrdinal.count() ? await taskOrdinal.textContent() : null,
+      ordinalVisibleText: await taskOrdinal.count() ? await taskOrdinal.innerText() : null,
+      titleCount: await page.getByRole("heading", {name: initialTask.title, level: 1, exact: true}).count(),
+      retiredComboboxCount: await page.getByRole("combobox").count(),
+    };
+    const observation = { app: "cattasks", viewport: { name, width, height }, status: response && response.status(), scrollWidth: await page.evaluate(() => document.documentElement.scrollWidth), clientWidth: await page.evaluate(() => document.documentElement.clientWidth), requiredContent: { descriptionLength: descriptionCount ? (await description.innerText()).trim().length : 0, editorVisible: await editor.isVisible(), previousVisible: await previous.isVisible(), nextVisible: await next.isVisible(), staticIdentity, arrowInventory, productControlInventory: controlInventory, restoreControl, mouseExpansion, enterExpansion, spaceCollapse, spaceExpansion }, reachability: { description: await observeReachability(page, "pre[aria-label]", description), editor: await observeReachability(page, ".monaco-editor", editor), arrows: arrowReachability, controls: controlReachability }, editorUsability: await observeEditorUsability(editor), consoleErrors, pageErrors, localRequestFailures, localHttpFailures, faviconExceptions };
     const screenshot = artifactPath(name, "png"); const json = artifactPath(name, "json");
     if (screenshot && json) { await page.screenshot({ path: screenshot, fullPage: true }); fs.writeFileSync(json, `${JSON.stringify(observation, null, 2)}\n`, { flag: "wx" }); }
     return observation;
@@ -166,7 +174,7 @@ async function observe(name, width, height) {
 for (const [name, width, height] of viewports) test(`CatTasks initial dashboard controls, description, and editor are reachable at ${width}px`, async () => {
   const observation = await observe(name, width, height);
   assert.equal(observation.status, 200); assert.ok(observation.requiredContent.descriptionLength > 0); assert.equal(observation.requiredContent.editorVisible, true);
-  assert.deepEqual(observation.requiredContent.staticIdentity, {ordinalCount: 1, titleCount: 1, retiredComboboxCount: 0}, "the report retains static identity and no retired header combobox");
+  assert.deepEqual(observation.requiredContent.staticIdentity, {ordinalCount: 1, ordinalSourceText: "Task 01", ordinalVisibleText: "TASK 01", titleCount: 1, retiredComboboxCount: 0}, "the active Light header retains its source ordinal, visible uppercase treatment, selected title and no retired combobox");
   const expectedArrowCount = 1;
   assert.deepEqual(observation.requiredContent.arrowInventory, {previous: expectedArrowCount, next: expectedArrowCount}, "header arrows are present on the approved small-mobile and desktop ranges only");
   for (const [name, inventory] of Object.entries(observation.requiredContent.productControlInventory)) assert.equal(inventory.count, 1, `${name} must have exactly one product control (${inventory.selector})`);
