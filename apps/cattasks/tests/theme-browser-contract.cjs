@@ -286,8 +286,10 @@ function cataloguePaintStrips(filters, list, allowance = 14) {
 
 async function figurePaintChanges(page, selector, strips) {
   await page.locator(`${selector}:visible img`).evaluateAll(images => Promise.all(images.map(image => image.decode())));
-  const capture = async () => Object.fromEntries(await Promise.all(Object.entries(strips)
-    .map(async ([name, clip]) => [name, await page.screenshot({clip, caret: "hide"})])));
+  const capture = async () => ({
+    viewport: await page.evaluate(() => ({width: window.innerWidth, height: window.innerHeight, x: window.scrollX, y: window.scrollY})),
+    image: await page.screenshot({caret: "hide", scale: "css"}),
+  });
   const painted = await capture();
   await page.locator(selector).evaluateAll(elements => elements.forEach(element => {
     element.__themeOracleVisibility = {value: element.style.getPropertyValue("visibility"), priority: element.style.getPropertyPriority("visibility")};
@@ -305,7 +307,37 @@ async function figurePaintChanges(page, selector, strips) {
       delete element.__themeOracleVisibility;
     }));
   }
-  return Object.fromEntries(await Promise.all(Object.keys(strips).map(async name => [name, await paintDelta(page, painted[name], unpainted[name])])));
+  return page.evaluate(async ([visiblePng, hiddenPng, visibleViewport, hiddenViewport, sampleStrips]) => {
+    const decode = async encoded => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${encoded}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width; canvas.height = image.height;
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0);
+      return {width: canvas.width, height: canvas.height, data: context.getImageData(0, 0, canvas.width, canvas.height).data};
+    };
+    if (visibleViewport.width !== hiddenViewport.width || visibleViewport.height !== hiddenViewport.height || visibleViewport.x !== hiddenViewport.x || visibleViewport.y !== hiddenViewport.y) throw new Error("Nurgle figure paint frames changed viewport dimensions or scroll position");
+    const [withFigures, withoutFigures] = await Promise.all([decode(visiblePng), decode(hiddenPng)]);
+    if (withFigures.width !== withoutFigures.width || withFigures.height !== withoutFigures.height) throw new Error("Nurgle figure paint frames have different physical dimensions");
+    if (withFigures.width !== visibleViewport.width || withFigures.height !== visibleViewport.height) throw new Error("Nurgle figure paint frame does not match its CSS viewport");
+    return Object.fromEntries(Object.entries(sampleStrips).map(([name, clip]) => {
+      const left = Math.max(0, clip.x);
+      const top = Math.max(0, clip.y);
+      const right = Math.min(withFigures.width, clip.x + clip.width);
+      const bottom = Math.min(withFigures.height, clip.y + clip.height);
+      if (right <= left || bottom <= top) throw new Error(`Nurgle ${name} paint rectangle does not intersect the CSS viewport`);
+      let changed = 0;
+      for (let y = top; y < bottom; y += 1) for (let x = left; x < right; x += 1) {
+        const index = (y * withFigures.width + x) * 4;
+        // Chromium may round an otherwise identical composited pixel by one 8-bit level.
+        // Treat only a perceptible channel delta as figure paint, preserving the zero-leak oracle.
+        if (Math.abs(withFigures.data[index] - withoutFigures.data[index]) > 1 || Math.abs(withFigures.data[index + 1] - withoutFigures.data[index + 1]) > 1 || Math.abs(withFigures.data[index + 2] - withoutFigures.data[index + 2]) > 1 || Math.abs(withFigures.data[index + 3] - withoutFigures.data[index + 3]) > 1) changed += 1;
+      }
+      return [name, changed];
+    }));
+  }, [painted.image.toString("base64"), unpainted.image.toString("base64"), painted.viewport, unpainted.viewport, strips]);
 }
 
 async function sampledPanelColor(page, locator) {
