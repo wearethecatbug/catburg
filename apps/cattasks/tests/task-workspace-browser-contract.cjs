@@ -480,8 +480,10 @@ test("CatTasks ignores a malformed initial draft without replacing it before the
     const argumentsInput = page.locator("#task-run-arguments");
     await argumentsInput.fill('["manual"]');
     await selectTaskFromCatalogue(page, "Other task");
+    await page.waitForFunction(expected => document.querySelector("#task-run-arguments")?.value === expected, '["second"]');
     assert.equal(await page.locator("#task-run-arguments").inputValue(), '["second"]', "switching tasks resets Arguments JSON to the selected fixture");
     await selectTaskFromCatalogue(page, "Unsafe ID task");
+    await page.waitForFunction(expected => document.querySelector("#task-run-arguments")?.value === expected, '["first"]');
     assert.equal(await page.locator("#task-run-arguments").inputValue(), '["first"]', "returning to a task restores its current fixture arguments rather than a previous input");
   } finally {
     await context.close();
