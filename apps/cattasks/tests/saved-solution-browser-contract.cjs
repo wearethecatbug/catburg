@@ -78,6 +78,7 @@ async function headerEvidence(page) {
       const labelRange = document.createRange();
       labelRange.selectNodeContents(label);
       const labelRect = labelRange.getBoundingClientRect();
+      const labelLineCount = new Set([...labelRange.getClientRects()].map(fragment => fragment.top)).size;
       return {
         text: button.textContent?.trim(),
         width: rect.width,
@@ -100,7 +101,7 @@ async function headerEvidence(page) {
         whiteSpace: style.whiteSpace,
         labelLeft: labelRect.left,
         labelRight: labelRect.right,
-        labelLineCount: labelRange.getClientRects().length,
+        labelLineCount,
         material: button.getAttribute("data-material"),
         texture: before.backgroundImage,
       };
@@ -111,7 +112,7 @@ async function headerEvidence(page) {
 async function assertFourEqualHeaderControls(page, width) {
   await page.setViewportSize({width, height: 900});
   const controls = await headerEvidence(page);
-  assert.deepEqual(controls.map(control => control.text), ["Task", "Hint", "My solution", "Hide task"], `header exposes the approved four controls in order at ${width}px`);
+  assert.deepEqual(controls.map(control => control.text), ["Task", "Hints (0)", "My solution", "Hide task"], `header exposes the approved four controls in order at ${width}px`);
   assert.ok(controls.every(control => Math.abs(control.width - controls[0].width) <= .5), `all four task controls have equal outer widths at ${width}px`);
   assert.ok(controls.every(control => control.left >= 0 && control.right <= width), `all four task controls fit at ${width}px`);
   assert.ok(controls.every(control => control.top === controls[0].top && control.bottom === controls[0].bottom), `all four task controls share one row at ${width}px`);

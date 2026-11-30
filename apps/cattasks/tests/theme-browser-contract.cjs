@@ -756,8 +756,8 @@ test("Nurgle is the fourth native choice with real Task/catalogue state, one rai
     assertNormalTextContrast(taskReadability.description, [taskPanelPaint], "Nurgle Task description against sampled panel paint");
 
     const initialModels = (await surface(page)).models;
-    await page.getByRole("tab", {name: "Hint", exact: true}).click();
-    assert.equal(await page.getByRole("tab", {name: "Hint", exact: true}).getAttribute("aria-selected"), "true", "Nurgle retains the real task tab state");
+    await page.getByRole("tab", {name: "Hints (1)", exact: true}).click();
+    assert.equal(await page.getByRole("tab", {name: "Hints (1)", exact: true}).getAttribute("aria-selected"), "true", "Nurgle retains the real task tab state");
     await page.getByRole("tab", {name: "My solution", exact: true}).click();
     await page.getByRole("button", {name: "Save current code", exact: true}).click();
     await page.getByRole("button", {name: "Test solution", exact: true}).click();
@@ -915,7 +915,7 @@ test("Khorne replaces the legacy header with live navigation, runner controls, a
 
     const tablist = page.getByRole("tablist", {name: "Task panel", exact: true});
     const taskTab = tablist.getByRole("tab", {name: "Task", exact: true});
-    const hintTab = tablist.getByRole("tab", {name: "Hint", exact: true});
+    const hintTab = tablist.getByRole("tab", {name: "Hints (1)", exact: true});
     const solutionTab = tablist.getByRole("tab", {name: "My solution", exact: true});
     assert.equal(await tablist.count(), 1, "the task switcher exposes one tablist");
     assert.equal(await taskTab.getAttribute("aria-selected"), "true", "Task starts selected");
@@ -1255,7 +1255,7 @@ test("Khorne keeps real hints, active Give up, and enabled Restore readable", {t
     const diagnostics = await prepare(page);
     await chooseTheme(page, "Khorne");
 
-    await page.getByRole("tab", {name: "Hint", exact: true}).click();
+    await page.getByRole("tab", {name: "Hints (1)", exact: true}).click();
     const hint = page.locator("details").filter({has: page.getByText("Hint 1", {exact: true})});
     await hint.waitFor({state: "visible"});
     const collapsedHint = await hint.evaluate(element => {
@@ -1361,8 +1361,8 @@ test("Slaanesh is the fifth keyboard-native theme with distinct trigger, option,
     assert.deepEqual((await page.locator(`${figureSelector}:visible img`).evaluateAll(images => images.map(image => new URL(image.currentSrc || image.src).pathname).sort())), ["/cattasks/themes/slaanesh/task/daemon.webp", "/cattasks/themes/slaanesh/task/marine.webp"], "Slaanesh Task uses only the supplied Task WebP figures");
     assert.match(await page.locator("[data-cattasks-theme='slaanesh'] [data-slaanesh-scene='task']").evaluate(element => getComputedStyle(element).backgroundImage), /slaanesh\/task\/background-desktop\.webp/, "Slaanesh Task paints its supplied desktop WebP backdrop");
     const models = (await surface(page)).models;
-    await page.getByRole("tab", {name: "Hint", exact: true}).click();
-    assert.equal(await page.getByRole("tab", {name: "Hint", exact: true}).getAttribute("aria-selected"), "true", "Slaanesh preserves the real task tab controls");
+    await page.getByRole("tab", {name: "Hints (1)", exact: true}).click();
+    assert.equal(await page.getByRole("tab", {name: "Hints (1)", exact: true}).getAttribute("aria-selected"), "true", "Slaanesh preserves the real task tab controls");
 
     await page.getByRole("button", {name: "All tasks", exact: true}).click();
     await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
@@ -2122,8 +2122,8 @@ test("Tzeentch is the sixth native theme with real v146 Task and catalogue surfa
     assert.equal(await taskHeader.getAttribute("data-v146-construction"), "industrial", "the live Task returns to Industrial before its matching catalogue ornament is measured");
 
     const initialModels = (await surface(page)).models;
-    await page.getByRole("tab", {name: "Hint", exact: true}).click();
-    assert.equal(await page.getByRole("tab", {name: "Hint", exact: true}).getAttribute("aria-selected"), "true", "Tzeentch keeps the live Hint tab");
+    await page.getByRole("tab", {name: "Hints (1)", exact: true}).click();
+    assert.equal(await page.getByRole("tab", {name: "Hints (1)", exact: true}).getAttribute("aria-selected"), "true", "Tzeentch keeps the live Hint tab");
     await page.getByRole("tab", {name: "My solution", exact: true}).click();
     await page.getByRole("button", {name: "Save current code", exact: true}).click();
     await page.getByLabel("Saved solution code", {exact: true}).waitFor({state: "visible"});

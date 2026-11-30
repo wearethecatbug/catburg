@@ -93,7 +93,7 @@ async function observe(name, width, height) {
       ["minimize", "button[aria-label='Hide task: Свернуть панель']", page.locator("button[aria-label='Hide task: Свернуть панель']")],
       ["description tab", "button[aria-label='Task: Показано описание']", previous],
       ["solution tab", "button[aria-label='Reveal solution']", page.locator("button[aria-label='Reveal solution']")],
-      ["hint", "button[aria-label='Hint: Показать подсказки']", page.locator("button[aria-label='Hint: Показать подсказки']")],
+      ["hint", "button[aria-label^='Hints ('][aria-label$=': Показать подсказки']", page.locator("button[aria-label^='Hints ('][aria-label$=': Показать подсказки']")],
       ["Test solution", "button[aria-label='Test solution']", next],
       ["Run Code", "button[aria-label='Run Code']", page.locator("button[aria-label='Run Code']")]
     ];

@@ -68,7 +68,7 @@ test("CatTasks reaches session Test/Run/failure/edit/switch/stale paths through 
     const editor = page.getByLabel("User JavaScript code");
     const testButton = page.getByRole("button", {name: "Test solution"});
     const runButton = page.getByRole("button", {name: "Run Code"});
-    const hintButton = page.getByLabel(/Hint: Показать подсказки|Hint: Показаны подсказки/);
+    const hintButton = page.getByLabel(/Hints \(\d+\): Показать подсказки|Hints \(\d+\): Показаны подсказки/);
     await editor.waitFor({state: "visible"});
     await page.waitForFunction(() => Boolean(window.monaco?.editor.getModels().length));
     await page.getByRole("heading", {name: /Race/}).waitFor({state: "visible"});

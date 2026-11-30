@@ -19,6 +19,7 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
 
     const {
         selectedTask,
+        catalogueRows,
         activeContentTab,
         selectContentTab,
     } = useTaskContext();
@@ -33,6 +34,14 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
     const descriptionText = selectedTask?.description ?? 'No task selected.';
     const solutions = selectedTask?.solutions ?? [];
     const hints = selectedTask?.hints ?? [];
+    const catalogueRow = selectedTask
+        ? catalogueRows.find(row => row.id === selectedTask.id)
+        : undefined;
+    const firstTest = selectedTask?.tests[0];
+    const exampleInput = firstTest && selectedTask
+        ? `${selectedTask.entryPoint}(${firstTest.args.map(value => JSON.stringify(value)).join(', ')})`
+        : null;
+    const exampleOutput = firstTest ? JSON.stringify(firstTest.expected) : null;
 
     const minimizeButtonRef = useRef<HTMLButtonElement | null>(null);
     const shouldRestoreToggleFocus = useRef(false);
@@ -126,7 +135,7 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                         {useKhorneTabs ? (
                             <div className={styles.khorneTabs} role="tablist" aria-label="Task panel">
                                 <button id="task-tab-description" role="tab" type="button" data-content-tab="description" tabIndex={khorneSelectedTab === 'description' ? 0 : -1} aria-selected={khorneSelectedTab === 'description'} aria-controls="taskPanelContent" className={styles.khorneTab} onClick={handleShowDescription} onKeyDown={handleTabKeyDown}>Task</button>
-                                <button id="task-tab-hint" role="tab" type="button" data-content-tab="hint" tabIndex={khorneSelectedTab === 'hint' ? 0 : -1} aria-selected={khorneSelectedTab === 'hint'} aria-controls="taskPanelContent" className={styles.khorneTab} disabled={!isTaskSelected} onClick={handleShowInfo} onKeyDown={handleTabKeyDown}>Hint</button>
+                                <button id="task-tab-hint" role="tab" type="button" data-content-tab="hint" tabIndex={khorneSelectedTab === 'hint' ? 0 : -1} aria-selected={khorneSelectedTab === 'hint'} aria-controls="taskPanelContent" className={styles.khorneTab} disabled={!isTaskSelected} onClick={handleShowInfo} onKeyDown={handleTabKeyDown}>Hints ({hints.length})</button>
                                 <button id="task-tab-my-solution" role="tab" type="button" data-content-tab="mySolution" tabIndex={khorneSelectedTab === 'mySolution' ? 0 : -1} aria-selected={khorneSelectedTab === 'mySolution'} aria-controls="taskPanelContent" className={styles.khorneTab} disabled={!isTaskSelected} onClick={handleShowMySolution} onKeyDown={handleTabKeyDown}>My solution</button>
                             </div>
                         ) : <>
@@ -141,6 +150,7 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                             isDisabled={!isTaskSelected}
                             onClick={handleShowInfo}
                             ariaLabel={activeContentTab === 'hint' ? 'Показаны подсказки' : 'Показать подсказки'}
+                            hintCount={hints.length}
                             className={styles.mainBtnInfo}
                         />
                         <button
@@ -196,6 +206,12 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                             className={combineClassNames(styles.contentContainerFrame, styles.taskDescriptionContainer)}>
                             <div className={styles.descriptionBody}>
                                 <h2 className={styles.challengeHeading}>The challenge</h2>
+                                {selectedTask?.difficulty || catalogueRow ? (
+                                    <dl className={styles.taskMetadata}>
+                                        {selectedTask?.difficulty ? <div><dt>Difficulty</dt><dd>{selectedTask.difficulty}</dd></div> : null}
+                                        {catalogueRow ? <div><dt>Topic</dt><dd>{catalogueRow.topic}</dd></div> : null}
+                                    </dl>
+                                ) : null}
                                 <pre
                                     ref={taskDescriptionPreElementRef}
                                     tabIndex={-1}
@@ -204,6 +220,21 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                                 >
                                     {descriptionText}
                                 </pre>
+                                {exampleInput !== null && exampleOutput !== null ? (
+                                    <section className={styles.example} aria-labelledby="taskExampleHeading">
+                                        <h3 id="taskExampleHeading">Examples</h3>
+                                        <dl>
+                                            <div>
+                                                <dt>Input</dt>
+                                                <dd><code>{exampleInput}</code></dd>
+                                            </div>
+                                            <div>
+                                                <dt>Output</dt>
+                                                <dd><code>{exampleOutput}</code></dd>
+                                            </div>
+                                        </dl>
+                                    </section>
+                                ) : null}
                             </div>
                         </div>
                     )}

@@ -270,12 +270,12 @@ test("custom task controls validate accessibly, persist only custom definitions,
     await page.getByRole("button", {name: "Test solution"}).click();
     const actualResult = await outputText(page, "All tests passed: 1/1");
     assert.match(actualResult, /1\/1/, "the inert custom task reaches a real Test result before catalogue navigation");
-    await page.getByLabel(/Hint: Показать подсказки|Hint: Показаны подсказки/).click();
+    await page.getByLabel(/Hints \(\d+\): Показать подсказки|Hints \(\d+\): Показаны подсказки/).click();
     await page.getByRole("button", {name: "All tasks"}).click();
     await page.getByRole("heading", {name: "All tasks"}).waitFor({state: "visible"});
     assert.equal(await rows(page).filter({hasText: tagged.title}).locator("[data-task-ordinal]").innerText(), "03", "current-task grouping retains the custom source ordinal");
     await page.getByRole("button", {name: "Back to task"}).click();
-    assert.match(await page.getByLabel(/Hint: Показаны подсказки/).getAttribute("aria-label"), /Показаны подсказки/, "Back preserves the custom task's active tab");
+    assert.match(await page.getByLabel(/Hints \(\d+\): Показаны подсказки/).getAttribute("aria-label"), /Показаны подсказки/, "Back preserves the custom task's active tab");
     await assertActiveDraft(page, editedDraft, "Back preserves the custom draft without a second state owner");
     assert.equal(await outputText(page, actualResult), actualResult, "Back preserves the custom task's actual result");
 
@@ -787,7 +787,7 @@ test("an external collision reread quarantines a previously selected custom work
     await setActiveDraft(page, existing.starterCode, draft);
     await page.getByRole("button", {name: "Test solution"}).click();
     const resultBefore = await outputText(page, "All tests passed: 1/1");
-    await page.getByLabel(/Hint: Показать подсказки|Hint: Показаны подсказки/).click();
+    await page.getByLabel(/Hints \(\d+\): Показать подсказки|Hints \(\d+\): Показаны подсказки/).click();
     await page.getByRole("button", {name: "All tasks"}).click();
     await page.getByRole("heading", {name: "All tasks"}).waitFor({state: "visible"});
 
@@ -863,7 +863,7 @@ test("a pending valid reread blocks writes while retaining the last validated se
     await setActiveDraft(page, existing.starterCode, draft);
     await page.getByRole("button", {name: "Test solution"}).click();
     await outputText(page, "All tests passed: 1/1");
-    await page.getByLabel(/Hint: Показать подсказки|Hint: Показаны подсказки/).click();
+    await page.getByLabel(/Hints \(\d+\): Показать подсказки|Hints \(\d+\): Показаны подсказки/).click();
     await page.getByRole("button", {name: "All tasks"}).click();
 
     await page.evaluate(({databaseName, storeName, documentKey}) => new Promise((resolve, reject) => {
@@ -885,7 +885,7 @@ test("a pending valid reread blocks writes while retaining the last validated se
     await page.getByRole("button", {name: "Back to task"}).click();
     await assertActiveDraft(page, draft, "pending reread retains the selected custom draft");
     assert.equal(await outputText(page, "All tests passed: 1/1"), "All tests passed: 1/1", "pending reread retains the selected custom result");
-    assert.match(await page.getByLabel(/Hint: Показаны подсказки/).getAttribute("aria-label"), /Показаны подсказки/, "pending reread retains the active Hint tab");
+    assert.match(await page.getByLabel(/Hints \(\d+\): Показаны подсказки/).getAttribute("aria-label"), /Показаны подсказки/, "pending reread retains the active Hint tab");
     await releaseDocumentTransaction(page);
     assert.deepEqual(seen.consoleErrors, []);
   } finally {

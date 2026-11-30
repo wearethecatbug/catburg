@@ -174,6 +174,69 @@
     font: 700 28px/1.2 system-ui, sans-serif;
 }
 
+.taskMetadata {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin: 0 0 16px;
+    color: var(--cattasks-muted-ink);
+    font: 600 14px/1.35 system-ui, sans-serif;
+}
+
+.taskMetadata > div,
+.example dl > div {
+    display: flex;
+    min-width: 0;
+    gap: 6px;
+}
+
+.taskMetadata dt,
+.taskMetadata dd,
+.example dt,
+.example dd {
+    margin: 0;
+}
+
+.taskMetadata dt::after,
+.example dt::after {
+    content: ':';
+}
+
+.example {
+    min-width: 0;
+    margin-top: 24px;
+}
+
+.example h3 {
+    margin: 0 0 10px;
+    color: var(--cattasks-ink);
+    font: 700 18px/1.25 system-ui, sans-serif;
+}
+
+.example dl {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    color: var(--cattasks-ink);
+    font: 400 15px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.example dt {
+    flex: 0 0 auto;
+    font-family: system-ui, sans-serif;
+    font-weight: 700;
+}
+
+.example dd {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.example code {
+    font: inherit;
+    white-space: pre-wrap;
+}
+
 @media (min-width: 1151px) {
     .btnContainer:not(.khorneTabBar),
     .btnContainer:not(.khorneTabBar) > button {
@@ -349,6 +412,8 @@
     .contentContainerFrame { padding: 22px; font-size: 16px; }
     .taskDescriptionContainer { padding: 18px; }
     .challengeHeading { margin-bottom: 10px; font-size: 20px; }
+    .taskMetadata { margin-bottom: 14px; font-size: 13px; }
+    .example { margin-top: 20px; }
     .hintHeading { gap: 12px; margin-bottom: 12px; font-size: 13px; }
     .hint summary { min-height: 52px; padding-inline: 14px; font-size: 16px; }
     .hint p { padding: 0 14px 14px; font-size: 15px; }
