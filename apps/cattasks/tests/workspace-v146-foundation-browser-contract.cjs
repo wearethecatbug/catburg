@@ -412,7 +412,15 @@ test("v146 Capybara arrow mascots reveal only with their native Light and Dark a
       await page.keyboard.press("Space");
       await settle(page);
       await page.keyboard.press("Tab");
+      const allTasks = page.getByRole("button", {name: "All tasks", exact: true});
+      await allTasks.focus();
+      await settle(page);
+      assert.equal(await allTasks.evaluate(node => node === document.activeElement), true, `${theme} pointer-only checks move focus to the visible non-arrow All tasks control`);
+      assert.equal(await previous.evaluate(node => node === document.activeElement), false, `${theme} pointer-only checks do not retain Previous arrow focus`);
+      assert.equal(await next.evaluate(node => node === document.activeElement), false, `${theme} pointer-only checks do not retain Next arrow focus`);
       await neutralizePointer(page);
+      assertCapybaraIdle(await capybaraArrowState(page, "Select previous task"), `${theme} pointer-only checkpoint leaves Previous idle`);
+      assertCapybaraIdle(await capybaraArrowState(page, "Select next task"), `${theme} pointer-only checkpoint leaves Next idle`);
       await assertCapybaraMascotWidths(page, theme);
 
       for (let step = 0; step < catalog.tasks.length && !(await next.isDisabled()); step += 1) await next.click();
