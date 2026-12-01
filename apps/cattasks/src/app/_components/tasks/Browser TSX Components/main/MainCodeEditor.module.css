@@ -377,7 +377,7 @@
     font: 400 14px/1.35 "Segoe UI", system-ui, sans-serif;
 }
 
-@media (min-width: 622px) {
+@container cattasks-workspace (min-width: 600px) {
     :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .runBar {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
@@ -397,7 +397,7 @@
     }
 }
 
-@media (max-width: 621px) {
+@container cattasks-workspace (width < 600px) {
     :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .runBar {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
@@ -408,6 +408,24 @@
     :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .argumentsField {
         flex: 0 0 auto;
         width: 100%;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .runBar .buttonsRow {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-self: auto;
+        width: 100%;
+        min-height: 0;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .runBar .buttonsRow > button[data-variant] {
+        width: 100%;
+        min-width: 0;
+        flex-basis: auto;
     }
 }
 

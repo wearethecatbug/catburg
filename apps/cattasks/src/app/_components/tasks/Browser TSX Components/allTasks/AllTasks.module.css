@@ -1805,7 +1805,7 @@
    follow the shared compact cascade above. */
 @container (min-width: 600px) and (max-width: 840px) {
     :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .catalogueManagement {
-        grid-template-columns: minmax(220px, 365px) minmax(0, 1fr);
+        grid-template-columns: minmax(220px, 365px) max-content;
         align-items: start;
         gap: 10px 12px;
     }

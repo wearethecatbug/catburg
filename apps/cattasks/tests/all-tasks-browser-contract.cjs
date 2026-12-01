@@ -872,6 +872,26 @@ test("Tzeentch Industrial catalogue compacts its live management row and vertica
     assert.ok(searchBox.width < actualWorkspaceWidth * 0.65, "the compact Search field leaves room for its adjacent real management actions");
     assert.ok(newTaskBox.width >= 80 && newTaskBox.width <= 180 && newTaskBox.height >= 44, "New task remains a compact, usable action instead of stretching across the management surface");
 
+    await page.setViewportSize({width: 622, height: 1000});
+    await page.evaluate(() => {
+      const workspace = document.querySelector("[data-cattasks-workspace]");
+      if (!workspace?.parentElement) throw new Error("catalogue workspace owner is unavailable");
+      Object.assign(workspace.parentElement.style, {inlineSize: "", maxInlineSize: "", minInlineSize: "", marginInline: ""});
+    });
+    const narrowWorkspace = page.locator("[data-cattasks-workspace]");
+    await narrowWorkspace.waitFor({state: "visible"});
+    const narrowWorkspaceBox = await narrowWorkspace.boundingBox();
+    assert.ok(narrowWorkspaceBox && narrowWorkspaceBox.width >= 590 && narrowWorkspaceBox.width <= 610, "the 622px case measures the normal catalogue workspace instead of a simulated narrow viewport");
+    for (const [label, control] of [["622px Search", search], ["622px Task number context", taskNumber], ["622px New task", newTask], ["622px Import", importTasks], ["622px Export", exportTasks]]) {
+      await assertInsideCatalogueWorkspace(page, control, `Tzeentch Industrial ${label}`);
+    }
+    const narrowPrimaryBoxes = await Promise.all([search, taskNumber, newTask].map(control => control.boundingBox()));
+    assert.ok(narrowPrimaryBoxes.every(Boolean), "the 622px primary catalogue controls expose measured boxes");
+    assert.ok(Math.max(...narrowPrimaryBoxes.map(box => box.y)) - Math.min(...narrowPrimaryBoxes.map(box => box.y)) <= 8, "the 622px Search, Task number context, and New task controls retain one management row");
+    const narrowTransferBoxes = await Promise.all([importTasks, exportTasks].map(control => control.boundingBox()));
+    assert.ok(narrowTransferBoxes.every(Boolean), "the 622px transfer pair exposes measured boxes");
+    assert.ok(Math.abs(narrowTransferBoxes[0].y - narrowTransferBoxes[1].y) <= 8, "the 622px Import and Export controls remain paired on one visible transfer row");
+
     const filters = page.getByRole("button", {name: "Filters", exact: true});
     const query = "Easy number race";
     await search.fill(query);

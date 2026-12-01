@@ -1177,6 +1177,38 @@ test("CatTasks Tzeentch Industrial keeps the editor workbench truthful and respo
       assert.ok(Math.abs(geometry.run.top - geometry.test.top) <= 1, `Tzeentch Industrial ${width}px keeps Run and Test together on their compact action row`);
       assert.equal(geometry.spill, 0, `Tzeentch Industrial ${width}px editor controls create no document horizontal overflow`);
     }
+
+    await page.setViewportSize({width: 834, height: 1000});
+    const constrainedWorkspace = await page.evaluate(() => {
+      const workspace = document.querySelector("[data-cattasks-workspace]");
+      if (!workspace) throw new Error("editor workspace owner is unavailable");
+      Object.assign(workspace.style, {width: "320px", maxWidth: "320px", inlineSize: "320px", maxInlineSize: "320px", minInlineSize: "0px", marginInline: "0px"});
+      const read = selector => {
+        const node = document.querySelector(selector);
+        if (!node) throw new Error(`missing ${selector}`);
+        const box = node.getBoundingClientRect();
+        return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height, clientWidth: node.clientWidth, scrollWidth: node.scrollWidth};
+      };
+      const workspaceBox = workspace.getBoundingClientRect();
+      return {
+        workspace: {width: workspaceBox.width},
+        arguments: read("#task-run-arguments"),
+        run: read("button[aria-label='Run Code']"),
+        test: read("button[aria-label='Test solution']"),
+      };
+    });
+    assert.ok(Math.abs(constrainedWorkspace.workspace.width - 320) <= 2, "the desktop-viewport case measures a real 320px editor workspace");
+    assert.ok(constrainedWorkspace.arguments.width >= 260, "a 320px workspace retains a usable full-width Arguments field rather than shrinking it beside fixed actions");
+    assert.equal(constrainedWorkspace.arguments.scrollWidth <= constrainedWorkspace.arguments.clientWidth, true, "the constrained Arguments field keeps its text inside the visible input");
+    assert.ok(constrainedWorkspace.run.top >= constrainedWorkspace.arguments.bottom, "a constrained workspace moves Run below Arguments even when the outer viewport is wide");
+    assert.ok(Math.abs(constrainedWorkspace.run.top - constrainedWorkspace.test.top) <= 1, "the constrained workspace keeps Run and Test together on their compact action row");
+    assert.ok(constrainedWorkspace.run.height >= 44 && constrainedWorkspace.test.height >= 44, "the constrained workspace preserves 44px Run and Test targets");
+    await page.evaluate(() => {
+      const workspace = document.querySelector("[data-cattasks-workspace]");
+      if (!workspace) throw new Error("editor workspace owner is unavailable for restoration");
+      Object.assign(workspace.style, {width: "", maxWidth: "", inlineSize: "", maxInlineSize: "", minInlineSize: "", marginInline: ""});
+    });
+
     assert.match(await output.getByRole("button").innerText(), /\bReady\b/, "idle Output uses the concise Ready state rather than an imperative placeholder");
     assert.match(await output.getByRole("tabpanel", {name: "Tests", exact: true}).innerText(), /Run code or tests to see output\./, "idle Output gives meaningful next-step guidance");
     const consoleTab = output.getByRole("tab", {name: "Console", exact: true});

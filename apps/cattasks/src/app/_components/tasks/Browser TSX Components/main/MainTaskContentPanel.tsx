@@ -14,10 +14,19 @@ import {declaredBuiltInExamples, type DeclaredBuiltInExample} from '../../catalo
 
 type Props = React.HTMLAttributes<HTMLDivElement>;
 
-function getDeclaredBuiltInExamples(taskId: string): readonly DeclaredBuiltInExample[] | undefined {
-    return Object.prototype.hasOwnProperty.call(declaredBuiltInExamples, taskId)
-        ? declaredBuiltInExamples[taskId]
-        : undefined;
+function getDeclaredBuiltInExamples(
+    taskId: string,
+    entryPoint: string,
+    description: string,
+): readonly DeclaredBuiltInExample[] | undefined {
+    if (!Object.prototype.hasOwnProperty.call(declaredBuiltInExamples, taskId)) return undefined;
+
+    const examples = declaredBuiltInExamples[taskId];
+    const declaredFragment = `Examples: ${examples.map(example => `${example.input} returns ${example.output}`).join('; ')}.`;
+    const matchesTaskDefinition = examples.every(example => example.input.startsWith(`${entryPoint}(`))
+        && description.endsWith(declaredFragment);
+
+    return matchesTaskDefinition ? examples : undefined;
 }
 
 export default function MainTaskContentPanel({className, ...rest}: Props) {
@@ -56,7 +65,7 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
         : null;
     const isCurrentCustomTask = Boolean(selectedTask && customTasks.some(task => task.id === selectedTask.id));
     const builtInExamples = selectedTask && !isCurrentCustomTask
-        ? getDeclaredBuiltInExamples(selectedTask.id)
+        ? getDeclaredBuiltInExamples(selectedTask.id, selectedTask.entryPoint, selectedTask.description)
         : undefined;
     const displayExamples: readonly DeclaredBuiltInExample[] = builtInExamples
         ?? (firstTestExample ? [firstTestExample] : []);

@@ -201,3 +201,52 @@ test("All tasks groups the already filtered collection by difficulty without cha
     await browser.close();
   }
 });
+
+test("CatTasks bases a canonical task's reader example on the fetched definition instead of its reused ID", {timeout: 30_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const diagnostics = {consoleErrors: [], pageErrors: [], failedRequests: [], failedResponses: [], catalogRequests: []};
+  const replacementCatalog = {
+    version: 1,
+    tasks: [{
+      id: "ct-js-01",
+      slug: "echo-definition",
+      title: "Echo Definition",
+      description: "Return the supplied text unchanged.",
+      hints: ["Read the text.", "Return it unchanged."],
+      entryPoint: "reverseString",
+      starterCode: "function reverseString(text) { return text; }",
+      solution: "function reverseString(text) { return text; }",
+      tests: [{args: ["fresh"], expected: "fresh"}],
+      solutions: [{id: "reference", label: "Reference", code: "function reverseString(text) { return text; }", timeComplexity: "O(1)", spaceComplexity: "O(1)", rationale: "It returns the supplied text."}],
+      difficulty: "Easy",
+    }],
+  };
+  page.on("console", message => { if (message.type() === "error") diagnostics.consoleErrors.push(message.text()); });
+  page.on("pageerror", error => diagnostics.pageErrors.push(error.message));
+  page.on("requestfailed", request => diagnostics.failedRequests.push({url: request.url(), error: request.failure()?.errorText ?? null}));
+  page.on("response", response => { if (response.status() >= 400) diagnostics.failedResponses.push({url: response.url(), status: response.status()}); });
+  await context.route("**/task-catalog.v1.json", route => {
+    diagnostics.catalogRequests.push(`${route.request().method()} ${route.request().url()}`);
+    return route.fulfill({contentType: "application/json", body: JSON.stringify(replacementCatalog)});
+  });
+  try {
+    const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+    assert.equal(response.status(), 200, "the normal catalogue request accepts a valid canonical-position replacement definition");
+    await page.getByRole("heading", {name: "Echo Definition", exact: true}).waitFor({state: "visible"});
+    const examples = page.locator("section[aria-labelledby='taskExampleHeading']");
+    await examples.waitFor({state: "visible"});
+    assert.deepEqual(await examples.locator("code").allTextContents(), ["reverseString(\"fresh\")", "\"fresh\""], "a reused canonical ID and entry point fall back to the fetched definition's first test when it supplies no declared reader examples");
+    assert.equal(await examples.getByText("reverseString('hello')", {exact: true}).count(), 0, "the reader never imports the original Reverse a String example from an ID-only map");
+    assert.equal(await examples.getByText("'olleh'", {exact: true}).count(), 0, "the reader never imports the original Reverse a String output from an ID-only map");
+    assert.deepEqual(diagnostics.consoleErrors, []);
+    assert.deepEqual(diagnostics.pageErrors, []);
+    assert.deepEqual(diagnostics.failedRequests, []);
+    assert.deepEqual(diagnostics.failedResponses, []);
+    assert.deepEqual(diagnostics.catalogRequests, [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`], "the replacement uses one inert fetched catalogue response");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
