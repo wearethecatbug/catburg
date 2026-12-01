@@ -126,8 +126,9 @@ export default function AllTasks({className, onBack, isOpen = true}: AllTasksPro
         if (event.nativeEvent.isComposing) return;
         const target = event.target;
         const isCompactSearch = target === searchRef.current;
+        const isFiltersToggle = target === filtersToggleRef.current;
         const isFilterControl = target instanceof Node && filtersRef.current?.contains(target);
-        if (!filtersOpen || event.key !== 'Escape' || !filtersToggleRef.current || filtersToggleRef.current.offsetParent === null || (!isCompactSearch && !isFilterControl)) return;
+        if (!filtersOpen || event.key !== 'Escape' || !filtersToggleRef.current || filtersToggleRef.current.offsetParent === null || (!isCompactSearch && !isFiltersToggle && !isFilterControl)) return;
         event.preventDefault();
         event.stopPropagation();
         setFiltersOpen(false);
@@ -369,15 +370,14 @@ export default function AllTasks({className, onBack, isOpen = true}: AllTasksPro
                                 <span className={styles.ordinal} data-task-ordinal>{String(row.ordinal).padStart(2, '0')}</span>
                                 <div className={styles.taskDescription}>
                                     <h3>{row.title}</h3>
+                                    {row.isCurrent && <span className={styles.currentMarkerNearTitle} aria-hidden="true">Current task</span>}
                                     <p>{isWarhammerTheme(theme) ? getCatalogueExcerpt(row.description) : row.description}</p>
                                 </div>
                                 <div className={styles.rowMeta}>
                                     <span className={styles.topic}>{row.topic}</span>
-                                    <span className={styles.status}>
-                                        <span>{row.status}</span>
-                                        {row.isCurrent && <span className={styles.currentMarker}>Current task</span>}
-                                    </span>
+                                    <span className={styles.status}><span>{row.status}</span>{row.isCurrent && <span className={styles.currentMarker}>Current task</span>}</span>
                                 </div>
+                                <span className={styles.rowDifficulty}>{row.difficulty}</span>
                                 <button type="button" className={styles.openIcon} onClick={() => openTask(row.id)} aria-label={`Open ${row.title}`}>
                                     <span aria-hidden="true">›</span>
                                 </button>

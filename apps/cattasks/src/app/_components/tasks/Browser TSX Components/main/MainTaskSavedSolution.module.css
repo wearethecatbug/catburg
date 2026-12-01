@@ -156,3 +156,42 @@
 }
 :global([data-cattasks-theme='tzeentch']) .code { background: #101517; color: #e8e9f1; }
 :global([data-cattasks-theme='tzeentch']) .panel .restore { border-color: #67519a; background: #1a2551; color: #e8e9f1; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .toolbarAction {
+    min-height: 38px;
+    padding: 5px 9px;
+    border-radius: 3px;
+    font: 400 13px/1.2 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .toolbarRestore,
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .toolbarSave {
+    --action-texture-strength: .18;
+    --action-face-top: #293039;
+    --action-face-bottom: #171c22;
+    --action-hover-top: #35414d;
+    --action-hover-bottom: #202a34;
+    --action-border: #5c6773;
+    --action-hover-border: #a58b54;
+    --action-ink: #e8e9f1;
+}
+
+@container cattasks-workspace (min-width: 900px) and (width < 1101px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .toolbarRestore {
+        box-sizing: border-box;
+        flex: 0 0 92px;
+        inline-size: 92px;
+        min-inline-size: 0;
+        gap: 7px;
+        padding-inline: 7px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .toolbarSave {
+        box-sizing: border-box;
+        flex: 0 0 75px;
+        inline-size: 75px;
+        min-inline-size: 0;
+        gap: 7px;
+        padding-inline: 8px;
+    }
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import {useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject} from 'react';
+import {useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefCallback, type RefObject} from 'react';
 import {getWorkspaceHeaderLayouts} from './pure/workspace/header-placement.mjs';
 import {renderHeaderArtwork, resolveHeaderAsset} from './header-artwork';
 import {getIndustrialTaskTextLayout} from './themed-layout';
@@ -22,6 +22,7 @@ type Props = {
     readonly previousDisabled?: boolean;
     readonly nextDisabled?: boolean;
     readonly backButtonRef?: RefObject<HTMLButtonElement | null>;
+    readonly appearanceHostRef?: RefCallback<HTMLDivElement>;
 };
 
 type Rect = readonly [number, number, number, number];
@@ -33,6 +34,18 @@ const supportRailStyle = (asset: string): CSSProperties => ({
     background: `linear-gradient(180deg, var(--v146-support-rail-glow, rgb(244 215 149 / .1)), var(--v146-support-rail-shade, rgb(0 0 0 / .27))), url(${asset}) center 50% / calc(100% + 32px) 1053% no-repeat, var(--v146-support-rail-base, #231e16)`,
     boxShadow: 'inset 0 1px var(--v146-support-rail-highlight, rgb(255 237 177 / .32)), inset 0 -3px var(--v146-support-rail-shadow, rgb(0 0 0 / .56)), 0 -1px 4px rgb(0 0 0 / .38)'
 });
+
+const tzeentchBackPaintWidth = (mode: Props['mode'], width: number, naturalWidth: number): number => {
+    if (mode === 'task') return width >= 1200 ? Math.min(naturalWidth, 172) : naturalWidth;
+    if (width <= 414) return 113;
+    if (width <= 808) return 113 + (width - 414) * 41 / 394;
+    if (width < 1280) return 154 + (width - 808) * 33 / 472;
+    return 187;
+};
+
+const tzeentchBackPaintHeight = (mode: Props['mode'], width: number, naturalHeight: number): number =>
+    mode === 'task' && width >= 1200 ? Math.min(naturalHeight, 52) : mode === 'catalogue' && width >= 1200 ? Math.min(naturalHeight, 56) : naturalHeight;
+
 /** Decorative SVG receives only enum/numeric data. All user-visible text stays React text. */
 export default function V146Header(props: Props) {
     const titleRef = useRef<HTMLHeadingElement>(null);
@@ -45,14 +58,33 @@ export default function V146Header(props: Props) {
     const industrialTaskText = useMemo(() => props.mode === 'task' && props.construction === 'industrial'
         ? getIndustrialTaskTextLayout(props.width || 320, props.title, props.taskNumber ?? 0, props.theme)
         : undefined, [props.mode, props.construction, props.width, props.title, props.taskNumber, props.theme]);
-    const artwork = useMemo(() => renderHeaderArtwork(layout, props.theme), [layout, props.theme]);
-    const supportRail = useMemo(() => supportRailStyle(resolveHeaderAsset('industrial/panel-strip-metal.png')), []);
     const rects = layout.rects as Record<string, Rect | undefined>;
     const hits = layout.hits as Record<string, Rect | undefined>;
+    const artworkLayout = useMemo(() => {
+        if (props.construction !== 'industrial' || props.theme !== 'tzeentch') return layout;
+        const artworkRects = layout.rects as Record<string, Rect | undefined>;
+        const naturalBack = artworkRects.back;
+        if (!naturalBack) return layout;
+        const paintWidth = tzeentchBackPaintWidth(props.mode, layout.width, naturalBack[2]);
+        const paintHeight = tzeentchBackPaintHeight(props.mode, layout.width, naturalBack[3]);
+        if (paintWidth === naturalBack[2] && paintHeight === naturalBack[3]) return layout;
+        // The hit rectangle remains the calibrated layout rect. Only the artwork
+        // receives this compact housing; the divider stays in its native place.
+        return {...layout, rects: {...artworkRects, back: [naturalBack[0], naturalBack[1], paintWidth, paintHeight] as Rect}};
+    }, [layout, props.construction, props.mode, props.theme]);
+    const artwork = useMemo(() => renderHeaderArtwork(artworkLayout, props.theme), [artworkLayout, props.theme]);
+    const supportRail = useMemo(() => supportRailStyle(resolveHeaderAsset('industrial/panel-strip-metal.png')), []);
+    const artworkBack = (artworkLayout.rects as Record<string, Rect | undefined>).back ?? rects.back;
     const labels = layout.labels as Record<string, {rect: Rect; fontSize: number} | undefined>;
     const previous = hits.previous ?? rects.previous;
     const next = hits.next ?? rects.next;
     const back = hits.back ?? rects.back;
+    const backLabel = props.mode === 'task'
+        ? 'All tasks'
+        : props.theme === 'tzeentch' && props.construction === 'industrial' && layout.width >= 700 ? 'Back to task' : 'Back';
+    const appearance = props.mode === 'catalogue' && back
+        ? [Math.min(layout.width - 56, back[0] + back[2] + 8), back[1], 44, 44] as Rect
+        : [layout.width - 56, 10, 44, 44] as Rect;
     const decor = (layout as typeof layout & {decor?: {crest?: Rect; catalogCrown?: Rect}; rects: Record<string, Rect | undefined>}).decor;
     const crest = decor?.crest ?? rects.crest;
     const ambientPaints: readonly AmbientPaint[] = (() => {
@@ -160,7 +192,8 @@ export default function V146Header(props: Props) {
         <span data-khorne-rail="" data-warhammer-variant={props.theme} aria-hidden="true" style={supportRail}/>
         <div data-cattasks-decoration="" aria-hidden="true" style={{position: 'absolute', zIndex: 0, inset: 0, pointerEvents: 'none', transform: `translateY(${offset}px)`}} dangerouslySetInnerHTML={{__html: artwork}}/>
         {renderedPaints.map(({kind, rect, phase}, index) => <span key={`${kind}-${index}`} data-ambient-header-light="" data-ambient-paint={kind} aria-hidden="true" style={{position: 'absolute', zIndex: 2, pointerEvents: 'none', left: rect[0], top: rect[1] + (kind === 'clasp' ? 0 : offset), width: rect[2], height: rect[3], '--ambient-phase': `var(--cattasks-ambient-pulse-${phase}, 0)`} as CSSProperties}/>) }
-        {back && <button ref={props.backButtonRef} data-v146-back="" type="button" aria-label={props.mode === 'task' ? 'All tasks' : 'Back to task'} onClick={props.onBack} style={{...rectStyle(back, offset), ...(props.mode === 'catalogue' ? {zIndex: 4} : {})}}><span aria-hidden="true">←</span><span>{props.mode === 'task' ? 'All tasks' : 'Back'}</span></button>}
+        {back && <button ref={props.backButtonRef} data-v146-back="" type="button" aria-label={props.mode === 'task' ? 'All tasks' : 'Back to task'} onClick={props.onBack} style={{...rectStyle(back, offset), ...(props.mode === 'catalogue' ? {zIndex: 4} : {}), '--tzeentch-back-paint-width': `${artworkBack?.[2] ?? back[2]}px`} as CSSProperties}><span aria-hidden="true">←</span><span>{backLabel}</span></button>}
+        {props.appearanceHostRef && <div ref={props.appearanceHostRef} data-v146-appearance="" style={{...rectStyle(appearance, offset), zIndex: 4}}/>}
         {props.mode === 'task' && previous && <button data-v146-nav="previous" type="button" aria-label="Select previous task" disabled={props.previousDisabled} aria-disabled={props.previousDisabled} onClick={props.onPrevious} style={rectStyle(previous, offset)}><span aria-hidden="true">‹</span></button>}
         {props.mode === 'task' && next && <button data-v146-nav="next" type="button" aria-label="Select next task" disabled={props.nextDisabled} aria-disabled={props.nextDisabled} onClick={props.onNext} style={rectStyle(next, offset)}><span aria-hidden="true">›</span></button>}
         {titleRect && <div ref={titleBoxRef} style={rectStyle(titleRect, offset)}><h1 ref={titleRef} title={props.mode === 'task' ? props.title : undefined} style={{position: 'absolute', top: '50%', right: 0, left: 0, transform: 'translateY(-50%)', margin: 0, textAlign: 'center', inlineSize: '100%', fontSize: `var(--header-title-fitted-size, ${titleFontSize}px)`, lineHeight: titleLineHeight, overflowWrap: 'anywhere'}}>{props.mode === 'task' ? props.title : 'All tasks'}</h1></div>}

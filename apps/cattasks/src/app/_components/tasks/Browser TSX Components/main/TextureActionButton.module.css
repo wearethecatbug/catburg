@@ -507,33 +507,33 @@
 /* The Tzeentch reference uses compact metal controls, not the Capybara
  * pill silhouette. These remain native buttons so pending, result and focus
  * behavior stay shared with every other theme. */
-:global([data-cattasks-theme='tzeentch']) .button[data-variant] {
-    flex-basis: 100px;
-    width: 100px;
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .button[data-variant] {
+    flex-basis: 82px;
+    width: 82px;
     min-height: 44px;
     padding: 4px 12px;
     border-radius: 3px;
-    font-size: 16px;
+    font: 400 14px/1.2 "Segoe UI", system-ui, sans-serif;
 }
 
-:global([data-cattasks-theme='tzeentch']) .button[data-variant='test'] {
-    flex-basis: 152px;
-    width: 152px;
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .button[data-variant='test'] {
+    flex-basis: 137px;
+    width: 137px;
 }
 
-:global([data-cattasks-theme='tzeentch']) .button[data-variant='run'] {
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .button[data-variant='run'] {
     --action-face-top: #333936;
     --action-face-bottom: #1b211f;
     --action-hover-top: #414945;
     --action-hover-bottom: #252d2a;
     --action-border: #a58b54;
     --action-hover-border: #d4bd7b;
-    --action-ink: #f4e9d3;
+    --action-ink: #e0c58a;
     --action-rim-top: rgb(244 233 211 / 22%);
     --action-rim-bottom: rgb(0 0 0 / 48%);
 }
 
-:global([data-cattasks-theme='tzeentch']) .button[data-variant='test']:not([data-result]) {
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .button[data-variant='test']:not([data-result]) {
     --action-face-top: #44245d;
     --action-face-bottom: #2f183f;
     --action-hover-top: #5c327a;
@@ -543,8 +543,16 @@
     --action-ink: #fff8ff;
 }
 
-:global([data-cattasks-theme='tzeentch']) .button:focus-visible {
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .button:focus-visible {
     outline-color: #83cee6;
+}
+
+@media (max-width: 621px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .button[data-variant],
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .button[data-variant='test'] {
+        width: 100%;
+        flex-basis: auto;
+    }
 }
 
 @media (forced-colors: active) {

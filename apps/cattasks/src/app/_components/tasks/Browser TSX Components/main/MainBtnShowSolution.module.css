@@ -55,3 +55,25 @@
 @media (max-width: 600px) {
     .btnSolution { min-height: 48px; padding: 14px 16px; }
 }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .btnSolution {
+    min-width: 0;
+    min-height: 44px;
+    padding: 10px 14px;
+    border: 1px solid #67519a;
+    border-radius: 3px;
+    background: #141d36;
+    color: #e0c58a;
+    font: 400 14px/1.2 'Segoe UI', system-ui, sans-serif;
+    text-decoration: none;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .btnSolution:hover:not(:disabled) {
+    border-color: #a58b54;
+    background: #1d2d57;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .btnSolution.active {
+    color: #f4e9d3;
+    font-weight: 600;
+}

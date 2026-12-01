@@ -262,3 +262,26 @@
     color: HighlightText;
   }
 }
+
+/* Management-action overrides apply only to Tzeentch Industrial so other
+   theme variants keep their own control styling. */
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .buttonToneAccent .buttonCoat {
+  background: linear-gradient(180deg, #5d3379, #44245d);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .button {
+  color: #f4e9d3;
+  font: 400 14px/1 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .button:not(:disabled):hover .buttonCoat {
+  filter: brightness(1.16);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .button:not(:disabled):active {
+  transform: translateY(1px);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .button:not(:disabled):active .buttonCoat {
+  filter: brightness(.88);
+}

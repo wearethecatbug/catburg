@@ -67,6 +67,7 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
         : null;
     const terminalConsole = displayedRecord ? consoleText(displayedRecord) : (isRunning ? 'Running code…' : 'No console output captured.');
     const run = displayedRecord?.mode === 'run' ? displayedRecord.result.run : undefined;
+    const isIdle = !displayedRecord && !isRunning;
 
     const status = statusText(displayedRecord, isRunning);
     const contentId = `${uid}-content`;
@@ -82,7 +83,12 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                         onClick={() => setCollapsed(current => !current)}
                     >
                         <span id="taskOutputHeading" className={styles.outputHeading}>Output</span>
-                        <span className={styles.outputStatus}>{displayedRecord || isRunning ? status : 'Check result'}</span>
+                        <span className={styles.outputStatus}>
+                            {isIdle ? <>
+                                <span className={styles.defaultIdleStatus}>Check result</span>
+                                <span className={styles.industrialIdleStatus}>Ready</span>
+                            </> : status}
+                        </span>
                         <span className={styles.collapseIcon} aria-hidden="true">⌄</span>
                     </button>
                 </h2>
@@ -99,7 +105,7 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                     aria-selected={view === 'tests'}
                     aria-controls={testsPanelId}
                     id={`${uid}-tests-tab`}
-                    className={styles.tab}
+                    className={`${styles.tab} ${styles.testsTab}`}
                     tabIndex={view === 'tests' ? 0 : -1}
                     onClick={() => selectView('tests')}
                     onKeyDown={handleTabKeyDown}
@@ -113,7 +119,7 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                     aria-selected={view === 'console'}
                     aria-controls={consolePanelId}
                     id={`${uid}-console-tab`}
-                    className={styles.tab}
+                    className={`${styles.tab} ${styles.consoleTab}`}
                     tabIndex={view === 'console' ? 0 : -1}
                     onClick={() => selectView('console')}
                     onKeyDown={handleTabKeyDown}
@@ -122,7 +128,7 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                 </button>
             </div>
             <div id={testsPanelId} role="tabpanel" aria-labelledby={`${uid}-tests-tab`} className={styles.panel} hidden={view !== 'tests'}>
-                    <p className={styles.status}>{status}</p>
+                    <p className={`${styles.status} ${isIdle ? styles.idleStatus : ''}`}>{status}</p>
                     {count && <p className={styles.count}>{count}</p>}
                     {run ? (
                         <dl className={styles.runDetails} aria-live="polite">
@@ -132,10 +138,18 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                             {typeof run.matchesExpected === 'boolean' && <div><dt>Fixture</dt><dd>{run.matchesExpected ? 'Matches expected result' : 'Does not match expected result'}</dd></div>}
                             <div><dt>Duration</dt><dd>{run.durationMs} ms</dd></div>
                         </dl>
-                    ) : <pre className={styles.message} aria-live="polite">{message}</pre>}
+                    ) : <>
+                        {isIdle && <div className={styles.idleEmptyState}>
+                            <svg className={styles.idleFlask} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                                <path d="M6 1h4m-1 0v5l4.2 6.5A1.5 1.5 0 0 1 11.9 15H4.1a1.5 1.5 0 0 1-1.3-2.5L7 6V1m-2.8 9h7.6"/>
+                            </svg>
+                            <span>Ready when you are.</span>
+                        </div>}
+                        <pre className={styles.message} aria-live="polite">{message}</pre>
+                    </>}
             </div>
             <div id={consolePanelId} role="tabpanel" aria-labelledby={`${uid}-console-tab`} className={styles.panel} hidden={view !== 'console'}>
-                <p className={styles.status}>{status}</p>
+                <p className={`${styles.status} ${isIdle ? styles.idleStatus : ''}`}>{status}</p>
                 <pre className={styles.message} aria-live="polite">{terminalConsole}</pre>
             </div>
             </div>

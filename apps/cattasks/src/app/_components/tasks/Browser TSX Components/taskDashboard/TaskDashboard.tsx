@@ -45,7 +45,10 @@ export default function TaskDashboard() {
     const dashboardRef = useRef<HTMLDivElement>(null);
     const workspaceRef = useRef<HTMLDivElement>(null);
     const allTasksButtonRef = useRef<HTMLButtonElement>(null);
+    const [appearanceHost, setAppearanceHost] = useState<HTMLDivElement | null>(null);
     const [workspaceLayout, setWorkspaceLayout] = useState({width: 0, baseline: 0, slot: 0});
+    const appearanceHostRef = useCallback((node: HTMLDivElement | null) => setAppearanceHost(node), []);
+    const usesIntegratedAppearance = theme === 'tzeentch' && headerConstruction === 'industrial';
     const showAllTasks = useCallback(() => {
         setHasVisitedAllTasks(true);
         setIsAllTasksOpen(true);
@@ -162,7 +165,7 @@ export default function TaskDashboard() {
     return (
         <TaskProvider>
             <CatTasksThemeContext.Provider value={themeValue}>
-            <div ref={dashboardRef} className={styles.taskDashboardRoot} data-cattasks-theme={theme} data-cattasks-page={isAllTasksOpen ? 'all-tasks' : 'task'} suppressHydrationWarning>
+            <div ref={dashboardRef} className={`${styles.taskDashboardRoot} ${usesIntegratedAppearance ? styles.tzeentchIndustrial : ''}`} data-cattasks-theme={theme} data-cattasks-page={isAllTasksOpen ? 'all-tasks' : 'task'} suppressHydrationWarning>
                 <script dangerouslySetInnerHTML={{__html: themePrepaintScript}}/>
                 <div className={styles.khorneScene} data-khorne-scene="task" aria-hidden="true"/>
                 <div className={styles.khorneScene} data-khorne-scene="all-tasks" aria-hidden="true"/>
@@ -207,6 +210,7 @@ export default function TaskDashboard() {
                             onAllTasks={showAllTasks}
                             onBack={returnToTask}
                             allTasksButtonRef={allTasksButtonRef}
+                            appearanceHostRef={usesIntegratedAppearance ? appearanceHostRef : undefined}
                         />
                     ) : (
                         <CapybaraHeader
@@ -218,7 +222,7 @@ export default function TaskDashboard() {
                             workspaceWidth={workspaceLayout.width || 320}
                         />
                     )}
-                    <ThemeToggle construction={headerConstruction} onConstructionChange={setHeaderConstruction} motionEnabled={motionEnabled} onMotionEnabledChange={selectMotion}/>
+                    <ThemeToggle construction={headerConstruction} onConstructionChange={setHeaderConstruction} motionEnabled={motionEnabled} onMotionEnabledChange={selectMotion} host={usesIntegratedAppearance ? appearanceHost : null}/>
                     {/* Keep Monaco mounted while browsing so opening the catalogue cannot abort its worker. */}
                     <Main className={`${styles.mainContainer} ${isAllTasksOpen ? styles.hiddenMain : ''}`}/>
                     {hasVisitedAllTasks && <div className={styles.catalogueView} hidden={!isAllTasksOpen}><AllTasks onBack={returnToTask} isOpen={isAllTasksOpen}/></div>}

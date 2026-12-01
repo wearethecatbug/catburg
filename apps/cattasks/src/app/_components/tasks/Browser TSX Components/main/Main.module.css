@@ -247,3 +247,52 @@
     }
 }
 
+/* The Tzeentch Industrial workbench is still desktop-shaped at a medium
+ * workspace width.  Follow the workspace container so an embedded or split
+ * viewport keeps the shared frame and the two useful columns. */
+@container cattasks-workspace (min-width: 900px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .mainContainer {
+        position: relative;
+        display: grid;
+        grid-template-columns: minmax(0, 32.46fr) minmax(0, 67.54fr);
+        align-items: stretch;
+        gap: 14px;
+        width: 100%;
+        min-height: 0;
+        box-sizing: border-box;
+        padding: 15px 17px 18px;
+        border-top: 1px solid var(--workspace-panel-border);
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .mainContainer::before {
+        position: absolute;
+        z-index: 0;
+        inset: 0 0 auto;
+        block-size: 4px;
+        background-image: var(--workspace-heading-image);
+        background-size: var(--workspace-heading-size);
+        background-position: var(--workspace-heading-position);
+        background-repeat: var(--workspace-heading-repeat);
+        content: '';
+        pointer-events: none;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .taskContentPanelContainer,
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .codeEditor {
+        width: auto;
+        min-width: 0;
+        max-width: none;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .mainContainer:has(> .taskContentPanelContainer[data-task-collapsed='true']) {
+        grid-template-columns: var(--task-spine-width, 52px) minmax(0, 1fr);
+    }
+}
+
+@container cattasks-workspace (min-width: 1101px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .mainContainer {
+        grid-template-columns: minmax(360px, .29fr) minmax(0, .71fr);
+        padding: 12px 0 0;
+    }
+}
+

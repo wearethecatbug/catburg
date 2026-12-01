@@ -128,6 +128,21 @@ async function assertFrame(page, width, pageName) {
   return frame;
 }
 
+async function assertViewportFrame(page, width, pageName) {
+  const frame = await geometry(page);
+  assert.ok(Number.isFinite(frame.measuredWidth), `${pageName} exposes numeric measured workspace width`);
+  assert.ok(Number.isFinite(frame.baseline), `${pageName} exposes numeric header baseline`);
+  assert.ok(frame.workspace.width > 0 && frame.workspace.width <= width, `${pageName} keeps its real workspace within the ${width}px viewport`);
+  near(frame.header.left, frame.workspace.left, `${pageName} header starts at the real workspace left`);
+  near(frame.header.right, frame.workspace.right, `${pageName} header ends at the real workspace right`);
+  near(frame.content.left, frame.workspace.left, `${pageName} content shares workspace left`);
+  near(frame.content.right, frame.workspace.right, `${pageName} content shares workspace right`);
+  near(frame.header.bottom, frame.workspace.top + frame.baseline, `${pageName} real header occupies the reserved baseline slot`, 3);
+  assert.ok(frame.content.top >= frame.header.bottom - 2, `${pageName} content starts after the real header boundary`);
+  assert.equal(frame.overflow, 0, `${pageName} has no horizontal document overflow at ${width}px`);
+  return frame;
+}
+
 async function clickWithKeyboard(page, locator, key, {theme, width, target, activate = true}) {
   const anchorId = `v146-keyboard-anchor-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const context = `${theme} ${width}px ${target}`;
@@ -717,9 +732,14 @@ test("v146 reader projects finite task facts, counted hints, and a long first ex
     assert.equal(await metadataValue("Topic").getByText("Arrays", {exact: true}).count(), 1, "published Two Sum keeps the matching Arrays catalogue projection");
     const twoSumExample = page.getByRole("region", {name: "Examples", exact: true});
     await twoSumExample.waitFor({state: "visible"});
+    const twoSumCards = twoSumExample.locator("dl");
+    assert.equal(await twoSumCards.count(), 2, "published Two Sum renders both separately declared example cards");
     assert.equal(await twoSumExample.getByText(/twoSum\(\[2,\s*7,\s*11,\s*15\],\s*9\)/).count(), 1, "published Two Sum formats its first real finite JSON input");
-    assert.equal(await twoSumExample.getByText("Output", {exact: true}).count(), 1, "published Two Sum labels its expected value as Output inside Examples");
-    assert.equal(await twoSumExample.getByText(/^\[0,\s*1\]$/, {exact: true}).count(), 1, "published Two Sum retains its real [0,1] expected value");
+    assert.equal(await twoSumCards.nth(0).getByText("Output", {exact: true}).count(), 1, "published Two Sum labels its first expected value as Output inside its first example card");
+    assert.equal(await twoSumCards.nth(0).getByText(/^\[0,\s*1\]$/, {exact: true}).count(), 1, "published Two Sum retains its real [0,1] first expected value");
+    assert.equal(await twoSumCards.nth(1).getByText(/twoSum\(\[1,\s*2\],\s*9\)/).count(), 1, "published Two Sum formats its second declared finite JSON input");
+    assert.equal(await twoSumCards.nth(1).getByText("Output", {exact: true}).count(), 1, "published Two Sum labels its second expected value as Output inside its second example card");
+    assert.equal(await twoSumCards.nth(1).getByText(/^\[\]$/, {exact: true}).count(), 1, "published Two Sum retains its real empty-array second expected value");
     await page.getByRole("button", {name: "All tasks", exact: true}).click();
     await search.fill("Reader facts fixture");
     await page.getByRole("button", {name: "Open Reader facts fixture", exact: true}).click();
@@ -755,6 +775,250 @@ test("v146 reader projects finite task facts, counted hints, and a long first ex
       assert.equal(measures.overflow, 0, `Tzeentch ${width}px wraps the long finite example without page overflow`);
       assert.ok(measures.reader > 0 && measures.examples, `Tzeentch ${width}px retains a measurable reader and complete long example text`);
     }
+    assertDiagnostics(diagnostics);
+  } finally { await context.close(); await browser.close(); }
+});
+
+test("Tzeentch Industrial integrates Appearance into each live header rail without narrowing navigation", {timeout: 180_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1800, height: 1100}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page);
+    await chooseTheme(page, "Tzeentch");
+    const appearance = page.getByRole("button", {name: /Choose theme.*current: Tzeentch/i});
+    const allTasks = page.getByRole("button", {name: "All tasks", exact: true});
+    const previous = page.getByRole("button", {name: "Select previous task", exact: true});
+    const next = page.getByRole("button", {name: "Select next task", exact: true});
+
+    for (const width of [320, 360, 430, 622, 700, 834, 1600]) {
+      await page.setViewportSize({width, height: 1100});
+      const taskFrame = await assertViewportFrame(page, width, `Tzeentch Industrial Task`);
+      const taskHeader = page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'][data-v146-mode='task']");
+      await taskHeader.waitFor({state: "visible"});
+      const taskAppearance = await appearance.boundingBox();
+      const previousBox = await previous.boundingBox();
+      const nextBox = await next.boundingBox();
+      assert.ok(taskAppearance && taskAppearance.width >= 44 && taskAppearance.height >= 44, `Tzeentch Industrial Task ${width}px keeps Appearance as a 44px target`);
+      assert.ok(await taskHeader.evaluate((header, button) => header.contains(button), await appearance.elementHandle()), `Tzeentch Industrial Task ${width}px places Appearance in the live header rail`);
+      assert.equal(await taskHeader.locator("[data-v146-appearance] button").count(), 1, `Tzeentch Industrial Task ${width}px exposes one integrated Appearance button`);
+      const minimumArrowHeight = width <= 430 ? 104 : width >= 834 ? 100 : 44;
+      assert.ok(previousBox && previousBox.width >= 64 && previousBox.height >= minimumArrowHeight, `Tzeentch Industrial Task ${width}px retains Previous hit geometry`);
+      assert.ok(nextBox && nextBox.width >= 64 && nextBox.height >= minimumArrowHeight, `Tzeentch Industrial Task ${width}px retains Next hit geometry`);
+      assert.equal(taskFrame.overflow, 0, `Tzeentch Industrial Task ${width}px has no horizontal overflow`);
+
+      await clickWithKeyboard(page, appearance, "Enter", {theme: "Tzeentch Industrial", width, target: "Appearance"});
+      const chooser = page.getByRole("group", {name: "Appearance", exact: true});
+      await chooser.waitFor({state: "visible"});
+      await page.keyboard.press("Escape");
+      await chooser.waitFor({state: "hidden"});
+      await waitForFocus(page, appearance, `Tzeentch Industrial Task ${width}px Escape restores Appearance focus`);
+
+      await allTasks.click();
+      await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor();
+      const catalogueFrame = await assertViewportFrame(page, width, `Tzeentch Industrial All tasks`);
+      const catalogueHeader = page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'][data-v146-mode='catalogue']");
+      const back = page.getByRole("button", {name: "Back to task", exact: true});
+      const catalogueAppearance = await appearance.boundingBox();
+      const backBox = await back.boundingBox();
+      assert.ok(catalogueAppearance && catalogueAppearance.width >= 44 && catalogueAppearance.height >= 44, `Tzeentch Industrial All tasks ${width}px keeps Appearance as a 44px target`);
+      assert.ok(await catalogueHeader.evaluate((header, button) => header.contains(button), await appearance.elementHandle()), `Tzeentch Industrial All tasks ${width}px places Appearance beside Back in the live header rail`);
+      assert.equal(await catalogueHeader.locator("[data-v146-appearance] button").count(), 1, `Tzeentch Industrial All tasks ${width}px exposes one integrated Appearance button`);
+      assert.ok(backBox && backBox.width >= 44 && backBox.height >= 44, `Tzeentch Industrial All tasks ${width}px retains Back target geometry`);
+      assert.ok(catalogueAppearance && backBox && (catalogueAppearance.x >= backBox.x + backBox.width || backBox.x >= catalogueAppearance.x + catalogueAppearance.width), `Tzeentch Industrial All tasks ${width}px keeps Appearance adjacent to, not overlapping, Back`);
+      assert.equal(catalogueFrame.overflow, 0, `Tzeentch Industrial All tasks ${width}px has no horizontal overflow`);
+
+      await appearance.hover();
+      assert.equal(await appearance.evaluate(node => node.matches(":hover")), true, `Tzeentch Industrial All tasks ${width}px gives the whole Appearance target pointer hover`);
+      await back.click();
+      await page.getByRole("heading", {name: "Short", exact: true}).waitFor();
+    }
+
+    await chooseTheme(page, "Nurgle");
+    const nurgleAppearance = page.getByRole("button", {name: /Choose theme.*current: Nurgle/i});
+    assert.equal(await page.getByRole("button", {name: /Choose theme.*current:/i}).count(), 1, "Nurgle fallback keeps one live Appearance control");
+    await waitForFocus(page, nurgleAppearance, "Nurgle fallback restores focus to its Appearance control");
+
+    await chooseTheme(page, "Tzeentch");
+    const restoredAppearance = page.getByRole("button", {name: /Choose theme.*current: Tzeentch/i});
+    const restoredHeader = page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'][data-v146-mode='task']");
+    await restoredHeader.waitFor({state: "visible"});
+    assert.equal(await page.getByRole("button", {name: /Choose theme.*current:/i}).count(), 1, "Tzeentch return mounts one live Appearance control");
+    assert.equal(await restoredHeader.locator("[data-v146-appearance] button").count(), 1, "Tzeentch return mounts Appearance in its live header rail");
+    await waitForFocus(page, restoredAppearance, "Nurgle to Tzeentch restores focus to the newly mounted header Appearance control");
+
+    await clickWithKeyboard(page, appearance, "Enter", {theme: "Tzeentch Industrial", width: 1600, target: "Appearance construction choices"});
+    const chooser = page.getByRole("group", {name: "Appearance", exact: true});
+    const constructionChoices = chooser.getByRole("group", {name: "Header construction", exact: true});
+    await waitForFocus(page, chooser.getByRole("button", {name: "Light", exact: true}), "Tzeentch Appearance opening focuses its native first theme choice");
+    for (const nextConstruction of ["Gothic", "Industrial", "Armor"]) {
+      const choice = chooser.getByRole("button", {name: nextConstruction, exact: true});
+      await choice.focus();
+      await waitForFocus(page, choice, `Tzeentch moves keyboard focus to ${nextConstruction} before activation`);
+      await page.keyboard.press("Enter");
+      const header = page.locator(`[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='${nextConstruction.toLowerCase()}'][data-v146-mode='task']`);
+      await header.waitFor({state: "visible"});
+      await chooser.waitFor({state: "visible"});
+      await page.waitForFunction(expected => {
+        const active = document.activeElement;
+        return active instanceof HTMLButtonElement
+          && active.textContent?.trim() === expected
+          && active.getAttribute("aria-pressed") === "true"
+          && active.closest('[role="group"][aria-label="Header construction"]') !== null;
+      }, nextConstruction, {timeout: 5_000});
+      assert.equal(await page.getByRole("button", {name: /Choose theme.*current:/i}).count(), 1, `Tzeentch ${nextConstruction} Task keeps one accessible Appearance control after rehosting`);
+      assert.equal(await header.getByRole("button", {name: /Choose theme.*current:/i}).count(), nextConstruction === "Industrial" ? 1 : 0, `Tzeentch ${nextConstruction} Task uses the documented ${nextConstruction === "Industrial" ? "integrated" : "standalone"} Appearance placement`);
+      assert.equal(await constructionChoices.getByRole("button", {name: nextConstruction, exact: true}).getAttribute("aria-pressed"), "true", `Tzeentch ${nextConstruction} exposes its live selected construction`);
+    }
+    const armorHeader = page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='armor'][data-v146-mode='task']");
+    await allTasks.click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor();
+    const armorCatalogueHeader = page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='armor'][data-v146-mode='catalogue']");
+    await armorCatalogueHeader.waitFor({state: "visible"});
+    assert.equal(await page.getByRole("button", {name: /Choose theme.*current:/i}).count(), 1, "Tzeentch Armor All tasks retains one accessible standalone Appearance control after construction rehosting");
+    assert.equal(await armorCatalogueHeader.getByRole("button", {name: /Choose theme.*current:/i}).count(), 0, "Tzeentch Armor All tasks retains its standalone Appearance placement after construction rehosting");
+    await page.getByRole("button", {name: "Back to task", exact: true}).click();
+    await armorHeader.waitFor({state: "visible"});
+    const motion = chooser.getByRole("button", {name: "Motion", exact: true});
+    const beforeMotion = await motion.getAttribute("aria-pressed");
+    await motion.click();
+    assert.notEqual(await motion.getAttribute("aria-pressed"), beforeMotion, "Appearance keeps a live Motion choice while integrated in the header");
+    await page.keyboard.press("Escape");
+    await waitForFocus(page, appearance, "Tzeentch Industrial restores Appearance focus after Motion selection closes with Escape");
+    assertDiagnostics(diagnostics);
+  } finally { await context.close(); await browser.close(); }
+});
+
+function declaredExamplesFromDescription(task) {
+  const marker = "Examples: ";
+  const examplesText = task.description.slice(task.description.indexOf(marker) + marker.length);
+  assert.notEqual(task.description.indexOf(marker), -1, `${task.id} declares presentation examples in its public description`);
+  const examples = examplesText.split("; ").map((example, index) => {
+    const separator = " returns ";
+    const separatorIndex = example.indexOf(separator);
+    assert.notEqual(separatorIndex, -1, `${task.id} declared example ${index + 1} has an input/output separator`);
+    return {
+      input: example.slice(0, separatorIndex),
+      output: example.slice(separatorIndex + separator.length).replace(/\.$/, ""),
+    };
+  });
+  assert.equal(examples.length, 2, `${task.id} declares exactly two presentation examples`);
+  return examples;
+}
+
+async function preparePublishedCatalog(page) {
+  const diagnostics = {console: [], page: [], failed: [], responses: [], catalogRequests: []};
+  page.on("console", message => { if (message.type() === "error") diagnostics.console.push(message.text()); });
+  page.on("pageerror", error => diagnostics.page.push(error.message));
+  page.on("requestfailed", request => diagnostics.failed.push(request.url()));
+  page.on("response", response => {
+    if (response.url().endsWith("/task-catalog.v1.json")) diagnostics.catalogRequests.push(`${response.request().method()} ${response.url()}`);
+    if (response.status() >= 400) diagnostics.responses.push(`${response.request().method()} ${response.status()} ${response.url()}`);
+  });
+  assert.equal((await page.goto(baseUrl, {waitUntil: "domcontentloaded"}))?.status(), 200, "the isolated loopback app loads its served public catalogue");
+  await page.getByRole("button", {name: /Choose theme.*current:/i}).waitFor({state: "visible"});
+  await page.locator(".monaco-editor").first().waitFor({state: "visible"});
+  await page.waitForFunction(() => Boolean(window.monaco?.editor.getModels().length));
+  await settle(page);
+  return diagnostics;
+}
+
+async function compactExampleGeometry(page, card, expectedOutput) {
+  return card.evaluate((element, expected) => {
+    const rect = node => {
+      const box = node.getBoundingClientRect();
+      return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height};
+    };
+    const rangeRects = node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].map(box => ({left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height}));
+    };
+    const labels = [...element.querySelectorAll("dt")];
+    const values = [...element.querySelectorAll("dd code")];
+    const outputLabel = labels.find(label => label.textContent?.trim() === "Output");
+    const output = values.find(value => value.textContent?.trim() === expected);
+    const input = values[0];
+    if (!outputLabel || !output || !input) throw new Error("declared example card semantic fields are unavailable");
+    return {
+      card: rect(element),
+      cardOverflow: element.scrollWidth - element.clientWidth,
+      inputRects: rangeRects(input),
+      outputRects: rangeRects(output),
+      outputLabelRects: rangeRects(outputLabel),
+    };
+  }, expectedOutput);
+}
+
+function assertRectsInsideCard(rects, card, message) {
+  assert.ok(rects.length > 0, `${message} paints at least one text fragment`);
+  for (const [index, rect] of rects.entries()) {
+    assert.ok(rect.width > 0 && rect.height > 0, `${message} fragment ${index + 1} has measurable painted text`);
+    assert.ok(rect.left >= card.left - 1 && rect.right <= card.right + 1 && rect.top >= card.top - 1 && rect.bottom <= card.bottom + 1, `${message} fragment ${index + 1} remains wholly inside its own card`);
+  }
+}
+
+test("Tzeentch reader renders both ordered public declared examples for every built-in task", {timeout: 180_000}, async () => {
+  const expectedById = new Map(publishedCatalog.tasks.map(task => [task.id, declaredExamplesFromDescription(task)]));
+  assert.equal(expectedById.size, 50, "the checked-in public catalogue supplies all fifty built-in example declarations");
+  assert.deepEqual(expectedById.get("ct-js-01"), [
+    {input: "reverseString('hello')", output: "'olleh'"},
+    {input: "reverseString('')", output: "''"},
+  ], "ct-js-01 keeps its two declared reverse-string examples rather than its UTF-16 grader case");
+  assert.equal(expectedById.get("ct-js-22")?.length, 2, "ct-js-22 retains both declared stack transcript examples despite its one grader case");
+  assert.equal(expectedById.get("ct-js-23")?.length, 2, "ct-js-23 retains both declared queue transcript examples despite its one grader case");
+  assert.deepEqual(expectedById.get("ct-js-32"), [
+    {input: "productExceptSelf([1,2,3,4])", output: "[24,12,8,6]"},
+    {input: "productExceptSelf([5])", output: "[1]"},
+  ], "ct-js-32 keeps only its two declared examples rather than additional grader cases");
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 834, height: 1100}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await preparePublishedCatalog(page);
+    await chooseTheme(page, "Tzeentch");
+    const next = page.getByRole("button", {name: "Select next task", exact: true});
+    await page.getByRole("heading", {name: "Reverse a String", exact: true}).waitFor({state: "visible"});
+    const reverseExamples = page.getByRole("region", {name: "Examples", exact: true});
+    const reverseCards = reverseExamples.locator("dl");
+    assert.equal(await reverseCards.count(), 2, "Reverse a String exposes its two public example cards before compact-width measurement");
+    for (const width of [320, 360, 430, 834]) {
+      await page.setViewportSize({width, height: 1100});
+      await settle(page);
+      const firstGeometry = await compactExampleGeometry(page, reverseCards.nth(0), "'olleh'");
+      const secondGeometry = await compactExampleGeometry(page, reverseCards.nth(1), "''");
+      assertRectsInsideCard(firstGeometry.inputRects, firstGeometry.card, `Reverse a String ${width}px first input`);
+      assert.equal(firstGeometry.outputRects.length, 1, `Reverse a String ${width}px short exact output 'olleh' paints as one uncut text fragment`);
+      assertRectsInsideCard(firstGeometry.outputRects, firstGeometry.card, `Reverse a String ${width}px short exact output 'olleh'`);
+      assertRectsInsideCard(firstGeometry.outputLabelRects, firstGeometry.card, `Reverse a String ${width}px Output label`);
+      assertRectsInsideCard(secondGeometry.inputRects, secondGeometry.card, `Reverse a String ${width}px second input`);
+      assertRectsInsideCard(secondGeometry.outputLabelRects, secondGeometry.card, `Reverse a String ${width}px second Output label`);
+      assertRectsInsideCard(secondGeometry.outputRects, secondGeometry.card, `Reverse a String ${width}px second output`);
+      assert.ok(firstGeometry.cardOverflow <= 1, `Reverse a String ${width}px first example card has no horizontal content overflow`);
+      assert.ok(secondGeometry.cardOverflow <= 1, `Reverse a String ${width}px second example card has no horizontal content overflow`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, `Reverse a String ${width}px has no page horizontal overflow`);
+    }
+    await page.setViewportSize({width: 834, height: 1100});
+    await settle(page);
+    for (let index = 0; index < publishedCatalog.tasks.length; index += 1) {
+      const task = publishedCatalog.tasks[index];
+      const expected = expectedById.get(task.id);
+      assert.ok(expected, `${task.id} remains independently observable from public description source`);
+      await page.getByRole("heading", {name: task.title, exact: true}).waitFor({state: "visible"});
+      const examples = page.getByRole("region", {name: "Examples", exact: true});
+      await examples.waitFor({state: "visible"});
+      const cards = examples.locator("dl");
+      assert.equal(await cards.count(), 2, `${task.id} renders two separate declared-example cards, not grader cases`);
+      for (let cardIndex = 0; cardIndex < expected.length; cardIndex += 1) {
+        const card = cards.nth(cardIndex);
+        assert.equal(await card.getByText("Input", {exact: true}).count(), 1, `${task.id} card ${cardIndex + 1} labels its declared input`);
+        assert.equal(await card.getByText("Output", {exact: true}).count(), 1, `${task.id} card ${cardIndex + 1} labels its declared output`);
+        assert.equal(await card.locator("code").nth(0).innerText(), expected[cardIndex].input, `${task.id} card ${cardIndex + 1} preserves declared input order`);
+        assert.equal(await card.locator("code").nth(1).innerText(), expected[cardIndex].output, `${task.id} card ${cardIndex + 1} preserves declared output order`);
+      }
+      if (index < publishedCatalog.tasks.length - 1) await next.click();
+    }
+    assert.equal(diagnostics.catalogRequests.length, 1, "the oracle reached the actual served public catalogue once without a fixture route");
     assertDiagnostics(diagnostics);
   } finally { await context.close(); await browser.close(); }
 });

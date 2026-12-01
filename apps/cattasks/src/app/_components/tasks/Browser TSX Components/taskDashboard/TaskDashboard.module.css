@@ -235,6 +235,18 @@
     margin-inline: auto;
 }
 
+/* The Industrial Tzeentch route owns its complete work surface. Constraining
+ * the real workspace owner keeps content edges and overflow contracts intact. */
+.taskDashboardRoot[data-cattasks-theme='tzeentch'].tzeentchIndustrial {
+    --cattasks-workspace-width: min(1280px, calc(100% - clamp(16px, 3.125vw, 64px)));
+}
+
+.tzeentchIndustrial .workspaceFrame > .mainContainer,
+.tzeentchIndustrial .workspaceFrame > .catalogueView:not([hidden]) {
+    margin-top: 18px;
+    box-shadow: inset 0 1px rgb(232 233 241 / .36), inset 0 3px 0 rgb(10 15 28 / .68), inset 0 0 0 1px rgb(182 151 93 / .48);
+}
+
 .taskDashboardRoot[data-cattasks-theme='slaanesh'] :is(.decorationLayer, .viewportDecoration, .shelf, .shelfDecoration) { display: none; }
 .taskDashboardRoot[data-cattasks-theme='tzeentch'] :is(.decorationLayer, .viewportDecoration, .shelf, .shelfDecoration) { display: none; }
 
@@ -1349,7 +1361,9 @@
 .headerContainer { min-height: 137px; height: auto; }
 .workspaceFrame > .headerContainer { padding-bottom: 0; }
 .mainContainer { flex: 1 1 auto; min-height: 0; }
-.workspaceFrame > .hiddenMain { display: none; }
+/* The task workspace stays mounted while All tasks is open, but navigation
+ * visibility must win over each theme's responsive display mode. */
+.workspaceFrame > .hiddenMain { display: none !important; }
 .footerContainer { min-height: 90px; height: auto; }
 
 @media (min-width: 1151px) {

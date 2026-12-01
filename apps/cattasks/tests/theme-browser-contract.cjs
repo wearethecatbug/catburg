@@ -393,6 +393,21 @@ function assertNormalTextContrast(foreground, backgrounds, label) {
   }
 }
 
+async function opaqueTextPaint(locator, label) {
+  return locator.evaluate((element, label) => {
+    for (let candidate = element; candidate; candidate = candidate.parentElement) {
+      const style = getComputedStyle(candidate);
+      if (style.backgroundImage !== "none") throw new Error(`${label}: a painted background image requires an explicit contrast sample`);
+      if (/^rgb\(/i.test(style.backgroundColor)) return {foreground: getComputedStyle(element).color, background: style.backgroundColor};
+      const alpha = style.backgroundColor.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)$/i)?.[1];
+      if (alpha === "0") continue;
+      if (alpha !== undefined) throw new Error(`${label}: a translucent background requires compositing before contrast can be asserted`);
+      throw new Error(`${label}: expected a concrete CSS background color, received ${style.backgroundColor}`);
+    }
+    throw new Error(`${label}: no opaque ancestor background is available for contrast`);
+  }, label);
+}
+
 test("Light baseline and one pointer/keyboard switch preserve state and Monaco models", {timeout: 60_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   const context = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "reduce"});
@@ -1311,22 +1326,23 @@ test("Khorne keeps real hints, active Give up, and enabled Restore readable", {t
     await chooseTheme(page, "Khorne");
 
     await page.getByRole("tab", {name: "Hints (1)", exact: true}).click();
-    const hint = page.locator("details").filter({has: page.getByText("Hint 1", {exact: true})});
-    await hint.waitFor({state: "visible"});
-    const collapsedHint = await hint.evaluate(element => {
-      const style = getComputedStyle(element), summary = element.querySelector("summary");
-      if (!summary) throw new Error("the real hint accordion has no summary");
-      return {foreground: getComputedStyle(summary).color, background: style.backgroundColor};
-    });
-    assertNormalTextContrast(collapsedHint.foreground, [collapsedHint.background], "collapsed Khorne hint summary");
-    await hint.locator("summary").click();
-    const openHint = await hint.evaluate(element => {
-      const style = getComputedStyle(element), summary = element.querySelector("summary"), body = element.querySelector("p");
-      if (!summary || !body) throw new Error("the open real hint accordion is incomplete");
-      return {summary: getComputedStyle(summary).color, body: getComputedStyle(body).color, background: style.backgroundColor};
-    });
-    assertNormalTextContrast(openHint.summary, [openHint.background], "open Khorne hint summary");
-    assertNormalTextContrast(openHint.body, [openHint.background], "open Khorne hint body");
+    const nextHint = page.getByRole("button", {name: /Reveal next hint/i});
+    const hintBody = page.getByText(catalog.tasks[0].hints[0], {exact: true});
+    const hintProgress = page.getByRole("status", {name: "Hint progress", exact: true});
+    await nextHint.waitFor({state: "visible"});
+    await hintProgress.waitFor({state: "visible"});
+    assert.match(await hintProgress.innerText(), /0\s*(?:\/|of)\s*1/i, "Khorne starts with one truthful undisclosed hint");
+    assert.equal(await hintBody.isVisible(), false, "Khorne does not disclose its only hint before the real reveal action");
+    const closedHint = await opaqueTextPaint(nextHint, "the real Khorne hint action");
+    assertNormalTextContrast(closedHint.foreground, [closedHint.background], "unrevealed Khorne hint action");
+    await nextHint.click();
+    await hintBody.waitFor({state: "visible"});
+    const openHint = await opaqueTextPaint(hintBody, "the revealed Khorne hint");
+    assertNormalTextContrast(openHint.foreground, [openHint.background], "revealed Khorne hint body");
+    const completedHint = page.getByRole("button", {name: "All hints revealed", exact: true});
+    await completedHint.waitFor({state: "visible"});
+    assert.equal(await completedHint.isDisabled(), true, "Khorne disables the one-hint action once its source fact is visible");
+    assert.match(await hintProgress.innerText(), /1\s*(?:\/|of)\s*1/i, "Khorne preserves the truthful completed hint count");
 
     await page.getByRole("button", {name: "Reveal solution", exact: true}).click();
     const giveUp = page.getByRole("button", {name: "Reveal solution", exact: true});
