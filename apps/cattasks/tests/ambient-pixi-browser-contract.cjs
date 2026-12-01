@@ -727,7 +727,7 @@ async function installAmbientGpuUploadProbe(page) {
       if (path) bitmaps.set(bitmap, path);
       return bitmap;
     };
-    window.__cattasksNurgleGpuUploads = new Set();
+    window.__cattasksNurgleGpuUploads = [];
     for (const prototype of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
       if (!prototype) continue;
       for (const method of ["texImage2D", "texSubImage2D"]) {
@@ -737,7 +737,8 @@ async function installAmbientGpuUploadProbe(page) {
           const result = original.apply(this, args);
           if (this.canvas?.closest("[data-cattasks-ambient]")) for (const arg of args) {
             const path = bitmaps.get(arg);
-            if (path) window.__cattasksNurgleGpuUploads.add(path);
+            const page = document.querySelector("[data-cattasks-page]")?.getAttribute("data-cattasks-page");
+            if (path && page) window.__cattasksNurgleGpuUploads.push({path, page});
           }
           return result;
         };
@@ -2219,32 +2220,59 @@ function assertApprovedMotif(samples, theme, label) {
   assert.ok(ribbonTrack.length >= 3 && ribbonSteps.some(step => step > .15) && ribbonSteps.every(step => step < 44), `${label} keeps one observed ribbon visibly slow without a static or teleporting phase`);
 }
 
-function assertAnimatedNurgleBodies(samples, label) {
+function nurgleBodyTracks(samples) {
   const compositions = samples.map(frame => (frame.nurgleBodies ?? []).filter(body => body.signature));
-  assert.ok(compositions.filter(bodies => bodies.length >= 2).length >= 3, `${label} renders two substantial Nurgle creature bodies in independently captured public frames`);
-  const bodies = compositions.flat();
-  assert.ok(bodies.every(body => body.width >= 9 && body.height >= 9), `${label} keeps each Nurgle body as a substantial rendered silhouette rather than an incidental pixel`);
-  assert.ok(new Set(bodies.map(body => body.signature)).size >= 3, `${label} advances the observed two-body composition instead of leaving static silhouettes`);
+  const visible = compositions.filter(bodies => bodies.length >= 2);
+  if (visible.length < 3) return [];
+  const tracks = [visible[0][0], visible[0][1]].map(body => [body]);
+  for (const bodies of visible.slice(1)) {
+    const direct = distance(tracks[0].at(-1), bodies[0]) + distance(tracks[1].at(-1), bodies[1]);
+    const crossed = distance(tracks[0].at(-1), bodies[1]) + distance(tracks[1].at(-1), bodies[0]);
+    const next = crossed < direct ? [bodies[1], bodies[0]] : bodies;
+    tracks[0].push(next[0]); tracks[1].push(next[1]);
+  }
+  return tracks;
+}
+
+function animatedNurgleBodyTracks(samples) {
+  const tracks = nurgleBodyTracks(samples);
+  return tracks.length === 2 && tracks.every(track => track.length >= 3
+    && track.every(body => body.width >= 9 && body.height >= 9)
+    && new Set(track.map(body => body.signature)).size >= 2);
+}
+
+function assertAnimatedNurgleBodies(samples, label) {
+  const tracks = nurgleBodyTracks(samples);
+  assert.equal(tracks.length, 2, `${label} renders two substantial Nurgle creature bodies in independently captured public frames`);
+  for (const [index, track] of tracks.entries()) {
+    assert.ok(track.length >= 3, `${label} keeps rendered Nurgle silhouette ${index + 1} visible across several public frames`);
+    assert.ok(track.every(body => body.width >= 9 && body.height >= 9), `${label} keeps rendered Nurgle silhouette ${index + 1} substantial rather than incidental`);
+    assert.ok(new Set(track.map(body => body.signature)).size >= 2, `${label} advances rendered Nurgle silhouette ${index + 1} instead of allowing the other body to satisfy pooled motion evidence`);
+  }
 }
 
 async function waitForAnimatedNurgleBodies(page, label) {
   const deadline = Date.now() + 12_000;
   while (Date.now() < deadline) {
     const samples = await motifSamples(page, 4, 280);
-    const bodies = samples.flatMap(frame => (frame.nurgleBodies ?? []).filter(body => body.signature));
-    if (samples.filter(frame => (frame.nurgleBodies ?? []).filter(body => body.signature).length >= 2).length >= 3
-      && new Set(bodies.map(body => body.signature)).size >= 3) return samples;
+    if (animatedNurgleBodyTracks(samples)) return samples;
     await page.waitForTimeout(180);
   }
   assert.fail(`${label} reaches several public frames with an animated two-body Nurgle composition`);
 }
 
-async function waitForNurgleGpuUploads(page, label) {
+async function nurgleGpuUploads(page, route) {
+  return page.evaluate(route => window.__cattasksNurgleGpuUploads
+    .filter(upload => upload.page === route)
+    .map(upload => upload.path), route);
+}
+
+async function waitForNurgleGpuUploads(page, route, label) {
   const deadline = Date.now() + 20_000;
   while (true) {
-    const uploads = await page.evaluate(() => [...window.__cattasksNurgleGpuUploads]);
+    const uploads = await nurgleGpuUploads(page, route);
     if (nurgleActionPaths.every(path => uploads.includes(path))) return uploads;
-    if (Date.now() >= deadline) assert.fail(`${label} uploads every authored Puzan and Mokhovik action through the live AmbientCanvas GPU boundary`);
+    if (Date.now() >= deadline) assert.fail(`${label} uploads every authored Puzan and Mokhovik action through the live AmbientCanvas GPU boundary while the public dashboard reports ${route}`);
     await page.waitForTimeout(80);
   }
 }
@@ -2306,15 +2334,15 @@ test("Nurgle Motion loads the approved Mokhovik and Puzan v2 sheets across real 
     const taskFrames = await waitForAnimatedNurgleBodies(page, "1920px Nurgle Task");
     assertApprovedMotif(taskFrames, "Nurgle", "1920px Nurgle Task");
     assertAnimatedNurgleBodies(taskFrames, "1920px Nurgle Task");
-    await waitForNurgleGpuUploads(page, "1920px Nurgle Task");
-    await page.evaluate(() => { window.__cattasksNurgleGpuUploads = new Set(); });
+    await waitForNurgleGpuUploads(page, "task", "1920px Nurgle Task");
+    await page.evaluate(() => { window.__cattasksNurgleGpuUploads = []; });
     await page.getByRole("button", {name: "All tasks", exact: true}).click();
     await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
     await expectAmbient(page, "nurgle", "running");
     const allTasksFrames = await waitForAnimatedNurgleBodies(page, "1920px Nurgle All tasks");
     assertApprovedMotif(allTasksFrames, "Nurgle", "1920px Nurgle All tasks");
     assertAnimatedNurgleBodies(allTasksFrames, "1920px Nurgle All tasks");
-    await waitForNurgleGpuUploads(page, "1920px Nurgle All tasks");
+    await waitForNurgleGpuUploads(page, "all-tasks", "1920px Nurgle All tasks");
 
     const surface = await ambientSurface(page);
     assert.equal(surface.canvasCount, 1, "Nurgle navigation preserves one real ambient canvas rather than leaving a ghost layer");
@@ -2370,7 +2398,7 @@ test("Nurgle Motion keeps one nonblocking ambient surface when an approved turn 
       else await page.waitForTimeout(220);
     }
     assert.ok(missingTurnFrames, "missing-turn fallback reaches a rendered one-body omission boundary");
-    const uploads = await page.evaluate(() => [...window.__cattasksNurgleGpuUploads]);
+    const uploads = await nurgleGpuUploads(page, "task");
     assert.ok(uploads.includes("/cattasks/ambient/nurgle/puzan/turn.png"), "the remaining rendered creature is bound from Puzan's revised turn sheet");
     assert.ok(uploads.includes("/cattasks/ambient/nurgle/puzan/idle.png"), "the remaining rendered creature retains Puzan's authored idle bridge");
     assert.ok(uploads.includes("/cattasks/ambient/nurgle/puzan/takeoff.png"), "the remaining rendered creature retains Puzan's authored takeoff action");

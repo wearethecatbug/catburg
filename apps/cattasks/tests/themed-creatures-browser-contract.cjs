@@ -111,32 +111,73 @@ async function installAmbientGpuProbe(page) {
   });
 }
 
-async function renderedCopperFrame(page) {
-  await page.evaluate(() => { window.__cattasksCopperFrame = undefined; window.__cattasksCopperCapture = true; });
-  await page.waitForTimeout(180);
-  return page.evaluate(() => window.__cattasksCopperFrame);
-}
-
 async function installCopperFramebufferProbe(page) {
   await page.addInitScript(() => {
+    const protectedSelectors = [
+      '[data-cattasks-workspace-content]', '[data-cattasks-header] h1', '[data-v146-task-number]',
+      '[data-cattasks-header] button', "[aria-label='Task filters']", "[aria-labelledby='taskListTitle']",
+      "[aria-labelledby='taskSolutionHeading']", "[aria-labelledby='taskOutputHeading']", '.monaco-editor',
+      '#cattasks-theme-options', "[aria-controls='cattasks-theme-options']", "[aria-label='Pet feeding strip']", '[role=dialog]',
+    ];
+    const copper = (r, g, b, a) => a >= 55 && r >= 120 && r >= g * 1.28 && g >= b * 1.1;
     const capture = canvas => {
-      if (!window.__cattasksCopperCapture || !canvas.closest("[data-cattasks-ambient]")) return;
+      if (!window.__cattasksCopperCapture) return;
+      if (!canvas.closest("[data-cattasks-ambient]")) return;
       const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
       if (!gl || gl.getParameter(gl.FRAMEBUFFER_BINDING) || gl.drawingBufferWidth * gl.drawingBufferHeight > 2_400_000) return;
       const {drawingBufferWidth: width, drawingBufferHeight: height} = gl;
       const pixels = new Uint8Array(width * height * 4);
       try { gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels); } catch { return; }
-      let hash = 2166136261, count = 0;
-      for (let y = 0; y < height; y += 2) for (let x = 0; x < width; x += 2) {
-        const offset = (y * width + x) * 4, r = pixels[offset], g = pixels[offset + 1], b = pixels[offset + 2], a = pixels[offset + 3];
-        if (a < 55 || r < 120 || r < g * 1.28 || g < b * 1.1) continue;
-        count++; hash = Math.imul(hash ^ (r + 3 * g + 7 * b + 11 * a + x + y), 16777619);
+      const step = 2, columns = Math.ceil(width / step), rows = Math.ceil(height / step);
+      const occupied = new Uint8Array(columns * rows);
+      for (let y = 0; y < rows; y += 1) for (let x = 0; x < columns; x += 1) {
+        for (let sampleY = y * step; sampleY < Math.min(height, (y + 1) * step); sampleY += 1) {
+          for (let sampleX = x * step; sampleX < Math.min(width, (x + 1) * step); sampleX += 1) {
+            const offset = (sampleY * width + sampleX) * 4;
+            if (copper(pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3])) occupied[y * columns + x] = 1;
+          }
+        }
       }
-      // Khorne embers are sparse points.  A real authored body contributes a
-      // broad copper footprint wherever responsive placement chooses to put it.
-      window.__cattasksCopperFrame = {count, hash: hash >>> 0};
+      const components = [];
+      for (let index = 0; index < occupied.length; index += 1) {
+        if (!occupied[index]) continue;
+        const queue = [index]; occupied[index] = 0;
+        let cursor = 0, cells = 0, left = columns, right = 0, bottom = rows, top = 0, hash = 2166136261;
+        while (cursor < queue.length) {
+          const current = queue[cursor++], x = current % columns, y = Math.floor(current / columns);
+          cells += 1; left = Math.min(left, x); right = Math.max(right, x); bottom = Math.min(bottom, y); top = Math.max(top, y);
+          hash = Math.imul(hash ^ (x + y * columns), 16777619);
+          for (const [nextX, nextY] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+            const next = nextY * columns + nextX;
+            if (nextX >= 0 && nextX < columns && nextY >= 0 && nextY < rows && occupied[next]) {
+              occupied[next] = 0; queue.push(next);
+            }
+          }
+        }
+        const component = {left: left * step, right: (right + 1) * step, bottom: bottom * step, top: (top + 1) * step, cells, hash: hash >>> 0};
+        component.width = component.right - component.left;
+        component.height = component.top - component.bottom;
+        if (component.cells >= 18 && component.width >= 12 && component.height >= 12) components.push(component);
+      }
+      const box = canvas.getBoundingClientRect();
+      const protectedRects = [...new Set(protectedSelectors.flatMap(selector => [...document.querySelectorAll(selector)]))]
+        .filter(element => {
+          const style = getComputedStyle(element), rect = element.getBoundingClientRect();
+          return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+        })
+        .map(element => element.getBoundingClientRect())
+        .map(rect => ({
+          left: Math.max(0, (rect.left - box.left) * width / box.width),
+          right: Math.min(width, (rect.right - box.left) * width / box.width),
+          bottom: Math.max(0, height - (rect.bottom - box.top) * height / box.height),
+          top: Math.min(height, height - (rect.top - box.top) * height / box.height),
+        }))
+        .filter(rect => rect.right > rect.left && rect.top > rect.bottom);
+      window.__cattasksCopperFrame = {components, protectedRects, width, height, draws: window.__cattasksCopperDraws};
       window.__cattasksCopperCapture = false;
     };
+    window.__cattasksCopperDraws = 0;
+    window.__cattasksReadCopperFrame = () => window.__cattasksCopperFrame;
     for (const prototype of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
       if (!prototype) continue;
       for (const method of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"]) {
@@ -144,12 +185,100 @@ async function installCopperFramebufferProbe(page) {
         if (!original) continue;
         prototype[method] = function (...args) {
           const value = original.apply(this, args);
-          if (window.__cattasksCopperCapture && this.canvas?.closest("[data-cattasks-ambient]")) queueMicrotask(() => capture(this.canvas));
+          if (this.canvas?.closest("[data-cattasks-ambient]")) {
+            window.__cattasksCopperDraws += 1;
+            if (window.__cattasksCopperCapture) queueMicrotask(() => capture(this.canvas));
+          }
           return value;
         };
       }
     }
   });
+}
+
+async function renderedCopperFrame(page) {
+  await page.evaluate(() => { window.__cattasksCopperCapture = true; });
+  await page.waitForTimeout(120);
+  return page.evaluate(() => window.__cattasksReadCopperFrame());
+}
+
+function copperFootprints(frame) {
+  return frame?.components ?? [];
+}
+
+function componentsOverlap(left, right) {
+  return left.left < right.right && left.right > right.left && left.bottom < right.top && left.top > right.bottom;
+}
+
+function assertFootprintsClear(frame, label) {
+  const footprints = copperFootprints(frame);
+  assert.ok(footprints.length >= 2, `${label} renders both substantial Khorne creature footprints without counting sparks`);
+  for (const footprint of footprints) {
+    assert.equal(
+      frame.protectedRects.some(rect => componentsOverlap(footprint, rect)),
+      false,
+      `${label} keeps copper creature footprint ${JSON.stringify(footprint)} clear of visible protected UI`,
+    );
+  }
+  return footprints;
+}
+
+function footprintSignature(footprints) {
+  return footprints.map(({hash, left, right, bottom, top, cells}) => `${hash}:${left}:${right}:${bottom}:${top}:${cells}`).sort().join("|");
+}
+
+async function waitForCopperFrame(page, label, predicate) {
+  const deadline = Date.now() + 5_000;
+  let latest;
+  while (true) {
+    const frame = await renderedCopperFrame(page);
+    latest = frame;
+    if (predicate(frame)) return frame;
+    if (Date.now() >= deadline) assert.fail(`${label} did not reach the required rendered copper creature state: ${JSON.stringify(latest)}`);
+    await page.waitForTimeout(80);
+  }
+}
+
+async function assertCopperMotionToggle(page) {
+  const beforePause = await waitForCopperFrame(
+    page,
+    "Khorne Motion before pause",
+    frame => copperFootprints(frame).length >= 2,
+  );
+  const appearance = await openAppearance(page);
+  const motion = appearance.getByRole("button", {name: "Motion", exact: true});
+  await motion.click();
+  assert.equal(await motion.getAttribute("aria-pressed"), "false", "Motion control reports that the Khorne scene is paused");
+  await page.waitForFunction(() => document.querySelector("[data-cattasks-ambient]")?.getAttribute("data-ambient-state") === "paused");
+
+  const settledPause = await waitForCopperFrame(
+    page,
+    "Khorne Motion pause",
+    frame => copperFootprints(frame).length >= 2,
+  );
+  await page.waitForTimeout(550);
+  const paused = await waitForCopperFrame(
+    page,
+    "Khorne Motion stable pause",
+    frame => copperFootprints(frame).length >= 2,
+  );
+  assert.ok(
+    paused.draws === settledPause.draws || footprintSignature(copperFootprints(paused)) === footprintSignature(copperFootprints(settledPause)),
+    "Khorne Motion stops canvas draws or keeps the visible creature footprints stable for 0.5 seconds",
+  );
+
+  const resumedAppearance = await openAppearance(page);
+  const resumedMotion = resumedAppearance.getByRole("button", {name: "Motion", exact: true});
+  await resumedMotion.click();
+  assert.equal(await resumedMotion.getAttribute("aria-pressed"), "true", "Motion control reports that the Khorne scene resumed");
+  await page.waitForFunction(() => document.querySelector("[data-cattasks-ambient]")?.getAttribute("data-ambient-state") === "running");
+  await waitForCopperFrame(
+    page,
+    "Khorne Motion resumed",
+    frame => copperFootprints(frame).length >= 2
+      && (frame.draws > paused.draws || footprintSignature(copperFootprints(frame)) !== footprintSignature(copperFootprints(paused))),
+  );
+  assert.ok(copperFootprints(beforePause).length >= 2, "Khorne pause control begins with two visible creature footprints");
 }
 async function waitForAll(page, received, expected, label) {
   const deadline = Date.now() + 20_000;
@@ -227,14 +356,16 @@ test("themed creature action sheets are real, byte-identified, route-safe and Mo
           "the independently selected Khorne contract explicitly observes Scorpion",
         );
         const frames = [];
-        for (let i = 0; i < 3; i += 1) frames.push(await renderedCopperFrame(page));
+        for (let i = 0; i < 3; i += 1) {
+          frames.push(await waitForCopperFrame(page, "Khorne Task", frame => copperFootprints(frame).length >= 2));
+        }
         assert.ok(
-          frames.every(frame => frame?.count > 24),
-          "Khorne Task paints a substantial copper authored creature body, not only retained embers",
+          frames.every(frame => copperFootprints(frame).every(footprint => footprint.cells >= 18 && footprint.width >= 12 && footprint.height >= 12)),
+          "Khorne Task paints substantial connected copper creature silhouettes rather than sparse embers",
         );
         assert.ok(
-          new Set(frames.map(frame => frame.hash)).size > 1,
-          "Khorne Task advances a composited creature frame after GPU upload",
+          new Set(frames.map(frame => footprintSignature(copperFootprints(frame)))).size > 1,
+          "Khorne Task advances a tracked substantial creature silhouette after GPU upload",
         );
       }
 
@@ -243,7 +374,10 @@ test("themed creature action sheets are real, byte-identified, route-safe and Mo
       const host = page.locator("[data-cattasks-ambient]");
       assert.equal(await host.locator("canvas").count(), 1, `${theme} keeps exactly one canvas after real catalogue navigation`);
       if (theme === "khorne") {
-        assert.ok((await renderedCopperFrame(page))?.count > 24, "Khorne All tasks retains visible copper creature paint");
+        assert.ok(
+          copperFootprints(await waitForCopperFrame(page, "Khorne All tasks", frame => copperFootprints(frame).length >= 2)).length >= 2,
+          "Khorne All tasks retains two substantial visible creature silhouettes",
+        );
       }
 
       await page.getByRole("button", {name: "Back to task", exact: true}).click();
@@ -254,6 +388,21 @@ test("themed creature action sheets are real, byte-identified, route-safe and Mo
         true,
         `${theme} compact Task has no horizontal document spill`,
       );
+      if (theme === "khorne") {
+        assertFootprintsClear(
+          await waitForCopperFrame(page, "390px Khorne Task", frame => copperFootprints(frame).length >= 2),
+          "390px Khorne Task",
+        );
+        await page.getByRole("button", {name: "All tasks", exact: true}).click();
+        await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor();
+        assertFootprintsClear(
+          await waitForCopperFrame(page, "390px Khorne All tasks", frame => copperFootprints(frame).length >= 2),
+          "390px Khorne All tasks",
+        );
+        await assertCopperMotionToggle(page);
+        await page.getByRole("button", {name: "Back to task", exact: true}).click();
+        await page.locator(".monaco-editor").first().waitFor({state: "visible"});
+      }
 
       await page.setViewportSize({width: 430, height: 900});
       await page.getByRole("button", {name: "All tasks", exact: true}).click();

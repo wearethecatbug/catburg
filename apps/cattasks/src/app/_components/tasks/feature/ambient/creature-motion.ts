@@ -134,15 +134,14 @@ export class CreatureMotion {
     update(dt: number) {
         for (const actor of this.actors) {
             if (actor.disposed || actor.failed || !actor.current || !actor.action) continue;
+            if (!this.slotIsCurrent(actor)) { this.hide(actor); continue; }
             actor.actionElapsed += dt;
             const clip = actor.current.spec;
-            const duration = clipDuration(clip);
-            const reachedBoundary = !clip.loop && actor.actionElapsed >= duration || clip.loop && actor.actionElapsed >= Math.min(2, duration);
+            const progress = this.actionProgress(actor);
+            const reachedBoundary = progress >= 1 - Number.EPSILON;
             const advancing = !actor.transitioning && reachedBoundary;
-            const progress = reachedBoundary ? 1 - Number.EPSILON : clip.loop ? (actor.actionElapsed % duration) / duration : Math.min(1, actor.actionElapsed / duration);
             const frame = Math.min(clip.frameCount - 1, Math.floor(progress * clip.frameCount));
-            if (this.slotIsCurrent(actor)) actor.body.gotoAndStop(frame);
-            else this.hide(actor);
+            actor.body.gotoAndStop(frame);
             this.move(actor, progress);
             if (advancing) this.advance(actor);
         }
@@ -180,6 +179,8 @@ export class CreatureMotion {
         // the action clock and its in-bay position rather than teleporting a
         // running creature back to its route edge.
         if (actor.routeEnd > actor.routeStart && actor.zone.x === zone.x && actor.zone.y === zone.y && actor.zone.width === zone.width && actor.zone.height === zone.height) { this.present(actor); return; }
+        const previousX = actor.node.x;
+        const preservePosition = Boolean(actor.current && actor.routeEnd > actor.routeStart);
         actor.zone = zone; actor.scale = boundedScale(actor.art, zone); actor.node.scale.set(actor.scale); actor.node.visible = false;
         const idle = actor.art.clips.idle ?? Object.values(actor.art.clips)[0];
         const [left, top, right, bottom] = actor.art.bounds;
@@ -188,7 +189,9 @@ export class CreatureMotion {
         const visual = {left: horizontal, right: horizontal, top: (idle.anchor[1] - top) * cell, bottom: (bottom - idle.anchor[1]) * cell};
         actor.routeStart = zone.x + visual.left + 2; actor.routeEnd = zone.x + zone.width - visual.right - 2;
         const y = Math.max(zone.y + visual.top + 2, Math.min(zone.y + zone.height - visual.bottom - 2, zone.y + zone.height / 2));
-        actor.node.position.set(actor.facing === 'left' ? actor.routeEnd : actor.routeStart, y); actor.originX = actor.node.x;
+        const progress = this.actionProgress(actor), signed = actor.facing === 'left' ? -this.authoredDistance(actor, progress) : this.authoredDistance(actor, progress);
+        const x = preservePosition ? Math.max(actor.routeStart, Math.min(actor.routeEnd, previousX)) : actor.facing === 'left' ? actor.routeEnd : actor.routeStart;
+        actor.node.position.set(x, y); actor.originX = preservePosition ? x - signed : x;
         this.applyFacing(actor);
         this.present(actor);
     }
@@ -218,9 +221,7 @@ export class CreatureMotion {
     private present(actor: Actor) {
         if (!actor.current || !actor.action || !this.slotIsCurrent(actor)) { this.hide(actor); return; }
         const clip = actor.current.spec;
-        const duration = clipDuration(clip);
-        const reachedBoundary = !clip.loop && actor.actionElapsed >= duration || clip.loop && actor.actionElapsed >= Math.min(2, duration);
-        const progress = reachedBoundary ? 1 - Number.EPSILON : clip.loop ? (actor.actionElapsed % duration) / duration : Math.min(1, actor.actionElapsed / duration);
+        const progress = this.actionProgress(actor);
         actor.body.anchor.set(clip.anchor[0], clip.anchor[1]);
         actor.body.textures = isTurn(actor.action) && actor.facing === 'left' ? [...actor.current.frames].reverse() : [...actor.current.frames];
         actor.body.loop = clip.loop;
@@ -249,6 +250,7 @@ export class CreatureMotion {
             if (actor.next === clip) actor.next = null;
             actor.originX = actor.node.x; this.present(actor);
             if (previous && previous !== clip) disposeClip(previous);
+            if (!this.slotIsCurrent(actor)) return clip;
             const nextAction = actor.sequence[(actor.sequenceIndex + 1) % actor.sequence.length];
             const preload = this.request(actor, nextAction);
             actor.preload = preload; actor.preloadAction = nextAction;
@@ -278,6 +280,21 @@ export class CreatureMotion {
 
     private move(actor: Actor, progress: number) {
         if (!actor.action || !actor.current || !isMoving(actor.action)) return;
+        const distance = this.authoredDistance(actor, progress);
+        const signed = actor.facing === 'left' ? -distance : distance;
+        actor.node.x = Math.max(actor.routeStart, Math.min(actor.routeEnd, actor.originX + signed));
+        this.applyFacing(actor);
+    }
+
+    private actionProgress(actor: Actor) {
+        if (!actor.current) return 0;
+        const clip = actor.current.spec, duration = clipDuration(clip);
+        const reachedBoundary = !clip.loop && actor.actionElapsed >= duration || clip.loop && actor.actionElapsed >= Math.min(2, duration);
+        return reachedBoundary ? 1 - Number.EPSILON : clip.loop ? (actor.actionElapsed % duration) / duration : Math.min(1, actor.actionElapsed / duration);
+    }
+
+    private authoredDistance(actor: Actor, progress: number) {
+        if (!actor.action || !actor.current || !isMoving(actor.action)) return 0;
         const clip = actor.current.spec;
         let distance = 0;
         if (actor.action === 'charge' && clip.rootPositions?.length) {
@@ -288,8 +305,6 @@ export class CreatureMotion {
             distance = Math.max(0, position - first) * clip.cellSize * actor.scale;
         } else if (clip.rootDistance > 0) distance = progress * clip.rootDistance * clip.cellSize * actor.scale;
         else if (actor.action === 'fly') distance = progress * Math.min((actor.routeEnd - actor.routeStart) * .45, clip.cellSize * actor.scale * .22);
-        const signed = actor.facing === 'left' ? -distance : distance;
-        actor.node.x = Math.max(actor.routeStart, Math.min(actor.routeEnd, actor.originX + signed));
-        this.applyFacing(actor);
+        return distance;
     }
 }
