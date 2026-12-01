@@ -210,6 +210,13 @@
    construction. The native file input remains the label's control. */
 :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .controls { gap: 0; }
 
+/* Import errors can include a user-provided task id. Keep that alert inside
+   the catalogue management track while preserving its readable recovery text. */
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .notice {
+    contain: inline-size;
+    overflow-wrap: anywhere;
+}
+
 :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='industrial'])) .actions {
     display: flex;
     align-items: center;

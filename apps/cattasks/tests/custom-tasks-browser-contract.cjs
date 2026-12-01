@@ -354,6 +354,88 @@ test("JSON import/export are custom-only and rejected documents preserve browser
   }
 });
 
+test("Tzeentch Industrial wraps a long rejected import inside the live catalogue workspace", {timeout: 45_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 622, height: 1000}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  const seen = await diagnostics(page);
+  const duplicateId = "long imported task identifier ".repeat(9).trim();
+  const duplicate = customTask(duplicateId, {title: "Long rejected import"});
+  const valid = customTask("valid-import-after-long-error", {title: "Valid retry import"});
+
+  try {
+    const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+    assert.equal(response.status(), 200, "the long import scenario starts from the inert catalogue fixture");
+    await waitForTaskEditorReady(page);
+
+    const themeTrigger = page.getByRole("button", {name: /Choose theme.*current:/i});
+    await themeTrigger.click();
+    await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: "Tzeentch", exact: true}).click();
+    const constructions = page.getByRole("group", {name: "Header construction", exact: true});
+    if (!await constructions.isVisible()) await themeTrigger.click();
+    await constructions.getByRole("button", {name: "Industrial", exact: true}).click();
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
+
+    const search = page.getByRole("searchbox", {name: "Search tasks", exact: true});
+    await search.fill("Race fixture");
+    const importTasks = page.getByLabel("Import tasks JSON");
+    const before = await storedDocument(page);
+    const alert = customAlerts(page);
+    await importTasks.setInputFiles({
+      name: "duplicate-long-id.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({version: 1, tasks: [duplicate, duplicate]})),
+    });
+    await alert.waitFor({state: "visible"});
+    assert.match(await alert.innerText(), new RegExp(duplicateId.slice(0, 48)), "the duplicate import exposes its real long identifier to the user");
+    assert.equal(await importTasks.evaluate(input => input.files?.length), 0, "the rejected native import clears its file selection");
+    assert.deepEqual(await storedDocument(page), before, "the duplicate document cannot mutate custom-task storage");
+
+    for (const width of [622, 834]) {
+      await page.setViewportSize({width, height: 1000});
+      const geometry = await page.evaluate(() => {
+        const alert = document.querySelector('section[aria-label="Custom tasks"] [role="alert"]');
+        const workspace = document.querySelector('[data-cattasks-workspace]');
+        const controls = alert?.closest('section[aria-label="Custom tasks"]');
+        const actions = controls?.querySelectorAll('button, input[type="file"]') ?? [];
+        if (!alert || !workspace || !controls) throw new Error("long-import geometry anchors unavailable");
+        const rect = node => {
+          const box = node.getBoundingClientRect();
+          return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height};
+        };
+        const alertStyle = getComputedStyle(alert);
+        return {
+          alert: {...rect(alert), scrollWidth: alert.scrollWidth, clientWidth: alert.clientWidth, lineHeight: Number.parseFloat(alertStyle.lineHeight) || Number.parseFloat(alertStyle.fontSize) * 1.2},
+          workspace: rect(workspace),
+          controls: rect(controls),
+          actions: Array.from(actions).filter(node => node.getClientRects().length > 0).map(rect),
+          documentSpill: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      });
+      assert.ok(geometry.alert.left >= geometry.workspace.left - 1 && geometry.alert.right <= geometry.workspace.right + 1, `Tzeentch Industrial ${width}px shows the full rejected-import alert inside the live workspace`);
+      assert.ok(geometry.alert.left >= geometry.controls.left - 1 && geometry.alert.right <= geometry.controls.right + 1, `Tzeentch Industrial ${width}px keeps the alert inside Custom tasks`);
+      assert.ok(geometry.alert.scrollWidth <= geometry.alert.clientWidth, `Tzeentch Industrial ${width}px wraps the long error instead of clipping it`);
+      assert.ok(geometry.alert.height > geometry.alert.lineHeight * 1.5, `Tzeentch Industrial ${width}px renders the long error across multiple visible lines`);
+      assert.ok(geometry.actions.every(action => action.left >= geometry.workspace.left - 1 && action.right <= geometry.workspace.right + 1), `Tzeentch Industrial ${width}px keeps each import management action visible with the alert`);
+      assert.equal(geometry.documentSpill, 0, `Tzeentch Industrial ${width}px long import creates no document overflow`);
+    }
+
+    await importTasks.setInputFiles({name: "valid-retry.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({version: 1, tasks: [valid]}))});
+    await alert.waitFor({state: "hidden"});
+    assert.deepEqual(await storedTasks(page), [valid], "a valid retry remains available after the wrapped rejection");
+    assert.equal(await search.inputValue(), "Race fixture", "the rejected import and valid retry retain the active catalogue search");
+    assert.deepEqual(seen.consoleErrors, []);
+    assert.deepEqual(seen.pageErrors, []);
+    assert.deepEqual(seen.failedRequests, []);
+    assert.deepEqual(seen.failedResponses, []);
+    assert.deepEqual(seen.catalogMethods, ["GET"], "the long import scenario uses one inert catalogue request");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
 test("legacy migration retains the raw v1 document and IndexedDB remains authoritative after reload", {timeout: 45_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   const context = await browser.newContext();
