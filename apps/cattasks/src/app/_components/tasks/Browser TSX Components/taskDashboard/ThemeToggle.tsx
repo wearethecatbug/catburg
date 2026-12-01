@@ -28,35 +28,59 @@ export default function ThemeToggle({construction, onConstructionChange, motionE
     const shouldRestoreFocusRef = useRef(false);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const firstOptionRef = useRef<HTMLButtonElement>(null);
+    const constructionOptionRef = useRef<HTMLButtonElement>(null);
+    const pendingConstructionFocusRef = useRef<V146Construction | null>(null);
+    const wasOpenRef = useRef(false);
     const isDark = theme === 'dark';
     const label = theme[0].toUpperCase() + theme.slice(1);
 
     useLayoutEffect(() => {
         if (isOpen) {
-            firstOptionRef.current?.focus();
+            const wasOpen = wasOpenRef.current;
+            wasOpenRef.current = true;
+            const pendingConstruction = pendingConstructionFocusRef.current;
+            const hasReachedConstructionHost = Boolean(host) === (construction === 'industrial');
+            if (pendingConstruction === construction && hasReachedConstructionHost) {
+                constructionOptionRef.current?.focus();
+                pendingConstructionFocusRef.current = null;
+                return;
+            }
+            if (!wasOpen && !pendingConstruction) firstOptionRef.current?.focus();
             return;
         }
+        wasOpenRef.current = false;
         if (!shouldRestoreFocusRef.current) return;
         const frame = requestAnimationFrame(() => {
             triggerRef.current?.focus();
             shouldRestoreFocusRef.current = false;
         });
         return () => cancelAnimationFrame(frame);
-    }, [host, isOpen]);
+    }, [construction, host, isOpen]);
 
     const chooseTheme = (nextTheme: CatTasksTheme) => {
         const changesHost = construction === 'industrial' && (theme === 'tzeentch') !== (nextTheme === 'tzeentch');
+        pendingConstructionFocusRef.current = null;
         setTheme(nextTheme);
         setIsOpen(false);
         shouldRestoreFocusRef.current = changesHost;
         if (!changesHost) triggerRef.current?.focus();
     };
 
-    const openChooser = () => setIsOpen(open => !open);
+    const openChooser = () => {
+        if (isOpen) pendingConstructionFocusRef.current = null;
+        setIsOpen(open => !open);
+    };
+
+    const chooseConstruction = (nextConstruction: V146Construction) => {
+        const changesHost = theme === 'tzeentch' && (construction === 'industrial') !== (nextConstruction === 'industrial');
+        if (changesHost) pendingConstructionFocusRef.current = nextConstruction;
+        onConstructionChange(nextConstruction);
+    };
 
     const closeChooser = (event: KeyboardEvent<HTMLDivElement>) => {
         if (!isOpen || event.key !== 'Escape') return;
         event.preventDefault();
+        pendingConstructionFocusRef.current = null;
         setIsOpen(false);
         shouldRestoreFocusRef.current = false;
         triggerRef.current?.focus();
@@ -104,7 +128,7 @@ export default function ThemeToggle({construction, onConstructionChange, motionE
                     })}
                     </div>
                     {isWarhammerTheme(theme) && <div className={styles.constructionOptions} role="group" aria-label="Header construction">
-                        {(['industrial', 'gothic', 'armor'] as const).map(option => <button type="button" className={styles.themeOption} aria-pressed={construction === option} key={option} onClick={() => onConstructionChange(option)}>{option[0].toUpperCase() + option.slice(1)}</button>)}
+                        {(['industrial', 'gothic', 'armor'] as const).map(option => <button ref={construction === option ? constructionOptionRef : undefined} type="button" className={styles.themeOption} aria-pressed={construction === option} key={option} onClick={() => chooseConstruction(option)}>{option[0].toUpperCase() + option.slice(1)}</button>)}
                     </div>}
                     <button type="button" className={styles.themeOption} aria-pressed={motionEnabled} onClick={() => onMotionEnabledChange(!motionEnabled)}>Motion</button>
                 </div>

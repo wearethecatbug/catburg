@@ -849,10 +849,36 @@ test("Tzeentch Industrial integrates Appearance into each live header rail witho
 
     await clickWithKeyboard(page, appearance, "Enter", {theme: "Tzeentch Industrial", width: 1600, target: "Appearance construction choices"});
     const chooser = page.getByRole("group", {name: "Appearance", exact: true});
-    await chooser.getByRole("button", {name: "Gothic", exact: true}).click();
-    await page.locator("[data-v146-header][data-v146-construction='gothic']").waitFor({state: "visible"});
-    await chooser.getByRole("button", {name: "Industrial", exact: true}).click();
-    await page.locator("[data-v146-header][data-v146-construction='industrial']").waitFor({state: "visible"});
+    const constructionChoices = chooser.getByRole("group", {name: "Header construction", exact: true});
+    await waitForFocus(page, chooser.getByRole("button", {name: "Light", exact: true}), "Tzeentch Appearance opening focuses its native first theme choice");
+    for (const nextConstruction of ["Gothic", "Industrial", "Armor"]) {
+      const choice = chooser.getByRole("button", {name: nextConstruction, exact: true});
+      await choice.focus();
+      await waitForFocus(page, choice, `Tzeentch moves keyboard focus to ${nextConstruction} before activation`);
+      await page.keyboard.press("Enter");
+      const header = page.locator(`[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='${nextConstruction.toLowerCase()}'][data-v146-mode='task']`);
+      await header.waitFor({state: "visible"});
+      await chooser.waitFor({state: "visible"});
+      await page.waitForFunction(expected => {
+        const active = document.activeElement;
+        return active instanceof HTMLButtonElement
+          && active.textContent?.trim() === expected
+          && active.getAttribute("aria-pressed") === "true"
+          && active.closest('[role="group"][aria-label="Header construction"]') !== null;
+      }, nextConstruction, {timeout: 5_000});
+      assert.equal(await page.getByRole("button", {name: /Choose theme.*current:/i}).count(), 1, `Tzeentch ${nextConstruction} Task keeps one accessible Appearance control after rehosting`);
+      assert.equal(await header.getByRole("button", {name: /Choose theme.*current:/i}).count(), nextConstruction === "Industrial" ? 1 : 0, `Tzeentch ${nextConstruction} Task uses the documented ${nextConstruction === "Industrial" ? "integrated" : "standalone"} Appearance placement`);
+      assert.equal(await constructionChoices.getByRole("button", {name: nextConstruction, exact: true}).getAttribute("aria-pressed"), "true", `Tzeentch ${nextConstruction} exposes its live selected construction`);
+    }
+    const armorHeader = page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='armor'][data-v146-mode='task']");
+    await allTasks.click();
+    await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor();
+    const armorCatalogueHeader = page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='armor'][data-v146-mode='catalogue']");
+    await armorCatalogueHeader.waitFor({state: "visible"});
+    assert.equal(await page.getByRole("button", {name: /Choose theme.*current:/i}).count(), 1, "Tzeentch Armor All tasks retains one accessible standalone Appearance control after construction rehosting");
+    assert.equal(await armorCatalogueHeader.getByRole("button", {name: /Choose theme.*current:/i}).count(), 0, "Tzeentch Armor All tasks retains its standalone Appearance placement after construction rehosting");
+    await page.getByRole("button", {name: "Back to task", exact: true}).click();
+    await armorHeader.waitFor({state: "visible"});
     const motion = chooser.getByRole("button", {name: "Motion", exact: true});
     const beforeMotion = await motion.getAttribute("aria-pressed");
     await motion.click();

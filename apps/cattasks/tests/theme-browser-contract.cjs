@@ -393,6 +393,21 @@ function assertNormalTextContrast(foreground, backgrounds, label) {
   }
 }
 
+async function opaqueTextPaint(locator, label) {
+  return locator.evaluate((element, label) => {
+    for (let candidate = element; candidate; candidate = candidate.parentElement) {
+      const style = getComputedStyle(candidate);
+      if (style.backgroundImage !== "none") throw new Error(`${label}: a painted background image requires an explicit contrast sample`);
+      if (/^rgb\(/i.test(style.backgroundColor)) return {foreground: getComputedStyle(element).color, background: style.backgroundColor};
+      const alpha = style.backgroundColor.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)$/i)?.[1];
+      if (alpha === "0") continue;
+      if (alpha !== undefined) throw new Error(`${label}: a translucent background requires compositing before contrast can be asserted`);
+      throw new Error(`${label}: expected a concrete CSS background color, received ${style.backgroundColor}`);
+    }
+    throw new Error(`${label}: no opaque ancestor background is available for contrast`);
+  }, label);
+}
+
 test("Light baseline and one pointer/keyboard switch preserve state and Monaco models", {timeout: 60_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   const context = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "reduce"});
@@ -1318,19 +1333,11 @@ test("Khorne keeps real hints, active Give up, and enabled Restore readable", {t
     await hintProgress.waitFor({state: "visible"});
     assert.match(await hintProgress.innerText(), /0\s*(?:\/|of)\s*1/i, "Khorne starts with one truthful undisclosed hint");
     assert.equal(await hintBody.isVisible(), false, "Khorne does not disclose its only hint before the real reveal action");
-    const closedHint = await nextHint.evaluate(element => {
-      const panel = element.closest("[class*='hintPanel']");
-      if (!panel) throw new Error("the real Khorne hint action has no hint-panel owner");
-      return {foreground: getComputedStyle(element).color, background: getComputedStyle(panel).backgroundColor};
-    });
+    const closedHint = await opaqueTextPaint(nextHint, "the real Khorne hint action");
     assertNormalTextContrast(closedHint.foreground, [closedHint.background], "unrevealed Khorne hint action");
     await nextHint.click();
     await hintBody.waitFor({state: "visible"});
-    const openHint = await hintBody.evaluate(element => {
-      const panel = element.closest("[class*='hintPanel']");
-      if (!panel) throw new Error("the revealed Khorne hint has no hint-panel owner");
-      return {foreground: getComputedStyle(element).color, background: getComputedStyle(panel).backgroundColor};
-    });
+    const openHint = await opaqueTextPaint(hintBody, "the revealed Khorne hint");
     assertNormalTextContrast(openHint.foreground, [openHint.background], "revealed Khorne hint body");
     const completedHint = page.getByRole("button", {name: "All hints revealed", exact: true});
     await completedHint.waitFor({state: "visible"});
