@@ -105,7 +105,7 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                     aria-selected={view === 'tests'}
                     aria-controls={testsPanelId}
                     id={`${uid}-tests-tab`}
-                    className={styles.tab}
+                    className={`${styles.tab} ${styles.testsTab}`}
                     tabIndex={view === 'tests' ? 0 : -1}
                     onClick={() => selectView('tests')}
                     onKeyDown={handleTabKeyDown}
@@ -119,7 +119,7 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                     aria-selected={view === 'console'}
                     aria-controls={consolePanelId}
                     id={`${uid}-console-tab`}
-                    className={styles.tab}
+                    className={`${styles.tab} ${styles.consoleTab}`}
                     tabIndex={view === 'console' ? 0 : -1}
                     onClick={() => selectView('console')}
                     onKeyDown={handleTabKeyDown}

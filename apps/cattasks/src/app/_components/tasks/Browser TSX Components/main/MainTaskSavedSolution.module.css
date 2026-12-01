@@ -175,3 +175,23 @@
     --action-hover-border: #a58b54;
     --action-ink: #e8e9f1;
 }
+
+@container cattasks-workspace (min-width: 900px) and (width < 1101px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .toolbarRestore {
+        box-sizing: border-box;
+        flex: 0 0 92px;
+        inline-size: 92px;
+        min-inline-size: 0;
+        gap: 7px;
+        padding-inline: 7px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .toolbarSave {
+        box-sizing: border-box;
+        flex: 0 0 75px;
+        inline-size: 75px;
+        min-inline-size: 0;
+        gap: 7px;
+        padding-inline: 8px;
+    }
+}

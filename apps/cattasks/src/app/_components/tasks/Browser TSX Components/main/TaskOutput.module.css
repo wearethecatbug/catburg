@@ -211,6 +211,25 @@
     color: #eee8d7;
 }
 
+@container cattasks-workspace (min-width: 900px) and (width < 1101px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .testsTab,
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .consoleTab {
+        box-sizing: border-box;
+        min-inline-size: 0;
+        padding-inline: 11px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .testsTab {
+        flex: 0 0 59px;
+        inline-size: 59px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .consoleTab {
+        flex: 0 0 79px;
+        inline-size: 79px;
+    }
+}
+
 :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .idleEmptyState {
     display: flex;
     align-items: center;
