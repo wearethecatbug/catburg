@@ -525,41 +525,41 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false, i
         // upper ambient bays. A fixed left/right label would therefore turn a
         // valid re-placement into a false absence. Observe disconnected,
         // substantial alpha silhouettes throughout that public upper region.
-        const minX = 0, maxX = width, maxY = Math.floor(height * .44), step = 2;
-        const gridWidth = Math.ceil((maxX - minX) / step), gridHeight = Math.ceil(maxY / step);
-        const selected = new Uint8Array(gridWidth * gridHeight);
-        for (let gridY = 0; gridY < gridHeight; gridY++) for (let gridX = 0; gridX < gridWidth; gridX++) {
-          const x = minX + gridX * step, y = gridY * step;
-          selected[gridY * gridWidth + gridX] = Number(pixels[((height - 1 - y) * width + x) * 4 + 3] >= 96);
+        const maxY = Math.floor(height * .44);
+        const selected = new Uint8Array(width * maxY);
+        for (let y = 0; y < maxY; y++) for (let x = 0; x < width; x++) {
+          selected[y * width + x] = Number(pixels[((height - 1 - y) * width + x) * 4 + 3] >= 96);
         }
         const candidates = [];
         for (let seed = 0; seed < selected.length; seed++) {
           if (!selected[seed]) continue;
           const queue = [seed]; selected[seed] = 0;
-          let count = 0, left = maxX, top = maxY, right = -1, bottom = -1;
+          let left = width, top = maxY, right = -1, bottom = -1;
           for (let cursor = 0; cursor < queue.length; cursor++) {
-            const point = queue[cursor], gridX = point % gridWidth, gridY = Math.floor(point / gridWidth);
-            const x = minX + gridX * step, y = gridY * step;
-            count++; left = Math.min(left, x); right = Math.max(right, x + step);
-            top = Math.min(top, y); bottom = Math.max(bottom, y + step);
+            const point = queue[cursor], x = point % width, y = Math.floor(point / width);
+            left = Math.min(left, x); right = Math.max(right, x);
+            top = Math.min(top, y); bottom = Math.max(bottom, y);
             for (let deltaY = -1; deltaY <= 1; deltaY++) for (let deltaX = -1; deltaX <= 1; deltaX++) {
-              const nextX = gridX + deltaX, nextY = gridY + deltaY;
-              if (nextX < 0 || nextX >= gridWidth || nextY < 0 || nextY >= gridHeight) continue;
-              const next = nextY * gridWidth + nextX;
+              if (Math.abs(deltaX) + Math.abs(deltaY) !== 1) continue;
+              const nextX = x + deltaX, nextY = y + deltaY;
+              if (nextX < 0 || nextX >= width || nextY < 0 || nextY >= maxY) continue;
+              const next = nextY * width + nextX;
               if (selected[next]) { selected[next] = 0; queue.push(next); }
             }
           }
-          const bodyWidth = right - left, bodyHeight = bottom - top;
-          if (count >= 20 && bodyWidth >= 9 && bodyHeight >= 9 && bodyWidth <= 120 && bodyHeight <= 120) candidates.push({count, left, top, right, bottom});
+          const bodyWidth = right - left + 1, bodyHeight = bottom - top + 1;
+          if (queue.length >= 80 && bodyWidth >= 9 && bodyHeight >= 9 && bodyWidth <= 120 && bodyHeight <= 120) candidates.push({count: queue.length, left, top, right, bottom, points: queue});
         }
         return candidates.sort((left, right) => right.count - left.count).slice(0, 2).map(body => {
-          const signature = [];
-          for (let row = 0; row < 16; row++) for (let column = 0; column < 16; column++) {
-            const x = Math.min(width - 1, Math.floor(body.left + (body.right - body.left) * (column + .5) / 16));
-            const y = Math.min(height - 1, Math.floor(body.top + (body.bottom - body.top) * (row + .5) / 16));
-            signature.push(pixels[((height - 1 - y) * width + x) * 4 + 3] >= 96 ? "1" : "0");
+          const bodyWidth = body.right - body.left + 1, bodyHeight = body.bottom - body.top + 1;
+          const occupancy = new Uint16Array(16 * 16);
+          for (const point of body.points) {
+            const x = point % width, y = Math.floor(point / width);
+            const column = Math.min(15, Math.floor((x - body.left) * 16 / bodyWidth));
+            const row = Math.min(15, Math.floor((y - body.top) * 16 / bodyHeight));
+            occupancy[row * 16 + column]++;
           }
-          return {x: body.left, y: body.top, width: body.right - body.left, height: body.bottom - body.top, signature: signature.join("")};
+          return {x: body.left, y: body.top, width: bodyWidth, height: bodyHeight, signature: [...occupancy].map(count => count.toString(36)).join(",")};
         });
       };
       const butterfly = components((r, g, b, a) => {
