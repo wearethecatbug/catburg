@@ -1235,7 +1235,10 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
                 const creatureLayer = new pixi.Container();
                 app.stage.addChild(scene, creatureLayer);
                 ownedFireflyArt = createFireflyArt(pixi); fireflyArtRef.current = ownedFireflyArt;
-                ownedCreatures = new CreatureMotion(pixi, creatureLayer); creaturesRef.current = ownedCreatures;
+                ownedCreatures = new CreatureMotion(pixi, creatureLayer, () => {
+                    if (disposed || !target.isConnected || appRef.current !== app || tickRef.current || !latest.current.motionEnabled || document.hidden) return;
+                    app.render();
+                }); creaturesRef.current = ownedCreatures;
                 pixiRef.current = pixi; appRef.current = app; sceneRef.current = scene; setReady(true);
                 let lightArtStarted = false;
                 startLightArt = () => {

@@ -205,6 +205,7 @@ async function installCopperFramebufferProbe(page) {
       window.__cattasksCopperCapture = false;
     };
     window.__cattasksCopperDraws = 0;
+    window.__cattasksCopperLastDrawAt = performance.now();
     window.__cattasksCopperFrameVersion = 0;
     window.__cattasksReadCopperFrame = () => window.__cattasksCopperFrame;
     for (const prototype of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
@@ -216,6 +217,7 @@ async function installCopperFramebufferProbe(page) {
           const value = original.apply(this, args);
           if (this.canvas?.closest("[data-cattasks-ambient]")) {
             window.__cattasksCopperDraws += 1;
+            window.__cattasksCopperLastDrawAt = performance.now();
             if (window.__cattasksCopperCapture) queueMicrotask(() => capture(this.canvas));
           }
           return value;
@@ -516,6 +518,94 @@ function observe(page) {
   };
 }
 
+async function waitForHeldRoutes(page, held, expectedCount, label) {
+  const deadline = Date.now() + 6_000;
+  while (held.length < expectedCount) {
+    if (Date.now() >= deadline) assert.fail(`${label} did not reach both held idle requests`);
+    await page.waitForTimeout(50);
+  }
+}
+
+async function assertReducedMotionIdleInitialization(browser) {
+  const context = await browser.newContext({viewport: {width: 390, height: 900}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  const expected = paths("khorne").filter(item => item.action === "idle");
+  const held = [];
+  let released = false;
+  let releaseHeld;
+  const heldGate = new Promise(resolve => { releaseHeld = resolve; });
+  const release = () => {
+    if (!released) {
+      released = true;
+      releaseHeld();
+    }
+  };
+  const diagnostics = diagnosticsFor(page);
+  const seen = observe(page);
+  try {
+    await page.route(url => expected.some(item => new URL(url).pathname === item.path), async route => {
+      held.push(route);
+      await heldGate;
+      try { await route.continue(); } catch { /* Context cleanup can abort a held route. */ }
+    });
+    await installAmbientGpuProbe(page);
+    await installCopperFramebufferProbe(page);
+    await prepare(page);
+    await page.evaluate(() => document.fonts.ready);
+    await chooseTheme(page, "Khorne");
+    await page.waitForFunction(() => {
+      const root = document.querySelector("[data-cattasks-ambient]");
+      return root?.getAttribute("data-ambient-theme") === "khorne"
+        && root.getAttribute("data-ambient-state") === "paused"
+        && document.fonts.status === "loaded"
+        && window.__cattasksCopperDraws > 0
+        && performance.now() - window.__cattasksCopperLastDrawAt >= 1_600;
+    }, undefined, {timeout: 10_000});
+    await waitForHeldRoutes(page, held, expected.length, "reduced-motion Khorne");
+    assert.deepEqual(
+      await page.evaluate(() => [...window.__cattasksAmbientGpuUploads]),
+      [],
+      "held reduced-motion Khorne idle sheets have not reached the GPU before release",
+    );
+
+    release();
+    await waitForAll(page, seen.received, expected, "reduced-motion Khorne");
+    for (const item of expected) {
+      const response = seen.received.get(item.path);
+      assert.equal(response.status(), 200, `${item.path} is released from the held real route`);
+      assert.equal(createHash("sha256").update(await response.body()).digest("hex"), item.hash, `${item.path} keeps its approved idle bytes`);
+    }
+    await waitForUploads(page, expected, "reduced-motion Khorne");
+    const {draws: baselineDraws, idleTokens} = await page.evaluate(() => ({
+      draws: window.__cattasksCopperDraws,
+      idleTokens: window.__cattasksAmbientBitmapTokens
+        .filter(token => !token.closed && /\/cattasks\/ambient\/khorne\/(?:scorpion|juggernaut)\/idle\.png$/.test(token.path))
+        .map(token => token.path),
+    }));
+    assert.deepEqual(idleTokens.sort(), expected.map(item => item.path).sort(), "reduced-motion Khorne retains both uploaded authored idle ImageBitmaps");
+    const baselineUploads = await page.evaluate(() => [...window.__cattasksAmbientGpuUploadLog]);
+    assert.deepEqual(
+      [...new Set(baselineUploads.map(upload => upload.path))].sort(),
+      expected.map(item => item.path).sort(),
+      "reduced-motion Khorne uploads only the two held idle actions",
+    );
+    await page.waitForTimeout(700);
+    const settled = await page.evaluate(() => ({
+      draws: window.__cattasksCopperDraws,
+      uploads: window.__cattasksAmbientGpuUploadLog.map(upload => upload.path),
+      state: document.querySelector("[data-cattasks-ambient]")?.getAttribute("data-ambient-state"),
+    }));
+    assert.equal(settled.state, "paused", "reduced-motion Khorne remains paused after idle initialization");
+    assert.equal(settled.draws, baselineDraws, "reduced-motion Khorne makes no later action draw after its authored idle bodies settle");
+    assert.deepEqual([...new Set(settled.uploads)].sort(), expected.map(item => item.path).sort(), "reduced-motion Khorne makes no later action-sheet upload");
+    assertDiagnostics(diagnostics);
+  } finally {
+    release();
+    seen.dispose();
+    await context.close();
+  }
+}
+
 test("themed creature action sheets are real, byte-identified, route-safe and Motion-controlled", {timeout: 150_000}, async () => {
   const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
   const context = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "no-preference"});
@@ -611,6 +701,8 @@ test("themed creature action sheets are real, byte-identified, route-safe and Mo
       await page.getByRole("button", {name: "Back to task", exact: true}).click();
       await page.locator(".monaco-editor").first().waitFor({state: "visible"});
     }
+
+    await assertReducedMotionIdleInitialization(browser);
 
     const appearance = await openAppearance(page);
     const motion = appearance.getByRole("button", {name: "Motion", exact: true});

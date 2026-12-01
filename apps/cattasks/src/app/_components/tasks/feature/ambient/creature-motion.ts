@@ -113,7 +113,7 @@ export class CreatureMotion {
     private geometry: AmbientGeometry | null = null;
     private paused = false;
 
-    constructor(private readonly pixi: Pixi, private readonly layer: Container) {}
+    constructor(private readonly pixi: Pixi, private readonly layer: Container, private readonly renderWhenIdle: () => void) {}
 
     sync(theme: string, geometry: AmbientGeometry, enabled: boolean) {
         this.geometry = geometry;
@@ -229,7 +229,7 @@ export class CreatureMotion {
         if (displayed !== current && displayed !== next) disposeClip(displayed);
     }
 
-    private present(actor: Actor) {
+    private present(actor: Actor, notify = false) {
         if (!actor.current || !actor.action || !this.slotIsCurrent(actor)) { this.hide(actor); return; }
         if (this.paused) {
             actor.node.visible = Boolean(actor.displayed);
@@ -245,6 +245,7 @@ export class CreatureMotion {
         const displayed = actor.displayed;
         actor.displayed = actor.current;
         if (displayed && displayed !== actor.current && displayed !== actor.next) disposeClip(displayed);
+        if (notify && displayed !== actor.current) this.renderWhenIdle();
     }
 
     private request(actor: Actor, action: string) {
@@ -269,7 +270,7 @@ export class CreatureMotion {
             if (action === 'turn' && actor.pendingFacing) { actor.facing = actor.pendingFacing; actor.pendingFacing = null; }
             actor.current = clip; actor.action = action; actor.actionElapsed = 0;
             if (actor.next === clip) actor.next = null;
-            actor.originX = actor.node.x; this.present(actor);
+            actor.originX = actor.node.x; this.present(actor, true);
             if (this.paused || !this.slotIsCurrent(actor)) return clip;
             const nextAction = actor.sequence[(actor.sequenceIndex + 1) % actor.sequence.length];
             const preload = this.request(actor, nextAction);
