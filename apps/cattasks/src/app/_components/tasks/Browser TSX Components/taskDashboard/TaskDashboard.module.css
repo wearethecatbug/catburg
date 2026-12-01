@@ -1361,7 +1361,9 @@
 .headerContainer { min-height: 137px; height: auto; }
 .workspaceFrame > .headerContainer { padding-bottom: 0; }
 .mainContainer { flex: 1 1 auto; min-height: 0; }
-.workspaceFrame > .hiddenMain { display: none; }
+/* The task workspace stays mounted while All tasks is open, but navigation
+ * visibility must win over each theme's responsive display mode. */
+.workspaceFrame > .hiddenMain { display: none !important; }
 .footerContainer { min-height: 90px; height: auto; }
 
 @media (min-width: 1151px) {

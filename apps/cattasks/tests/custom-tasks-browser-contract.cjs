@@ -359,7 +359,7 @@ test("Tzeentch Industrial wraps a long rejected import inside the live catalogue
   const context = await browser.newContext({viewport: {width: 622, height: 1000}, reducedMotion: "reduce"});
   const page = await context.newPage();
   const seen = await diagnostics(page);
-  const duplicateId = "long imported task identifier ".repeat(9).trim();
+  const duplicateId = "longimportedtaskidentifier".repeat(12);
   const duplicate = customTask(duplicateId, {title: "Long rejected import"});
   const valid = customTask("valid-import-after-long-error", {title: "Valid retry import"});
 

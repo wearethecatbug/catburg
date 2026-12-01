@@ -416,6 +416,27 @@ test("Two Sum preserves the 1012px industrial workbench geometry and idle Output
     });
     await waitForSettledWorkspaceFit(1012);
 
+    const taskPanel = page.getByLabel("Task panel", {exact: true});
+    const userEditor = page.getByLabel("User JavaScript code", {exact: true});
+    const outputDetails = page.getByLabel("Output details", {exact: true});
+    await page.getByRole("button", {name: "All tasks", exact: true}).click();
+    const catalogueHeading = page.getByRole("heading", {name: "All tasks", exact: true});
+    await catalogueHeading.waitFor({state: "visible"});
+    await catalogueHeading.scrollIntoViewIfNeeded();
+    const catalogueViewport = await catalogueHeading.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= window.innerHeight && rect.left >= 0 && rect.right <= window.innerWidth;
+    });
+    assert.equal(catalogueViewport, true, "All tasks is visibly open at the desktop 1012px workbench state");
+    assert.equal(await taskPanel.isVisible(), false, "opening All tasks hides the task reader rather than leaving it rendered behind the catalogue");
+    assert.equal(await userEditor.isVisible(), false, "opening All tasks hides the editor rather than leaving it rendered behind the catalogue");
+    assert.equal(await outputDetails.isVisible(), false, "opening All tasks hides Output rather than leaving it rendered behind the catalogue");
+    const backToTask = page.getByRole("button", {name: "Back to task", exact: true});
+    await backToTask.click();
+    await userEditor.waitFor({state: "visible"});
+    await outputDetails.waitFor({state: "visible"});
+    await waitForSettledWorkspaceFit(1012);
+
     const argumentsField = page.getByLabel("Arguments JSON array", {exact: true});
     const run = page.getByRole("button", {name: "Run Code", exact: true});
     const testSolution = page.getByRole("button", {name: "Test solution", exact: true});
