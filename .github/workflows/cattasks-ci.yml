@@ -177,8 +177,9 @@ jobs:
           node --test --test-concurrency=1 --test-reporter=tap \
             --test-name-pattern='^CatTasks initial dashboard|^Nurgle is the fourth native choice|^Tzeentch is the sixth native theme|^CatTasks restores the latest per-task draft and exposes one truthful autosave status$|^CatTasks ignores a malformed initial draft without replacing it before the user edits$|^CatTasks retains a live draft while reads fail and resumes autosave after storage returns$|^Two Sum preserves the 1012px industrial workbench geometry and idle Output tabs$|^Tzeentch Industrial wraps a long rejected import inside the live catalogue workspace$' \
             --test-name-pattern='^TaskOutput presents only the selected latest runner record through accessible Tests and Console views$' \
-            tests/runtime-regression.cjs tests/theme-browser-contract.cjs tests/task-workspace-browser-contract.cjs tests/task-output-browser-contract.cjs tests/custom-tasks-browser-contract.cjs | tee "$tap_log"
+            --test-name-pattern='^CatTasks Chaos Tyranid frames preserve local PetStrip behavior across themes and routes$' \
+            tests/runtime-regression.cjs tests/theme-browser-contract.cjs tests/task-workspace-browser-contract.cjs tests/task-output-browser-contract.cjs tests/custom-tasks-browser-contract.cjs tests/pet-strip-browser-contract.cjs | tee "$tap_log"
 
-          for expected in '# tests 15' '# pass 15' '# fail 0' '# cancelled 0' '# skipped 0' '# todo 0'; do
+          for expected in '# tests 16' '# pass 16' '# fail 0' '# cancelled 0' '# skipped 0' '# todo 0'; do
             grep -Fx "$expected" "$tap_log"
           done
