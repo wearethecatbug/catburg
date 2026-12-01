@@ -24,9 +24,9 @@ const lightAmbientAtlasPaths = [
 // accepted source rather than the retired procedural green-grey flies.
 const nurgleV2Assets = new Map([
   ["/cattasks/ambient/nurgle/mokhovik/fly.png", "80ABA0A9EED5CCA3EFAB505929D5CB0D6C11F82CFD99A279F6CF9D8168EA89E8"],
-  ["/cattasks/ambient/nurgle/mokhovik/turn.png", "CE6DBC528866B4195DD1772F4010A07AE0D08942142FCADEECDF301694946E1E"],
+  ["/cattasks/ambient/nurgle/mokhovik/turn.png", "2845D5C64F7B86C2A44D29DDD09E84FAE52AA34F4EFACE79B90D69CE05167CFF"],
   ["/cattasks/ambient/nurgle/puzan/fly.png", "D72362D2E5A44DC6E9659F6FBE828CCC40A98064CCD7C67B6B8EF6F232FDA3FF"],
-  ["/cattasks/ambient/nurgle/puzan/turn.png", "25AFD8DDFE476AF67A75C68978CB9E8EE41630C00F788F195250A37993231CE6"],
+  ["/cattasks/ambient/nurgle/puzan/turn.png", "4F5200DEEEAB1499DE13C9A73990D02CA70AF92E365C0C64F8D92DF7DFC98D68"],
 ]);
 const nurgleV2SheetGeometry = new Map([
   ["/cattasks/ambient/nurgle/mokhovik/fly.png", {width: 2048, height: 1024, frames: 32, fps: 32}],
@@ -34,6 +34,7 @@ const nurgleV2SheetGeometry = new Map([
   ["/cattasks/ambient/nurgle/puzan/fly.png", {width: 2048, height: 1024, frames: 32, fps: 32}],
   ["/cattasks/ambient/nurgle/puzan/turn.png", {width: 2048, height: 768, frames: 24, fps: 24}],
 ]);
+const nurgleActionPaths = ["puzan", "mokhovik"].flatMap(species => ["idle", "takeoff", "fly", "land", "turn"].map(action => `/cattasks/ambient/nurgle/${species}/${action}.png`));
 
 function pngDimensions(bytes) {
   assert.equal(bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", "approved Nurgle asset remains a PNG sheet");
@@ -519,22 +520,47 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false, i
         }
         return {...component, intensity};
       };
-      const nurgleBody = ({label, x, y, width: regionWidth, height: regionHeight}) => {
-        let left = regionWidth, top = regionHeight, right = -1, bottom = -1;
-        for (let localY = 0; localY < regionHeight; localY++) for (let localX = 0; localX < regionWidth; localX++) {
-          const offset = ((height - 1 - (y + localY)) * width + x + localX) * 4;
-          if (pixels[offset + 3] < 96) continue;
-          left = Math.min(left, localX); right = Math.max(right, localX);
-          top = Math.min(top, localY); bottom = Math.max(bottom, localY);
+      const nurgleBodies = () => {
+        // Catalogue geometry can move both independent creatures within the
+        // upper ambient bays. A fixed left/right label would therefore turn a
+        // valid re-placement into a false absence. Observe disconnected,
+        // substantial alpha silhouettes throughout that public upper region.
+        const minX = 0, maxX = width, maxY = Math.floor(height * .44), step = 2;
+        const gridWidth = Math.ceil((maxX - minX) / step), gridHeight = Math.ceil(maxY / step);
+        const selected = new Uint8Array(gridWidth * gridHeight);
+        for (let gridY = 0; gridY < gridHeight; gridY++) for (let gridX = 0; gridX < gridWidth; gridX++) {
+          const x = minX + gridX * step, y = gridY * step;
+          selected[gridY * gridWidth + gridX] = Number(pixels[((height - 1 - y) * width + x) * 4 + 3] >= 96);
         }
-        if (right - left < 8 || bottom - top < 8 || right - left > 96 || bottom - top > 96) return {label};
-        const signature = [];
-        for (let row = 0; row < 16; row++) for (let column = 0; column < 16; column++) {
-          const sampleX = x + Math.floor(left + (right - left + 1) * (column + .5) / 16);
-          const sampleY = y + Math.floor(top + (bottom - top + 1) * (row + .5) / 16);
-          signature.push(pixels[((height - 1 - sampleY) * width + sampleX) * 4 + 3] >= 96 ? "1" : "0");
+        const candidates = [];
+        for (let seed = 0; seed < selected.length; seed++) {
+          if (!selected[seed]) continue;
+          const queue = [seed]; selected[seed] = 0;
+          let count = 0, left = maxX, top = maxY, right = -1, bottom = -1;
+          for (let cursor = 0; cursor < queue.length; cursor++) {
+            const point = queue[cursor], gridX = point % gridWidth, gridY = Math.floor(point / gridWidth);
+            const x = minX + gridX * step, y = gridY * step;
+            count++; left = Math.min(left, x); right = Math.max(right, x + step);
+            top = Math.min(top, y); bottom = Math.max(bottom, y + step);
+            for (let deltaY = -1; deltaY <= 1; deltaY++) for (let deltaX = -1; deltaX <= 1; deltaX++) {
+              const nextX = gridX + deltaX, nextY = gridY + deltaY;
+              if (nextX < 0 || nextX >= gridWidth || nextY < 0 || nextY >= gridHeight) continue;
+              const next = nextY * gridWidth + nextX;
+              if (selected[next]) { selected[next] = 0; queue.push(next); }
+            }
+          }
+          const bodyWidth = right - left, bodyHeight = bottom - top;
+          if (count >= 20 && bodyWidth >= 9 && bodyHeight >= 9 && bodyWidth <= 120 && bodyHeight <= 120) candidates.push({count, left, top, right, bottom});
         }
-        return {label, x: x + left, y: y + top, width: right - left + 1, height: bottom - top + 1, signature: signature.join("")};
+        return candidates.sort((left, right) => right.count - left.count).slice(0, 2).map(body => {
+          const signature = [];
+          for (let row = 0; row < 16; row++) for (let column = 0; column < 16; column++) {
+            const x = Math.min(width - 1, Math.floor(body.left + (body.right - body.left) * (column + .5) / 16));
+            const y = Math.min(height - 1, Math.floor(body.top + (body.bottom - body.top) * (row + .5) / 16));
+            signature.push(pixels[((height - 1 - y) * width + x) * 4 + 3] >= 96 ? "1" : "0");
+          }
+          return {x: body.left, y: body.top, width: body.right - body.left, height: body.bottom - body.top, signature: signature.join("")};
+        });
       };
       const butterfly = components((r, g, b, a) => {
         if (a <= 80) return false;
@@ -648,13 +674,7 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false, i
         firefly: centroid(warm),
         fireflyCores: components(fireflyCore).map(withGlow),
         ...(includeMotifProbe ? {fireflyHalos: brightestWarmCenters()} : {}),
-        ...(includeNurgleBodyProbe ? {nurgleBodies: [
-          // The real Nurgle layout reserves two broad outer pockets above the
-          // workspace. These public canvas regions leave the centre, header
-          // and lower moss out of the body oracle without naming Pixi actors.
-          nurgleBody({label: "Puzan", x: 0, y: 0, width: Math.floor(width * .32), height: Math.floor(height * .44)}),
-          nurgleBody({label: "Mokhovik", x: Math.floor(width * .52), y: 0, width: width - Math.floor(width * .52), height: Math.floor(height * .44)}),
-        ]} : {}),
+        ...(includeNurgleBodyProbe ? {nurgleBodies: nurgleBodies()} : {}),
       };
       return true;
     };
@@ -685,6 +705,45 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false, i
       }
     }
   }, {afterFrame: captureAfterFrame, includeMotifProbe, includeNurgleBodyProbe});
+}
+
+// This remains at the public browser boundary. It records only approved
+// decoded ambient ImageBitmaps handed to the live AmbientCanvas GPU uploader.
+async function installAmbientGpuUploadProbe(page) {
+  await page.addInitScript(() => {
+    const blobs = new WeakMap(), bitmaps = new WeakMap();
+    const allowed = /^\/cattasks\/ambient\/nurgle\//;
+    const originalBlob = Response.prototype.blob;
+    Response.prototype.blob = async function () {
+      const blob = await originalBlob.call(this);
+      const path = new URL(this.url).pathname;
+      if (allowed.test(path)) blobs.set(blob, path);
+      return blob;
+    };
+    const originalBitmap = window.createImageBitmap;
+    if (originalBitmap) window.createImageBitmap = async function (...args) {
+      const bitmap = await originalBitmap.apply(this, args);
+      const path = blobs.get(args[0]);
+      if (path) bitmaps.set(bitmap, path);
+      return bitmap;
+    };
+    window.__cattasksNurgleGpuUploads = new Set();
+    for (const prototype of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
+      if (!prototype) continue;
+      for (const method of ["texImage2D", "texSubImage2D"]) {
+        const original = prototype[method];
+        if (!original) continue;
+        prototype[method] = function (...args) {
+          const result = original.apply(this, args);
+          if (this.canvas?.closest("[data-cattasks-ambient]")) for (const arg of args) {
+            const path = bitmaps.get(arg);
+            if (path) window.__cattasksNurgleGpuUploads.add(path);
+          }
+          return result;
+        };
+      }
+    }
+  });
 }
 
 async function renderedAmbientFrame(page, delay = 120) {
@@ -2161,17 +2220,32 @@ function assertApprovedMotif(samples, theme, label) {
 }
 
 function assertAnimatedNurgleBodies(samples, label) {
-  for (const actor of ["Puzan", "Mokhovik"]) {
-    const bodies = samples.map(frame => frame.nurgleBodies?.find(body => body.label === actor)).filter(body => body?.signature);
-    assert.ok(bodies.length >= 3, `${label} renders the approved ${actor} body in independently captured public frames`);
-    assert.ok(bodies.every(body => body.width >= 9 && body.height >= 9), `${label} keeps the ${actor} body as a substantial rendered silhouette rather than an incidental pixel`);
-    assert.ok(new Set(bodies.map(body => body.signature)).size >= 2, `${label} advances the rendered ${actor} animation instead of leaving one static silhouette`);
-  }
+  const compositions = samples.map(frame => (frame.nurgleBodies ?? []).filter(body => body.signature));
+  assert.ok(compositions.filter(bodies => bodies.length >= 2).length >= 3, `${label} renders two substantial Nurgle creature bodies in independently captured public frames`);
+  const bodies = compositions.flat();
+  assert.ok(bodies.every(body => body.width >= 9 && body.height >= 9), `${label} keeps each Nurgle body as a substantial rendered silhouette rather than an incidental pixel`);
+  assert.ok(new Set(bodies.map(body => body.signature)).size >= 3, `${label} advances the observed two-body composition instead of leaving static silhouettes`);
 }
 
-function assertNurgleBodiesAbsent(samples, label) {
-  for (const actor of ["Puzan", "Mokhovik"]) {
-    assert.equal(samples.some(frame => frame.nurgleBodies?.find(body => body.label === actor)?.signature), false, `${label} does not mistake moss or an outer canvas region for the unavailable ${actor} body`);
+async function waitForAnimatedNurgleBodies(page, label) {
+  const deadline = Date.now() + 12_000;
+  while (Date.now() < deadline) {
+    const samples = await motifSamples(page, 4, 280);
+    const bodies = samples.flatMap(frame => (frame.nurgleBodies ?? []).filter(body => body.signature));
+    if (samples.filter(frame => (frame.nurgleBodies ?? []).filter(body => body.signature).length >= 2).length >= 3
+      && new Set(bodies.map(body => body.signature)).size >= 3) return samples;
+    await page.waitForTimeout(180);
+  }
+  assert.fail(`${label} reaches several public frames with an animated two-body Nurgle composition`);
+}
+
+async function waitForNurgleGpuUploads(page, label) {
+  const deadline = Date.now() + 20_000;
+  while (true) {
+    const uploads = await page.evaluate(() => [...window.__cattasksNurgleGpuUploads]);
+    if (nurgleActionPaths.every(path => uploads.includes(path))) return uploads;
+    if (Date.now() >= deadline) assert.fail(`${label} uploads every authored Puzan and Mokhovik action through the live AmbientCanvas GPU boundary`);
+    await page.waitForTimeout(80);
   }
 }
 
@@ -2212,6 +2286,7 @@ test("Nurgle Motion loads the approved Mokhovik and Puzan v2 sheets across real 
     // real route, canvas and navigation remain exercised.
     const assets = new Map();
     await installAmbientFramebufferProbe(page, true, true, true);
+    await installAmbientGpuUploadProbe(page);
     const diagnostics = await prepare(page);
     await chooseTheme(page, "Nurgle");
     await expectAmbient(page, "nurgle", "running");
@@ -2228,15 +2303,18 @@ test("Nurgle Motion loads the approved Mokhovik and Puzan v2 sheets across real 
     }
     assert.deepEqual(assets, nurgleV2Assets, "Nurgle Motion receives exactly the approved Mokhovik and Puzan v2 flight/turn sheets");
 
-    const taskFrames = await motifSamples(page, 4, 280);
+    const taskFrames = await waitForAnimatedNurgleBodies(page, "1920px Nurgle Task");
     assertApprovedMotif(taskFrames, "Nurgle", "1920px Nurgle Task");
     assertAnimatedNurgleBodies(taskFrames, "1920px Nurgle Task");
+    await waitForNurgleGpuUploads(page, "1920px Nurgle Task");
+    await page.evaluate(() => { window.__cattasksNurgleGpuUploads = new Set(); });
     await page.getByRole("button", {name: "All tasks", exact: true}).click();
     await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
     await expectAmbient(page, "nurgle", "running");
-    const allTasksFrames = await motifSamples(page, 4, 280);
+    const allTasksFrames = await waitForAnimatedNurgleBodies(page, "1920px Nurgle All tasks");
     assertApprovedMotif(allTasksFrames, "Nurgle", "1920px Nurgle All tasks");
     assertAnimatedNurgleBodies(allTasksFrames, "1920px Nurgle All tasks");
+    await waitForNurgleGpuUploads(page, "1920px Nurgle All tasks");
 
     const surface = await ambientSurface(page);
     assert.equal(surface.canvasCount, 1, "Nurgle navigation preserves one real ambient canvas rather than leaving a ghost layer");
@@ -2255,15 +2333,52 @@ test("Nurgle Motion keeps one nonblocking ambient surface when an approved turn 
   const observed = observeNurgleRequests(page);
   try {
     // A zero-content success response is a controlled, harmless decoder
-    // failure: it exercises the app's asset fallback without a real network
+    // failure: it exercises the renderer's response without a real network
     // outage or any production implementation knowledge.
-    await page.route("**/cattasks/ambient/nurgle/mokhovik/turn.png", route => route.fulfill({status: 204}));
+    let interceptedTurn = false;
+    await page.route(url => {
+      const requestUrl = new URL(url);
+      return requestUrl.pathname === "/cattasks/ambient/nurgle/mokhovik/turn.png"
+        && requestUrl.searchParams.get("revision") === "20261201";
+    }, route => {
+      interceptedTurn = true;
+      return route.fulfill({status: 204});
+    });
     await installAmbientFramebufferProbe(page, true, true, true);
+    await installAmbientGpuUploadProbe(page);
     const diagnostics = await prepare(page);
     await chooseTheme(page, "Nurgle");
+    const preFailureDeadline = Date.now() + 3_000;
+    let beforeFailureFrames = null;
+    while (!beforeFailureFrames && Date.now() < preFailureDeadline) {
+      const candidateFrames = await motifSamples(page, 2, 120);
+      if (candidateFrames.some(frame => frame.nurgleBodies?.filter(body => body.signature).length >= 2)) beforeFailureFrames = candidateFrames;
+    }
+    assert.ok(beforeFailureFrames, "the rendered Nurgle scene starts with two substantial creature bodies before the failed turn is retired");
     await waitForObservedNurglePaths(page, observed.requests, ["/cattasks/ambient/nurgle/mokhovik/turn.png"], "missing-turn fallback");
+    assert.equal(interceptedTurn, true, "the exact revised Mokhovik turn request is intercepted rather than merely observed");
     await expectAmbient(page, "nurgle", "running");
-    assertNurgleBodiesAbsent(await motifSamples(page, 2, 120), "missing-turn fallback");
+    // A prefetch alone cannot establish the actor omission contract. Observe
+    // the real rendered scene until the controller reaches the failed turn
+    // boundary, with the unaffected Puzan still visibly present.
+    let missingTurnFrames = null;
+    const omissionDeadline = Date.now() + 15_000;
+    while (!missingTurnFrames && Date.now() < omissionDeadline) {
+      const candidateFrames = await motifSamples(page, 2, 120);
+      const oneBodyVisible = candidateFrames.some(frame => frame.nurgleBodies?.filter(body => body.signature).length === 1);
+      if (oneBodyVisible) missingTurnFrames = candidateFrames;
+      else await page.waitForTimeout(220);
+    }
+    assert.ok(missingTurnFrames, "missing-turn fallback reaches a rendered one-body omission boundary");
+    const uploads = await page.evaluate(() => [...window.__cattasksNurgleGpuUploads]);
+    assert.ok(uploads.includes("/cattasks/ambient/nurgle/puzan/turn.png"), "the remaining rendered creature is bound from Puzan's revised turn sheet");
+    assert.ok(uploads.includes("/cattasks/ambient/nurgle/puzan/idle.png"), "the remaining rendered creature retains Puzan's authored idle bridge");
+    assert.ok(uploads.includes("/cattasks/ambient/nurgle/puzan/takeoff.png"), "the remaining rendered creature retains Puzan's authored takeoff action");
+    assert.equal(uploads.includes("/cattasks/ambient/nurgle/mokhovik/turn.png"), false, "the failed Mokhovik turn never becomes a GPU-uploaded fallback texture");
+    // A corrupt current Mokhovik sheet omits only that affected actor.  The
+    // approved replacement policy must not erase the independent Puzan actor
+    // or substitute either creature with the retired fly-only artwork.
+    assert.ok(missingTurnFrames.some(frame => frame.nurgleBodies?.filter(body => body.signature).length === 1), "missing-turn fallback removes exactly one of the two rendered creature bodies");
     let surface = await ambientSurface(page);
     assert.equal(surface.canvasCount, 1, "a missing Nurgle turn sheet leaves exactly one fallback ambient canvas on Task");
     assert.equal(surface.pointerEvents, "none", "the fallback ambient layer cannot intercept Task controls");

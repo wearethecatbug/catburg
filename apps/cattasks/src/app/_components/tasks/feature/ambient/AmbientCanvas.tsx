@@ -1,10 +1,11 @@
 'use client';
 
 import {useEffect, useRef, useState} from 'react';
-import type {AnimatedSprite, Application, CanvasSource, Container, Graphics, ImageSource, Matrix, Sprite, Texture, Ticker} from 'pixi.js';
+import type {Application, CanvasSource, Container, Graphics, ImageSource, Matrix, Sprite, Texture} from 'pixi.js';
 import type {CatTasksTheme} from '../../Browser TSX Components/taskDashboard/CatTasksTheme';
 import {measureAmbientGeometry, protectedAmbientElements, type AmbientGeometry, type AmbientPoint, type AmbientRect} from './ambient-anchors';
 import {createBroadButterflyRoute, createFallbackButterflyRoute, type ButterflyRoute} from './butterfly-route';
+import {CreatureMotion} from './creature-motion';
 
 type Props = {theme: CatTasksTheme; motionEnabled: boolean};
 type Pixi = typeof import('pixi.js');
@@ -19,17 +20,14 @@ type CatbeetleArt = {bitmap: ImageBitmap; source: ImageSource; wing: Texture};
 type CatbeetleActionArt = {bitmap: ImageBitmap; source: ImageSource; frames: readonly Texture[]};
 type CatbeetleView = {body: Sprite; frames: readonly Texture[]; nearWing: Sprite; farWing: Sprite; nearWingMatrix: Matrix; farWingMatrix: Matrix; scale: number};
 type CatbeetleRoute = Readonly<{support: AmbientPoint; flightStart: AmbientPoint; tiredStart: AmbientPoint; approach: AmbientPoint; sleep: AmbientPoint}>;
-type NurgleClip = {bitmap: ImageBitmap; source: ImageSource; frames: readonly Texture[]};
-type NurgleArt = {puzan: {fly: NurgleClip; turn: NurgleClip}; mokhovik: {fly: NurgleClip; turn: NurgleClip}};
-type NurgleView = {body: AnimatedSprite; fly: readonly Texture[]; turn: readonly Texture[]; facing: 'left' | 'right'; initialized: boolean; turning: boolean};
 type FireflyArt = {source: CanvasSource; texture: Texture};
 type FireflyView = {halo: Sprite; core: Graphics};
 type DeityEffect = {accent: Container; secondary?: Container};
 type BeeStop = Readonly<{point: AmbientPoint; landed: boolean; routeCeiling?: number}>;
 type BeeTiming = Readonly<{hold: number; travel: number}>;
 type BeeTransition = Readonly<{from: AmbientPoint; controlA: AmbientPoint; controlB: AmbientPoint; to: AmbientPoint; startedAt: number; duration: number; targetOffset: number; hidden: boolean; startDirection: number; endDirection: number; bodyTexture: Texture; bodyNextTexture: Texture; bodyAlpha: number; bodyNextAlpha: number; frontWing: readonly [number, number, number]; rearWing: readonly [number, number, number]}>;
-type Motif = {node: Container; wings?: readonly [Graphics, Graphics]; bee?: BeeView; butterfly?: ButterflyView; butterflyRoute?: ButterflyRoute; butterflyBroadRoute?: boolean; butterflyVisibleSamples?: readonly AmbientPoint[]; catbeetle?: CatbeetleView; catbeetleRoute?: CatbeetleRoute; nurgle?: NurgleView; firefly?: FireflyView; deity?: DeityEffect; species?: LightSpecies; zone: AmbientRect; phase: number; halfWidth: number; halfHeight: number; originX: number; originY: number; pulsePeriod: number; beeStops?: readonly BeeStop[]; beeControls?: readonly (readonly [AmbientPoint, AmbientPoint])[]; beeTimings?: readonly BeeTiming[]; beeCycleDuration?: number; beeSway?: number; beePage?: AmbientGeometry['page']; beeVelocity?: AmbientPoint; beeEpoch?: number; beeTransition?: BeeTransition};
-type DrawnMotif = Pick<Motif, 'node' | 'wings' | 'bee' | 'butterfly' | 'catbeetle' | 'nurgle' | 'firefly' | 'deity' | 'species' | 'halfWidth' | 'halfHeight'> & {preferredScale?: number};
+type Motif = {node: Container; wings?: readonly [Graphics, Graphics]; bee?: BeeView; butterfly?: ButterflyView; butterflyRoute?: ButterflyRoute; butterflyBroadRoute?: boolean; butterflyVisibleSamples?: readonly AmbientPoint[]; catbeetle?: CatbeetleView; catbeetleRoute?: CatbeetleRoute; firefly?: FireflyView; deity?: DeityEffect; species?: LightSpecies; zone: AmbientRect; phase: number; halfWidth: number; halfHeight: number; originX: number; originY: number; pulsePeriod: number; beeStops?: readonly BeeStop[]; beeControls?: readonly (readonly [AmbientPoint, AmbientPoint])[]; beeTimings?: readonly BeeTiming[]; beeCycleDuration?: number; beeSway?: number; beePage?: AmbientGeometry['page']; beeVelocity?: AmbientPoint; beeEpoch?: number; beeTransition?: BeeTransition};
+type DrawnMotif = Pick<Motif, 'node' | 'wings' | 'bee' | 'butterfly' | 'catbeetle' | 'firefly' | 'deity' | 'species' | 'halfWidth' | 'halfHeight'> & {preferredScale?: number};
 const palette: Record<CatTasksTheme, readonly [number, number]> = {
     light: [0xffc35b, 0x8db7a2], dark: [0xf1d96f, 0x98ce72], khorne: [0xe66538, 0x922c24],
     nurgle: [0xb4d85e, 0x467a52], slaanesh: [0xeaa1dd, 0xc6c0ed], tzeentch: [0x76d8ff, 0xcd9bff],
@@ -42,19 +40,6 @@ const BEE_ATLAS_CROPS = {
 } as const;
 const CATBEETLE_WING_ATLAS = '/cattasks/ambient/catbeetle-flight-v2-atlas.webp';
 const CATBEETLE_ACTION_ATLAS = '/cattasks/ambient/catbeetle-actions-v3.webp';
-const NURGLE_ATLASES = {
-    puzan: {fly: '/cattasks/ambient/nurgle/puzan/fly.png', turn: '/cattasks/ambient/nurgle/puzan/turn.png'},
-    mokhovik: {fly: '/cattasks/ambient/nurgle/mokhovik/fly.png', turn: '/cattasks/ambient/nurgle/mokhovik/turn.png'},
-} as const;
-const NURGLE_FRAME_SIZE = 256;
-const NURGLE_FLY_SCALE = .3125;
-// Bounds are measured from the union of every opaque fly/turn pixel, then
-// expanded by two source pixels. Keeping the visual centre at the motif
-// origin avoids budgeting the 90%-anchor's transparent upper frame.
-const NURGLE_BOUNDS = {
-    puzan: {halfWidth: 108, halfHeight: 104.5, childOffsetY: 100.9},
-    mokhovik: {halfWidth: 114, halfHeight: 95, childOffsetY: 91.4},
-} as const;
 const BUTTERFLY_ATLASES = [
     {url: '/cattasks/ambient/butterfly-copper-atlas.webp', kind: 'copper' as const, frames: {dorsal: [45, 10, 185, 251, 3, 154], ventral: [302, 10, 185, 252, 3, 153], side: [39, 320, 180, 107, 97, 73], front: [332, 319, 102, 131, 51, 82]}},
     {url: '/cattasks/ambient/butterfly-violet-atlas.webp', kind: 'violet' as const, frames: {dorsal: [44, 7, 192, 258, 3, 134], ventral: [303, 7, 191, 258, 3, 134], side: [44, 333, 184, 94, 102, 64], front: [342, 325, 87, 132, 43, 81]}},
@@ -188,53 +173,6 @@ function disposeCatbeetleActionArt(art: CatbeetleActionArt | null) {
     if (!art) return;
     art.frames.forEach(texture => texture.destroy(false));
     art.source.destroy(); art.bitmap.close();
-}
-
-function disposeNurgleClip(clip: NurgleClip | null) {
-    if (!clip) return;
-    clip.frames.forEach(texture => texture.destroy(false));
-    clip.source.destroy(); clip.bitmap.close();
-}
-
-function disposeNurgleArt(art: NurgleArt | null) {
-    if (!art) return;
-    for (const variant of Object.values(art)) {
-        disposeNurgleClip(variant.fly); disposeNurgleClip(variant.turn);
-    }
-}
-
-async function loadNurgleClip(pixi: Pixi, url: string, rows: number, signal: AbortSignal): Promise<NurgleClip | null> {
-    let bitmap: ImageBitmap | null = null, source: ImageSource | null = null;
-    const frames: Texture[] = [];
-    try {
-        const response = await fetch(url, {signal});
-        if (!response.ok) return null;
-        bitmap = await createImageBitmap(await response.blob());
-        if (bitmap.width !== NURGLE_FRAME_SIZE * 8 || bitmap.height !== NURGLE_FRAME_SIZE * rows) { bitmap.close(); return null; }
-        source = new pixi.ImageSource({resource: bitmap});
-        for (let index = 0; index < rows * 8; index += 1) {
-            const x = index % 8 * NURGLE_FRAME_SIZE, y = Math.floor(index / 8) * NURGLE_FRAME_SIZE;
-            frames.push(new pixi.Texture({source, frame: new pixi.Rectangle(x, y, NURGLE_FRAME_SIZE, NURGLE_FRAME_SIZE), label: `cattasks-nurgle-${url.split('/').slice(-2).join('-')}-${index}`}));
-        }
-        return {bitmap, source, frames};
-    } catch {
-        frames.forEach(texture => texture.destroy(false));
-        source?.destroy(); bitmap?.close();
-        return null;
-    }
-}
-
-async function loadNurgleArt(pixi: Pixi, signal: AbortSignal): Promise<NurgleArt | null> {
-    const clips = await Promise.all([
-        loadNurgleClip(pixi, NURGLE_ATLASES.puzan.fly, 4, signal), loadNurgleClip(pixi, NURGLE_ATLASES.puzan.turn, 3, signal),
-        loadNurgleClip(pixi, NURGLE_ATLASES.mokhovik.fly, 4, signal), loadNurgleClip(pixi, NURGLE_ATLASES.mokhovik.turn, 3, signal),
-    ]);
-    const [puzanFly, puzanTurn, mokhovikFly, mokhovikTurn] = clips;
-    if (puzanFly && puzanTurn && mokhovikFly && mokhovikTurn) {
-        return {puzan: {fly: puzanFly, turn: puzanTurn}, mokhovik: {fly: mokhovikFly, turn: mokhovikTurn}};
-    }
-    clips.forEach(disposeNurgleClip);
-    return null;
 }
 
 /** A single owned texture gives Dark a continuous falloff instead of ring bands. */
@@ -438,49 +376,7 @@ function insect(pixi: Pixi, species: LightSpecies): DrawnMotif {
     if (species === 'butterfly') return {node, wings: [left, right], species, halfWidth: 15, halfHeight: 11};
     return {node, wings: [left, right], species, halfWidth: 13, halfHeight: 11};
 }
-function nurgleFly(pixi: Pixi, art: NurgleArt, variant: keyof NurgleArt): DrawnMotif {
-    const node = new pixi.Container();
-    const clips = art[variant];
-    const bounds = NURGLE_BOUNDS[variant];
-    const facing: NurgleView['facing'] = variant === 'puzan' ? 'left' : 'right';
-    // This instance remains on AmbientCanvas's one ticker: AnimatedSprite's
-    // shared ticker is disabled and it is advanced from the owner tick.
-    const body = new pixi.AnimatedSprite({textures: [...clips.fly.frames], autoUpdate: false, autoPlay: true, loop: true, animationSpeed: 32 / 60, anchor: {x: .5, y: .9}});
-    body.scale.x = facing === 'left' ? 1 : -1;
-    body.position.y = bounds.childOffsetY;
-    body.eventMode = 'none';
-    node.addChild(body);
-    return {node, nurgle: {body, fly: clips.fly.frames, turn: clips.turn.frames, facing, initialized: false, turning: false}, halfWidth: bounds.halfWidth, halfHeight: bounds.halfHeight, preferredScale: NURGLE_FLY_SCALE};
-}
-
-function updateNurgle(entry: Motif, ticker: Ticker, direction: -1 | 0 | 1) {
-    const view = entry.nurgle;
-    if (!view) return false;
-    if (!view.initialized && direction) {
-        // Establish the initial facing from the actual route. A turn only
-        // represents a later reversal, never a manufactured first movement.
-        view.facing = direction > 0 ? 'right' : 'left'; view.body.scale.x = view.facing === 'left' ? 1 : -1; view.initialized = true;
-    }
-    if (!view.turning && direction) {
-        const nextFacing: NurgleView['facing'] = direction > 0 ? 'right' : 'left';
-        if (nextFacing !== view.facing) {
-            // The supplied turn is drawn left→right. Reverse its frames when
-            // returning right→left; it remains unmirrored while playing.
-            view.turning = true; view.body.stop(); view.body.textures = nextFacing === 'right' ? [...view.turn] : [...view.turn].reverse();
-            view.body.scale.x = 1; view.body.loop = false; view.body.animationSpeed = 24 / 60;
-            view.body.onComplete = () => {
-                view.facing = nextFacing; view.turning = false;
-                view.body.textures = [...view.fly]; view.body.scale.x = nextFacing === 'left' ? 1 : -1;
-                view.body.loop = true; view.body.animationSpeed = 32 / 60; view.body.gotoAndPlay(0);
-            };
-            view.body.gotoAndPlay(0);
-        }
-    }
-    view.body.update(ticker);
-    return view.turning;
-}
-
-function motif(pixi: Pixi, theme: CatTasksTheme, kind: number, beeArt: BeeArt | null, butterflyArt: readonly ButterflyArt[], nurgleArt: NurgleArt | null, fireflyArt: FireflyArt | null, wide: boolean): DrawnMotif {
+function motif(pixi: Pixi, theme: CatTasksTheme, kind: number, beeArt: BeeArt | null, butterflyArt: readonly ButterflyArt[], fireflyArt: FireflyArt | null, wide: boolean): DrawnMotif {
     const [primary, secondary] = palette[theme];
     if (theme === 'light') {
         const species = kind % 3 === 0 ? 'butterfly' : 'bee';
@@ -503,9 +399,8 @@ function motif(pixi: Pixi, theme: CatTasksTheme, kind: number, beeArt: BeeArt | 
         node.addChild(moss);
         return {node, deity: {accent: moss}, halfWidth: 28, halfHeight: 11};
     } else if (theme === 'nurgle') {
-        if (nurgleArt && kind < 2) return nurgleFly(pixi, nurgleArt, kind === 0 ? 'puzan' : 'mokhovik');
-        // Never substitute the retired procedural fly while authored art is
-        // loading or unavailable. The retained haze is still safe decoration.
+        // The authored creatures live in CreatureMotion. This scene retains
+        // only independent moss/haze and never substitutes retired fly art.
         return {node, halfWidth: 0, halfHeight: 0};
     } else if (theme === 'khorne') {
         // Sparse tapered sparks rise through the existing CSS-anchored heat;
@@ -756,7 +651,7 @@ function beeTransitionClearOfCatbeetle(route: CatbeetleRoute, cat: Motif, bee: M
     const catSamples = Array.from({length: 96}, (_, index) => catbeetleState(route, index / 96 * 26).point);
     return bridge.every(point => catSamples.every(other => Math.abs(point.x - other.x) > beeExtent.x + catExtent.x + 8 || Math.abs(point.y - other.y) > beeExtent.y + catExtent.y + 8));
 }
-function populate(pixi: Pixi, scene: Container, geometry: AmbientGeometry, theme: CatTasksTheme, beeArt: BeeArt | null, butterflyArt: readonly ButterflyArt[], nurgleArt: NurgleArt | null, catbeetleArt: CatbeetleArt | null, catbeetleActionArt: CatbeetleActionArt | null, fireflyArt: FireflyArt | null, capybaraCompact: boolean, previous: readonly Motif[], elapsed: number): Motif[] {
+function populate(pixi: Pixi, scene: Container, geometry: AmbientGeometry, theme: CatTasksTheme, beeArt: BeeArt | null, butterflyArt: readonly ButterflyArt[], catbeetleArt: CatbeetleArt | null, catbeetleActionArt: CatbeetleActionArt | null, fireflyArt: FireflyArt | null, capybaraCompact: boolean, previous: readonly Motif[], elapsed: number): Motif[] {
     // Dirty rebuilds own every motif and its GraphicsContext.
     const retainedBee = theme === 'light' ? previous.find(entry => entry.bee && entry.node.parent === scene) : undefined;
     if (retainedBee) scene.removeChild(retainedBee.node);
@@ -815,7 +710,7 @@ function populate(pixi: Pixi, scene: Container, geometry: AmbientGeometry, theme
         if (reuseRetainedBee) retainedBeeConsumed = true;
         const drawn = reuseRetainedBee
             ? {...retainedBee!, halfWidth: 167, halfHeight: 160, preferredScale: BEE_PREFERRED_SCALE}
-            : motif(pixi, theme, index, isSpriteBee ? beeArt : null, butterflyArt, nurgleArt, fireflyArt, !narrow);
+            : motif(pixi, theme, index, isSpriteBee ? beeArt : null, butterflyArt, fireflyArt, !narrow);
         const broadButterflyZone = {x: 8, y: 8, width: geometry.width - 16, height: geometry.height - 16};
         const broadRoute = isButterflySlot && !capybaraCompact
             ? createBroadButterflyRoute(geometry, {x: drawn.halfWidth * (drawn.preferredScale ?? 1), y: drawn.halfHeight * (drawn.preferredScale ?? 1)}, Math.floor(index / 3))
@@ -1296,22 +1191,20 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
     const pixiRef = useRef<Pixi | null>(null);
     const appRef = useRef<Application | null>(null);
     const sceneRef = useRef<Container | null>(null);
+    const creaturesRef = useRef<CreatureMotion | null>(null);
     const tickRef = useRef<((ticker: {deltaMS: number}) => void) | null>(null);
     const geometry = useRef<AmbientGeometry | null>(null);
     const motifs = useRef<Motif[]>([]);
     const beeArtRef = useRef<BeeArt | null>(null);
     const butterflyArtRef = useRef<ButterflyArt[]>([]);
-    const nurgleArtRef = useRef<NurgleArt | null>(null);
     const catbeetleArtRef = useRef<CatbeetleArt | null>(null);
     const catbeetleActionArtRef = useRef<CatbeetleActionArt | null>(null);
     const fireflyArtRef = useRef<FireflyArt | null>(null);
     const startLightArtRef = useRef<(() => void) | null>(null);
-    const startNurgleArtRef = useRef<(() => void) | null>(null);
     const activeElapsed = useRef(0);
     const [ready, setReady] = useState(false);
     const [beeArtVersion, setBeeArtVersion] = useState(0);
     const [butterflyArtVersion, setButterflyArtVersion] = useState(0);
-    const [nurgleArtVersion, setNurgleArtVersion] = useState(0);
     const [catbeetleArtVersion, setCatbeetleArtVersion] = useState(0);
     const [boundTheme, setBoundTheme] = useState<CatTasksTheme>();
     const [running, setRunning] = useState(false);
@@ -1324,12 +1217,11 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
         const assetAbort = new AbortController();
         let ownedBeeArt: BeeArt | null = null;
         let ownedButterflyArt: ButterflyArt[] = [];
-        let ownedNurgleArt: NurgleArt | null = null;
+        let ownedCreatures: CreatureMotion | null = null;
         let ownedCatbeetleArt: CatbeetleArt | null = null;
         let ownedCatbeetleActionArt: CatbeetleActionArt | null = null;
         let ownedFireflyArt: FireflyArt | null = null;
         let startLightArt: (() => void) | null = null;
-        let startNurgleArt: (() => void) | null = null;
         void import('pixi.js').then(async pixi => {
             if (disposed || !target.isConnected) return;
             const app = new pixi.Application();
@@ -1339,8 +1231,11 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
                 app.ticker.remove(app.render, app);
                 app.canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
                 target.appendChild(app.canvas); app.ticker.start();
-                const scene = new pixi.Container(); app.stage.addChild(scene);
+                const scene = new pixi.Container();
+                const creatureLayer = new pixi.Container();
+                app.stage.addChild(scene, creatureLayer);
                 ownedFireflyArt = createFireflyArt(pixi); fireflyArtRef.current = ownedFireflyArt;
+                ownedCreatures = new CreatureMotion(pixi, creatureLayer); creaturesRef.current = ownedCreatures;
                 pixiRef.current = pixi; appRef.current = app; sceneRef.current = scene; setReady(true);
                 let lightArtStarted = false;
                 startLightArt = () => {
@@ -1376,19 +1271,6 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
                 };
                 startLightArtRef.current = startLightArt;
                 if (latest.current.theme === 'light') startLightArt();
-                let nurgleArtStarted = false;
-                startNurgleArt = () => {
-                    if (nurgleArtStarted || disposed || !target.isConnected || appRef.current !== app || latest.current.theme !== 'nurgle' || !latest.current.motionEnabled) return;
-                    nurgleArtStarted = true;
-                    void (async () => {
-                        const art = await loadNurgleArt(pixi, assetAbort.signal);
-                        if (!art || disposed || !target.isConnected || appRef.current !== app) { disposeNurgleArt(art); return; }
-                        ownedNurgleArt = art; nurgleArtRef.current = art;
-                        if (latest.current.theme === 'nurgle') setNurgleArtVersion(version => version + 1);
-                    })();
-                };
-                startNurgleArtRef.current = startNurgleArt;
-                startNurgleArt();
             } catch {
                 // A rejected renderer may not have created the Application
                 // renderer at all; only dispose the locally constructed stage.
@@ -1407,18 +1289,17 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
         return () => {
             disposed = true; assetAbort.abort(); setReady(false);
             if (startLightArtRef.current === startLightArt) startLightArtRef.current = null;
-            if (startNurgleArtRef.current === startNurgleArt) startNurgleArtRef.current = null;
             const app = appRef.current; if (app && tickRef.current) app.ticker.remove(tickRef.current);
             tickRef.current = null; motifs.current = []; activeElapsed.current = 0; sceneRef.current?.destroy({children: true, context: true}); sceneRef.current = null; appRef.current = null; pixiRef.current = null;
             if (beeArtRef.current === ownedBeeArt) beeArtRef.current = null;
             if (butterflyArtRef.current === ownedButterflyArt) butterflyArtRef.current = [];
-            if (nurgleArtRef.current === ownedNurgleArt) nurgleArtRef.current = null;
+            if (creaturesRef.current === ownedCreatures) creaturesRef.current = null;
             if (catbeetleArtRef.current === ownedCatbeetleArt) catbeetleArtRef.current = null;
             if (catbeetleActionArtRef.current === ownedCatbeetleActionArt) catbeetleActionArtRef.current = null;
             if (fireflyArtRef.current === ownedFireflyArt) fireflyArtRef.current = null;
             disposeBeeArt(ownedBeeArt); ownedBeeArt = null;
             disposeButterflyArt(ownedButterflyArt); ownedButterflyArt = [];
-            disposeNurgleArt(ownedNurgleArt); ownedNurgleArt = null;
+            ownedCreatures?.destroy(); ownedCreatures = null;
             disposeCatbeetleArt(ownedCatbeetleArt); ownedCatbeetleArt = null;
             disposeCatbeetleActionArt(ownedCatbeetleActionArt); ownedCatbeetleActionArt = null;
             disposeFireflyArt(ownedFireflyArt); ownedFireflyArt = null;
@@ -1430,10 +1311,6 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
     useEffect(() => {
         if (ready && theme === 'light') startLightArtRef.current?.();
     }, [ready, theme]);
-
-    useEffect(() => {
-        if (ready && theme === 'nurgle' && motionEnabled) startNurgleArtRef.current?.();
-    }, [ready, theme, motionEnabled]);
 
     useEffect(() => {
         const target = host.current, root = target?.parentElement, app = appRef.current, scene = sceneRef.current, pixi = pixiRef.current;
@@ -1452,7 +1329,8 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
             geometry.current = measureAmbientGeometry(root, app.canvas, app.screen.width, app.screen.height, elements);
             if (disposed || !geometry.current) return;
             const capybaraCompact = root.querySelector('[data-cattasks-header="capybara"]')?.getAttribute('data-capybara-compact') === 'true';
-            motifs.current = populate(pixi, scene, geometry.current, latest.current.theme, beeArtRef.current, butterflyArtRef.current, nurgleArtRef.current, catbeetleArtRef.current, catbeetleActionArtRef.current, fireflyArtRef.current, capybaraCompact, motifs.current, activeElapsed.current);
+            motifs.current = populate(pixi, scene, geometry.current, latest.current.theme, beeArtRef.current, butterflyArtRef.current, catbeetleArtRef.current, catbeetleActionArtRef.current, fireflyArtRef.current, capybaraCompact, motifs.current, activeElapsed.current);
+            creaturesRef.current?.sync(latest.current.theme, geometry.current, latest.current.motionEnabled);
             for (const entry of motifs.current) { if (entry.bee) updateBee(entry, activeElapsed.current); else if (entry.butterfly) updateButterfly(entry, activeElapsed.current); else if (entry.catbeetle) updateCatbeetle(entry, activeElapsed.current); }
             setBoundTheme(latest.current.theme); app.render();
         };
@@ -1476,7 +1354,7 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
         mutations.observe(root, {subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'aria-expanded', 'data-cattasks-theme', 'data-cattasks-page']});
         window.addEventListener('resize', dirty); window.addEventListener('scroll', dirty, {capture: true, passive: true}); dirty();
         return () => { disposed = true; if (frame) cancelAnimationFrame(frame); fonts.removeEventListener('loadingdone', afterFonts); observer.disconnect(); mutations.disconnect(); window.removeEventListener('resize', dirty); window.removeEventListener('scroll', dirty, true); };
-    }, [ready, theme, beeArtVersion, butterflyArtVersion, nurgleArtVersion, catbeetleArtVersion]);
+    }, [ready, theme, motionEnabled, beeArtVersion, butterflyArtVersion, catbeetleArtVersion]);
 
     useEffect(() => {
         const app = appRef.current, root = host.current?.parentElement;
@@ -1506,6 +1384,7 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
                 const dt = Math.min(50, Math.max(0, ticker.deltaMS)) / 1000;
                 const elapsed = activeElapsed.current += dt;
                 const activeTheme = latest.current.theme;
+                creaturesRef.current?.update(dt);
                 for (const entry of motifs.current) {
                     if (activeTheme === 'light' && updateBee(entry, elapsed)) continue;
                     if (activeTheme === 'light' && updateButterfly(entry, elapsed)) continue;
@@ -1533,15 +1412,7 @@ export default function AmbientCanvas({theme, motionEnabled}: Props) {
                         if (travel > 6) nextY = entry.node.y - speed * .55 * dt;
                         else nextY = entry.zone.y + entry.zone.height / 2;
                     }
-                    const previousX = entry.node.x, previousY = entry.node.y;
-                    const fixedNurgleRotation = entry.nurgle ? 0 : rotation;
-                    entry.node.rotation = fixedNurgleRotation; clampNode(entry, nextX, nextY, fixedNurgleRotation);
-                    const nurgleTurning = activeTheme === 'nurgle' && entry.nurgle
-                        ? updateNurgle(entry, ticker as Ticker, Math.sign(entry.node.x - previousX) as -1 | 0 | 1)
-                        : false;
-                    // A drawn turn is an in-place action. Freezing the route
-                    // for its second keeps its registered anchor exact.
-                    if (nurgleTurning) entry.node.position.set(previousX, previousY);
+                    entry.node.rotation = rotation; clampNode(entry, nextX, nextY, rotation);
                     if (entry.wings) {
                         const rate = entry.species === 'butterfly' ? 7 : 18;
                         const beat = entry.species === 'butterfly'
