@@ -780,6 +780,8 @@ test("CatTasks Chaos Tyranid frames preserve local PetStrip behavior across them
   }
 
   try {
+    assert.equal(typeof page.clock?.install, "function", "the supplied Playwright must support deterministic browser clocks");
+    await page.clock.install({time: new Date("2026-12-02T00:00:00Z")});
     const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
     assert.equal(response?.status(), 200, "the real CatTasks workspace responds with HTTP 200");
     await selectTheme("tzeentch");
@@ -817,7 +819,6 @@ test("CatTasks Chaos Tyranid frames preserve local PetStrip behavior across them
     await verifyMotionToggle();
     const strip = page.getByLabel(stripName, {exact: true});
     const feed = strip.getByRole("button", {name: "Feed pet", exact: true});
-    await page.clock.install({time: new Date("2026-12-02T00:00:00Z")});
     await page.clock.runFor(30_000);
     await strip.getByRole("status").filter({hasText: /Pet is sleeping/i}).waitFor({state: "attached", timeout: 39_000});
     const beforeKeyboard = (await foodPositions(strip)).length;
