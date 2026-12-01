@@ -84,13 +84,26 @@ async function installAmbientGpuProbe(page) {
       return blob;
     };
     const originalBitmap = window.createImageBitmap;
+    let bitmapSequence = 0;
+    window.__cattasksAmbientBitmapTokens = [];
     if (originalBitmap) window.createImageBitmap = async function (...args) {
       const bitmap = await originalBitmap.apply(this, args);
       const path = blobs.get(args[0]);
-      if (path) bitmaps.set(bitmap, path);
+      if (path) {
+        const token = {id: ++bitmapSequence, path, closed: false};
+        bitmaps.set(bitmap, token);
+        window.__cattasksAmbientBitmapTokens.push(token);
+      }
       return bitmap;
     };
+    const originalClose = window.ImageBitmap?.prototype?.close;
+    if (originalClose) window.ImageBitmap.prototype.close = function (...args) {
+      const token = bitmaps.get(this);
+      if (token) token.closed = true;
+      return originalClose.apply(this, args);
+    };
     window.__cattasksAmbientGpuUploads = new Set();
+    window.__cattasksAmbientGpuUploadLog = [];
     for (const prototype of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
       if (!prototype) continue;
       for (const method of ["texImage2D", "texSubImage2D"]) {
@@ -101,7 +114,10 @@ async function installAmbientGpuProbe(page) {
           if (this.canvas?.closest("[data-cattasks-ambient]")) {
             for (const arg of args) {
               const path = bitmaps.get(arg);
-              if (path) window.__cattasksAmbientGpuUploads.add(path);
+              if (path) {
+                window.__cattasksAmbientGpuUploads.add(path.path);
+                window.__cattasksAmbientGpuUploadLog.push({path: path.path, tokenId: path.id});
+              }
             }
           }
           return value;
@@ -173,10 +189,20 @@ async function installCopperFramebufferProbe(page) {
           top: Math.min(height, height - (rect.top - box.top) * height / box.height),
         }))
         .filter(rect => rect.right > rect.left && rect.top > rect.bottom);
-      window.__cattasksCopperFrame = {components, protectedRects, width, height, draws: window.__cattasksCopperDraws};
+      window.__cattasksCopperFrameVersion += 1;
+      window.__cattasksCopperFrame = {
+        components,
+        protectedRects,
+        width,
+        height,
+        draws: window.__cattasksCopperDraws,
+        version: window.__cattasksCopperFrameVersion,
+        canvasBox: {left: box.left, top: box.top, width: box.width, height: box.height},
+      };
       window.__cattasksCopperCapture = false;
     };
     window.__cattasksCopperDraws = 0;
+    window.__cattasksCopperFrameVersion = 0;
     window.__cattasksReadCopperFrame = () => window.__cattasksCopperFrame;
     for (const prototype of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
       if (!prototype) continue;
@@ -197,9 +223,49 @@ async function installCopperFramebufferProbe(page) {
 }
 
 async function renderedCopperFrame(page) {
-  await page.evaluate(() => { window.__cattasksCopperCapture = true; });
-  await page.waitForTimeout(120);
+  const previousVersion = await page.evaluate(() => {
+    window.__cattasksCopperCapture = true;
+    return window.__cattasksCopperFrameVersion;
+  });
+  await page.waitForFunction(version => window.__cattasksCopperFrameVersion > version, previousVersion, {timeout: 1_500});
   return page.evaluate(() => window.__cattasksReadCopperFrame());
+}
+
+async function screenshotCopperFootprints(page, frame) {
+  const screenshot = await page.screenshot({type: "png"});
+  const zones = copperFootprints(frame).map(footprint => ({
+    left: frame.canvasBox.left + footprint.left * frame.canvasBox.width / frame.width,
+    right: frame.canvasBox.left + footprint.right * frame.canvasBox.width / frame.width,
+    top: frame.canvasBox.top + (frame.height - footprint.top) * frame.canvasBox.height / frame.height,
+    bottom: frame.canvasBox.top + (frame.height - footprint.bottom) * frame.canvasBox.height / frame.height,
+  }));
+  return page.evaluate(async ({image, zones: sourceZones}) => {
+    const element = new Image();
+    element.src = image;
+    await element.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = element.naturalWidth;
+    canvas.height = element.naturalHeight;
+    const context = canvas.getContext("2d", {willReadFrequently: true});
+    context.drawImage(element, 0, 0);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    const scaleX = canvas.width / innerWidth, scaleY = canvas.height / innerHeight;
+    return sourceZones.map(zone => {
+      const left = Math.max(0, Math.floor(zone.left * scaleX));
+      const right = Math.min(canvas.width, Math.ceil(zone.right * scaleX));
+      const top = Math.max(0, Math.floor(zone.top * scaleY));
+      const bottom = Math.min(canvas.height, Math.ceil(zone.bottom * scaleY));
+      let count = 0, hash = 2166136261;
+      for (let y = top; y < bottom; y += 1) for (let x = left; x < right; x += 1) {
+        const offset = (y * canvas.width + x) * 4;
+        const [r, g, b, a] = pixels.subarray(offset, offset + 4);
+        if (a < 55 || r < 120 || r < g * 1.28 || g < b * 1.1) continue;
+        count += 1;
+        hash = Math.imul(hash ^ (x + y * canvas.width), 16777619);
+      }
+      return {left, right, top, bottom, count, hash: hash >>> 0};
+    });
+  }, {image: `data:image/png;base64,${screenshot.toString("base64")}`, zones});
 }
 
 function copperFootprints(frame) {
@@ -239,45 +305,83 @@ async function waitForCopperFrame(page, label, predicate) {
   }
 }
 
+function screenshotSignature(footprints) {
+  return footprints.map(({left, right, top, bottom, count, hash}) => `${left}:${right}:${top}:${bottom}:${count}:${hash}`).join("|");
+}
+
+async function liveKhorneBitmapTokens(page) {
+  return page.evaluate(() => window.__cattasksAmbientBitmapTokens
+    .filter(token => token.path.includes("/cattasks/ambient/khorne/") && !token.closed)
+    .map(token => ({id: token.id, path: token.path})));
+}
+
+function assertRetainedTokens(expected, actual, label) {
+  const liveIds = new Set(actual.map(token => token.id));
+  for (const creature of ["scorpion", "juggernaut"]) {
+    const initial = expected.filter(token => token.path.includes(`/khorne/${creature}/`));
+    assert.ok(initial.length >= 1, `${label} begins with a live ${creature} ImageBitmap resource`);
+    assert.ok(
+      initial.some(token => liveIds.has(token.id)),
+      `${label} retains one live ${creature} ImageBitmap resource through its natural action boundary: ${JSON.stringify({initial, actual})}`,
+    );
+  }
+}
+
 async function assertCopperMotionToggle(page) {
   const beforePause = await waitForCopperFrame(
     page,
     "Khorne Motion before pause",
     frame => copperFootprints(frame).length >= 2,
   );
+  const running = await screenshotCopperFootprints(page, beforePause);
+  assert.ok(
+    running.every(footprint => footprint.count >= 24),
+    `Khorne Motion has two visible creature footprints before pause: ${JSON.stringify(running)}`,
+  );
+  const retainedTokens = await liveKhorneBitmapTokens(page);
   const appearance = await openAppearance(page);
   const motion = appearance.getByRole("button", {name: "Motion", exact: true});
   await motion.click();
   assert.equal(await motion.getAttribute("aria-pressed"), "false", "Motion control reports that the Khorne scene is paused");
   await page.waitForFunction(() => document.querySelector("[data-cattasks-ambient]")?.getAttribute("data-ambient-state") === "paused");
-
-  const settledPause = await waitForCopperFrame(
-    page,
-    "Khorne Motion pause",
-    frame => copperFootprints(frame).length >= 2,
-  );
-  await page.waitForTimeout(550);
-  const paused = await waitForCopperFrame(
-    page,
-    "Khorne Motion stable pause",
-    frame => copperFootprints(frame).length >= 2,
+  await page.keyboard.press("Escape");
+  await appearance.waitFor({state: "hidden"});
+  await page.waitForTimeout(800);
+  const paused = await screenshotCopperFootprints(page, beforePause);
+  assert.ok(
+    paused.every(footprint => footprint.count >= 24),
+    `Khorne Motion keeps both live creature footprints visible after the appearance panel closes: ${JSON.stringify(paused)}`,
   );
   assert.ok(
-    paused.draws === settledPause.draws || footprintSignature(copperFootprints(paused)) === footprintSignature(copperFootprints(settledPause)),
-    "Khorne Motion stops canvas draws or keeps the visible creature footprints stable for 0.5 seconds",
+    paused.every((footprint, index) => footprint.count >= running[index].count * .6),
+    `Khorne Motion retains most of each visible creature footprint after pause: ${JSON.stringify({running, paused})}`,
   );
+  await page.waitForTimeout(550);
+  const stablePause = await screenshotCopperFootprints(page, beforePause);
+  assert.ok(
+    screenshotSignature(stablePause) === screenshotSignature(paused),
+    "Khorne Motion keeps the same visible footprint and placement for 0.5 seconds after the panel closes",
+  );
+  assertRetainedTokens(retainedTokens, await liveKhorneBitmapTokens(page), "paused Khorne Motion");
 
   const resumedAppearance = await openAppearance(page);
   const resumedMotion = resumedAppearance.getByRole("button", {name: "Motion", exact: true});
   await resumedMotion.click();
   assert.equal(await resumedMotion.getAttribute("aria-pressed"), "true", "Motion control reports that the Khorne scene resumed");
   await page.waitForFunction(() => document.querySelector("[data-cattasks-ambient]")?.getAttribute("data-ambient-state") === "running");
-  await waitForCopperFrame(
+  await page.waitForTimeout(150);
+  assertRetainedTokens(retainedTokens, await liveKhorneBitmapTokens(page), "initial resumed Khorne Motion");
+  const resumed = await waitForCopperFrame(
     page,
     "Khorne Motion resumed",
-    frame => copperFootprints(frame).length >= 2
-      && (frame.draws > paused.draws || footprintSignature(copperFootprints(frame)) !== footprintSignature(copperFootprints(paused))),
+    frame => copperFootprints(frame).length >= 2,
   );
+  const moved = await waitForCopperFrame(
+    page,
+    "Khorne Motion resumed movement",
+    frame => copperFootprints(frame).length >= 2 && footprintSignature(copperFootprints(frame)) !== footprintSignature(copperFootprints(resumed)),
+  );
+  assert.notEqual(footprintSignature(copperFootprints(moved)), footprintSignature(copperFootprints(resumed)), "resumed Khorne Motion advances a visible creature footprint");
   assert.ok(copperFootprints(beforePause).length >= 2, "Khorne pause control begins with two visible creature footprints");
 }
 async function waitForAll(page, received, expected, label) {

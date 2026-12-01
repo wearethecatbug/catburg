@@ -21,12 +21,14 @@ type Actor = {
     actionElapsed: number;
     current: LoadedClip | null;
     next: LoadedClip | null;
+    displayed: LoadedClip | null;
     transitioning: boolean;
     preload: Promise<LoadedClip | null> | null;
     preloadAction: string | null;
     abort: AbortController;
     disposed: boolean;
     failed: boolean;
+    pendingFailure: boolean;
     pendingFacing: Facing | null;
     routeStart: number;
     routeEnd: number;
@@ -109,20 +111,27 @@ export class CreatureMotion {
     private missing: {art: CreatureArtSpec; slot: number}[] = [];
     private activeTheme: CreatureTheme | null = null;
     private geometry: AmbientGeometry | null = null;
+    private paused = false;
 
     constructor(private readonly pixi: Pixi, private readonly layer: Container) {}
 
     sync(theme: string, geometry: AmbientGeometry, enabled: boolean) {
         this.geometry = geometry;
         const creatureTheme = theme === 'nurgle' || theme === 'khorne' || theme === 'tzeentch' || theme === 'slaanesh' ? theme : null;
-        if (!enabled || !creatureTheme) { this.clear(); return; }
+        if (!creatureTheme) { this.clear(); return; }
+        if (this.activeTheme && this.activeTheme !== creatureTheme) this.clear();
+        this.paused = !enabled;
+        if (!enabled) {
+            if (this.activeTheme === creatureTheme) this.actors.forEach(actor => this.place(actor));
+            return;
+        }
         if (this.activeTheme !== creatureTheme) {
             this.clear(); this.activeTheme = creatureTheme;
             creatureAssets[creatureTheme].forEach((art, slot) => {
                 if (!this.addActor(art, slot)) this.missing.push({art, slot});
             });
         } else {
-            this.actors.forEach(actor => this.place(actor));
+            this.actors.forEach(actor => { if (actor.pendingFailure) this.fail(actor); else this.place(actor); });
             const missing = this.missing;
             this.missing = [];
             missing.forEach(({art, slot}) => {
@@ -153,7 +162,9 @@ export class CreatureMotion {
         this.actors.splice(0).forEach(actor => {
             actor.disposed = true; actor.node.destroy({children: true});
             actor.abort.abort();
-            disposeClip(actor.current); disposeClip(actor.next);
+            disposeClip(actor.current);
+            if (actor.next !== actor.current) disposeClip(actor.next);
+            if (actor.displayed !== actor.current && actor.displayed !== actor.next) disposeClip(actor.displayed);
         });
         this.layer.removeChildren(); this.missing = []; this.activeTheme = null;
     }
@@ -166,7 +177,7 @@ export class CreatureMotion {
         const body = new this.pixi.AnimatedSprite({textures: [this.pixi.Texture.EMPTY], autoUpdate: false, autoPlay: false});
         body.eventMode = 'none'; node.addChild(body); this.layer.addChild(node);
         node.visible = false;
-        const actor: Actor = {art, slot, node, body, zone, scale: 1, facing: slot % 2 ? 'right' : 'left', sequence, sequenceIndex: 0, action: null, actionElapsed: 0, current: null, next: null, transitioning: false, preload: null, preloadAction: null, abort: new AbortController(), disposed: false, failed: false, pendingFacing: null, routeStart: 0, routeEnd: 0, originX: 0};
+        const actor: Actor = {art, slot, node, body, zone, scale: 1, facing: slot % 2 ? 'right' : 'left', sequence, sequenceIndex: 0, action: null, actionElapsed: 0, current: null, next: null, displayed: null, transitioning: false, preload: null, preloadAction: null, abort: new AbortController(), disposed: false, failed: false, pendingFailure: false, pendingFacing: null, routeStart: 0, routeEnd: 0, originX: 0};
         this.actors.push(actor); this.place(actor); this.setAction(actor, sequence[0]);
         return true;
     }
@@ -192,7 +203,6 @@ export class CreatureMotion {
         const progress = this.actionProgress(actor), signed = actor.facing === 'left' ? -this.authoredDistance(actor, progress) : this.authoredDistance(actor, progress);
         const x = preservePosition ? Math.max(actor.routeStart, Math.min(actor.routeEnd, previousX)) : actor.facing === 'left' ? actor.routeEnd : actor.routeStart;
         actor.node.position.set(x, y); actor.originX = preservePosition ? x - signed : x;
-        this.applyFacing(actor);
         this.present(actor);
     }
 
@@ -203,23 +213,28 @@ export class CreatureMotion {
 
     private hide(actor: Actor) {
         actor.node.visible = false;
-        actor.body.textures = [this.pixi.Texture.EMPTY];
     }
 
     private fail(actor: Actor) {
         if (actor.failed) return;
         actor.failed = true;
+        actor.pendingFailure = false;
         // Detach first so Pixi cannot retain a destroyed frame during the
         // failing tick, then release both bounded decoded references.
-        this.hide(actor); actor.abort.abort();
-        const current = actor.current, next = actor.next;
-        actor.current = null; actor.next = null; actor.preload = null; actor.preloadAction = null;
+        this.hide(actor); actor.body.textures = [this.pixi.Texture.EMPTY]; actor.abort.abort();
+        const current = actor.current, next = actor.next, displayed = actor.displayed;
+        actor.current = null; actor.next = null; actor.displayed = null; actor.preload = null; actor.preloadAction = null;
         disposeClip(current);
         if (next !== current) disposeClip(next);
+        if (displayed !== current && displayed !== next) disposeClip(displayed);
     }
 
     private present(actor: Actor) {
         if (!actor.current || !actor.action || !this.slotIsCurrent(actor)) { this.hide(actor); return; }
+        if (this.paused) {
+            actor.node.visible = Boolean(actor.displayed);
+            return;
+        }
         const clip = actor.current.spec;
         const progress = this.actionProgress(actor);
         actor.body.anchor.set(clip.anchor[0], clip.anchor[1]);
@@ -227,6 +242,9 @@ export class CreatureMotion {
         actor.body.loop = clip.loop;
         actor.body.gotoAndStop(Math.min(clip.frameCount - 1, Math.floor(progress * clip.frameCount)));
         this.applyFacing(actor); actor.node.visible = true;
+        const displayed = actor.displayed;
+        actor.displayed = actor.current;
+        if (displayed && displayed !== actor.current && displayed !== actor.next) disposeClip(displayed);
     }
 
     private request(actor: Actor, action: string) {
@@ -243,14 +261,16 @@ export class CreatureMotion {
         actor.transitioning = true;
         void this.request(actor, action).then(clip => {
             if (actor.disposed) { disposeClip(clip); return null; }
-            if (!clip) { this.fail(actor); return null; }
-            const previous = actor.current;
+            if (!clip) {
+                if (this.paused) actor.pendingFailure = true;
+                else this.fail(actor);
+                return null;
+            }
             if (action === 'turn' && actor.pendingFacing) { actor.facing = actor.pendingFacing; actor.pendingFacing = null; }
             actor.current = clip; actor.action = action; actor.actionElapsed = 0;
             if (actor.next === clip) actor.next = null;
             actor.originX = actor.node.x; this.present(actor);
-            if (previous && previous !== clip) disposeClip(previous);
-            if (!this.slotIsCurrent(actor)) return clip;
+            if (this.paused || !this.slotIsCurrent(actor)) return clip;
             const nextAction = actor.sequence[(actor.sequenceIndex + 1) % actor.sequence.length];
             const preload = this.request(actor, nextAction);
             actor.preload = preload; actor.preloadAction = nextAction;

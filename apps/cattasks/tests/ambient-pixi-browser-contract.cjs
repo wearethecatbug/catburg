@@ -2335,7 +2335,6 @@ test("Nurgle Motion loads the approved Mokhovik and Puzan v2 sheets across real 
     assertApprovedMotif(taskFrames, "Nurgle", "1920px Nurgle Task");
     assertAnimatedNurgleBodies(taskFrames, "1920px Nurgle Task");
     await waitForNurgleGpuUploads(page, "task", "1920px Nurgle Task");
-    await page.evaluate(() => { window.__cattasksNurgleGpuUploads = []; });
     await page.getByRole("button", {name: "All tasks", exact: true}).click();
     await page.getByRole("heading", {name: "All tasks", exact: true}).waitFor({state: "visible"});
     await expectAmbient(page, "nurgle", "running");
