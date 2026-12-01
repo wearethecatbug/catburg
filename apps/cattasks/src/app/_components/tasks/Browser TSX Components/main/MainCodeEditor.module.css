@@ -456,6 +456,38 @@
     }
 }
 
+/* Keep the medium Industrial workbench's three controls on one measured,
+ * fluid row.  The fractions scale across the adjacent workspace widths; no
+ * task-specific or viewport-specific width is encoded here. */
+@container cattasks-workspace (min-width: 900px) and (width < 1101px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .runBar {
+        grid-template-columns: minmax(0, 47fr) minmax(0, 53fr);
+        gap: 12px;
+        padding-inline: 15px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .runBar .buttonsRow {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%;
+        gap: 8px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .runBar .buttonsRow > button[data-variant] {
+        width: 100%;
+        min-width: 0;
+        flex-basis: auto;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .solutionHeader :global(button[title='Restore starter code']) {
+        min-inline-size: 92px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .solutionHeader :global(button[title='Save current code']) {
+        min-inline-size: 75px;
+    }
+}
+
 @container cattasks-workspace (max-width: 520px) {
     .codeEditorContainer {
         gap: 12px;

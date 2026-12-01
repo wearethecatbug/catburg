@@ -353,3 +353,270 @@ test("TaskOutput presents only the selected latest runner record through accessi
     await browser.close();
   }
 });
+
+test("Two Sum preserves the 1012px industrial workbench geometry and idle Output tabs", {timeout: 30_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1488, height: 1000}});
+  const page = await context.newPage();
+  const diagnostics = {console: [], page: [], request: [], response: []};
+  const closeTo = (actual, expected, tolerance, label) => assert.ok(
+    Math.abs(actual - expected) <= tolerance,
+    `${label}: expected ${expected}±${tolerance}px, received ${actual}px`,
+  );
+  const waitForSettledWorkspaceFit = async expectedWidth => {
+    await page.waitForFunction(expectedWidth => {
+      const node = document.querySelector("[data-cattasks-workspace]");
+      if (!node) return false;
+      const rect = node.getBoundingClientRect();
+      return Math.abs(rect.width - expectedWidth) <= 1 && node.scrollWidth === node.clientWidth;
+    }, expectedWidth, {polling: "raf", timeout: 5_000});
+    const geometry = await page.evaluate(async expectedWidth => {
+      await new Promise(resolve => {
+        let paints = 0;
+        const afterPaint = () => {
+          paints += 1;
+          if (paints === 3) resolve();
+          else requestAnimationFrame(afterPaint);
+        };
+        requestAnimationFrame(afterPaint);
+      });
+      const node = document.querySelector("[data-cattasks-workspace]");
+      if (!node) throw new Error("CatTasks workspace is missing after resize");
+      const rect = node.getBoundingClientRect();
+      return {width: rect.width, spill: node.scrollWidth - node.clientWidth, expectedWidth};
+    }, expectedWidth);
+    closeTo(geometry.width, expectedWidth, 1, `settled workspace width at ${expectedWidth}px`);
+    assert.equal(geometry.spill, 0, `settled workspace has no horizontal spill at ${expectedWidth}px`);
+    return geometry;
+  };
+  try {
+    page.on("console", message => { if (message.type() === "error") diagnostics.console.push(message.text()); });
+    page.on("pageerror", error => diagnostics.page.push(error.message));
+    page.on("requestfailed", request => diagnostics.request.push(`${request.method()} ${request.url()}`));
+    page.on("response", response => { if (response.status() >= 400) diagnostics.response.push(`${response.request().method()} ${response.status()} ${response.url()}`); });
+    assert.equal((await page.goto(baseUrl, {waitUntil: "domcontentloaded"})).status(), 200, "the real CatTasks task route is reachable");
+    await page.getByLabel("User JavaScript code").waitFor({state: "visible"});
+
+    const appearance = page.getByRole("button", {name: /Choose theme/});
+    await appearance.click();
+    await page.getByRole("button", {name: "Tzeentch", exact: true}).click();
+    await appearance.waitFor({state: "visible"});
+    assert.match(await appearance.getAttribute("aria-label"), /current: Tzeentch/i, "the disposable session uses Tzeentch before measuring Industrial");
+    await appearance.click();
+    const motion = page.getByRole("button", {name: "Motion", exact: true});
+    if (await motion.getAttribute("aria-pressed") === "true") await motion.click();
+    assert.equal(await motion.getAttribute("aria-pressed"), "false", "Motion is off in the disposable comparison session");
+    await appearance.click();
+
+    await selectTaskFromCatalogue(page, "Two Sum");
+    const workspace = page.locator("[data-cattasks-workspace]");
+    await workspace.evaluate(node => {
+      node.style.inlineSize = "1012px";
+      node.style.maxInlineSize = "1012px";
+    });
+    await waitForSettledWorkspaceFit(1012);
+
+    const argumentsField = page.getByLabel("Arguments JSON array", {exact: true});
+    const run = page.getByRole("button", {name: "Run Code", exact: true});
+    const testSolution = page.getByRole("button", {name: "Test solution", exact: true});
+    const restore = page.getByRole("button", {name: "Restore", exact: true});
+    const save = page.getByRole("button", {name: "Save", exact: true});
+    const testsTab = page.getByRole("tab", {name: "Tests", exact: true});
+    const consoleTab = page.getByRole("tab", {name: "Console", exact: true});
+    const output = page.getByRole("region", {name: "Output"});
+    await Promise.all([argumentsField.waitFor(), run.waitFor(), testSolution.waitFor(), restore.waitFor(), save.waitFor(), testsTab.waitFor(), consoleTab.waitFor(), output.waitFor()]);
+
+    const dimensions = await Promise.all([argumentsField, run, testSolution, restore, save, testsTab, consoleTab].map(locator => locator.evaluate(node => {
+      const {width, height} = node.getBoundingClientRect();
+      return {width, height};
+    })));
+    const [argumentsRect, runRect, testRect, restoreRect, saveRect, testsRect, consoleRect] = dimensions;
+    closeTo(argumentsRect.width, 285.08, 2, "Arguments width at 1012px workspace");
+    closeTo(argumentsRect.height, 44, 1, "Arguments height at 1012px workspace");
+    closeTo(runRect.width, 156.92, 2, "Run width at 1012px workspace");
+    closeTo(testRect.width, 156.94, 2, "Test width at 1012px workspace");
+    closeTo(runRect.height, 44, 1, "Run height at 1012px workspace");
+    closeTo(testRect.height, 44, 1, "Test height at 1012px workspace");
+    closeTo(restoreRect.width, 92.38, 2, "Restore width at 1012px workspace");
+    closeTo(saveRect.width, 74.59, 2, "Save width at 1012px workspace");
+    closeTo(restoreRect.height, 37.69, 1, "Restore height at 1012px workspace");
+    closeTo(saveRect.height, 37.69, 1, "Save height at 1012px workspace");
+    closeTo(testsRect.width, 58.94, 2, "Tests tab width at 1012px workspace");
+    closeTo(consoleRect.width, 78.72, 2, "Console tab width at 1012px workspace");
+    closeTo(testsRect.height, 41, 1, "Tests tab height at 1012px workspace");
+    closeTo(consoleRect.height, 41, 1, "Console tab height at 1012px workspace");
+
+    const taskDescription = page.getByText(/Given number array numbers and number target, return indexes of the first discovered pair/, {exact: false}).first();
+    const solution = page.locator("section[aria-labelledby='taskSolutionHeading']");
+    await Promise.all([taskDescription.waitFor(), solution.waitFor()]);
+    const columnGeometry = await page.evaluate(() => {
+      const description = [...document.querySelectorAll("pre")].find(node => node.textContent?.includes("Given number array numbers"));
+      const solution = document.querySelector("section[aria-labelledby='taskSolutionHeading']");
+      const workspace = document.querySelector("[data-cattasks-workspace]");
+      if (!description || !solution || !workspace) throw new Error("Two Sum reader, editor, or workspace is missing");
+      const solutionAncestors = new Set();
+      for (let node = solution; node; node = node.parentElement) solutionAncestors.add(node);
+      let main = description;
+      while (main && !solutionAncestors.has(main)) main = main.parentElement;
+      if (!main) throw new Error("Two Sum reader and editor do not share a workbench ancestor");
+      const directChild = (node, ancestor) => {
+        let current = node;
+        while (current.parentElement && current.parentElement !== ancestor) current = current.parentElement;
+        return current;
+      };
+      const reader = directChild(description, main);
+      const editor = directChild(solution, main);
+      const readerRect = reader.getBoundingClientRect();
+      const editorRect = editor.getBoundingClientRect();
+      const mainRect = main.getBoundingClientRect();
+      const workspaceRect = workspace.getBoundingClientRect();
+      const left = readerRect.left <= editorRect.left ? readerRect : editorRect;
+      const right = readerRect.left <= editorRect.left ? editorRect : readerRect;
+      return {
+        readerWidth: left.width,
+        editorWidth: right.width,
+        gap: right.left - left.right,
+        horizontalInset: left.left - workspaceRect.left,
+        rightInset: workspaceRect.right - right.right,
+        spill: workspace.scrollWidth - workspace.clientWidth,
+      };
+    });
+    closeTo(columnGeometry.readerWidth, 312.89, 3, "reader column width at 1012px workspace");
+    closeTo(columnGeometry.editorWidth, 650.94, 3, "editor column width at 1012px workspace");
+    closeTo(columnGeometry.gap, 14, 2, "reader/editor column gap at 1012px workspace");
+    closeTo(columnGeometry.horizontalInset, 17, 2, "workbench horizontal inset at 1012px workspace");
+    closeTo(columnGeometry.rightInset, 17, 2, "workbench trailing inset at 1012px workspace");
+    assert.equal(columnGeometry.spill, 0, "the 1012px workbench has no horizontal spill");
+
+    const taskMetadata = taskDescription.locator("xpath=..");
+    const easy = taskMetadata.getByText("Easy", {exact: true});
+    const arrays = taskMetadata.getByText("Arrays", {exact: true});
+    await Promise.all([easy.waitFor(), arrays.waitFor()]);
+    const metadata = await Promise.all([easy, arrays, taskDescription].map(locator => locator.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return {top: rect.top, left: rect.left, width: rect.width, height: rect.height};
+    })));
+    assert.ok(metadata[0].top < metadata[2].top && metadata[1].top < metadata[2].top, "real Two Sum metadata sits above its description");
+
+    const idleMessage = page.getByText(/^Ready when you are\.?$/, {exact: false});
+    await idleMessage.waitFor({state: "visible"});
+    const flask = await idleMessage.evaluate(node => {
+      const output = node.closest("section[aria-labelledby='taskOutputHeading']");
+      let current = node.parentElement;
+      while (current && output?.contains(current)) {
+        const messageRect = node.getBoundingClientRect();
+        const icon = [...current.querySelectorAll("svg")].find(candidate => {
+          const rect = candidate.getBoundingClientRect();
+          const style = getComputedStyle(candidate);
+          return rect.width > 0 && rect.height > 0 && rect.right <= messageRect.left + 1 && style.visibility !== "hidden" && style.display !== "none";
+        });
+        if (icon) {
+          const style = getComputedStyle(icon);
+          return {found: true, width: icon.getBoundingClientRect().width, height: icon.getBoundingClientRect().height, stroke: style.stroke, fill: style.fill};
+        }
+        current = current.parentElement;
+      }
+      return {found: false};
+    });
+    assert.equal(flask.found, true, "the idle Output message has a visible outlined flask to its left");
+    assert.ok(flask.width > 0 && flask.height > 0, "the idle Output flask occupies visible space");
+
+    const outputPaint = await output.evaluate(node => {
+      const header = node.querySelector("header");
+      if (!header) throw new Error("Output header is missing");
+      const panel = getComputedStyle(node);
+      const strip = getComputedStyle(header);
+      return {
+        panelColor: panel.backgroundColor,
+        panelBorder: panel.borderTopColor,
+        panelBorderWidth: panel.borderTopWidth,
+        headerColor: strip.backgroundColor,
+        headerImage: strip.backgroundImage,
+      };
+    });
+    assert.match(outputPaint.panelColor, /^rgb\((?:[0-5]?\d|[6-9]\d),\s*(?:[0-5]?\d|[6-9]\d),\s*(?:[0-5]?\d|[6-9]\d)\)$/, "Output panel remains dark");
+    assert.notEqual(outputPaint.panelBorderWidth, "0px", "Output panel retains a thin visible frame");
+    assert.notEqual(outputPaint.panelBorder, "rgba(0, 0, 0, 0)", "Output panel frame has visible gold-toned paint");
+    assert.notEqual(outputPaint.headerImage, "none", "Output header retains a dark textured strip");
+    assert.match(outputPaint.headerColor, /^rgb\((?:[0-5]?\d|[6-9]\d),\s*(?:[0-5]?\d|[6-9]\d),\s*(?:[0-5]?\d|[6-9]\d)\)$/, "Output header texture sits on a dark base");
+
+    const tabPaint = async tab => tab.evaluate(node => {
+      const read = target => {
+        const style = getComputedStyle(node, target);
+        return {
+          color: style.color,
+          backgroundColor: style.backgroundColor,
+          borderBottomColor: style.borderBottomColor,
+          borderBottomWidth: Number.parseFloat(style.borderBottomWidth),
+          height: Number.parseFloat(style.height),
+          content: style.content,
+        };
+      };
+      return {self: read(null), before: read("::before"), after: read("::after")};
+    });
+    const hasGoldTracker = paint => Object.values(paint).some(style => (
+      style.borderBottomColor === "rgb(198, 166, 107)" && style.borderBottomWidth >= 2
+    ) || (
+      style.backgroundColor === "rgb(198, 166, 107)" && style.height >= 2 && style.content !== "none"
+    ));
+    const assertTabState = async (active, inactive, label) => {
+      assert.equal(await active.getAttribute("aria-selected"), "true", `${label}: active tab exposes selected state`);
+      assert.equal(await inactive.getAttribute("aria-selected"), "false", `${label}: inactive tab exposes unselected state`);
+      const [activePaint, inactivePaint] = await Promise.all([tabPaint(active), tabPaint(inactive)]);
+      assert.equal(activePaint.self.color, "rgb(238, 232, 215)", `${label}: active tab text uses the required light color`);
+      assert.equal(inactivePaint.self.color, "rgb(158, 175, 186)", `${label}: inactive tab text uses the required muted color`);
+      assert.equal(hasGoldTracker(activePaint), true, `${label}: active tab paints a visible 2px gold tracker`);
+      assert.equal(hasGoldTracker(inactivePaint), false, `${label}: inactive tab has no active gold tracker`);
+    };
+    await assertTabState(testsTab, consoleTab, "initial Tests");
+    await consoleTab.click();
+    await consoleTab.focus();
+    assert.equal(await consoleTab.evaluate(node => node === document.activeElement), true, "Console remains keyboard focusable after selection");
+    await assertTabState(consoleTab, testsTab, "Console selection");
+    await testsTab.click();
+    await testsTab.focus();
+    assert.equal(await testsTab.evaluate(node => node === document.activeElement), true, "Tests remains keyboard focusable after returning from Console");
+    await assertTabState(testsTab, consoleTab, "Tests return selection");
+
+    const readActionRow = async width => {
+      await workspace.evaluate((node, width) => {
+        node.style.inlineSize = `${width}px`;
+        node.style.maxInlineSize = `${width}px`;
+      }, width);
+      await waitForSettledWorkspaceFit(width);
+      return Promise.all([argumentsField, run, testSolution].map(locator => locator.evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        return {width: rect.width, height: rect.height, top: rect.top};
+      })));
+    };
+    const boundary1100 = await readActionRow(1100);
+    closeTo(boundary1100[0].width, 313, 2, "Arguments width at the 1100px boundary");
+    closeTo(boundary1100[1].width, 172.6, 2, "Run width at the 1100px boundary");
+    closeTo(boundary1100[2].width, 172.6, 2, "Test width at the 1100px boundary");
+    closeTo(boundary1100[0].top, boundary1100[1].top, 1, "Arguments and Run share a row at the 1100px boundary");
+    closeTo(boundary1100[1].top, boundary1100[2].top, 1, "Run and Test share a row at the 1100px boundary");
+    const boundary1100Point5 = await readActionRow(1100.5);
+    for (const [index, label] of [[0, "Arguments"], [1, "Run"], [2, "Test"]]) {
+      closeTo(boundary1100Point5[index].width, boundary1100[index].width, 2, `${label} has no abrupt width reset at 1100.5px`);
+      closeTo(boundary1100Point5[index].height, boundary1100[index].height, 1, `${label} retains its height at 1100.5px`);
+    }
+    closeTo(boundary1100Point5[0].top, boundary1100Point5[1].top, 1, "Arguments and Run share a row at 1100.5px");
+    closeTo(boundary1100Point5[1].top, boundary1100Point5[2].top, 1, "Run and Test share a row at 1100.5px");
+    closeTo(boundary1100Point5[1].width, boundary1100Point5[2].width, 1, "Run and Test remain equal-width at 1100.5px");
+
+    for (const width of [1000, 1024]) {
+      await workspace.evaluate((node, width) => {
+        node.style.inlineSize = `${width}px`;
+        node.style.maxInlineSize = `${width}px`;
+      }, width);
+      const neighbor = await waitForSettledWorkspaceFit(width);
+      const actionTop = await Promise.all([argumentsField, run, testSolution].map(locator => locator.evaluate(node => node.getBoundingClientRect().top)));
+      closeTo(actionTop[0], actionTop[1], 1, `Arguments and Run share a row at ${width}px neighbor sample`);
+      closeTo(actionTop[1], actionTop[2], 1, `Run and Test share a row at ${width}px neighbor sample`);
+    }
+    assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: []}, "the real Two Sum visual path has no browser diagnostics");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});

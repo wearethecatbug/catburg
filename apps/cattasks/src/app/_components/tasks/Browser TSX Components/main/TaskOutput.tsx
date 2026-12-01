@@ -138,7 +138,15 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                             {typeof run.matchesExpected === 'boolean' && <div><dt>Fixture</dt><dd>{run.matchesExpected ? 'Matches expected result' : 'Does not match expected result'}</dd></div>}
                             <div><dt>Duration</dt><dd>{run.durationMs} ms</dd></div>
                         </dl>
-                    ) : <pre className={styles.message} aria-live="polite">{message}</pre>}
+                    ) : <>
+                        {isIdle && <div className={styles.idleEmptyState}>
+                            <svg className={styles.idleFlask} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                                <path d="M6 1h4m-1 0v5l4.2 6.5A1.5 1.5 0 0 1 11.9 15H4.1a1.5 1.5 0 0 1-1.3-2.5L7 6V1m-2.8 9h7.6"/>
+                            </svg>
+                            <span>Ready when you are.</span>
+                        </div>}
+                        <pre className={styles.message} aria-live="polite">{message}</pre>
+                    </>}
             </div>
             <div id={consolePanelId} role="tabpanel" aria-labelledby={`${uid}-console-tab`} className={styles.panel} hidden={view !== 'console'}>
                 <p className={`${styles.status} ${isIdle ? styles.idleStatus : ''}`}>{status}</p>
