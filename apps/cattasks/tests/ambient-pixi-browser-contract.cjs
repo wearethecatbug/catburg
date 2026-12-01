@@ -552,14 +552,14 @@ async function installAmbientFramebufferProbe(page, captureAfterFrame = false, i
         }
         return candidates.sort((left, right) => right.count - left.count).slice(0, 2).map(body => {
           const bodyWidth = body.right - body.left + 1, bodyHeight = body.bottom - body.top + 1;
-          const occupancy = new Uint16Array(16 * 16);
+          const shapeBins = 4, occupancy = new Uint16Array(shapeBins * shapeBins);
           for (const point of body.points) {
             const x = point % width, y = Math.floor(point / width);
-            const column = Math.min(15, Math.floor((x - body.left) * 16 / bodyWidth));
-            const row = Math.min(15, Math.floor((y - body.top) * 16 / bodyHeight));
-            occupancy[row * 16 + column]++;
+            const column = Math.min(shapeBins - 1, Math.floor((x - body.left) * shapeBins / bodyWidth));
+            const row = Math.min(shapeBins - 1, Math.floor((y - body.top) * shapeBins / bodyHeight));
+            occupancy[row * shapeBins + column]++;
           }
-          return {x: body.left, y: body.top, width: bodyWidth, height: bodyHeight, signature: [...occupancy].map(count => count.toString(36)).join(",")};
+          return {x: body.left, y: body.top, width: bodyWidth, height: bodyHeight, pixels: body.points.length, shape: [...occupancy]};
         });
       };
       const butterfly = components((r, g, b, a) => {
@@ -2221,7 +2221,7 @@ function assertApprovedMotif(samples, theme, label) {
 }
 
 function nurgleBodyTracks(samples) {
-  const compositions = samples.map(frame => (frame.nurgleBodies ?? []).filter(body => body.signature));
+  const compositions = samples.map(frame => (frame.nurgleBodies ?? []).filter(body => body.shape));
   const visible = compositions.filter(bodies => bodies.length >= 2);
   if (visible.length < 3) return [];
   const tracks = [visible[0][0], visible[0][1]].map(body => [body]);
@@ -2234,11 +2234,23 @@ function nurgleBodyTracks(samples) {
   return tracks;
 }
 
+function nurgleShapeDifference(left, right) {
+  return left.shape.reduce((difference, count, index) => difference + Math.abs(count / left.pixels - right.shape[index] / right.pixels), 0) / 2;
+}
+
+// This clears fixed-pose subpixel drift while remaining below the observed
+// differences among the authored Nurgle action frames at their live scales.
+const nurgleMeaningfulShapeDifference = .15;
+
+function hasMeaningfulNurgleShapeChange(track) {
+  return track.some((body, index) => track.slice(0, index).some(previous => nurgleShapeDifference(previous, body) > nurgleMeaningfulShapeDifference));
+}
+
 function animatedNurgleBodyTracks(samples) {
   const tracks = nurgleBodyTracks(samples);
   return tracks.length === 2 && tracks.every(track => track.length >= 3
     && track.every(body => body.width >= 9 && body.height >= 9)
-    && new Set(track.map(body => body.signature)).size >= 2);
+    && hasMeaningfulNurgleShapeChange(track));
 }
 
 function assertAnimatedNurgleBodies(samples, label) {
@@ -2247,14 +2259,15 @@ function assertAnimatedNurgleBodies(samples, label) {
   for (const [index, track] of tracks.entries()) {
     assert.ok(track.length >= 3, `${label} keeps rendered Nurgle silhouette ${index + 1} visible across several public frames`);
     assert.ok(track.every(body => body.width >= 9 && body.height >= 9), `${label} keeps rendered Nurgle silhouette ${index + 1} substantial rather than incidental`);
-    assert.ok(new Set(track.map(body => body.signature)).size >= 2, `${label} advances rendered Nurgle silhouette ${index + 1} instead of allowing the other body to satisfy pooled motion evidence`);
+    assert.ok(hasMeaningfulNurgleShapeChange(track), `${label} advances rendered Nurgle silhouette ${index + 1} beyond subpixel antialias drift instead of allowing the other body to satisfy pooled motion evidence`);
   }
 }
 
 async function waitForAnimatedNurgleBodies(page, label) {
   const deadline = Date.now() + 12_000;
+  const samples = [];
   while (Date.now() < deadline) {
-    const samples = await motifSamples(page, 4, 280);
+    samples.push(...await motifSamples(page, 4, 280));
     if (animatedNurgleBodyTracks(samples)) return samples;
     await page.waitForTimeout(180);
   }
@@ -2379,7 +2392,7 @@ test("Nurgle Motion keeps one nonblocking ambient surface when an approved turn 
     let beforeFailureFrames = null;
     while (!beforeFailureFrames && Date.now() < preFailureDeadline) {
       const candidateFrames = await motifSamples(page, 2, 120);
-      if (candidateFrames.some(frame => frame.nurgleBodies?.filter(body => body.signature).length >= 2)) beforeFailureFrames = candidateFrames;
+      if (candidateFrames.some(frame => frame.nurgleBodies?.filter(body => body.shape).length >= 2)) beforeFailureFrames = candidateFrames;
     }
     assert.ok(beforeFailureFrames, "the rendered Nurgle scene starts with two substantial creature bodies before the failed turn is retired");
     await waitForObservedNurglePaths(page, observed.requests, ["/cattasks/ambient/nurgle/mokhovik/turn.png"], "missing-turn fallback");
@@ -2392,7 +2405,7 @@ test("Nurgle Motion keeps one nonblocking ambient surface when an approved turn 
     const omissionDeadline = Date.now() + 15_000;
     while (!missingTurnFrames && Date.now() < omissionDeadline) {
       const candidateFrames = await motifSamples(page, 2, 120);
-      const oneBodyVisible = candidateFrames.some(frame => frame.nurgleBodies?.filter(body => body.signature).length === 1);
+      const oneBodyVisible = candidateFrames.some(frame => frame.nurgleBodies?.filter(body => body.shape).length === 1);
       if (oneBodyVisible) missingTurnFrames = candidateFrames;
       else await page.waitForTimeout(220);
     }
@@ -2405,7 +2418,7 @@ test("Nurgle Motion keeps one nonblocking ambient surface when an approved turn 
     // A corrupt current Mokhovik sheet omits only that affected actor.  The
     // approved replacement policy must not erase the independent Puzan actor
     // or substitute either creature with the retired fly-only artwork.
-    assert.ok(missingTurnFrames.some(frame => frame.nurgleBodies?.filter(body => body.signature).length === 1), "missing-turn fallback removes exactly one of the two rendered creature bodies");
+    assert.ok(missingTurnFrames.some(frame => frame.nurgleBodies?.filter(body => body.shape).length === 1), "missing-turn fallback removes exactly one of the two rendered creature bodies");
     let surface = await ambientSurface(page);
     assert.equal(surface.canvasCount, 1, "a missing Nurgle turn sheet leaves exactly one fallback ambient canvas on Task");
     assert.equal(surface.pointerEvents, "none", "the fallback ambient layer cannot intercept Task controls");
