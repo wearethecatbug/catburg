@@ -172,7 +172,7 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                         {useKhorneTabs ? (
                             <div className={styles.khorneTabs} role="tablist" aria-label="Task panel">
                                 <button id="task-tab-description" role="tab" type="button" data-content-tab="description" tabIndex={khorneSelectedTab === 'description' ? 0 : -1} aria-selected={khorneSelectedTab === 'description'} aria-controls="taskPanelContent" className={styles.khorneTab} onClick={handleShowDescription} onKeyDown={handleTabKeyDown}>Task</button>
-                                <button id="task-tab-hint" role="tab" type="button" data-content-tab="hint" tabIndex={khorneSelectedTab === 'hint' ? 0 : -1} aria-selected={khorneSelectedTab === 'hint'} aria-controls="taskPanelContent" className={styles.khorneTab} disabled={!isTaskSelected} onClick={handleShowInfo} onKeyDown={handleTabKeyDown}>Hints ({hints.length})</button>
+                                <button id="task-tab-hint" role="tab" type="button" data-content-tab="hint" tabIndex={khorneSelectedTab === 'hint' ? 0 : -1} aria-label={`Hints (${hints.length})`} aria-selected={khorneSelectedTab === 'hint'} aria-controls="taskPanelContent" className={styles.khorneTab} disabled={!isTaskSelected} onClick={handleShowInfo} onKeyDown={handleTabKeyDown}>Hints <span className={styles.hintCountPunctuation} aria-hidden="true">(</span><span className={styles.hintCount} aria-hidden="true">{hints.length}</span><span className={styles.hintCountPunctuation} aria-hidden="true">)</span></button>
                                 <button id="task-tab-my-solution" role="tab" type="button" data-content-tab="mySolution" tabIndex={khorneSelectedTab === 'mySolution' ? 0 : -1} aria-selected={khorneSelectedTab === 'mySolution'} aria-controls="taskPanelContent" className={styles.khorneTab} disabled={!isTaskSelected} onClick={handleShowMySolution} onKeyDown={handleTabKeyDown}>My solution</button>
                             </div>
                         ) : <>
@@ -212,6 +212,20 @@ export default function MainTaskContentPanel({className, ...rest}: Props) {
                         >
                             <span>Hide task</span>
                             <span className={styles.collapseIcon} aria-hidden="true"/>
+                            <svg
+                                className={styles.panelCollapseIcon}
+                                viewBox="0 0 16 16"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.25"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                                focusable="false"
+                            >
+                                <rect x="1.5" y="2.5" width="13" height="11" rx="1"/>
+                                <path d="M10 3.5v9M7.5 5.5 5.25 8l2.25 2.5"/>
+                            </svg>
                         </button>
                     </div>
                 )}

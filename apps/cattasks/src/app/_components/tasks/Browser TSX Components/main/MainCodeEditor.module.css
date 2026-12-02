@@ -510,3 +510,118 @@
         padding: 0;
     }
 }
+
+/* Armor retains the native runner, while its controls share the restrained
+ * metal vocabulary of the surrounding workspace. */
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .runBar {
+    min-height: 56px;
+    padding: 6px 14px;
+    gap: 12px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .argumentsField {
+    flex-basis: 260px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .argumentsField input {
+    min-height: 44px;
+    font: 400 14px/1.35 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .solutionHeading {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .editorContext,
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .languageLabel {
+    font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+    font-weight: 400;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .editorMetadata {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    padding: 0 14px 6px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .editorMetadata .languageLabel {
+    flex: 1 1 180px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+@container cattasks-workspace (min-width: 600px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .runBar {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+        flex-wrap: nowrap;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .buttonsRow {
+        display: flex;
+        align-self: end;
+        width: auto;
+        min-height: 44px;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+    }
+}
+
+@container cattasks-workspace (width < 600px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .runBar {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-items: end;
+        gap: 8px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .argumentsField { flex: 0 0 auto; width: 100%; }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .runBar .buttonsRow {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-self: auto;
+        width: 100%;
+        min-height: 0;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .runBar .buttonsRow > button[data-variant] { width: 100%; min-width: 0; flex-basis: auto; }
+}
+
+@container cattasks-workspace (min-width: 900px) and (width < 1101px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .runBar {
+        grid-template-columns: minmax(0, 47fr) minmax(0, 53fr);
+        gap: 12px;
+        padding-inline: 15px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .runBar .buttonsRow {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%;
+        gap: 8px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .runBar .buttonsRow > button[data-variant] {
+        width: 100%;
+        min-width: 0;
+        flex-basis: auto;
+    }
+}

@@ -114,6 +114,38 @@
     white-space: nowrap;
 }
 
+/* Armor supplies its own header art; retain the V146 hit rectangles and add
+ * only a restrained dark-metal interaction layer above that art. */
+.dashboardShell :global([data-v146-header][data-v146-mode='task'][data-v146-construction='armor'][data-warhammer-variant='tzeentch']) :is([data-v146-back], [data-v146-nav]) {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    text-shadow: 0 1px rgb(0 0 0 / .72);
+}
+
+.dashboardShell :global([data-v146-header][data-v146-mode='task'][data-v146-construction='armor'][data-warhammer-variant='tzeentch']) [data-v146-back] { font-size: 20px; }
+.dashboardShell :global([data-v146-header][data-v146-mode='task'][data-v146-construction='armor'][data-warhammer-variant='tzeentch']) [data-v146-nav] { font: 600 30px/.8 Georgia, 'Times New Roman', serif; }
+
+.dashboardShell :global([data-v146-header][data-v146-mode='task'][data-v146-construction='armor'][data-warhammer-variant='tzeentch']) :is([data-v146-back], [data-v146-nav]):hover:not(:disabled) {
+    border-color: transparent;
+    background: linear-gradient(180deg, rgb(72 54 113 / .28), rgb(27 19 57 / .22));
+    filter: none;
+}
+
+.dashboardShell :global([data-v146-header][data-v146-mode='task'][data-v146-construction='armor'][data-warhammer-variant='tzeentch']) :is([data-v146-back], [data-v146-nav]):active:not(:disabled) {
+    background: linear-gradient(180deg, rgb(33 24 65 / .42), rgb(12 10 28 / .46));
+    box-shadow: inset 0 2px 5px rgb(0 0 0 / .54);
+}
+
+@container khorne-dashboard-header (max-width: 520px) {
+    .dashboardShell :global([data-v146-header][data-v146-mode='task'][data-v146-construction='armor'][data-warhammer-variant='tzeentch']) [data-v146-back] {
+        gap: 4px;
+        font-size: 14px;
+        white-space: nowrap;
+    }
+}
+
 @media (forced-colors: active) {
     .dashboardShell :global([data-v146-header][data-v146-mode='task'][data-warhammer-variant='slaanesh']) :is(h1, button, [data-v146-task-number]) { color: CanvasText; }
     .dashboardShell :global([data-v146-header][data-v146-mode='task'][data-warhammer-variant='slaanesh']) button:focus-visible { outline-color: Highlight; }

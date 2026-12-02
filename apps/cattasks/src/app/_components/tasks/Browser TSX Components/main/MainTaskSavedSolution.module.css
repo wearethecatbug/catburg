@@ -195,3 +195,31 @@
         padding-inline: 8px;
     }
 }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .toolbarAction {
+    min-height: 38px;
+    padding: 5px 9px;
+    border-radius: 3px;
+    font: 400 13px/1.2 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) :is(.toolbarRestore, .toolbarSave) {
+    --action-texture-strength: .12;
+    --action-face-top: #293039;
+    --action-face-bottom: #171c22;
+    --action-hover-top: #35414d;
+    --action-hover-bottom: #202a34;
+    --action-border: #5c6773;
+    --action-hover-border: #a58b54;
+    --action-ink: #e8e9f1;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .toolbarSave {
+    --action-border: #a58b54;
+    --action-ink: #e0c58a;
+}
+
+@container cattasks-workspace (min-width: 600px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .toolbarRestore { flex: 0 0 92px; inline-size: 92px; min-inline-size: 0; padding-inline: 7px; }
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .toolbarSave { flex: 0 0 75px; inline-size: 75px; min-inline-size: 0; padding-inline: 8px; }
+}

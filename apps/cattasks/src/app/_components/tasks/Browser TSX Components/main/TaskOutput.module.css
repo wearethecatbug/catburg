@@ -18,6 +18,7 @@
 .outputHeader .outputHeading { min-height: 0; margin: 0; padding: 0; border: 0; background: transparent; font-size: 18px; }
 .outputStatus { margin-left: auto; color: var(--cattasks-muted-ink); font: 400 12px/1.35 system-ui, sans-serif; }
 .industrialIdleStatus { display: none; }
+.terminalIcon { display: none; }
 .collapseIcon { flex: 0 0 auto; font-size: 19px; line-height: 1; }
 .collapseButton[aria-expanded='false'] .collapseIcon { transform: rotate(-90deg); }
 
@@ -278,4 +279,86 @@
 
     .tab { min-height: 40px; padding-inline: 10px; }
     .message { min-height: 48px; padding: 10px 12px; }
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .outputHeader {
+    min-height: 48px;
+    border-bottom-color: #65583b;
+    background-color: #171b22;
+    background-image: var(--workspace-heading-image);
+    background-size: var(--workspace-heading-size);
+    background-position: var(--workspace-heading-position);
+    background-repeat: var(--workspace-heading-repeat);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .outputPanel { border-radius: 4px; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .collapseButton {
+    min-height: 48px;
+    gap: 9px;
+    font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .terminalIcon {
+    display: block;
+    flex: 0 0 auto;
+    inline-size: 16px;
+    block-size: 16px;
+    fill: none;
+    stroke: #c6a66b;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.2px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .outputHeader .outputHeading {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .outputStatus { margin-left: 0; }
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .collapseIcon { margin-left: auto; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .tab {
+    min-height: 41px;
+    box-sizing: border-box;
+    padding-inline: 14.5px;
+    color: #9eafba;
+    font: 400 14px/1.2 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .tab[aria-selected='true'] { border-bottom-color: #c6a66b; color: #eee8d7; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .idleEmptyState {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 14px 16px 0;
+    color: #eee8d7;
+    font: 400 14px/1.35 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .idleFlask {
+    flex: 0 0 auto;
+    inline-size: 15px;
+    block-size: 15px;
+    fill: none;
+    stroke: #c6a66b;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.2px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .idleStatus,
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .defaultIdleStatus { display: none; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .industrialIdleStatus { display: inline; }
+
+@container cattasks-workspace (min-width: 600px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .testsTab { flex: 0 0 59px; inline-size: 59px; padding-inline: 11px; }
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .consoleTab { flex: 0 0 79px; inline-size: 79px; padding-inline: 11px; }
 }
