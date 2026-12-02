@@ -75,6 +75,8 @@ body {
 .timetag-shell .bg-blue-600 { background-color: var(--tt-accent); }
 .timetag-shell .bg-blue-600.text-white { color: var(--tt-on-accent); }
 .timetag-shell :is(.hover\:bg-blue-50:hover, .hover\:bg-gray-100:hover, .hover\:bg-gray-50:hover) { background-color: var(--tt-soft); }
+.timetag-shell .timetag-list-slot .bg-blue-50,
+.timetag-shell .timetag-list-slot .bg-blue-50:hover { background-color: var(--tt-selection-bg); }
 .timetag-shell button:focus-visible,
 .timetag-shell input:focus-visible,
 .timetag-shell select:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
