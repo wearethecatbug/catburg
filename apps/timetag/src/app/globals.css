@@ -79,6 +79,9 @@ body {
 .timetag-shell .timetag-list-slot .bg-blue-50:hover { background-color: var(--tt-selection-bg); }
 .timetag-shell .timetag-filter-chip { color: var(--tt-text); background-color: var(--tt-soft); border-color: var(--tt-line); }
 .timetag-shell .timetag-filter-chip > button:hover { background-color: var(--tt-hover); }
+.timetag-shell input:is([type='text'], [type='number'], [type='datetime-local']) { color-scheme: light; color: var(--tt-text); background-color: var(--tt-surface); border-color: var(--tt-line); }
+.timetag-shell input:is([type='text'], [type='number'], [type='datetime-local'])::placeholder { color: var(--tt-muted); opacity: 1; }
+.timetag-shell:is([data-theme='classic-dark'], [data-theme='night-shift']) input:is([type='text'], [type='number'], [type='datetime-local']) { color-scheme: dark; }
 .timetag-shell button:focus-visible,
 .timetag-shell input:focus-visible,
 .timetag-shell select:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
