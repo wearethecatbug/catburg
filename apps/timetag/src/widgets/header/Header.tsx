@@ -7,6 +7,7 @@ import {
   MuteIcon,
   BellIcon,
   UserIcon,
+  CheckIcon,
 } from '@/shared';
 import { THEME_OPTIONS, type ThemeId } from '@/features/theme';
 
@@ -79,6 +80,9 @@ export function Header({ theme, onThemeChange }: HeaderProps) {
                 aria-pressed={theme === option.id}
                 onClick={() => onThemeChange(option.id)}
               >
+                <span className="timetag-theme-choice-check" aria-hidden="true">
+                  {theme === option.id && <CheckIcon size="xs" />}
+                </span>
                 {option.label}
               </button>
             ))}
