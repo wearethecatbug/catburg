@@ -296,3 +296,108 @@
     }
 }
 
+/* Armor keeps the same calm workbench materials, but its reference uses one
+ * continuous frame below the header instead of Industrial's exposed grid. */
+@container cattasks-workspace (min-width: 900px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer {
+        position: relative;
+        display: grid;
+        grid-template-columns: minmax(0, 400px) minmax(0, 1fr);
+        align-items: stretch;
+        gap: 18px;
+        width: 100%;
+        min-height: 0;
+        box-sizing: border-box;
+        padding: 16px;
+        border-top: 1px solid var(--workspace-panel-border);
+        border-radius: 0 0 6px 6px;
+        background: #101619;
+        margin-top: 24px;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer::before {
+        position: absolute;
+        inset: 0 0 auto;
+        z-index: 0;
+        block-size: 4px;
+        background-image: var(--workspace-heading-image);
+        background-size: var(--workspace-heading-size);
+        background-position: var(--workspace-heading-position);
+        background-repeat: var(--workspace-heading-repeat);
+        content: '';
+        pointer-events: none;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) :is(.taskContentPanelContainer, .codeEditor) {
+        width: auto;
+        min-width: 0;
+        max-width: none;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer:has(> .taskContentPanelContainer[data-task-collapsed='true']) {
+        grid-template-columns: 52px minmax(0, 1fr);
+        gap: 0;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer:has(> .taskContentPanelContainer[data-task-collapsed='true']) > .taskContentPanelContainer {
+        align-self: start;
+        height: auto;
+    }
+}
+
+@container cattasks-workspace (min-width: 900px) and (width < 1101px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer {
+        grid-template-columns: minmax(0, 32.5fr) minmax(0, 67.5fr);
+        gap: 14px;
+    }
+}
+
+/* Keep Armor's continuous workbench frame at stacked widths too, while
+ * preserving the compact single-column flow and its available code width. */
+@container cattasks-workspace (width < 900px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer {
+        position: relative;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 12px 8px 18px;
+        border-top: 1px solid var(--workspace-panel-border);
+        border-radius: 0 0 6px 6px;
+        background: #101619;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer::before {
+        position: absolute;
+        z-index: 0;
+        inset: 0 0 auto;
+        block-size: 4px;
+        background-image: var(--workspace-heading-image);
+        background-size: var(--workspace-heading-size);
+        background-position: var(--workspace-heading-position);
+        background-repeat: var(--workspace-heading-repeat);
+        content: '';
+        pointer-events: none;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer:has(> .taskContentPanelContainer[data-task-collapsed='true']) {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0;
+    }
+
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer:has(> .taskContentPanelContainer[data-task-collapsed='true']) > .taskContentPanelContainer,
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer:has(> .taskContentPanelContainer[data-task-collapsed='true']) > .taskContentPanelContainer + * {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        height: auto;
+        min-height: 0;
+    }
+}
+
+@container cattasks-workspace (min-width: 700px) and (width < 900px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .mainContainer {
+        padding-inline: 16px;
+    }
+}
+

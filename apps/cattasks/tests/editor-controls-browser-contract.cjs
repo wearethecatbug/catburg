@@ -887,7 +887,10 @@ test("CatTasks Tzeentch controls keep their violet slate treatment, tab state, a
       assert.match(tzeentchTest.paint, /rgb\(.*\)/, `Tzeentch ${width}px Test solution exposes a rendered violet CSS face`);
     }
 
-    for (const construction of ["Gothic", "Armor"]) {
+    // Gothic deliberately retains the roomy labelled control. Armor has its
+    // own compact, icon-only contract below; grouping the two variants used
+    // to preserve the obsolete Armor appearance by accident.
+    for (const construction of ["Gothic"]) {
       if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
       await page.getByRole("group", {name: "Header construction", exact: true}).getByRole("button", {name: construction, exact: true}).click();
       await page.locator(`[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='${construction.toLowerCase()}']`).waitFor({state: "visible"});
@@ -918,6 +921,127 @@ test("CatTasks Tzeentch controls keep their violet slate treatment, tab state, a
     await restored.waitFor({state: "visible"});
     assert.equal(await restored.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, "Tzeentch expansion restores keyboard focus to Hide task");
     assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "Tzeentch control regression checks use only the inert catalogue and never execute editor code");
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});
+
+test("CatTasks Tzeentch Armor keeps reader and Output controls semantic across compact collapse", {timeout: 60_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 1440, height: 1000}, reducedMotion: "reduce"});
+  const page = await context.newPage();
+  try {
+    const diagnostics = await prepare(page);
+    const chooser = page.getByRole("button", {name: /Choose theme.*current:/i});
+    await chooser.click();
+    await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: "Tzeentch", exact: true}).click();
+    await chooser.click();
+    await page.getByRole("group", {name: "Header construction", exact: true}).getByRole("button", {name: "Armor", exact: true}).click();
+    await page.locator("[data-v146-header][data-warhammer-variant='tzeentch'][data-v146-construction='armor']").waitFor({state: "visible"});
+    await page.keyboard.press("Escape");
+
+    const output = page.getByRole("region", {name: "Output", exact: true});
+    const disclosure = output.getByRole("button", {name: /Output/i});
+    const tests = output.getByRole("tab", {name: "Tests", exact: true});
+    const consoleTab = output.getByRole("tab", {name: "Console", exact: true});
+    await Promise.all([disclosure.waitFor(), tests.waitFor(), consoleTab.waitFor()]);
+    assert.ok(await disclosure.getAttribute("aria-controls"), "Armor Output disclosure identifies its details region");
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "true", "Armor Output starts expanded for its tab controls");
+    assert.equal(await tests.getAttribute("aria-selected"), "true", "Armor Output starts with Tests selected");
+    await consoleTab.click();
+    assert.equal(await consoleTab.getAttribute("aria-selected"), "true", "pointer activation selects Armor Console");
+    assert.equal(await tests.getAttribute("aria-selected"), "false", "pointer activation clears the inactive Armor Tests selection");
+    await consoleTab.focus();
+    await page.keyboard.press("Home");
+    assert.equal(await tests.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, "Armor Output Home moves keyboard-visible focus to Tests");
+    assert.equal(await tests.getAttribute("aria-selected"), "true", "Armor Output Home selects Tests rather than only moving focus");
+    await page.keyboard.press("End");
+    assert.equal(await consoleTab.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, "Armor Output End moves keyboard-visible focus to Console");
+    assert.equal(await consoleTab.getAttribute("aria-selected"), "true", "Armor Output End selects Console rather than only moving focus");
+    await disclosure.focus();
+    await page.keyboard.press("Space");
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "false", "Armor Output disclosure collapses through Space");
+    await page.keyboard.press("Space");
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "true", "Armor Output disclosure restores through Space");
+    assert.equal(await consoleTab.getAttribute("aria-selected"), "true", "Armor Output preserves the independently selected Console tab across disclosure collapse");
+
+    for (const width of [1440, 430, 320]) {
+      await page.setViewportSize({width, height: 1000});
+      const task = page.getByRole("tab", {name: "Task", exact: true});
+      const hints = page.getByRole("tab", {name: /Hints/, exact: false});
+      const solution = page.getByRole("tab", {name: "My solution", exact: true});
+      const hide = page.getByRole("button", {name: "Hide task", exact: true});
+      await Promise.all([task.waitFor(), hints.waitFor(), solution.waitFor(), hide.waitFor()]);
+      const expanded = await page.evaluate(() => {
+        const read = node => {
+          const box = node.getBoundingClientRect();
+          const style = getComputedStyle(node);
+          return {left: box.left, right: box.right, width: box.width, height: box.height, clientWidth: node.clientWidth, scrollWidth: node.scrollWidth, text: node.textContent?.trim() ?? "", overflow: style.overflow};
+        };
+        const tabs = [...document.querySelectorAll("[role='tab']")].filter(node => ["Task", "My solution"].includes(node.textContent?.trim() ?? "") || /^Hints/.test(node.textContent?.trim() ?? ""));
+        const hide = [...document.querySelectorAll("button")].find(node => node.getAttribute("aria-label") === "Hide task");
+        const editor = document.querySelector("textarea[aria-label='User JavaScript code']");
+        const hintLabel = tabs.find(node => /^Hints/.test(node.textContent?.trim() ?? ""));
+        const badge = hintLabel && [...hintLabel.querySelectorAll("span")].find(node => /^\d+$/.test(node.textContent?.trim() ?? ""));
+        const hideLabel = hide && [...hide.querySelectorAll("span")].find(node => node.textContent?.trim() === "Hide task");
+        const hideLabelBox = hideLabel?.getBoundingClientRect();
+        const hideLabelStyle = hideLabel && getComputedStyle(hideLabel);
+        const panelGlyph = hide?.querySelector("svg[aria-hidden='true']");
+        const panelGlyphBox = panelGlyph?.getBoundingClientRect();
+        const panelGlyphStyle = panelGlyph && getComputedStyle(panelGlyph);
+        if (tabs.length !== 3 || !hide || !editor || !hintLabel) throw new Error("Armor reader controls unavailable");
+        return {
+          tabs: tabs.map(read), hide: read(hide), hintLabel: read(hintLabel), badge: badge && read(badge), editor: read(editor), spill: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          hideLabelIsVisuallyHidden: Boolean(hideLabelBox && hideLabelStyle && hideLabelBox.width <= 1.5 && hideLabelBox.height <= 1.5 && hideLabelStyle.position === "absolute" && hideLabelStyle.overflow === "hidden" && (hideLabelStyle.clip !== "auto" || hideLabelStyle.clipPath !== "none")),
+          panelGlyph: panelGlyph && {
+            ariaHidden: panelGlyph.getAttribute("aria-hidden"),
+            visible: panelGlyphBox.width > 0 && panelGlyphBox.height > 0 && panelGlyphStyle.display !== "none" && panelGlyphStyle.visibility !== "hidden",
+            meaningfulShapeCount: panelGlyph.querySelectorAll("rect, line, path, polyline, polygon").length,
+          },
+        };
+      });
+      assert.equal(expanded.spill, 0, `Armor ${width}px reader controls create no document horizontal overflow`);
+      assert.ok(expanded.tabs.every(tab => tab.width > 0 && tab.scrollWidth <= tab.clientWidth), `Armor ${width}px renders every reader-tab label without clipping`);
+      assert.ok(expanded.hide.width >= 44 && expanded.hide.height >= 44, `Armor ${width}px Hide task keeps an adequate target`);
+      assert.ok(expanded.hide.width <= 48, `Armor ${width}px keeps expanded Hide task icon-only rather than a roomy text button`);
+      assert.equal(expanded.hideLabelIsVisuallyHidden, true, `Armor ${width}px exposes no painted Hide task text while retaining its accessible name`);
+      assert.ok(expanded.panelGlyph?.visible && expanded.panelGlyph.meaningfulShapeCount >= 2, `Armor ${width}px Hide task renders a visible panel-collapse glyph, not a bare chevron`);
+      assert.equal(expanded.panelGlyph?.ariaHidden, "true", `Armor ${width}px Hide task keeps the decorative panel glyph out of its accessible name`);
+      assert.ok(expanded.badge && expanded.badge.width > 0 && expanded.badge.text === "0", `Armor ${width}px renders the real hint count as a separate compact badge`);
+      assert.equal(await hide.getAttribute("aria-expanded"), "true", `Armor ${width}px Hide task reports the expanded reader state`);
+      assert.ok(await hide.getAttribute("aria-controls"), `Armor ${width}px Hide task identifies its controlled reader content`);
+
+      await hide.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      assert.equal(await hide.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, `Armor ${width}px reaches Hide task through native Tab traversal`);
+      await page.keyboard.press("Enter");
+      const show = page.getByRole("button", {name: "Show task", exact: true});
+      await show.waitFor({state: "visible"});
+      const collapsed = await show.evaluate((node, beforeWidth) => {
+        const box = node.getBoundingClientRect();
+        const editor = document.querySelector("textarea[aria-label='User JavaScript code']")?.getBoundingClientRect();
+        return {text: node.textContent?.trim(), focus: document.activeElement === node && node.matches(":focus-visible"), width: box.width, height: box.height, editorWidth: editor?.width ?? 0, beforeWidth};
+      }, expanded.editor.width);
+      assert.equal(collapsed.text, "Show task", `Armor ${width}px collapsed control keeps the exact visible Show task text`);
+      assert.equal(collapsed.focus, true, `Armor ${width}px collapse returns keyboard focus to Show task`);
+      assert.ok(collapsed.width >= 44 && collapsed.height >= 44, `Armor ${width}px Show task remains an adequate keyboard target`);
+      assert.ok(collapsed.editorWidth >= collapsed.beforeWidth - 1, `Armor ${width}px collapse does not take usable width from the code editor`);
+      assert.equal(await show.getAttribute("aria-expanded"), "false", `Armor ${width}px Show task reports the collapsed reader state`);
+      assert.ok(await show.getAttribute("aria-controls"), `Armor ${width}px Show task identifies its controlled reader content`);
+      const showBox = await show.boundingBox();
+      assert.ok(showBox, `Armor ${width}px Show task is pointer-visible`);
+      await page.mouse.click(showBox.x + Math.max(3, Math.min(showBox.width - 3, showBox.width * .2)), showBox.y + showBox.height / 2);
+      await hide.waitFor({state: "visible"});
+      await hide.focus();
+      await page.keyboard.press("Space");
+      await show.waitFor({state: "visible"});
+      await page.keyboard.press("Space");
+      await hide.waitFor({state: "visible"});
+      assert.equal(await hide.evaluate(node => document.activeElement === node && node.matches(":focus-visible")), true, `Armor ${width}px keyboard expansion returns focus to Hide task`);
+    }
+    assert.deepEqual(diagnostics, {console: [], page: [], request: [], response: [], catalogRequests: [`GET ${new URL("/task-catalog.v1.json", baseUrl).href}`]}, "Armor reader and Output checks use only the inert catalogue and never execute editor code");
   } finally {
     await context.close();
     await browser.close();

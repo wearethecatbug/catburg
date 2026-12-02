@@ -78,6 +78,7 @@
 .buttonMinimizeBase:hover { background: var(--cattasks-hover); }
 .buttonMinimizeBase { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
 .collapseIcon { width: 8px; height: 8px; border-top: 2px solid currentColor; border-left: 2px solid currentColor; transform: rotate(45deg) translateY(2px); }
+.panelCollapseIcon { display: none; flex: 0 0 auto; }
 .btnContainer > button:focus-visible {
     position: relative;
     z-index: 1;
@@ -653,4 +654,147 @@
     margin: 0;
     color: #c8c8d5;
     font: 400 13px/1.3 'Segoe UI', system-ui, sans-serif;
+}
+
+/* Armor uses the same tab semantics with a recessed metal rail rather than
+ * the bright blue selected slab. */
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .khorneTabBar {
+    grid-template-columns: minmax(0, 1fr) 44px;
+    min-height: 44px;
+    border-color: #65583b;
+    background: linear-gradient(180deg, #252b2d, #171d1f);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .khorneTabs {
+    grid-template-columns: minmax(45px, .76fr) minmax(75px, 1.12fr) minmax(93px, 1.42fr);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) :is(.khorneTab, .khorneTabBar > .buttonMinimizeBase) {
+    min-width: 0;
+    min-height: 44px;
+    padding-inline: 6px;
+    border-color: #65583b;
+    color: #eee8d7;
+    font: 600 14px/1.15 "Segoe UI", system-ui, sans-serif;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .khorneTab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    background: transparent;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .khorneTab[aria-selected='true'] {
+    border-bottom-color: #c6a66b;
+    background: linear-gradient(180deg, #171d20, #101518);
+    box-shadow: inset 0 1px rgb(238 232 215 / .08);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .khorneTab:hover:not(:disabled) {
+    background: rgb(198 166 107 / .10);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .khorneTab[aria-selected='true']:hover:not(:disabled) {
+    background: linear-gradient(180deg, #20282a, #151b1d);
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .khorneTabBar > .buttonMinimizeBase {
+    width: 44px;
+    padding: 0;
+    background: #171d1f;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .panelCollapseIcon {
+    display: block;
+    width: 16px;
+    height: 16px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .collapseIcon {
+    display: none;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .buttonMinimizeBase > span:first-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .min .taskDetailsContainer {
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .hintCount {
+    display: inline-grid;
+    min-inline-size: 16px;
+    min-block-size: 16px;
+    place-items: center;
+    padding-inline: 3px;
+    border: 1px solid rgb(198 166 107 / .72);
+    border-radius: 9px;
+    color: #e0c58a;
+    font-size: 11px;
+    line-height: 1;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .hintCountPunctuation { display: none; }
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .taskMetadata {
+    gap: 6px;
+    margin-bottom: 14px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .taskMetadata > div {
+    gap: 4px;
+    padding: 3px 7px;
+    border: 1px solid rgb(165 139 84 / .55);
+    border-radius: 2px;
+    background: rgb(10 15 28 / .5);
+    color: #e8e9f1;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .taskDescriptionContainer {
+    font-size: 16px;
+    line-height: 1.5;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .challengeHeading {
+    margin-bottom: 10px;
+    font-size: 22px;
+    line-height: 1.22;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .example {
+    margin-top: 18px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .example h3 {
+    margin-bottom: 8px;
+    font-size: 16px;
+}
+
+:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .example dl {
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid rgb(165 139 84 / .28);
+    border-radius: 3px;
+    background: rgb(10 15 28 / .26);
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+@container cattasks-workspace (max-width: 520px) {
+    :global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='armor'])) .khorneTabs {
+        grid-template-columns: minmax(45px, .78fr) minmax(75px, 1.08fr) minmax(93px, 1.38fr);
+    }
 }

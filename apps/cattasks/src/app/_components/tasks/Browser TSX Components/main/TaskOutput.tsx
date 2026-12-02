@@ -82,6 +82,9 @@ export default function TaskOutput({taskId, record, isRunning = false, launchId}
                         aria-controls={contentId}
                         onClick={() => setCollapsed(current => !current)}
                     >
+                        <svg className={styles.terminalIcon} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                            <path d="M2 3.5h12v9H2zm2.1 2.1 2.1 2.1-2.1 2.1m4 0h3.8"/>
+                        </svg>
                         <span id="taskOutputHeading" className={styles.outputHeading}>Output</span>
                         <span className={styles.outputStatus}>
                             {isIdle ? <>
