@@ -124,8 +124,12 @@
     min-block-size: clamp(70px, 5vw, 82px);
     border: 2px solid #a87c3c;
     border-radius: 999px;
-    background: linear-gradient(180deg, rgb(42 38 33 / .98), rgb(16 17 15 / .98));
-    box-shadow: inset 0 1px 0 rgb(244 234 210 / .14), 0 5px 14px rgb(0 0 0 / .38);
+    background:
+        radial-gradient(ellipse at 4% 50%, rgb(117 51 38 / .42) 0 2px, transparent 3px),
+        radial-gradient(ellipse at 96% 50%, rgb(117 51 38 / .42) 0 2px, transparent 3px),
+        linear-gradient(90deg, rgb(53 45 37 / .98), transparent 11%, transparent 89%, rgb(53 45 37 / .98)),
+        linear-gradient(180deg, rgb(42 38 33 / .98), rgb(16 17 15 / .98));
+    box-shadow: inset 0 1px 0 rgb(244 234 210 / .14), inset 0 0 0 1px rgb(83 27 23 / .78), 0 5px 14px rgb(0 0 0 / .38);
 }
 
 :global([data-cattasks-theme='khorne'][data-cattasks-page]) [aria-label='Pet feeding strip'].petStrip {
@@ -136,53 +140,81 @@
 :global([data-cattasks-theme='khorne']) .petStrip::after { background: rgb(198 166 106 / .34); }
 :global([data-cattasks-theme='khorne']) .track { inset-inline: 72px; }
 :global([data-cattasks-theme='khorne']) .feedButton:focus-visible { outline-color: #d58b3a; color: #f4ead2; }
-:global([data-cattasks-theme='khorne']) .grassOne,
-:global([data-cattasks-theme='khorne']) .grassTwo,
-:global([data-cattasks-theme='khorne']) .grassThree,
-:global([data-cattasks-theme='khorne']) .grassFour,
-:global([data-cattasks-theme='khorne']) .grassFive,
-:global([data-cattasks-theme='khorne']) .grassSix { filter: grayscale(1) sepia(.45) saturate(.52) brightness(.5); }
 
 :global([data-cattasks-theme='nurgle']) .petStrip {
     max-inline-size: var(--khorne-workspace-width, min(1600px, calc(100% - clamp(16px, 3.125vw, 64px))));
     min-block-size: clamp(70px, 5vw, 82px);
     border: 2px solid var(--khorne-metal, #b69854);
     border-radius: 999px;
-    background: linear-gradient(180deg, rgb(41 48 30 / .98), rgb(17 21 13 / .98));
-    box-shadow: inset 0 1px 0 rgb(243 236 210 / .14), 0 5px 14px rgb(0 0 0 / .38);
+    background:
+        radial-gradient(ellipse at 5% 34%, rgb(119 132 75 / .3) 0 2px, transparent 3px),
+        radial-gradient(ellipse at 95% 68%, rgb(119 132 75 / .3) 0 2px, transparent 3px),
+        linear-gradient(90deg, rgb(54 62 36 / .98), transparent 12%, transparent 88%, rgb(54 62 36 / .98)),
+        linear-gradient(180deg, rgb(41 48 30 / .98), rgb(17 21 13 / .98));
+    box-shadow: inset 0 1px 0 rgb(243 236 210 / .14), inset 0 0 0 1px rgb(92 106 61 / .46), 0 5px 14px rgb(0 0 0 / .38);
 }
 :global([data-cattasks-theme='nurgle'][data-cattasks-page]) [aria-label='Pet feeding strip'].petStrip { inline-size: 100%; max-inline-size: none; }
 :global([data-cattasks-theme='nurgle']) .petStrip::after { background: rgb(182 152 84 / .34); }
 :global([data-cattasks-theme='nurgle']) .track { inset-inline: 72px; }
 :global([data-cattasks-theme='nurgle']) .feedButton:focus-visible { outline-color: var(--khorne-focus, #9db66a); color: var(--cattasks-ink); }
-:global([data-cattasks-theme='nurgle']) .grassOne,
-:global([data-cattasks-theme='nurgle']) .grassTwo,
-:global([data-cattasks-theme='nurgle']) .grassThree,
-:global([data-cattasks-theme='nurgle']) .grassFour,
-:global([data-cattasks-theme='nurgle']) .grassFive,
-:global([data-cattasks-theme='nurgle']) .grassSix { filter: grayscale(1) sepia(.66) saturate(.7) brightness(.48); }
 
-/* The Tzeentch Industrial workbench keeps the live feeding interaction and
- * its geometry, but its ambient strip must not inherit the pale Capybara
- * meadow palette. */
-:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .petStrip {
+:global([data-cattasks-theme='slaanesh']) .petStrip {
+    border-color: #9e8da5;
+    background:
+        radial-gradient(ellipse at 4% 48%, rgb(203 137 199 / .34) 0 2px, transparent 3px),
+        radial-gradient(ellipse at 96% 48%, rgb(203 137 199 / .34) 0 2px, transparent 3px),
+        linear-gradient(90deg, rgb(62 40 70 / .98), transparent 12%, transparent 88%, rgb(62 40 70 / .98)),
+        linear-gradient(180deg, #2b1935, #17101f);
+    box-shadow: inset 0 1px 0 rgb(239 222 239 / .2), inset 0 -1px 0 rgb(0 0 0 / .5), 0 5px 14px rgb(13 6 18 / .42);
+}
+
+:global([data-cattasks-theme='slaanesh']) .petStrip::after { background: rgb(210 177 213 / .34); }
+:global([data-cattasks-theme='slaanesh']) .feedButton:focus-visible { outline-color: #edc9ef; background: rgb(219 166 222 / .1); color: #f7eaf7; }
+
+:global([data-cattasks-theme='tzeentch']) .petStrip {
     border-color: #8a7448;
     background:
-        linear-gradient(90deg, rgb(121 151 176 / .16) 1px, transparent 1px) 0 0 / 24px 100%,
+        linear-gradient(90deg, transparent, rgb(224 197 138 / .38) 14% 86%, transparent) center 86% / 94% 1px no-repeat,
+        linear-gradient(90deg, rgb(42 55 71 / .98), transparent 12%, transparent 88%, rgb(42 55 71 / .98)),
         linear-gradient(180deg, #202b38, #111923);
     box-shadow: inset 0 1px 0 rgb(222 202 142 / .22), inset 0 -1px 0 rgb(0 0 0 / .64), 0 5px 14px rgb(2 8 17 / .45);
 }
 
-:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .petStrip::after {
-    background: rgb(224 197 138 / .38);
+:global([data-cattasks-theme='tzeentch']) .petStrip::before,
+:global([data-cattasks-theme='tzeentch']) .petStrip::after {
+    position: absolute;
+    z-index: 1;
+    inset: auto;
+    inline-size: 10px;
+    block-size: 12px;
+    pointer-events: none;
+    clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+    background: linear-gradient(135deg, #d9f4ff 0 30%, #6fcbe8 31% 62%, #29566e 63%);
+    box-shadow: 0 0 5px rgb(105 207 232 / .24);
+    content: '';
 }
 
-:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) .feedButton:focus-visible {
+:global([data-cattasks-theme='tzeentch']) .petStrip::before { inset-inline-start: 4%; inset-block-start: calc(50% - 6px); }
+:global([data-cattasks-theme='tzeentch']) .petStrip::after { inset-inline-end: 4%; inset-block-start: calc(50% - 6px); }
+
+:global([data-cattasks-theme='tzeentch']) .feedButton:focus-visible {
     outline-color: #e0c58a;
     background: rgb(131 206 230 / .12);
     color: #f4e9d3;
 }
 
-:global([data-cattasks-theme='tzeentch']:has([data-v146-header][data-v146-construction='industrial'])) :is(.grassOne, .grassTwo, .grassThree, .grassFour, .grassFive, .grassSix) {
-    filter: grayscale(1) sepia(.25) saturate(.55) brightness(.58);
+:global([data-cattasks-theme='khorne']) :is(.grassOne, .grassTwo, .grassThree, .grassFour, .grassFive, .grassSix),
+:global([data-cattasks-theme='nurgle']) :is(.grassOne, .grassTwo, .grassThree, .grassFour, .grassFive, .grassSix),
+:global([data-cattasks-theme='slaanesh']) :is(.grassOne, .grassTwo, .grassThree, .grassFour, .grassFive, .grassSix),
+:global([data-cattasks-theme='tzeentch']) :is(.grassOne, .grassTwo, .grassThree, .grassFour, .grassFive, .grassSix) {
+    display: none;
+}
+
+@media (max-width: 600px) {
+    :global([data-cattasks-theme='khorne']) .petStrip { background: linear-gradient(180deg, rgb(42 38 33 / .98), rgb(16 17 15 / .98)); }
+    :global([data-cattasks-theme='nurgle']) .petStrip { background: linear-gradient(180deg, rgb(41 48 30 / .98), rgb(17 21 13 / .98)); }
+    :global([data-cattasks-theme='slaanesh']) .petStrip { background: linear-gradient(180deg, #2b1935, #17101f); }
+    :global([data-cattasks-theme='tzeentch']) .petStrip { background: linear-gradient(180deg, #202b38, #111923); }
+    :global([data-cattasks-theme='tzeentch']) .petStrip::before,
+    :global([data-cattasks-theme='tzeentch']) .petStrip::after { display: none; }
 }

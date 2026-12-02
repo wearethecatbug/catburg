@@ -678,3 +678,159 @@ test("CatTasks lets a tall 1305px catalogue paginate to its final inert row abov
     await browser.close();
   }
 });
+
+test("CatTasks Chaos Tyranid frames preserve local PetStrip behavior across themes and routes", {timeout: 180_000}, async () => {
+  const browser = await playwright.chromium.launch({channel: "chrome", headless: true});
+  const context = await browser.newContext({viewport: {width: 430, height: 900}});
+  const page = await context.newPage();
+  const diagnostics = {console: [], page: [], request: [], response: []};
+  page.on("console", message => { if (message.type() === "error") diagnostics.console.push(message.text()); });
+  page.on("pageerror", error => diagnostics.page.push(error.message));
+  page.on("requestfailed", request => diagnostics.request.push(`${request.method()} ${request.url()}`));
+  page.on("response", response => { if (response.status() >= 400) diagnostics.response.push(`${response.request().method()} ${response.status()} ${response.url()}`); });
+
+  async function settle() {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  }
+
+  async function selectTheme(theme) {
+    const appearance = page.getByRole("button", {name: /Choose theme/});
+    if ((await appearance.getAttribute("aria-expanded")) !== "true") await appearance.click();
+    const label = `${theme.slice(0, 1).toUpperCase()}${theme.slice(1)}`;
+    await page.getByRole("group", {name: "Themes", exact: true}).getByRole("button", {name: label, exact: true}).click();
+    await page.locator(`[data-cattasks-theme="${theme}"]`).waitFor();
+    await settle();
+  }
+
+  async function selectArmor() {
+    const appearance = page.getByRole("button", {name: /Choose theme/});
+    if ((await appearance.getAttribute("aria-expanded")) !== "true") await appearance.click();
+    await page.getByRole("group", {name: "Header construction", exact: true}).getByRole("button", {name: "Armor", exact: true}).click();
+    await page.locator('[data-v146-header][data-v146-construction="armor"]').waitFor();
+    await settle();
+  }
+
+  async function verifyMotionToggle() {
+    const appearance = page.getByRole("button", {name: /Choose theme/});
+    if ((await appearance.getAttribute("aria-expanded")) !== "true") await appearance.click();
+    const motion = page.getByRole("group", {name: "Appearance", exact: true}).getByRole("button", {name: "Motion", exact: true});
+    const initial = await motion.getAttribute("aria-pressed");
+    assert.ok(initial === "true" || initial === "false", "Motion exposes its current state");
+    await motion.click();
+    assert.notEqual(await motion.getAttribute("aria-pressed"), initial, "Motion changes state when activated");
+    await motion.click();
+    assert.equal(await motion.getAttribute("aria-pressed"), initial, "Motion returns to its original state");
+    await appearance.click();
+  }
+
+  async function selectView(view) {
+    const app = page.locator("[data-cattasks-page]").first();
+    const pageValue = view === "all" ? "all-tasks" : "task";
+    if ((await app.getAttribute("data-cattasks-page")) === pageValue) return;
+    await page.getByRole("button", {name: view === "all" ? "All tasks" : /Back to task|Back/}).click();
+    await page.waitForFunction(expected => document.querySelector("[data-cattasks-page]")?.getAttribute("data-cattasks-page") === expected, pageValue);
+    await settle();
+  }
+
+  async function inspectFrame() {
+    const strip = page.getByLabel(stripName, {exact: true});
+    await strip.scrollIntoViewIfNeeded();
+    const feed = strip.getByRole("button", {name: "Feed pet", exact: true});
+    await feed.focus();
+    const details = await strip.evaluate(node => {
+      const style = getComputedStyle(node);
+      const feedButton = node.querySelector('button[aria-label="Feed pet"]');
+      const canvas = node.querySelector('[data-pet-renderer="tyranid"] canvas');
+      const grass = [...node.querySelectorAll("span")].filter(element => getComputedStyle(element).backgroundImage.includes("grass-"));
+      const rect = node.getBoundingClientRect();
+      const feedRect = feedButton?.getBoundingClientRect();
+      const canvasRect = canvas?.getBoundingClientRect();
+      const focus = feedButton && getComputedStyle(feedButton);
+      const center = feedRect && document.elementFromPoint(feedRect.left + feedRect.width / 2, feedRect.top + feedRect.height / 2);
+      return {
+        grass: {total: grass.length, visible: grass.filter(element => getComputedStyle(element).display !== "none").length},
+        surface: `${style.backgroundImage} ${style.backgroundColor}`,
+        rimWidth: parseFloat(style.borderTopWidth),
+        rect: {left: rect.left, right: rect.right, width: rect.width, height: rect.height},
+        feed: feedRect && {width: feedRect.width, height: feedRect.height, centerIsFeed: center === feedButton || Boolean(center?.closest('button[aria-label="Feed pet"]'))},
+        canvas: canvasRect && {left: canvasRect.left, right: canvasRect.right, pointerEvents: getComputedStyle(canvas).pointerEvents},
+        focus: focus && {outlineStyle: focus.outlineStyle, outlineWidth: parseFloat(focus.outlineWidth), outlineColor: focus.outlineColor},
+        overflow: document.documentElement.scrollWidth === document.documentElement.clientWidth,
+      };
+    });
+    assert.ok(details.feed, "the semantic Feed target remains present");
+    assert.ok(details.feed.width >= details.rect.width - 4 && details.feed.height >= details.rect.height - 4, "Feed retains the frame interior as its hit target");
+    assert.equal(details.feed.centerIsFeed, true, "the centered Feed target is not intercepted");
+    assert.ok(details.focus.outlineWidth >= 2 && details.focus.outlineColor !== "rgba(0, 0, 0, 0)", "the native focus outline geometry remains readable against the frame");
+    assert.ok(details.rect.width > 0 && details.rect.height >= 64 && details.overflow, "the shallow frame has no horizontal spill");
+    return details;
+  }
+
+  function assertChaosFrame(details, theme) {
+    assert.equal(details.grass.visible, 0, `${theme} hides meadow grass inside the themed frame`);
+    assert.doesNotMatch(details.surface, /(237,\s*243,\s*225|216,\s*229,\s*199|120,\s*165,\s*77)/, `${theme} replaces the pale meadow with a calm dark platform`);
+    assert.ok(details.rimWidth >= 1, `${theme} keeps a narrow frame rim`);
+    assert.ok(details.canvas && details.canvas.pointerEvents === "none", `${theme} preserves a non-intercepting Tyranid renderer`);
+    assert.ok(details.canvas.left >= details.rect.left - 1 && details.canvas.right <= details.rect.right + 1, `${theme} Tyranid remains inside the frame`);
+  }
+
+  function assertCapybaraBaseline(details, theme, expectedGrass) {
+    assert.equal(details.grass.visible, expectedGrass, `${theme} retains its current meadow grass`);
+    assert.match(details.surface, theme === "light" ? /(237,\s*243,\s*225|216,\s*229,\s*199)/ : /(39,\s*63,\s*72|23,\s*46,\s*56)/, `${theme} keeps its existing baseline surface`);
+  }
+
+  try {
+    assert.equal(typeof page.clock?.install, "function", "the supplied Playwright must support deterministic browser clocks");
+    await page.clock.install({time: new Date("2026-12-02T00:00:00Z")});
+    const response = await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
+    assert.equal(response?.status(), 200, "the real CatTasks workspace responds with HTTP 200");
+    await selectTheme("tzeentch");
+    await selectArmor();
+    await selectView("all");
+    await page.getByRole("searchbox", {name: "Search tasks", exact: true}).fill("Two Sum");
+    await page.getByRole("button", {name: "Open Two Sum", exact: true}).click();
+    await page.getByRole("heading", {name: "Two Sum", exact: true}).waitFor();
+
+    const chaosThemes = ["tzeentch", "khorne", "nurgle", "slaanesh"];
+    for (const width of [430, 1440]) {
+      await page.setViewportSize({width, height: 900});
+      for (const theme of [...chaosThemes, "light", "dark"]) {
+        await selectTheme(theme);
+        for (const view of ["task", "all"]) {
+          await selectView(view);
+          const details = await inspectFrame();
+          if (chaosThemes.includes(theme)) assertChaosFrame(details, theme);
+          else assertCapybaraBaseline(details, theme, width <= 600 ? 3 : 6);
+        }
+      }
+    }
+    for (const theme of chaosThemes) {
+      await page.setViewportSize({width: 320, height: 800});
+      await selectTheme(theme);
+      for (const view of ["task", "all"]) {
+        await selectView(view);
+        assertChaosFrame(await inspectFrame(), theme);
+      }
+    }
+
+    await page.setViewportSize({width: 430, height: 900});
+    await selectTheme("tzeentch");
+    await selectView("task");
+    await verifyMotionToggle();
+    const strip = page.getByLabel(stripName, {exact: true});
+    const feed = strip.getByRole("button", {name: "Feed pet", exact: true});
+    await page.clock.runFor(30_000);
+    await strip.getByRole("status").filter({hasText: /Pet is sleeping/i}).waitFor({state: "attached", timeout: 39_000});
+    const beforeKeyboard = (await foodPositions(strip)).length;
+    await feed.press("Enter");
+    await strip.locator("[data-pet='food']").nth(beforeKeyboard).waitFor({state: "attached"});
+    const beforePointer = (await foodPositions(strip)).length;
+    await dropAt(page, strip, 0.72);
+    assert.equal((await foodPositions(strip)).length, beforePointer + 1, "pointer feeding remains available after sleep");
+    await strip.getByRole("status").filter({hasText: /Food appeared/i}).waitFor({state: "attached"});
+    assertCleanDiagnostics(diagnostics);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+});

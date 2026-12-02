@@ -179,8 +179,9 @@ jobs:
             --test-name-pattern='^TaskOutput presents only the selected latest runner record through accessible Tests and Console views$' \
             --test-name-pattern='^themed creature action sheets are real, byte-identified, route-safe and Motion-controlled$' \
             --test-name-pattern='^Nurgle Motion (?:loads the approved Mokhovik and Puzan v2 sheets across real Task and All tasks|keeps one nonblocking ambient surface when an approved turn sheet is unavailable)$' \
-            tests/runtime-regression.cjs tests/theme-browser-contract.cjs tests/task-workspace-browser-contract.cjs tests/task-output-browser-contract.cjs tests/custom-tasks-browser-contract.cjs tests/themed-creatures-browser-contract.cjs tests/ambient-pixi-browser-contract.cjs | tee "$tap_log"
+            --test-name-pattern='^CatTasks Chaos Tyranid frames preserve local PetStrip behavior across themes and routes$' \
+            tests/runtime-regression.cjs tests/theme-browser-contract.cjs tests/task-workspace-browser-contract.cjs tests/task-output-browser-contract.cjs tests/custom-tasks-browser-contract.cjs tests/themed-creatures-browser-contract.cjs tests/ambient-pixi-browser-contract.cjs tests/pet-strip-browser-contract.cjs | tee "$tap_log"
 
-          for expected in '# tests 18' '# pass 18' '# fail 0' '# cancelled 0' '# skipped 0' '# todo 0'; do
+          for expected in '# tests 19' '# pass 19' '# fail 0' '# cancelled 0' '# skipped 0' '# todo 0'; do
             grep -Fx "$expected" "$tap_log"
           done
