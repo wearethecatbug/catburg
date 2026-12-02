@@ -136,6 +136,9 @@ body {
   .timetag-list-slot > .space-y-3 > form > .flex.items-center > .flex-1,
   .timetag-list-slot > .space-y-3 > .flex.items-center > .flex-1 { flex: 1 1 100%; min-width: 0; }
   .timetag-list-slot > .space-y-3 > .flex.items-center > .flex.items-center { flex-wrap: wrap; }
+
+  /* Details mode choices retain their labels while breaking onto another compact row. */
+  #task-composer-details > .flex.flex-col > .flex.gap-2 { flex-wrap: wrap; }
 }
 
 /* Custom scrollbar */
