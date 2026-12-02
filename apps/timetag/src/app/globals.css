@@ -97,6 +97,7 @@ body {
 
 .timetag-workspace { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; gap: 24px; min-height: 0; padding: 22px 28px 26px; overflow: hidden; }
 .timetag-list-slot { min-width: 0; min-height: 0; grid-column: 1; grid-row: 1; }
+.timetag-workspace > .timetag-list-slot { overflow-x: hidden; overflow-y: auto; }
 .timetag-pinned-slot { align-self: start; min-width: 0; grid-column: 2; grid-row: 1; padding: 18px; border: 1px solid var(--tt-line); border-radius: 17px; background: var(--tt-surface); color: var(--tt-text); }
 .timetag-pinned-slot h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .timetag-date-row { display: flex; justify-content: flex-end; padding: 0 0 15px; border-bottom: 1px solid var(--tt-line); }
@@ -118,12 +119,14 @@ body {
   .timetag-list-slot { grid-column: 1; grid-row: 2; }
 }
 
-@media (max-width: 600px) {
-  /* Compact content grows with its controls so the document, rather than a clipped shell, owns vertical scrolling. */
+/* Short viewports need document scrolling even when their width is not compact. */
+@media (max-width: 600px), (max-height: 600px) {
   .timetag-shell { height: auto; min-height: 100vh; }
   .timetag-workspace,
-  .timetag-list-slot { overflow: visible; }
+  .timetag-workspace > .timetag-list-slot { overflow: visible; }
+}
 
+@media (max-width: 600px) {
   .timetag-shell header { padding: 12px; }
   .timetag-shell header { flex-wrap: wrap; }
   .timetag-header-settings { min-height: 36px; }
