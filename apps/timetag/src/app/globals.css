@@ -104,6 +104,11 @@ body {
 }
 
 @media (max-width: 600px) {
+  /* Compact content grows with its controls so the document, rather than a clipped shell, owns vertical scrolling. */
+  .timetag-shell { height: auto; min-height: 100vh; }
+  .timetag-workspace,
+  .timetag-list-slot { overflow: visible; }
+
   .timetag-shell header { padding: 12px; }
   .timetag-shell header { flex-wrap: wrap; }
   .timetag-header-settings { min-height: 36px; }
@@ -115,6 +120,22 @@ body {
   .timetag-shell header::after { display: none; }
   .timetag-workspace { padding: 15px 13px 20px; }
   .timetag-date-row { align-items: center; }
+
+  /* Existing workspace controls remain usable without changing their feature markup. */
+  .timetag-shell [role='tablist'] { flex-wrap: wrap; align-items: center; }
+  .timetag-shell [role='tablist'] > div,
+  .timetag-shell [role='tablist'] button { min-width: 0; }
+  .timetag-shell [role='tablist'] [role='tab'] .whitespace-nowrap {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* Let the existing composer and list tools form compact rows instead of overflowing. */
+  .timetag-list-slot > .space-y-3 > form > .flex.items-center,
+  .timetag-list-slot > .space-y-3 > .flex.items-center { flex-wrap: wrap; }
+  .timetag-list-slot > .space-y-3 > form > .flex.items-center > .flex-1,
+  .timetag-list-slot > .space-y-3 > .flex.items-center > .flex-1 { flex: 1 1 100%; min-width: 0; }
+  .timetag-list-slot > .space-y-3 > .flex.items-center > .flex.items-center { flex-wrap: wrap; }
 }
 
 /* Custom scrollbar */
