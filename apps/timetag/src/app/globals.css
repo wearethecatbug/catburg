@@ -102,6 +102,13 @@ body {
 .timetag-date-row { display: flex; justify-content: flex-end; padding: 0 0 15px; border-bottom: 1px solid var(--tt-line); }
 .timetag-today { border: 1px solid var(--tt-accent); border-radius: 999px; padding: 4px 9px; color: var(--tt-accent); font-size: 12px; font-weight: 600; }
 
+/* Keep the composer title editable before its intrinsic controls consume the row. */
+.timetag-list-slot > .space-y-3 > form > .flex.items-center { flex-wrap: wrap; }
+.timetag-list-slot > .space-y-3 > form > .flex.items-center > .flex-1 {
+  flex: 1 1 min(14rem, 100%);
+  min-width: min(14rem, 100%);
+}
+
 /* The lamp is decoration only: it has no hit target and leaves the header actions unobscured. */
 .timetag-shell[data-theme='night-shift'] header::after { content: ''; pointer-events: none; flex: 0 0 86px; width: 86px; height: 52px; border-radius: 10px; background-image: url('../features/theme/assets/night-shift-light.svg'), url('../features/theme/assets/night-shift-industrial-off.webp'); background-position: center; background-repeat: no-repeat; background-size: contain; }
 
