@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640" aria-hidden="true" focusable="false">
+  <defs>
+    <radialGradient id="tt-industrial-reflector" cx="207" cy="257" r="135" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff3ce" stop-opacity=".95"/>
+      <stop offset=".42" stop-color="#f6d69a" stop-opacity=".91"/>
+      <stop offset=".78" stop-color="#dbb06d" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#b1874e" stop-opacity=".7"/>
+    </radialGradient>
+    <radialGradient id="tt-industrial-bulb">
+      <stop offset="0" stop-color="#fff9e8" stop-opacity=".98"/>
+      <stop offset=".55" stop-color="#fff3cd" stop-opacity=".83"/>
+      <stop offset="1" stop-color="#fff0c2" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tt-industrial-reflector-clip">
+      <path d="M102 230 C118 216 166 226 214 242 C264 259 301 282 308 297 C315 313 269 312 219 299 C163 284 111 256 102 242 C98 237 99 233 102 230 Z"/>
+    </clipPath>
+  </defs>
+  <!-- Local light only. Body, arms, hinge, spring and base are in the unchanged WebP. -->
+  <g clip-path="url(#tt-industrial-reflector-clip)">
+    <path d="M102 230 C118 216 166 226 214 242 C264 259 301 282 308 297 C315 313 269 312 219 299 C163 284 111 256 102 242 C98 237 99 233 102 230 Z" fill="url(#tt-industrial-reflector)"/>
+    <ellipse cx="210" cy="252" rx="35" ry="30" fill="url(#tt-industrial-bulb)"/>
+  </g>
+</svg>

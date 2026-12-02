@@ -16,6 +16,7 @@ import { useToast, Chip } from '@/shared/ui';
 import { ToastContainer } from '@/shared/ui/Toast';
 import { useKeyboardShortcuts } from '@/shared/hooks';
 import { useTasks } from '@/store';
+import { useThemePreference } from '@/features/theme';
 
 /**
  * TaskListWidget — Screen assembler.
@@ -35,6 +36,7 @@ export function TaskListWidget() {
     recoverPersistedTasks,
   } = useTasks();
   const { toasts, showToast, removeToast } = useToast();
+  const { theme, selectTheme } = useThemePreference();
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -89,8 +91,8 @@ export function TaskListWidget() {
   };
 
   return (
-    <div className="flex flex-col h-screen bg-gray-100">
-      <Header />
+    <div className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme}>
+      <Header theme={theme} onThemeChange={selectTheme} />
       <WorkspaceSwitch />
       <StatusFilters />
 
@@ -115,34 +117,43 @@ export function TaskListWidget() {
         </section>
       )}
 
-      <main className="flex-1 flex flex-col overflow-hidden bg-white">
-        {/* List Controls + Composer area */}
-        <div className="p-4 space-y-3 bg-white border-b border-gray-200">
-          {/* Add Task Input (Composer) */}
-          <AddTaskInput ref={addInputRef} />
+      <main className="timetag-workspace flex-1 overflow-hidden bg-white">
+        <section className="timetag-pinned-slot" aria-label="Pinned tasks">
+          <h2>Pinned tasks</h2>
+        </section>
 
-          {/* Search + Tools Row */}
-          <div className="flex gap-3 items-center">
-            <div className="flex-1">
-              <SearchInput ref={searchInputRef} />
-            </div>
-            <div className="flex items-center gap-2">
-              <SortDropdown />
-              <FilterDropdown />
-              <BulkDropdown onDeleteSelected={handleDeleteSelected} />
+        <section className="timetag-list-slot flex flex-col overflow-hidden" aria-label="Task list">
+          <div className="timetag-date-row">
+            <span className="timetag-today">Today</span>
+          </div>
+          {/* List Controls + Composer area */}
+          <div className="p-4 space-y-3 bg-white border-b border-gray-200">
+            {/* Add Task Input (Composer) */}
+            <AddTaskInput ref={addInputRef} />
 
-              {/* AR Chip */}
-              {state.filter.approachingRed.enabled && (
-                <Chip onRemove={disableApproachingRed}>
-                  AR {state.filter.approachingRed.windowMinutes}m
-                </Chip>
-              )}
+            {/* Search + Tools Row */}
+            <div className="flex gap-3 items-center">
+              <div className="flex-1">
+                <SearchInput ref={searchInputRef} />
+              </div>
+              <div className="flex items-center gap-2">
+                <SortDropdown />
+                <FilterDropdown />
+                <BulkDropdown onDeleteSelected={handleDeleteSelected} />
+
+                {/* AR Chip */}
+                {state.filter.approachingRed.enabled && (
+                  <Chip onRemove={disableApproachingRed}>
+                    AR {state.filter.approachingRed.windowMinutes}m
+                  </Chip>
+                )}
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Task List */}
-        <TaskList onDeleteTask={handleDeleteTask} />
+          {/* Task List */}
+          <TaskList onDeleteTask={handleDeleteTask} />
+        </section>
       </main>
 
       <ToastContainer toasts={toasts} onRemove={removeToast} />

@@ -20,6 +20,103 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
 }
 
+/* TimeTag V3.2: theme tokens are scoped to the app shell so other consumers keep their own colors. */
+.timetag-shell {
+  --tt-bg: #f7f6f2;
+  --tt-surface: #fffefa;
+  --tt-text: #2e3731;
+  --tt-muted: #5e685f;
+  --tt-line: #dddeda;
+  --tt-accent: #3b684f;
+  --tt-on-accent: #ffffff;
+  --tt-soft: #eaf0e5;
+  --tt-running-bg: #eff2eb;
+  --tt-hover: #eeeee8;
+  --tt-track: #dfe4d9;
+  --tt-selection: #596f55;
+  --tt-selection-ink: #3e5c40;
+  --tt-selection-bg: #e9eee3;
+  --tt-warm: #85552e;
+  --tt-danger: #a33e35;
+  --tt-focus: #285b48;
+  --tt-avatar-bg: #e5e9dd;
+  --tt-avatar-text: #536247;
+  background: var(--tt-bg);
+  color: var(--tt-text);
+  min-width: 0;
+}
+
+.timetag-shell[data-theme='classic-dark'] {
+  --tt-bg: #202024; --tt-surface: #29292e; --tt-text: #efedf2; --tt-muted: #b6b0bf;
+  --tt-line: #404047; --tt-accent: #b6a2ca; --tt-on-accent: #282032; --tt-soft: #34303b; --tt-running-bg: #29262f;
+  --tt-hover: #343238; --tt-track: #46404e; --tt-selection: #b5a0ca; --tt-selection-ink: #c3afd8; --tt-selection-bg: #38303f;
+  --tt-warm: #d7b18a; --tt-danger: #e9a399; --tt-focus: #c7b0e2; --tt-avatar-bg: #42394b; --tt-avatar-text: #ded0e7;
+}
+
+.timetag-shell[data-theme='airy-pink'] {
+  --tt-bg: #fbf4f3; --tt-surface: #fffafb; --tt-text: #49353d; --tt-muted: #725661;
+  --tt-line: #e8dadd; --tt-accent: #8a4d64; --tt-on-accent: #fffafb; --tt-soft: #f5e5ea; --tt-running-bg: #f7ecef;
+  --tt-hover: #f5e9ec; --tt-track: #e8d7de; --tt-selection: #965970; --tt-selection-ink: #7b4258; --tt-selection-bg: #f3e0e7;
+  --tt-warm: #82502a; --tt-danger: #a33e46; --tt-focus: #844b72; --tt-avatar-bg: #efdde3; --tt-avatar-text: #75465b;
+}
+
+.timetag-shell[data-theme='night-shift'] {
+  --tt-bg: #111518; --tt-surface: #1d2326; --tt-text: #e8e5d6; --tt-muted: #a7b0ad;
+  --tt-line: #343c3e; --tt-accent: #dcb070; --tt-on-accent: #282316; --tt-soft: #34372c; --tt-running-bg: #1e231d;
+  --tt-hover: #272e30; --tt-track: #394342; --tt-selection: #d2b177; --tt-selection-ink: #e0bf85; --tt-selection-bg: #34382c;
+  --tt-warm: #e6bc7d; --tt-danger: #e8a496; --tt-focus: #edca89; --tt-avatar-bg: #353d31; --tt-avatar-text: #d9d5b4;
+}
+
+.timetag-shell :is(header, main, .bg-white, .bg-gray-50, .bg-gray-100) { background-color: var(--tt-surface); }
+.timetag-shell :is(.border-gray-100, .border-gray-200, .border-gray-300) { border-color: var(--tt-line); }
+.timetag-shell :is(.text-gray-300, .text-gray-400, .text-gray-500, .text-gray-600, .text-gray-700, .text-gray-800) { color: var(--tt-muted); }
+.timetag-shell .text-gray-900 { color: var(--tt-text); }
+.timetag-shell :is(.text-blue-600, .hover\:text-blue-700:hover, .hover\:text-blue-800:hover) { color: var(--tt-accent); }
+.timetag-shell .bg-blue-600 { background-color: var(--tt-accent); }
+.timetag-shell .bg-blue-600.text-white { color: var(--tt-on-accent); }
+.timetag-shell :is(.hover\:bg-blue-50:hover, .hover\:bg-gray-100:hover, .hover\:bg-gray-50:hover) { background-color: var(--tt-soft); }
+.timetag-shell button:focus-visible,
+.timetag-shell input:focus-visible,
+.timetag-shell select:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
+
+.timetag-shell header { align-items: flex-start; gap: 12px; }
+.timetag-header-controls { min-width: 0; }
+.timetag-header-date { align-self: center; color: var(--tt-muted); font-size: 12px; white-space: nowrap; }
+.timetag-theme-picker { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--tt-muted); }
+.timetag-theme-options { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; min-width: 0; }
+.timetag-theme-choice { border: 1px solid var(--tt-line); border-radius: 8px; padding: 6px 8px; font-size: 12px; color: var(--tt-muted); background: var(--tt-surface); white-space: nowrap; }
+.timetag-theme-choice[aria-pressed='true'] { color: var(--tt-on-accent); background: var(--tt-accent); border-color: var(--tt-accent); }
+
+.timetag-workspace { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; gap: 24px; min-height: 0; padding: 22px 28px 26px; overflow: hidden; }
+.timetag-list-slot { min-width: 0; min-height: 0; grid-column: 1; grid-row: 1; }
+.timetag-pinned-slot { align-self: start; min-width: 0; grid-column: 2; grid-row: 1; padding: 18px; border: 1px solid var(--tt-line); border-radius: 17px; background: var(--tt-surface); color: var(--tt-text); }
+.timetag-pinned-slot h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.timetag-date-row { display: flex; justify-content: flex-end; padding: 0 0 15px; border-bottom: 1px solid var(--tt-line); }
+.timetag-today { border: 1px solid var(--tt-accent); border-radius: 999px; padding: 4px 9px; color: var(--tt-accent); font-size: 12px; font-weight: 600; }
+
+/* The lamp is decoration only: it has no hit target and leaves the header actions unobscured. */
+.timetag-shell[data-theme='night-shift'] header::after { content: ''; pointer-events: none; flex: 0 0 86px; width: 86px; height: 52px; border-radius: 10px; background-image: url('../features/theme/assets/night-shift-light.svg'), url('../features/theme/assets/night-shift-industrial-off.webp'); background-position: center; background-repeat: no-repeat; background-size: contain; }
+
+@media (max-width: 960px) {
+  .timetag-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 16px; padding: 19px 22px 22px; }
+  .timetag-pinned-slot { grid-column: 1; grid-row: 1; }
+  .timetag-list-slot { grid-column: 1; grid-row: 2; }
+}
+
+@media (max-width: 600px) {
+  .timetag-shell header { padding: 12px; }
+  .timetag-shell header { flex-wrap: wrap; }
+  .timetag-header-settings { min-height: 36px; }
+  .timetag-header-controls { width: 100%; flex-wrap: wrap; justify-content: space-between; }
+  .timetag-header-date { order: -1; }
+  .timetag-theme-picker { align-items: flex-start; width: 100%; }
+  .timetag-theme-options { justify-content: flex-start; }
+  .timetag-theme-choice { min-height: 36px; }
+  .timetag-shell header::after { display: none; }
+  .timetag-workspace { padding: 15px 13px 20px; }
+  .timetag-date-row { align-items: center; }
+}
+
 /* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
