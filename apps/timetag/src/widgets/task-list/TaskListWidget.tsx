@@ -143,7 +143,7 @@ export function TaskListWidget() {
 
                 {/* AR Chip */}
                 {state.filter.approachingRed.enabled && (
-                  <Chip onRemove={disableApproachingRed}>
+                  <Chip onRemove={disableApproachingRed} className="timetag-filter-chip">
                     AR {state.filter.approachingRed.windowMinutes}m
                   </Chip>
                 )}
