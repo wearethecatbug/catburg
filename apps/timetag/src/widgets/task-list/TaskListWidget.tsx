@@ -17,7 +17,7 @@ import { ToastContainer } from '@/shared/ui/Toast';
 import { useKeyboardShortcuts } from '@/shared/hooks';
 import { useTasks } from '@/store';
 import { useThemePreference } from '@/features/theme';
-import { PinnedTasks, type PinChange, usePinnedTasks } from '@/widgets/pinned-tasks';
+import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
 
 /**
  * TaskListWidget вЂ” Screen assembler.
@@ -39,22 +39,35 @@ export function TaskListWidget() {
     getTaskById,
     toggleTimer,
     resetTimer,
-    updateTask,
+    transitionTasks,
+    viewTaskById,
   } = useTasks();
   const { toasts, showToast, removeToast } = useToast();
   const { theme, selectTheme } = useThemePreference();
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const listResultRef = useRef<HTMLDivElement>(null);
+  const pinnedControllerRef = useRef<PinnedTaskController | null>(null);
+  const reportLifecycle = useCallback((ids: string[], status: 'active' | 'done' | 'archived') => {
+    const restorePinned = pinnedControllerRef.current?.captureLifecycle(ids);
+    const receipt = transitionTasks(ids, status);
+    if (!receipt) return;
+    const subject = receipt.targets.length === 1 ? `“${receipt.targets[0].title}”` : `${receipt.targets.length} tasks`;
+    const actions = status === 'done' && receipt.targets.length === 1
+      ? [{ label: 'View Done', onClick: () => { viewTaskById(receipt.targets[0].id, 'done'); requestAnimationFrame(() => listResultRef.current?.focus({ preventScroll: true })); }, dismiss: false, isAvailable: () => getTaskById(receipt.targets[0].id)?.status === 'done', unavailableMessage: 'Task is no longer in Done.' }, { label: 'Undo', onClick: () => { restorePinned?.(receipt.undo()); }, isAvailable: receipt.isAvailable }]
+      : [{ label: 'Undo', onClick: () => { restorePinned?.(receipt.undo()); }, isAvailable: receipt.isAvailable }];
+    showToast(`${subject} moved to ${status === 'done' ? 'Done' : status === 'archived' ? 'Archived' : 'Active'}`, actions);
+  }, [getTaskById, showToast, transitionTasks, viewTaskById]);
   const handlePinnedStatus = useCallback((id: string) => {
     const task = state.tasks.find((current) => current.id === id);
-    if (!task) return;
-    updateTask(id, task.status === 'active' ? { status: 'done', timerStatus: 'paused' } : { status: 'active' });
-  }, [state.tasks, updateTask]);
+    if (task) reportLifecycle([id], task.status === 'active' ? 'done' : 'active');
+  }, [reportLifecycle, state.tasks]);
   const handlePinChange = useCallback((change: PinChange) => {
     showToast(change.pinned ? 'Task pinned' : 'Task unpinned', { label: 'Undo', onClick: change.undo, isAvailable: change.isUndoAvailable, unavailableMessage: 'Task changed. Undo is no longer available.' });
   }, [showToast]);
   const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, getTaskById, handlePinChange);
+  pinnedControllerRef.current = pinnedTasks;
 
   // Keyboard shortcuts
   useKeyboardShortcuts({
@@ -68,31 +81,37 @@ export function TaskListWidget() {
   // Delete with undo toast
   const handleDeleteTask = useCallback(
     (id: string) => {
+      const restorePinned = pinnedControllerRef.current?.captureLifecycle([id]);
+      const title = getTaskById(id)?.title;
       const undo = deleteTask(id);
       if (undo) {
-        showToast('Task deleted', {
+        showToast(title ? `“${title}” deleted` : 'Task deleted', {
           label: 'Undo',
-          onClick: undo.undo,
+          onClick: () => { if (undo.undo()) restorePinned?.([id]); },
           isAvailable: undo.isAvailable,
           unavailableMessage: 'Task deleted. Undo unavailable after saved tasks changed.',
         });
       }
     },
-    [deleteTask, showToast],
+    [deleteTask, getTaskById, showToast],
   );
 
   const handleDeleteSelected = useCallback(() => {
     if (!hasSelection) return;
+    const ids = [...state.selectedIds];
+    const restorePinned = pinnedControllerRef.current?.captureLifecycle(ids);
     const undo = deleteSelected();
     if (undo) {
       showToast('Tasks deleted', {
         label: 'Undo',
-        onClick: undo.undo,
+        onClick: () => { if (undo.undo()) restorePinned?.(ids); },
         isAvailable: undo.isAvailable,
         unavailableMessage: 'Tasks deleted. Undo unavailable after saved tasks changed.',
       });
     }
-  }, [deleteSelected, hasSelection, showToast]);
+  }, [deleteSelected, hasSelection, showToast, state.selectedIds]);
+  const handleBulkDone = useCallback(() => reportLifecycle([...state.selectedIds], 'done'), [reportLifecycle, state.selectedIds]);
+  const handleBulkArchive = useCallback(() => reportLifecycle([...state.selectedIds], 'archived'), [reportLifecycle, state.selectedIds]);
 
   const disableApproachingRed = () => {
     setFilter({
@@ -152,7 +171,7 @@ export function TaskListWidget() {
               <div className="flex items-center gap-2">
                 <SortDropdown />
                 <FilterDropdown />
-                <BulkDropdown onDeleteSelected={handleDeleteSelected} />
+                <BulkDropdown onDeleteSelected={handleDeleteSelected} onMarkDone={handleBulkDone} onArchive={handleBulkArchive} />
 
                 {/* AR Chip */}
                 {state.filter.approachingRed.enabled && (
@@ -165,7 +184,7 @@ export function TaskListWidget() {
           </div>
 
           {/* Task List */}
-          <TaskList onDeleteTask={handleDeleteTask} onTogglePin={pinnedTasks.togglePin} />
+          <TaskList resultRef={listResultRef} onDeleteTask={handleDeleteTask} onTogglePin={pinnedTasks.togglePin} onTransition={reportLifecycle} />
         </section>
       </main>
 

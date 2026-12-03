@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, type RefObject } from 'react';
 import { TaskRow } from '@/entities';
 import { useTasks } from '@/store';
 import { ClipboardIcon } from '@/shared/icons';
@@ -9,12 +9,14 @@ import styles from './TaskList.module.css';
 const ITEMS_PER_PAGE = 10;
 
 interface TaskListProps {
+  resultRef: RefObject<HTMLDivElement | null>;
   onDeleteTask: (id: string) => void;
   onTogglePin: (id: string) => void;
+  onTransition: (ids: string[], status: 'active' | 'done' | 'archived') => void;
 }
 
-export function TaskList({ onDeleteTask, onTogglePin }: TaskListProps) {
-  const { filteredTasks, toggleTimer, resetTimer, updateTask, toggleSelect, state } = useTasks();
+export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition }: TaskListProps) {
+  const { filteredTasks, toggleTimer, resetTimer, toggleSelect, state } = useTasks();
   const [visibleCount, setVisibleCount] = useState(ITEMS_PER_PAGE);
 
   const hasMore = visibleCount < filteredTasks.length;
@@ -37,22 +39,22 @@ export function TaskList({ onDeleteTask, onTogglePin }: TaskListProps) {
     const task = state.tasks.find((t) => t.id === id);
     if (!task) return;
     if (task.status === 'active') {
-      updateTask(id, { status: 'done', timerStatus: 'paused' });
+      onTransition([id], 'done');
     } else if (task.status === 'done') {
-      updateTask(id, { status: 'active' });
+      onTransition([id], 'active');
     }
   };
 
   const handleArchive = (id: string) => {
-    updateTask(id, { status: 'archived', timerStatus: 'paused' });
+    onTransition([id], 'archived');
   };
 
   const handleRestore = (id: string) => {
-    updateTask(id, { status: 'active' });
+    onTransition([id], 'active');
   };
 
   return (
-    <div className={`${styles.list} flex-1 overflow-auto`}>
+    <div ref={resultRef} tabIndex={-1} aria-label="Task list results" className={`${styles.list} flex-1 overflow-auto`}>
       <div className="divide-y divide-gray-100">
         {visibleTasks.map((task) => (
           <TaskRow

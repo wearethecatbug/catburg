@@ -22,6 +22,7 @@ body {
 
 /* TimeTag V3.2: theme tokens are scoped to the app shell so other consumers keep their own colors. */
 .timetag-shell {
+  --tt-feedback-reserve: 6.5rem;
   --tt-bg: #f7f6f2;
   --tt-surface: #fffefa;
   --tt-text: #2e3731;
@@ -44,6 +45,8 @@ body {
   background: var(--tt-bg);
   color: var(--tt-text);
   min-width: 0;
+  box-sizing: border-box;
+  padding-bottom: var(--tt-feedback-reserve);
 }
 
 .timetag-shell[data-theme='classic-dark'] {
@@ -103,6 +106,12 @@ body {
 .timetag-date-row { display: flex; justify-content: flex-end; padding: 0 0 15px; border-bottom: 1px solid var(--tt-line); }
 .timetag-today { border: 1px solid var(--tt-accent); border-radius: 999px; padding: 4px 9px; color: var(--tt-accent); font-size: 12px; font-weight: 600; }
 
+/* Feedback is an overlay rail: it never participates in list or pinned layout. */
+.timetag-toast-rail { width: min(calc(100vw - 2rem), 40rem); max-height: var(--tt-feedback-reserve); overflow: auto; padding: 2px; }
+.timetag-toast-card { min-width: 0; width: 100%; }
+.timetag-toast-message { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.timetag-toast-card button { flex: 0 0 auto; min-height: 2.25rem; }
+
 /* Keep the composer title editable before its intrinsic controls consume the row. */
 .timetag-list-slot > .space-y-3 > form > .flex.items-center { flex-wrap: wrap; }
 .timetag-list-slot > .space-y-3 > form > .flex.items-center > .flex-1 {
@@ -157,6 +166,14 @@ body {
 
   /* Details mode choices retain their labels while breaking onto another compact row. */
   #task-composer-details > .flex.flex-col > .flex.gap-2 { flex-wrap: wrap; }
+  .timetag-shell { --tt-feedback-reserve: 8rem; }
+  .timetag-toast-rail { bottom: max(1rem, env(safe-area-inset-bottom)); width: calc(100vw - 1.5rem); max-height: var(--tt-feedback-reserve); }
+  .timetag-toast-card { flex-wrap: wrap; align-items: flex-start; }
+  .timetag-toast-message { flex-basis: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timetag-toast-rail *, .timetag-toast-card { transition-duration: 0ms !important; animation-duration: 0ms !important; }
 }
 
 /* Custom scrollbar */

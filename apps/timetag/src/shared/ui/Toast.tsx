@@ -9,8 +9,8 @@ import { CloseIcon } from '@/shared/icons';
 
 interface ToastProps {
   message: string;
-  action?: ToastAction;
-  duration?: number;
+  actions?: ToastAction[];
+  expiresAt: number;
   onClose: () => void;
   inStack?: boolean;
 }
@@ -20,14 +20,16 @@ interface ToastAction {
   onClick: () => void;
   isAvailable?: () => boolean;
   unavailableMessage?: string;
+  dismiss?: boolean;
 }
 
-export function Toast({ message, action, duration = 5000, onClose, inStack = false }: ToastProps) {
+export function Toast({ message, actions = [], expiresAt, onClose, inStack = false }: ToastProps) {
   const [isVisible, setIsVisible] = useState(true);
   const onCloseRef = useRef(onClose);
-  const actionAvailable = action && (action.isAvailable?.() ?? true);
-  const displayMessage = !actionAvailable && action?.unavailableMessage
-    ? action.unavailableMessage
+  const availableActions = actions.filter((action) => action.isAvailable?.() ?? true);
+  const unavailable = actions.find((action) => action.isAvailable?.() === false);
+  const displayMessage = availableActions.length === 0 && unavailable?.unavailableMessage
+    ? unavailable.unavailableMessage
     : message;
 
   useEffect(() => {
@@ -35,40 +37,36 @@ export function Toast({ message, action, duration = 5000, onClose, inStack = fal
   }, [onClose]);
 
   useEffect(() => {
-    let removalTimer: ReturnType<typeof setTimeout> | undefined;
-    const timer = setTimeout(() => {
-      setIsVisible(false);
-      removalTimer = setTimeout(() => onCloseRef.current(), 300);
-    }, duration);
+    const remaining = Math.max(0, expiresAt - Date.now());
+    const timer = setTimeout(() => setIsVisible(false), remaining);
     return () => {
       clearTimeout(timer);
-      if (removalTimer) clearTimeout(removalTimer);
     };
-  }, [duration]);
+  }, [expiresAt]);
 
   return (
     <div
       className={`${inStack ? 'pointer-events-auto' : 'fixed bottom-4 left-1/2 z-50 -translate-x-1/2'} transform transition-all duration-300 ${
         isVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
       }`}
-      role="alert"
-      aria-live="polite"
     >
-      <div className="flex items-center gap-3 px-4 py-3 bg-gray-900 text-white rounded-lg shadow-lg">
-        <span className="text-sm">{displayMessage}</span>
-        {isVisible && actionAvailable && action && (
+      <div className="timetag-toast-card flex items-center gap-3 px-4 py-3 bg-gray-900 text-white rounded-lg shadow-lg">
+        <span className="timetag-toast-message text-sm">{displayMessage}</span>
+        {isVisible && actions.map((action) => (
           <button
+            key={action.label}
             type="button"
+            disabled={action.isAvailable?.() === false}
             onClick={() => {
               if (action.isAvailable?.() === false) return;
               action.onClick();
-              onClose();
+              if (action.dismiss !== false) onClose();
             }}
             className="text-sm font-medium text-blue-400 hover:text-blue-300"
           >
             {action.label}
           </button>
-        )}
+        ))}
         <button
           type="button"
           onClick={onClose}
@@ -89,22 +87,36 @@ export function Toast({ message, action, duration = 5000, onClose, inStack = fal
 interface ToastItem {
   id: string;
   message: string;
-  action?: ToastAction;
+  actions?: ToastAction[];
+  expiresAt: number;
 }
 
 export function useToast() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
+  const expiryTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
-  const showToast = useCallback((message: string, action?: ToastAction) => {
+  const removeToast = useCallback((id: string) => {
+    const timer = expiryTimersRef.current.get(id);
+    if (timer) clearTimeout(timer);
+    expiryTimersRef.current.delete(id);
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const showToast = useCallback((message: string, action?: ToastAction | ToastAction[]) => {
     const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
         ? crypto.randomUUID()
         : (toastIdRef.current++).toString();
-    setToasts((prev) => [...prev, { id, message, action }]);
-  }, []);
+    // Receipt expiry belongs to queue creation, never to whichever card happens
+    // to be mounted while a user pages through notifications.
+    const expiresAt = Date.now() + 5000;
+    setToasts((prev) => [...prev, { id, message, actions: action ? (Array.isArray(action) ? action : [action]) : undefined, expiresAt }]);
+    expiryTimersRef.current.set(id, setTimeout(() => removeToast(id), 5300));
+  }, [removeToast]);
 
-  const removeToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+  useEffect(() => () => {
+    expiryTimersRef.current.forEach((timer) => clearTimeout(timer));
+    expiryTimersRef.current.clear();
   }, []);
 
   return { toasts, showToast, removeToast };
@@ -116,17 +128,37 @@ interface ToastContainerProps {
 }
 
 export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
+  const [currentId, setCurrentId] = useState<string | null>(null);
+  const currentIndex = Math.max(0, toasts.findIndex((toast) => toast.id === currentId));
+  const toast = toasts[currentIndex] ?? null;
+  useEffect(() => {
+    if (!toasts.some((item) => item.id === currentId)) setCurrentId(toasts[0]?.id ?? null);
+  }, [currentId, toasts]);
+  const removeCurrent = () => {
+    if (!toast) return;
+    const next = toasts[Math.min(currentIndex + 1, toasts.length - 1)] ?? toasts[currentIndex - 1] ?? null;
+    setCurrentId(next?.id ?? null);
+    onRemove(toast.id);
+  };
   return (
-    <div className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col-reverse items-center gap-2">
-      {toasts.map((toast) => (
+      <div className="timetag-toast-rail pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col-reverse items-center gap-2" role="status" aria-live="polite" aria-atomic="true">
+      {toast && (
         <Toast
           key={toast.id}
           message={toast.message}
-          action={toast.action}
-          onClose={() => onRemove(toast.id)}
+          actions={toast.actions}
+          expiresAt={toast.expiresAt}
+          onClose={removeCurrent}
           inStack
         />
-      ))}
+      )}
+      {toasts.length > 1 && toast && (
+        <div className="pointer-events-auto flex gap-2 text-xs">
+          <button type="button" onClick={() => setCurrentId(toasts[Math.max(0, currentIndex - 1)]?.id ?? toast.id)} disabled={currentIndex === 0}>Previous notification</button>
+          <span>{currentIndex + 1} of {toasts.length}</span>
+          <button type="button" onClick={() => setCurrentId(toasts[Math.min(toasts.length - 1, currentIndex + 1)]?.id ?? toast.id)} disabled={currentIndex === toasts.length - 1}>Next notification</button>
+        </div>
+      )}
     </div>
   );
 }
