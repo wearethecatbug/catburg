@@ -13,12 +13,14 @@ interface BulkDropdownProps {
 export function BulkDropdown({ onDeleteSelected, onMarkDone, onArchive }: BulkDropdownProps) {
   const {
     hasSelection,
+    state,
     selectAll,
     clearSelection,
     pauseSelected,
     playSelected,
     resetSelected,
   } = useTasks();
+  const selectedCount = state.selectedIds.size;
 
   return (
     <Dropdown
@@ -29,42 +31,32 @@ export function BulkDropdown({ onDeleteSelected, onMarkDone, onArchive }: BulkDr
           }`}
         >
           <MenuIcon size="sm" />
-          Bulk
+          <span>
+            Bulk · {selectedCount}
+            <span className="hidden sm:inline"> selected</span>
+            <span className="sr-only sm:hidden"> selected</span>
+          </span>
         </span>
       }
       align="right"
     >
-      <DropdownItem onClick={selectAll}>Select all</DropdownItem>
-      <DropdownItem onClick={clearSelection} disabled={!hasSelection}>
-        Clear selection
-      </DropdownItem>
+      <DropdownItem onClick={selectAll}>Select visible</DropdownItem>
+      {hasSelection && <DropdownItem onClick={clearSelection}>Clear selection</DropdownItem>}
 
-      <DropdownDivider />
+      {hasSelection && <DropdownDivider />}
 
-      <DropdownItem onClick={pauseSelected} disabled={!hasSelection}>
-        Pause selected
-      </DropdownItem>
-      <DropdownItem onClick={playSelected} disabled={!hasSelection}>
-        Play selected
-      </DropdownItem>
-      <DropdownItem onClick={resetSelected} disabled={!hasSelection}>
-        Reset selected
-      </DropdownItem>
+      {hasSelection && <DropdownItem onClick={pauseSelected}>Pause selected</DropdownItem>}
+      {hasSelection && <DropdownItem onClick={playSelected}>Play selected</DropdownItem>}
+      {hasSelection && <DropdownItem onClick={resetSelected}>Reset selected</DropdownItem>}
 
-      <DropdownDivider />
+      {hasSelection && <DropdownDivider />}
 
-      <DropdownItem onClick={onMarkDone} disabled={!hasSelection}>
-        Mark done
-      </DropdownItem>
-      <DropdownItem onClick={onArchive} disabled={!hasSelection}>
-        Archive
-      </DropdownItem>
+      {hasSelection && <DropdownItem onClick={onMarkDone}>Mark done</DropdownItem>}
+      {hasSelection && <DropdownItem onClick={onArchive}>Archive</DropdownItem>}
 
-      <DropdownDivider />
+      {hasSelection && <DropdownDivider />}
 
-      <DropdownItem onClick={onDeleteSelected} danger disabled={!hasSelection}>
-        Delete selected
-      </DropdownItem>
+      {hasSelection && <DropdownItem onClick={onDeleteSelected} danger>Delete selected</DropdownItem>}
     </Dropdown>
   );
 }

@@ -40,6 +40,7 @@ export function TaskListWidget() {
     resetTimer,
     transitionTasks,
     viewTaskById,
+    getSelectedVisibleTaskIds,
   } = useTasks();
   const { toasts, showToast, removeToast } = useToast();
   const { theme, selectTheme } = useThemePreference();
@@ -131,7 +132,7 @@ export function TaskListWidget() {
 
   const handleDeleteSelected = useCallback(() => {
     if (!hasSelection) return;
-    const ids = [...state.selectedIds];
+    const ids = getSelectedVisibleTaskIds();
     const restorePinned = pinnedControllerRef.current?.captureLifecycle(ids);
     const undo = deleteSelected();
     if (undo) {
@@ -142,9 +143,9 @@ export function TaskListWidget() {
         unavailableMessage: 'Tasks deleted. Undo unavailable after saved tasks changed.',
       });
     }
-  }, [deleteSelected, hasSelection, showToast, state.selectedIds]);
-  const handleBulkDone = useCallback(() => reportLifecycle([...state.selectedIds], 'done'), [reportLifecycle, state.selectedIds]);
-  const handleBulkArchive = useCallback(() => reportLifecycle([...state.selectedIds], 'archived'), [reportLifecycle, state.selectedIds]);
+  }, [deleteSelected, getSelectedVisibleTaskIds, hasSelection, showToast]);
+  const handleBulkDone = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds(), 'done'), [getSelectedVisibleTaskIds, reportLifecycle]);
+  const handleBulkArchive = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds(), 'archived'), [getSelectedVisibleTaskIds, reportLifecycle]);
 
   const disableApproachingRed = () => {
     setFilter({

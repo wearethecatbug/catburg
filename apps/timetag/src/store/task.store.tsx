@@ -40,6 +40,7 @@ interface TaskState {
   sort: SortState;
   searchQuery: string;
   selectedIds: Set<string>;
+  visibleTaskCount: number;
   undoGeneration: number;
   lifecyclePointers: Map<string, number>;
   nextLifecycleToken: number;
@@ -80,6 +81,7 @@ type TaskAction =
   | { type: 'SET_SEARCH'; payload: string }
   | { type: 'TOGGLE_SELECT'; payload: string }
   | { type: 'SELECT_ALL' }
+  | { type: 'SHOW_MORE' }
   | { type: 'CLEAR_SELECTION' }
   | { type: 'PAUSE_SELECTED'; payload: { nowIso: string } }
   | { type: 'PLAY_SELECTED'; payload: { nowIso: string } }
@@ -104,6 +106,7 @@ const initialFilter: FilterState = {
 };
 
 const initialSort: SortState = { field: 'createdAt', direction: 'desc' };
+const VISIBLE_TASK_INCREMENT = 10;
 
 const initialState: TaskState = {
   tasks: [],
@@ -112,6 +115,7 @@ const initialState: TaskState = {
   sort: initialSort,
   searchQuery: '',
   selectedIds: new Set(),
+  visibleTaskCount: VISIBLE_TASK_INCREMENT,
   undoGeneration: 0,
   lifecyclePointers: new Map(),
   nextLifecycleToken: 0,
@@ -127,6 +131,7 @@ const nonPersistentActionTypes = new Set<TaskAction['type']>([
   'SET_SEARCH',
   'TOGGLE_SELECT',
   'SELECT_ALL',
+  'SHOW_MORE',
   'CLEAR_SELECTION',
 ]);
 
@@ -232,14 +237,31 @@ function selectRenderedTasks(state: TaskState): Task[] {
   });
 }
 
+function getVisibleTaskCount(state: TaskState): number {
+  return state.visibleTaskCount ?? VISIBLE_TASK_INCREMENT;
+}
+
+function selectVisibleTasks(state: TaskState): Task[] {
+  return selectRenderedTasks(state).slice(0, getVisibleTaskCount(state));
+}
+
+function selectSelectedVisibleTasks(state: TaskState): Task[] {
+  return selectVisibleTasks(state).filter((task) => state.selectedIds.has(task.id));
+}
+
+function reconcileVisibleSelection(next: TaskState): TaskState {
+  if (next.selectedIds.size === 0) return next;
+  const visibleIds = new Set(selectVisibleTasks(next).map((task) => task.id));
+  const selectedIds = new Set([...next.selectedIds].filter((id) => visibleIds.has(id)));
+  if (selectedIds.size === next.selectedIds.size) return next;
+  return { ...next, selectedIds };
+}
+
 function reconcileTransientView(state: TaskState, next: TaskState): TaskState {
   const target = next.viewTarget;
   if (target && next.tasks.some((task) => task.id === target.id && task.status === target.status)) return next;
   if (!state.viewTarget && !target) return next;
-  const cleared = target ? { ...next, viewTarget: null } : next;
-  if (next.selectedIds.size === 0) return cleared;
-  const visibleIds = new Set(selectRenderedTasks(cleared).map((task) => task.id));
-  return { ...cleared, selectedIds: new Set([...next.selectedIds].filter((id) => visibleIds.has(id))) };
+  return target ? { ...next, viewTarget: null } : next;
 }
 
 function matchesLifecycleRecord(current: Task | undefined, pointer: number | undefined, record: LifecycleRecord): boolean {
@@ -408,11 +430,13 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
     }
 
     case 'DELETE_SELECTED': {
+      const selectedIds = new Set(selectSelectedVisibleTasks(state).map((task) => task.id));
+      if (selectedIds.size === 0) return state;
       const lifecyclePointers = new Map(state.lifecyclePointers ?? []);
-      state.selectedIds.forEach((id) => lifecyclePointers.delete(id));
+      selectedIds.forEach((id) => lifecyclePointers.delete(id));
       return {
         ...state,
-        tasks: state.tasks.filter((t) => !state.selectedIds.has(t.id)),
+        tasks: state.tasks.filter((t) => !selectedIds.has(t.id)),
         selectedIds: new Set(),
         lifecyclePointers,
       };
@@ -462,6 +486,7 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
 
     // Selection
     case 'TOGGLE_SELECT': {
+      if (!selectVisibleTasks(state).some((task) => task.id === action.payload)) return state;
       const next = new Set(state.selectedIds);
       if (next.has(action.payload)) next.delete(action.payload);
       else next.add(action.payload);
@@ -469,65 +494,78 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
     }
 
     case 'SELECT_ALL': {
-      const visible = selectRenderedTasks(state);
+      const visible = selectVisibleTasks(state);
       return { ...state, selectedIds: new Set(visible.map((t) => t.id)) };
     }
+
+    case 'SHOW_MORE':
+      return { ...state, visibleTaskCount: getVisibleTaskCount(state) + VISIBLE_TASK_INCREMENT };
 
     case 'CLEAR_SELECTION':
       return { ...state, selectedIds: new Set() };
 
     // Bulk actions
-    case 'PAUSE_SELECTED':
+    case 'PAUSE_SELECTED': {
+      const selectedIds = new Set(selectSelectedVisibleTasks(state).map((task) => task.id));
       return {
         ...state,
         tasks: state.tasks.map((t) =>
-          state.selectedIds.has(t.id) && isRunnableTask(t) && t.timerStatus === 'running'
+          selectedIds.has(t.id) && isRunnableTask(t) && t.timerStatus === 'running'
             ? { ...t, ...toggleTimerState(t, action.payload.nowIso) }
             : t,
         ),
       };
+    }
 
-    case 'PLAY_SELECTED':
+    case 'PLAY_SELECTED': {
+      const selectedIds = new Set(selectSelectedVisibleTasks(state).map((task) => task.id));
       return {
         ...state,
         tasks: state.tasks.map((t) =>
-          state.selectedIds.has(t.id) && isRunnableTask(t) && (t.timerStatus === 'paused' || t.timerStatus === 'idle')
+          selectedIds.has(t.id) && isRunnableTask(t) && (t.timerStatus === 'paused' || t.timerStatus === 'idle')
             ? { ...t, ...toggleTimerState(t, action.payload.nowIso) }
             : t,
         ),
       };
+    }
 
-    case 'RESET_SELECTED':
+    case 'RESET_SELECTED': {
+      const selectedIds = new Set(selectSelectedVisibleTasks(state).map((task) => task.id));
       return {
         ...state,
         tasks: state.tasks.map((t) =>
-          state.selectedIds.has(t.id)
+          selectedIds.has(t.id)
             ? { ...t, ...resetTimerState(t, action.payload.nowIso) }
             : t,
         ),
       };
+    }
 
-    case 'MARK_DONE_SELECTED':
+    case 'MARK_DONE_SELECTED': {
+      const selectedIds = new Set(selectSelectedVisibleTasks(state).map((task) => task.id));
       return {
         ...state,
         tasks: state.tasks.map((t) =>
-          state.selectedIds.has(t.id)
+          selectedIds.has(t.id)
             ? freezeTask(t, 'done', action.payload.nowIso)
             : t,
         ),
         selectedIds: new Set(),
       };
+    }
 
-    case 'ARCHIVE_SELECTED':
+    case 'ARCHIVE_SELECTED': {
+      const selectedIds = new Set(selectSelectedVisibleTasks(state).map((task) => task.id));
       return {
         ...state,
         tasks: state.tasks.map((t) =>
-          state.selectedIds.has(t.id)
+          selectedIds.has(t.id)
             ? freezeTask(t, 'archived', action.payload.nowIso)
             : t,
         ),
         selectedIds: new Set(),
       };
+    }
 
     case 'UNDO_DELETE': {
       const { records, generation } = action.payload;
@@ -555,7 +593,7 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
 }
 
 function taskReducer(state: TaskState, action: TaskAction): TaskState {
-  const next = reconcileTransientView(state, reduceTaskAction(state, action));
+  const next = reconcileVisibleSelection(reconcileTransientView(state, reduceTaskAction(state, action)));
   return lineageManagedActions.has(action.type) ? next : invalidateChangedLifecyclePointers(state, next);
 }
 
@@ -580,7 +618,9 @@ interface TaskContextValue {
   setSearch: (query: string) => void;
   toggleSelect: (id: string) => void;
   selectAll: () => void;
+  showMore: () => void;
   clearSelection: () => void;
+  getSelectedVisibleTaskIds: () => string[];
   deleteSelected: () => UndoHandle | null;
   pauseSelected: () => void;
   playSelected: () => void;
@@ -745,15 +785,21 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const setSearch = useCallback((q: string) => dispatchWithIntent({ type: 'SET_SEARCH', payload: q }), [dispatchWithIntent]);
   const toggleSelect = useCallback((id: string) => dispatchWithIntent({ type: 'TOGGLE_SELECT', payload: id }), [dispatchWithIntent]);
   const selectAll = useCallback(() => dispatchWithIntent({ type: 'SELECT_ALL' }), [dispatchWithIntent]);
+  const showMore = useCallback(() => dispatchWithIntent({ type: 'SHOW_MORE' }), [dispatchWithIntent]);
   const clearSelection = useCallback(() => dispatchWithIntent({ type: 'CLEAR_SELECTION' }), [dispatchWithIntent]);
+  const getSelectedVisibleTaskIds = useCallback(() => {
+    const current = stateRef.current;
+    return selectSelectedVisibleTasks(current).map((task) => task.id);
+  }, []);
   const deleteSelected = useCallback(() => {
-    const selected = stateRef.current.tasks.filter((task) => stateRef.current.selectedIds.has(task.id));
+    const selectedIds = new Set(getSelectedVisibleTaskIds());
+    const selected = stateRef.current.tasks.filter((task) => selectedIds.has(task.id));
     if (selected.length === 0) return null;
     const undo = createUndoHandle(selected);
     dispatchWithIntent({ type: 'DELETE_SELECTED' });
     selected.forEach((task) => taskOrdersRef.current.delete(task.id));
     return undo;
-  }, [createUndoHandle, dispatchWithIntent]);
+  }, [createUndoHandle, dispatchWithIntent, getSelectedVisibleTaskIds]);
   const pauseSelected = useCallback(() => dispatchWithIntent({ type: 'PAUSE_SELECTED', payload: { nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const playSelected = useCallback(() => dispatchWithIntent({ type: 'PLAY_SELECTED', payload: { nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const resetSelected = useCallback(() => dispatchWithIntent({ type: 'RESET_SELECTED', payload: { nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
@@ -811,7 +857,9 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     setSearch,
     toggleSelect,
     selectAll,
+    showMore,
     clearSelection,
+    getSelectedVisibleTaskIds,
     deleteSelected,
     pauseSelected,
     playSelected,
