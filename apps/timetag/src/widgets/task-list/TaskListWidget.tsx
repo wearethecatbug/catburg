@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { Header } from '@/widgets/header';
 import {
   WorkspaceSwitch,
@@ -51,6 +51,95 @@ export function TaskListWidget() {
   const listResultRef = useRef<HTMLDivElement>(null);
   const pinnedControllerRef = useRef<PinnedTaskController | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLElement>(null);
+  const lifecycleAnchorRef = useRef<{ scrollTop: number; pinnedHeight: number } | null>(null);
+  const reserveRef = useRef(0);
+  const expectedScrollTopRef = useRef<number | null>(null);
+
+  const setCompactAnchorReserve = useCallback((reserve: number) => {
+    const nextReserve = Math.max(0, reserve);
+    reserveRef.current = nextReserve;
+    workspaceRef.current?.style.setProperty('--tt-compact-anchor-reserve', `${nextReserve}px`);
+  }, []);
+
+  const clearCompactAnchor = useCallback(() => {
+    lifecycleAnchorRef.current = null;
+    setCompactAnchorReserve(0);
+  }, [setCompactAnchorReserve]);
+
+  const captureCompactAnchor = useCallback(() => {
+    const content = contentRef.current;
+    const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
+    if (!content || !pinned || !window.matchMedia('(max-width: 1023px)').matches) {
+      clearCompactAnchor();
+      return;
+    }
+    lifecycleAnchorRef.current = {
+      scrollTop: content.scrollTop,
+      pinnedHeight: pinned.getBoundingClientRect().height,
+    };
+  }, [clearCompactAnchor]);
+
+  useLayoutEffect(() => {
+    const anchor = lifecycleAnchorRef.current;
+    const content = contentRef.current;
+    const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
+    if (!anchor || !content || !pinned || !window.matchMedia('(max-width: 1023px)').matches) return;
+
+    const pinnedHeightDelta = pinned.getBoundingClientRect().height - anchor.pinnedHeight;
+    if (Math.abs(pinnedHeightDelta) <= 0.01) {
+      clearCompactAnchor();
+      return;
+    }
+    const targetScrollTop = Math.max(0, anchor.scrollTop + pinnedHeightDelta);
+    const currentMaximum = Math.max(0, content.scrollHeight - content.clientHeight);
+    const additionalReserve = Math.max(0, targetScrollTop - currentMaximum);
+    if (additionalReserve > 0) {
+      setCompactAnchorReserve(reserveRef.current + additionalReserve);
+    }
+
+    const reconciledMaximum = Math.max(0, content.scrollHeight - content.clientHeight);
+    const appliedScrollTop = Math.min(targetScrollTop, reconciledMaximum);
+    if (Math.abs(content.scrollTop - appliedScrollTop) > 0.01) {
+      expectedScrollTopRef.current = appliedScrollTop;
+      content.scrollTop = appliedScrollTop;
+    }
+
+    // An Undo can use a reserve created by the previous lifecycle change. Once
+    // its target fits in the natural range, drop the temporary blank space.
+    const naturalMaximum = Math.max(0, reconciledMaximum - reserveRef.current);
+    if (targetScrollTop <= naturalMaximum) setCompactAnchorReserve(0);
+    lifecycleAnchorRef.current = null;
+  }, [clearCompactAnchor, state.tasks, setCompactAnchorReserve]);
+
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    const releaseForUserScroll = () => {
+      const expectedScrollTop = expectedScrollTopRef.current;
+      if (expectedScrollTop !== null && Math.abs(content.scrollTop - expectedScrollTop) <= 0.5) {
+        expectedScrollTopRef.current = null;
+        return;
+      }
+      expectedScrollTopRef.current = null;
+      lifecycleAnchorRef.current = null;
+      const naturalMaximum = Math.max(0, content.scrollHeight - content.clientHeight - reserveRef.current);
+      // Keep the remaining reserve only while removing it would clamp an
+      // intentional scroll. It is released as soon as the user returns to
+      // the natural scroll range.
+      if (content.scrollTop <= naturalMaximum + 0.5) setCompactAnchorReserve(0);
+    };
+    const releaseForResize = () => clearCompactAnchor();
+    content.addEventListener('scroll', releaseForUserScroll, { passive: true });
+    window.addEventListener('resize', releaseForResize);
+    window.visualViewport?.addEventListener('resize', releaseForResize);
+    return () => {
+      content.removeEventListener('scroll', releaseForUserScroll);
+      window.removeEventListener('resize', releaseForResize);
+      window.visualViewport?.removeEventListener('resize', releaseForResize);
+    };
+  }, [clearCompactAnchor, setCompactAnchorReserve]);
 
   useEffect(() => {
     const syncUsableViewport = () => {
@@ -70,9 +159,22 @@ export function TaskListWidget() {
     };
   }, []);
   const reportLifecycle = useCallback((ids: string[], status: 'active' | 'done' | 'archived', viewCompletedGroup = false) => {
+    captureCompactAnchor();
     const restorePinned = pinnedControllerRef.current?.captureLifecycle(ids);
     const receipt = transitionTasks(ids, status);
-    if (!receipt) return;
+    if (!receipt) {
+      clearCompactAnchor();
+      return;
+    }
+    const undoLifecycle = () => {
+      captureCompactAnchor();
+      const restoredIds = receipt.undo();
+      if (restoredIds.length === 0) {
+        clearCompactAnchor();
+        return;
+      }
+      restorePinned?.(restoredIds);
+    };
     const subject = receipt.targets.length === 1 ? `“${receipt.targets[0].title}”` : `${receipt.targets.length} tasks`;
     const actions = status === 'done' && (viewCompletedGroup || receipt.targets.length === 1)
       ? [{
@@ -93,10 +195,18 @@ export function TaskListWidget() {
           ? undefined
           : () => getTaskById(receipt.targets[0].id)?.status === 'done',
         unavailableMessage: 'Task is no longer in Done.',
-      }, { label: 'Undo', onClick: () => { restorePinned?.(receipt.undo()); }, isAvailable: receipt.isAvailable }]
-      : [{ label: 'Undo', onClick: () => { restorePinned?.(receipt.undo()); }, isAvailable: receipt.isAvailable }];
+      }, {
+        label: 'Undo',
+        onClick: undoLifecycle,
+        isAvailable: receipt.isAvailable,
+      }]
+      : [{
+        label: 'Undo',
+        onClick: undoLifecycle,
+        isAvailable: receipt.isAvailable,
+      }];
     showToast(`${subject} moved to ${status === 'done' ? 'Done' : status === 'archived' ? 'Archived' : 'Active'}`, actions);
-  }, [getTaskById, showToast, transitionTasks, viewTaskById, viewTaskGroup]);
+  }, [captureCompactAnchor, clearCompactAnchor, getTaskById, showToast, transitionTasks, viewTaskById, viewTaskGroup]);
   const handlePinnedStatus = useCallback((id: string) => {
     const task = state.tasks.find((current) => current.id === id);
     if (task) reportLifecycle([id], task.status === 'active' ? 'done' : 'active');
@@ -171,7 +281,7 @@ export function TaskListWidget() {
   return (
     <div ref={shellRef} className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme}>
       <Header theme={theme} onThemeChange={selectTheme} />
-      <div className="timetag-content">
+      <div ref={contentRef} className="timetag-content">
         <nav className="timetag-navigation-shell" aria-label="Planner navigation">
           <WorkspaceSwitch />
           <StatusFilters />
@@ -198,8 +308,14 @@ export function TaskListWidget() {
           </section>
         )}
 
-        <main className="timetag-workspace flex-1 overflow-hidden bg-white">
-        <PinnedTasks controller={pinnedTasks} onToggleTimer={toggleTimer} onToggleStatus={handlePinnedStatus} onResetTimer={resetTimer} />
+        <main ref={workspaceRef} className="timetag-workspace flex-1 overflow-hidden bg-white">
+        <PinnedTasks
+          controller={pinnedTasks}
+          onBeforeLayoutChange={clearCompactAnchor}
+          onToggleTimer={toggleTimer}
+          onToggleStatus={handlePinnedStatus}
+          onResetTimer={resetTimer}
+        />
 
         <section className="timetag-list-slot flex flex-col overflow-hidden" aria-label="Task list" tabIndex={-1}>
           <div className="timetag-date-row">
