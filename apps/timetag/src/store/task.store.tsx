@@ -41,6 +41,22 @@ interface TaskState {
   searchQuery: string;
   selectedIds: Set<string>;
   undoGeneration: number;
+  lifecyclePointers: Map<string, number>;
+  nextLifecycleToken: number;
+  viewTarget: { id: string; status: TaskStatus } | null;
+}
+
+interface LifecycleRecord {
+  before: Task;
+  after: Task;
+  token: number;
+  previousToken: number | null;
+}
+
+interface DeletedRecord {
+  task: Task;
+  order: number;
+  lifecyclePointer: number | null;
 }
 
 // ============================================================================
@@ -70,7 +86,10 @@ type TaskAction =
   | { type: 'RESET_SELECTED'; payload: { nowIso: string } }
   | { type: 'MARK_DONE_SELECTED'; payload: { nowIso: string } }
   | { type: 'ARCHIVE_SELECTED'; payload: { nowIso: string } }
-  | { type: 'UNDO_DELETE'; payload: { tasks: Task[]; generation: number } };
+  | { type: 'TRANSITION_TASKS'; payload: { ids: string[]; status: TaskStatus; nowIso: string } }
+  | { type: 'UNDO_LIFECYCLE'; payload: { records: LifecycleRecord[]; generation: number } }
+  | { type: 'SHOW_TARGET'; payload: { id: string; status: TaskStatus } }
+  | { type: 'UNDO_DELETE'; payload: { records: DeletedRecord[]; currentOrders: Record<string, number>; generation: number } };
 
 // ============================================================================
 // Defaults
@@ -94,6 +113,9 @@ const initialState: TaskState = {
   searchQuery: '',
   selectedIds: new Set(),
   undoGeneration: 0,
+  lifecyclePointers: new Map(),
+  nextLifecycleToken: 0,
+  viewTarget: null,
 };
 
 const nonPersistentActionTypes = new Set<TaskAction['type']>([
@@ -189,22 +211,81 @@ function isRunnableTask(task: Task): boolean {
   return task.status === 'active';
 }
 
+/** The transient receipt target is the rendered collection for selection as well as display. */
+function selectRenderedTasks(state: TaskState): Task[] {
+  if (state.viewTarget) {
+    const target = state.tasks.find((task) => task.id === state.viewTarget?.id && task.status === state.viewTarget?.status);
+    if (target) {
+      return applyPipeline([target], {
+        workspace: 'all',
+        filter: { ...initialFilter, status: state.viewTarget.status },
+        sort: state.sort,
+        searchQuery: '',
+      });
+    }
+  }
+  return applyPipeline(state.tasks, {
+    workspace: state.workspace,
+    filter: state.filter,
+    sort: state.sort,
+    searchQuery: state.searchQuery,
+  });
+}
+
+function reconcileTransientView(state: TaskState, next: TaskState): TaskState {
+  const target = next.viewTarget;
+  if (target && next.tasks.some((task) => task.id === target.id && task.status === target.status)) return next;
+  if (!state.viewTarget && !target) return next;
+  const cleared = target ? { ...next, viewTarget: null } : next;
+  if (next.selectedIds.size === 0) return cleared;
+  const visibleIds = new Set(selectRenderedTasks(cleared).map((task) => task.id));
+  return { ...cleared, selectedIds: new Set([...next.selectedIds].filter((id) => visibleIds.has(id))) };
+}
+
+function matchesLifecycleRecord(current: Task | undefined, pointer: number | undefined, record: LifecycleRecord): boolean {
+  return current !== undefined && current.status === record.after.status && pointer === record.token;
+}
+
+const lineageManagedActions = new Set<TaskAction['type']>([
+  'TRANSITION_TASKS',
+  'UNDO_LIFECYCLE',
+  'DELETE_TASK',
+  'DELETE_SELECTED',
+  'UNDO_DELETE',
+  'REPLACE_PERSISTED_TASKS',
+  'TICK_TIMERS',
+]);
+
+function invalidateChangedLifecyclePointers(previous: TaskState, next: TaskState): TaskState {
+  if (previous.tasks === next.tasks || !next.lifecyclePointers || next.lifecyclePointers.size === 0) return next;
+  const previousById = new Map(previous.tasks.map((task) => [task.id, task]));
+  const nextById = new Map(next.tasks.map((task) => [task.id, task]));
+  const lifecyclePointers = new Map(next.lifecyclePointers ?? []);
+  let changed = false;
+  for (const id of lifecyclePointers.keys()) {
+    const before = previousById.get(id);
+    const after = nextById.get(id);
+    if (!after || !before || (before !== after && JSON.stringify(before) !== JSON.stringify(after))) {
+      lifecyclePointers.delete(id);
+      changed = true;
+    }
+  }
+  return changed ? { ...next, lifecyclePointers } : next;
+}
+
 // ============================================================================
 // Reducer (delegates to domain functions)
 // ============================================================================
 
-function taskReducer(state: TaskState, action: TaskAction): TaskState {
+function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
   switch (action.type) {
     case 'SET_TASKS':
       return { ...state, tasks: action.payload };
 
     case 'REPLACE_PERSISTED_TASKS': {
-      const visibleIds = new Set(applyPipeline(action.payload, {
-        workspace: state.workspace,
-        filter: state.filter,
-        sort: state.sort,
-        searchQuery: state.searchQuery,
-      }).map((task) => task.id));
+      // This action clears View's temporary target, so prune selection against
+      // the collection that will render after the replacement.
+      const visibleIds = new Set(selectRenderedTasks({ ...state, tasks: action.payload, viewTarget: null }).map((task) => task.id));
       return {
         ...state,
         tasks: action.payload,
@@ -213,6 +294,8 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
           : new Set([...state.selectedIds].filter((id) => visibleIds.has(id))),
         // A confirmed peer/reload snapshot supersedes local deletion history.
         undoGeneration: state.undoGeneration + 1,
+        lifecyclePointers: new Map(),
+        viewTarget: null,
       };
     }
 
@@ -250,6 +333,63 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
       };
     }
 
+    case 'TRANSITION_TASKS': {
+      const ids = new Set(action.payload.ids);
+      if (ids.size === 0) return state;
+      const lifecyclePointers = new Map(state.lifecyclePointers ?? []);
+      let nextLifecycleToken = state.nextLifecycleToken ?? 0;
+      state.tasks.forEach((task) => {
+        if (ids.has(task.id) && task.status !== action.payload.status)
+          lifecyclePointers.set(task.id, ++nextLifecycleToken);
+      });
+      return {
+        ...state,
+        tasks: state.tasks.map((task) => {
+          if (!ids.has(task.id) || task.status === action.payload.status) return task;
+          if (action.payload.status === 'active') {
+            const reopened: Task = { ...task, status: 'active', updatedAt: action.payload.nowIso };
+            return reopened.timerStatus === 'running' && reopened.timerMode !== 'deadline'
+              ? { ...reopened, lastTimerUpdateAt: action.payload.nowIso }
+              : reopened;
+          }
+          return freezeTask(task, action.payload.status, action.payload.nowIso);
+        }),
+        selectedIds: new Set([...state.selectedIds].filter((id) => !ids.has(id))),
+        lifecyclePointers,
+        nextLifecycleToken,
+        viewTarget: state.viewTarget && ids.has(state.viewTarget.id) && action.payload.status !== state.viewTarget.status
+          ? null
+          : state.viewTarget,
+      };
+    }
+
+    case 'UNDO_LIFECYCLE': {
+      if (action.payload.generation !== state.undoGeneration) return state;
+      const byId = new Map(action.payload.records.map((record) => [record.before.id, record]));
+      const lifecyclePointers = new Map(state.lifecyclePointers ?? []);
+      let restored = false;
+      const tasks = state.tasks.map((task) => {
+        const record = byId.get(task.id);
+        if (!record || !matchesLifecycleRecord(task, lifecyclePointers.get(task.id), record)) return task;
+        restored = true;
+        if (record.previousToken === null) lifecyclePointers.delete(task.id);
+        else lifecyclePointers.set(task.id, record.previousToken);
+        return record.before;
+      });
+      if (!restored) return state;
+      return { ...state, tasks, lifecyclePointers };
+    }
+
+    case 'SHOW_TARGET':
+      // Explicit View selects its destination tab but retains every other query;
+      // the transient exact-ID target bypasses those retained constraints.
+      return {
+        ...state,
+        filter: { ...state.filter, status: action.payload.status },
+        selectedIds: new Set([...state.selectedIds].filter((id) => id === action.payload.id)),
+        viewTarget: action.payload,
+      };
+
     case 'SET_PINNED': {
       const task = state.tasks.find((current) => current.id === action.payload.id);
       if (!task || task.status !== 'active' || task.pinned === action.payload.pinned) return state;
@@ -257,18 +397,24 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
     }
 
     case 'DELETE_TASK': {
+      const lifecyclePointers = new Map(state.lifecyclePointers ?? []);
+      lifecyclePointers.delete(action.payload);
       return {
         ...state,
         tasks: state.tasks.filter((t) => t.id !== action.payload),
         selectedIds: new Set([...state.selectedIds].filter((id) => id !== action.payload)),
+        lifecyclePointers,
       };
     }
 
     case 'DELETE_SELECTED': {
+      const lifecyclePointers = new Map(state.lifecyclePointers ?? []);
+      state.selectedIds.forEach((id) => lifecyclePointers.delete(id));
       return {
         ...state,
         tasks: state.tasks.filter((t) => !state.selectedIds.has(t.id)),
         selectedIds: new Set(),
+        lifecyclePointers,
       };
     }
 
@@ -303,16 +449,16 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
 
     // Query actions
     case 'SET_WORKSPACE':
-      return { ...state, workspace: action.payload, selectedIds: new Set() };
+      return { ...state, workspace: action.payload, selectedIds: new Set(), viewTarget: null };
 
     case 'SET_FILTER':
-      return { ...state, filter: { ...state.filter, ...action.payload } };
+      return { ...state, filter: { ...state.filter, ...action.payload }, viewTarget: null };
 
     case 'SET_SORT':
-      return { ...state, sort: action.payload };
+      return { ...state, sort: action.payload, viewTarget: null };
 
     case 'SET_SEARCH':
-      return { ...state, searchQuery: action.payload };
+      return { ...state, searchQuery: action.payload, viewTarget: null };
 
     // Selection
     case 'TOGGLE_SELECT': {
@@ -323,13 +469,7 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
     }
 
     case 'SELECT_ALL': {
-      const query = {
-        workspace: state.workspace,
-        filter: state.filter,
-        sort: state.sort,
-        searchQuery: state.searchQuery,
-      };
-      const visible = applyPipeline(state.tasks, query);
+      const visible = selectRenderedTasks(state);
       return { ...state, selectedIds: new Set(visible.map((t) => t.id)) };
     }
 
@@ -390,19 +530,33 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
       };
 
     case 'UNDO_DELETE': {
-      const { tasks, generation } = action.payload;
+      const { records, generation } = action.payload;
       if (
         generation !== state.undoGeneration ||
-        tasks.some((task) => state.tasks.some((current) => current.id === task.id))
+        records.some(({ task }) => state.tasks.some((current) => current.id === task.id))
       ) {
         return state;
       }
-      return { ...state, tasks: [...tasks, ...state.tasks] };
+      const orders = new Map(Object.entries(action.payload.currentOrders));
+      records.forEach(({ task, order }) => orders.set(task.id, order));
+      const lifecyclePointers = new Map(state.lifecyclePointers ?? []);
+      records.forEach(({ task, lifecyclePointer }) => {
+        if (lifecyclePointer === null) lifecyclePointers.delete(task.id);
+        else lifecyclePointers.set(task.id, lifecyclePointer);
+      });
+      const tasks = [...state.tasks, ...records.map(({ task }) => task)]
+        .sort((left, right) => (orders.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (orders.get(right.id) ?? Number.MAX_SAFE_INTEGER));
+      return { ...state, tasks, lifecyclePointers };
     }
 
     default:
       return state;
   }
+}
+
+function taskReducer(state: TaskState, action: TaskAction): TaskState {
+  const next = reconcileTransientView(state, reduceTaskAction(state, action));
+  return lineageManagedActions.has(action.type) ? next : invalidateChangedLifecyclePointers(state, next);
 }
 
 // ============================================================================
@@ -433,6 +587,8 @@ interface TaskContextValue {
   resetSelected: () => void;
   markDoneSelected: () => void;
   archiveSelected: () => void;
+  transitionTasks: (ids: string[], status: TaskStatus) => LifecycleUndoHandle | null;
+  viewTaskById: (id: string, status: TaskStatus) => void;
   hasSelection: boolean;
   persistence: TaskPersistenceStatus;
   retryPersistence: () => void;
@@ -443,7 +599,13 @@ interface TaskContextValue {
 const TaskContext = createContext<TaskContextValue | null>(null);
 
 interface UndoHandle {
-  undo: () => void;
+  undo: () => boolean;
+  isAvailable: () => boolean;
+}
+
+export interface LifecycleUndoHandle {
+  targets: Array<{ id: string; title: string }>;
+  undo: () => string[];
   isAvailable: () => boolean;
 }
 
@@ -453,6 +615,8 @@ interface UndoHandle {
 
 export function TaskProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<TaskState>(initialState);
+  const taskOrdersRef = useRef(new Map<string, number>());
+  const nextTaskOrderRef = useRef(-1);
   const applyExternalRef = useRef<(tasks: Task[], clearSelection: boolean) => void>(() => {});
   const applyExternal = useCallback((tasks: Task[], clearSelection: boolean) => applyExternalRef.current(tasks, clearSelection), []);
   const {
@@ -471,7 +635,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const applyAction = useCallback((action: TaskAction, persistTasks: boolean) => {
     const previous = stateRef.current;
     const next = taskReducer(previous, action);
-    if (next === previous) return;
+    if (next === previous) return previous;
 
     stateRef.current = next;
     setState(next);
@@ -479,6 +643,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       registerLocalSnapshot(next.tasks);
       persist();
     }
+    return next;
   }, [persist, registerLocalSnapshot]);
 
   // Accept an external snapshot through the same synchronous owner before the
@@ -490,11 +655,13 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         ? { ...task, ...(tickTimer(task, nowIso) ?? {}) }
         : task
     ));
+    taskOrdersRef.current = new Map(reconciledTasks.map((task, index) => [task.id, index]));
+    nextTaskOrderRef.current = -1;
     applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, clearSelection }, false);
   };
 
   const dispatchWithIntent = useCallback((action: TaskAction) => {
-    applyAction(action, !nonPersistentActionTypes.has(action.type));
+    return applyAction(action, !nonPersistentActionTypes.has(action.type));
   }, [applyAction]);
 
   // Timer tick engine
@@ -517,38 +684,48 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   }, [dispatchWithIntent, needsClock]);
 
   // Pipeline via domain
-  const filteredTasks = useMemo(
-    () =>
-      applyPipeline(state.tasks, {
-        workspace: state.workspace,
-        filter: state.filter,
-        sort: state.sort,
-        searchQuery: state.searchQuery,
-      }),
-    [state],
-  );
+  const filteredTasks = useMemo(() => selectRenderedTasks(state), [state]);
 
   // Convenience dispatchers
-  const addTask = useCallback((input: CreateTaskInput) => dispatchWithIntent({ type: 'ADD_TASK', payload: input }), [dispatchWithIntent]);
+  const addTask = useCallback((input: CreateTaskInput) => {
+    const beforeIds = new Set(stateRef.current.tasks.map((task) => task.id));
+    const next = dispatchWithIntent({ type: 'ADD_TASK', payload: input });
+    const added = next.tasks.find((task) => !beforeIds.has(task.id));
+    if (added) taskOrdersRef.current.set(added.id, nextTaskOrderRef.current--);
+  }, [dispatchWithIntent]);
   const updateTask = useCallback((id: string, updates: Partial<Task>) => dispatchWithIntent({ type: 'UPDATE_TASK', payload: { id, updates, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const setPinned = useCallback((id: string, pinned: boolean) => dispatchWithIntent({ type: 'SET_PINNED', payload: { id, pinned } }), [dispatchWithIntent]);
   const getTaskById = useCallback((id: string) => stateRef.current.tasks.find((task) => task.id === id), []);
   const createUndoHandle = useCallback((tasks: Task[]): UndoHandle => {
     const generation = stateRef.current.undoGeneration;
+    const currentIds = stateRef.current.tasks.map((task) => task.id);
+    const knownOrders = taskOrdersRef.current;
+    if (knownOrders.size === 0)
+      currentIds.forEach((id, index) => knownOrders.set(id, index));
+    currentIds.filter((id) => !knownOrders.has(id)).forEach((id) => knownOrders.set(id, nextTaskOrderRef.current--));
+    const records = tasks.map((task) => ({
+      task,
+      order: knownOrders.get(task.id)!,
+      lifecyclePointer: stateRef.current.lifecyclePointers.get(task.id) ?? null,
+    }));
     let consumed = false;
 
     const isAvailable = () => (
       !consumed &&
       stateRef.current.undoGeneration === generation &&
-      tasks.every((task) => !stateRef.current.tasks.some((current) => current.id === task.id))
+      records.every(({ task }) => !stateRef.current.tasks.some((current) => current.id === task.id))
     );
 
     return {
       isAvailable,
       undo: () => {
-        if (!isAvailable()) return;
+        if (!isAvailable()) return false;
         consumed = true;
-        dispatchWithIntent({ type: 'UNDO_DELETE', payload: { tasks, generation } });
+        const before = stateRef.current;
+        const currentOrders = Object.fromEntries(taskOrdersRef.current);
+        const next = dispatchWithIntent({ type: 'UNDO_DELETE', payload: { records, currentOrders, generation } });
+        if (next !== before) records.forEach(({ task, order }) => taskOrdersRef.current.set(task.id, order));
+        return next !== before;
       },
     };
   }, [dispatchWithIntent]);
@@ -557,6 +734,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     if (!task) return null;
     const undo = createUndoHandle([task]);
     dispatchWithIntent({ type: 'DELETE_TASK', payload: id });
+    taskOrdersRef.current.delete(id);
     return undo;
   }, [createUndoHandle, dispatchWithIntent]);
   const toggleTimer = useCallback((id: string) => dispatchWithIntent({ type: 'TOGGLE_TIMER', payload: { id, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
@@ -573,6 +751,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     if (selected.length === 0) return null;
     const undo = createUndoHandle(selected);
     dispatchWithIntent({ type: 'DELETE_SELECTED' });
+    selected.forEach((task) => taskOrdersRef.current.delete(task.id));
     return undo;
   }, [createUndoHandle, dispatchWithIntent]);
   const pauseSelected = useCallback(() => dispatchWithIntent({ type: 'PAUSE_SELECTED', payload: { nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
@@ -580,6 +759,40 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const resetSelected = useCallback(() => dispatchWithIntent({ type: 'RESET_SELECTED', payload: { nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const markDoneSelected = useCallback(() => dispatchWithIntent({ type: 'MARK_DONE_SELECTED', payload: { nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const archiveSelected = useCallback(() => dispatchWithIntent({ type: 'ARCHIVE_SELECTED', payload: { nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
+  const transitionTasks = useCallback((ids: string[], status: TaskStatus): LifecycleUndoHandle | null => {
+    const uniqueIds = [...new Set(ids)];
+    const before = stateRef.current.tasks.filter((task) => uniqueIds.includes(task.id) && task.status !== status);
+    if (before.length === 0) return null;
+    const generation = stateRef.current.undoGeneration;
+    const previousPointers = new Map(stateRef.current.lifecyclePointers ?? []);
+    dispatchWithIntent({ type: 'TRANSITION_TASKS', payload: { ids: before.map((task) => task.id), status, nowIso: new Date().toISOString() } });
+    const records: LifecycleRecord[] = before.map((task) => ({
+      before: task,
+      after: stateRef.current.tasks.find((current) => current.id === task.id)!,
+      token: stateRef.current.lifecyclePointers.get(task.id)!,
+      previousToken: previousPointers.get(task.id) ?? null,
+    }));
+    let consumed = false;
+    const matchingRecordIds = () => {
+      const taskById = new Map(stateRef.current.tasks.map((task) => [task.id, task]));
+      return records
+        .filter((record) => matchesLifecycleRecord(taskById.get(record.before.id), stateRef.current.lifecyclePointers.get(record.before.id), record))
+        .map((record) => record.before.id);
+    };
+    const isAvailable = () => !consumed && generation === stateRef.current.undoGeneration && matchingRecordIds().length > 0;
+    return {
+      targets: before.map(({ id, title }) => ({ id, title })),
+      isAvailable,
+      undo: () => {
+        if (!isAvailable()) return [];
+        consumed = true;
+        const eligibleIds = matchingRecordIds();
+        const next = dispatchWithIntent({ type: 'UNDO_LIFECYCLE', payload: { records, generation } });
+        return eligibleIds.filter((id) => next.tasks.some((task) => task.id === id));
+      },
+    };
+  }, [dispatchWithIntent]);
+  const viewTaskById = useCallback((id: string, status: TaskStatus) => dispatchWithIntent({ type: 'SHOW_TARGET', payload: { id, status } }), [dispatchWithIntent]);
 
   const value: TaskContextValue = {
     state,
@@ -605,6 +818,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     resetSelected,
     markDoneSelected,
     archiveSelected,
+    transitionTasks,
+    viewTaskById,
     hasSelection: state.selectedIds.size > 0,
     persistence,
     retryPersistence,

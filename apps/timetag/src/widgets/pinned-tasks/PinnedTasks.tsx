@@ -23,6 +23,7 @@ export interface PinnedTaskController {
   move: (offset: number) => void;
   toggleCollapsed: () => void;
   toggleDetails: () => void;
+  captureLifecycle: (ids: string[]) => (restoredIds: string[]) => void;
 }
 function sameIds(left: string[], right: string[]) {
   return (
@@ -31,7 +32,7 @@ function sameIds(left: string[], right: string[]) {
   );
 }
 
-/** Stable session controller shared by both list-row controls and the panel. */
+/** Stable manual-order controller shared by both list-row controls and the panel. */
 export function usePinnedTasks(
   tasks: Task[],
   snapshotGeneration: number,
@@ -40,8 +41,11 @@ export function usePinnedTasks(
   onPinChange: (change: PinChange) => void,
 ): PinnedTaskController {
   const tokensRef = useRef(new Map<string, number>());
+  const pinIntentRef = useRef(new Map<string, number>());
   const tokenSerialRef = useRef(0);
   const cursorVersionRef = useRef(0);
+  const pinOrdersRef = useRef(new Map<string, number>());
+  const pinOrderSerialRef = useRef(0);
   const [order, setOrder] = useState<string[]>(() =>
     tasks.filter((task) => task.pinned).map((task) => task.id),
   );
@@ -55,25 +59,34 @@ export function usePinnedTasks(
         .map((task) => task.id),
     [tasks],
   );
+  const activePinnedIds = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   useEffect(() => {
     setOrder((current) => {
-      const retained = current.filter((id) => pinnedIds.includes(id));
+      const retained = current.filter((id) => tasks.some((task) => task.id === id));
       const next = [
         ...retained,
         ...pinnedIds.filter((id) => !retained.includes(id)),
       ];
       return sameIds(current, next) ? current : next;
     });
-  }, [pinnedIds]);
+  }, [pinnedIds, tasks]);
+  useEffect(() => {
+    for (const id of pinOrdersRef.current.keys()) {
+      if (!activePinnedIds.has(id)) pinOrdersRef.current.delete(id);
+    }
+    order.forEach((id) => {
+      if (activePinnedIds.has(id) && !pinOrdersRef.current.has(id))
+        pinOrdersRef.current.set(id, ++pinOrderSerialRef.current);
+    });
+  }, [activePinnedIds, order]);
   useEffect(() => {
     tokensRef.current = new Map();
+    pinIntentRef.current = new Map();
     cursorVersionRef.current += 1;
   }, [snapshotGeneration]);
   useEffect(() => {
     for (const id of tokensRef.current.keys()) {
       const task = tasks.find((current) => current.id === id);
-      // A lifecycle exit consumes a pin receipt even if this ID later reopens:
-      // Undo must never overwrite the newer lifecycle decision.
       if (!task || task.status !== "active") tokensRef.current.delete(id);
     }
   }, [tasks]);
@@ -92,9 +105,9 @@ export function usePinnedTasks(
   );
   const selectedTask = pinnedTasks[selectedIndex] ?? null;
   useEffect(() => {
-    if (selectedId && pinnedTasks.some((task) => task.id === selectedId))
+    if (selectedId !== null && pinnedTasks.some((task) => task.id === selectedId))
       return;
-    const oldIndex = selectedId ? order.indexOf(selectedId) : -1;
+    const oldIndex = selectedId !== null ? order.indexOf(selectedId) : -1;
     const nextSelected =
       oldIndex >= 0
         ? (order
@@ -102,13 +115,44 @@ export function usePinnedTasks(
             .concat(order.slice(0, oldIndex).reverse())
             .find((id) => pinnedTasks.some((task) => task.id === id)) ?? null)
         : (pinnedTasks[0]?.id ?? null);
-    cursorVersionRef.current += 1;
     setSelectedId(nextSelected);
   }, [order, pinnedTasks, selectedId]);
   const select = useCallback((id: string | null) => {
     cursorVersionRef.current += 1;
     setSelectedId(id);
   }, []);
+  const orderActivePins = useCallback((ids: string[], restoringId?: string) => (
+    [...new Set(ids)]
+      .filter((id) => {
+        if (id === restoringId) return true;
+        const task = getTaskById(id);
+        return task?.pinned === true && task.status === "active";
+      })
+      .sort((left, right) => (pinOrdersRef.current.get(left) ?? Number.MAX_SAFE_INTEGER) - (pinOrdersRef.current.get(right) ?? Number.MAX_SAFE_INTEGER))
+  ), [getTaskById]);
+  const captureLifecycle = useCallback((ids: string[]) => {
+    const affected = new Set(ids);
+    order.forEach((id) => {
+      if (!pinOrdersRef.current.has(id)) pinOrdersRef.current.set(id, ++pinOrderSerialRef.current);
+    });
+    const originalOrders = new Map([...affected].map((id) => [id, pinOrdersRef.current.get(id)]));
+    const previousSelected = selectedId;
+    const cursorVersion = cursorVersionRef.current;
+    const pinIntents = new Map([...affected].map((id) => [id, pinIntentRef.current.get(id)]));
+    return (restoredIds: string[]) => {
+      const restored = new Set(restoredIds.filter((id) => affected.has(id)));
+      if (restored.size === 0) return;
+      const reorderable = new Set(
+        [...restored].filter((id) => pinIntentRef.current.get(id) === pinIntents.get(id) && originalOrders.get(id) !== undefined),
+      );
+      reorderable.forEach((id) => pinOrdersRef.current.set(id, originalOrders.get(id)!));
+      setOrder((current) => {
+        return orderActivePins([...current, ...reorderable]);
+      });
+      if (previousSelected !== null && restored.has(previousSelected) && cursorVersionRef.current === cursorVersion && pinIntentRef.current.get(previousSelected) === pinIntents.get(previousSelected))
+        setSelectedId(previousSelected);
+    };
+  }, [order, orderActivePins, selectedId]);
   const togglePin = useCallback(
     (id: string) => {
       const task = getTaskById(id);
@@ -117,11 +161,13 @@ export function usePinnedTasks(
         nextPinned = !wasPinned,
         oldOrder = order,
         oldIndex = oldOrder.indexOf(id);
-      const previousIds = oldOrder.slice(0, oldIndex).reverse();
-      const nextIds = oldOrder.slice(oldIndex + 1);
+      oldOrder.forEach((current) => {
+        if (!pinOrdersRef.current.has(current)) pinOrdersRef.current.set(current, ++pinOrderSerialRef.current);
+      });
+      const oldPinOrder = pinOrdersRef.current.get(id);
       const nextOrder = wasPinned
         ? oldOrder.filter((current) => current !== id)
-        : [...oldOrder, id];
+        : [...oldOrder.filter((current) => current !== id), id];
       const previousSelected = selectedId;
       const replacement =
         wasPinned && selectedId === id
@@ -130,6 +176,9 @@ export function usePinnedTasks(
       const token = ++tokenSerialRef.current,
         cursorVersion = cursorVersionRef.current + 1;
       tokensRef.current.set(id, token);
+      pinIntentRef.current.set(id, token);
+      if (nextPinned) pinOrdersRef.current.set(id, ++pinOrderSerialRef.current);
+      else pinOrdersRef.current.delete(id);
       setOrder(nextOrder);
       select(replacement);
       onSetPinned(id, nextPinned);
@@ -145,30 +194,14 @@ export function usePinnedTasks(
         if (!isUndoAvailable()) return;
         consumed = true;
         tokensRef.current.set(id, ++tokenSerialRef.current);
+        pinIntentRef.current.set(id, tokenSerialRef.current);
+        if (wasPinned) pinOrdersRef.current.set(id, oldPinOrder ?? ++pinOrderSerialRef.current);
+        else pinOrdersRef.current.delete(id);
         setOrder((current) => {
-          const without = current.filter((currentId) => currentId !== id);
-          if (!wasPinned) return without;
-          const nextIndex =
-            nextIds
-              .map((nextId) => without.indexOf(nextId))
-              .find((index) => index >= 0) ?? -1;
-          if (nextIndex >= 0)
-            return [
-              ...without.slice(0, nextIndex),
-              id,
-              ...without.slice(nextIndex),
-            ];
-          const previousIndex =
-            previousIds
-              .map((previousId) => without.indexOf(previousId))
-              .find((index) => index >= 0) ?? -1;
-          if (previousIndex >= 0)
-            return [
-              ...without.slice(0, previousIndex + 1),
-              id,
-              ...without.slice(previousIndex + 1),
-            ];
-          return [...without, id];
+          return orderActivePins(
+            [...current.filter((currentId) => currentId !== id), ...(wasPinned ? [id] : [])],
+            wasPinned ? id : undefined,
+          );
         });
         if (cursorVersionRef.current === cursorVersion)
           select(previousSelected);
@@ -182,7 +215,7 @@ export function usePinnedTasks(
         isUndoAvailable,
       });
     },
-    [getTaskById, onPinChange, onSetPinned, order, select, selectedId],
+    [getTaskById, onPinChange, onSetPinned, order, orderActivePins, select, selectedId],
   );
   const move = useCallback(
     (offset: number) => {
@@ -201,6 +234,7 @@ export function usePinnedTasks(
     move,
     toggleCollapsed: () => setCollapsed((current) => !current),
     toggleDetails: () => setShowDetails((current) => !current),
+    captureLifecycle,
   };
 }
 
@@ -311,6 +345,11 @@ export function PinnedTasks({
               <div className={styles.summary}>
                 <div className={styles.content}>
                   <h2>{selectedTask.title}</h2>
+                    {/* Intrinsic, inert sizing keeps a short selected pin from shrinking
+                        the panel before another eligible pin with a wrapped title is shown. */}
+                    <span className={styles.titleSizer} aria-hidden="true">
+                      {pinnedTasks.map((task) => <span key={task.id}>{task.title}</span>)}
+                    </span>
                   <p>{workspaceLabel(selectedTask.workspace)}</p>
                   <p>{detail(selectedTask)}</p>
                 </div>

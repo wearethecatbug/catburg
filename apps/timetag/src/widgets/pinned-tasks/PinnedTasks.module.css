@@ -76,7 +76,12 @@
   gap: 0.75rem;
 }
 .content {
+  display: grid;
   min-width: 0;
+}
+.content h2,
+.titleSizer {
+  grid-area: 1 / 1;
 }
 .content h2 {
   overflow-wrap: anywhere;
@@ -84,7 +89,20 @@
   font-weight: 600;
   line-height: 1.35;
 }
+.titleSizer {
+  display: grid;
+  visibility: hidden;
+  pointer-events: none;
+}
+.titleSizer > span {
+  grid-area: 1 / 1;
+  overflow-wrap: anywhere;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
 .content p {
+  grid-column: 1;
   margin-top: 0.25rem;
   font-size: 0.75rem;
   line-height: 1.35;

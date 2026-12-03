@@ -6,9 +6,11 @@ import { useTasks } from '@/store';
 
 interface BulkDropdownProps {
   onDeleteSelected: () => void;
+  onMarkDone: () => void;
+  onArchive: () => void;
 }
 
-export function BulkDropdown({ onDeleteSelected }: BulkDropdownProps) {
+export function BulkDropdown({ onDeleteSelected, onMarkDone, onArchive }: BulkDropdownProps) {
   const {
     hasSelection,
     selectAll,
@@ -16,8 +18,6 @@ export function BulkDropdown({ onDeleteSelected }: BulkDropdownProps) {
     pauseSelected,
     playSelected,
     resetSelected,
-    markDoneSelected,
-    archiveSelected,
   } = useTasks();
 
   return (
@@ -53,10 +53,10 @@ export function BulkDropdown({ onDeleteSelected }: BulkDropdownProps) {
 
       <DropdownDivider />
 
-      <DropdownItem onClick={markDoneSelected} disabled={!hasSelection}>
+      <DropdownItem onClick={onMarkDone} disabled={!hasSelection}>
         Mark done
       </DropdownItem>
-      <DropdownItem onClick={archiveSelected} disabled={!hasSelection}>
+      <DropdownItem onClick={onArchive} disabled={!hasSelection}>
         Archive
       </DropdownItem>
 
