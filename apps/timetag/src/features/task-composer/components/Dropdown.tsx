@@ -1,4 +1,6 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useMenuPlacement } from '@/shared/ui/useMenuPlacement';
 
 export interface DropdownOption {
     id: string;
@@ -36,13 +38,19 @@ export function Dropdown({
     ariaLabel,
 }: DropdownProps) {
     const wrapperRef = useRef<HTMLDivElement | null>(null);
-    const buttonRef = useRef<HTMLButtonElement | null>(null);
+    const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
+    const { triggerRef: buttonRef, menuRef, style } = useMenuPlacement(isOpen, 'right');
+    const focusFirstAction = () => {
+        requestAnimationFrame(() => {
+            menuRef.current?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), [role="menuitem"]')?.focus();
+        });
+    };
 
     // Close dropdown on click outside
     useEffect(() => {
         function handleDocClick(e: MouseEvent) {
             const target = e.target as Node | null;
-            if (isOpen && wrapperRef.current && !wrapperRef.current.contains(target)) {
+            if (isOpen && wrapperRef.current && !wrapperRef.current.contains(target) && !menuRef.current?.contains(target)) {
                 onClose();
             }
         }
@@ -50,18 +58,11 @@ export function Dropdown({
             document.addEventListener('click', handleDocClick);
         }
         return () => document.removeEventListener('click', handleDocClick);
-    }, [isOpen, onClose]);
+    }, [isOpen, menuRef, onClose]);
 
     // Keyboard support
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
-            if (document.activeElement === buttonRef.current) {
-                if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onToggle();
-                }
-                if (e.key === 'Escape') onClose();
-            }
             if (e.key === 'Escape' && isOpen) {
                 onClose();
                 buttonRef.current?.focus();
@@ -69,10 +70,14 @@ export function Dropdown({
         };
         document.addEventListener('keydown', onKey);
         return () => document.removeEventListener('keydown', onKey);
-    }, [isOpen, onToggle, onClose]);
+    }, [isOpen, buttonRef, onClose]);
+
+    useEffect(() => {
+        setPortalRoot(buttonRef.current?.closest<HTMLElement>('.timetag-shell') ?? document.body);
+    }, [buttonRef]);
 
     return (
-        <div ref={wrapperRef} className="relative flex-shrink-0">
+        <div ref={wrapperRef} className="relative flex-shrink-0" data-dropdown={id}>
             <label className="sr-only" htmlFor={id}>
                 {label}
             </label>
@@ -83,18 +88,33 @@ export function Dropdown({
                 aria-haspopup="menu"
                 aria-expanded={isOpen}
                 onClick={onToggle}
-                className="inline-flex items-center gap-2 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onKeyDown={(event) => {
+                    if (!['ArrowDown', 'Enter', ' '].includes(event.key) || isOpen) return;
+                    event.preventDefault();
+                    onToggle();
+                    focusFirstAction();
+                }}
+                className="inline-flex items-center gap-2 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white text-gray-700 hover:bg-gray-50"
                 title={title}
             >
                 {icon}
                 {buttonContent}
             </button>
 
-            {isOpen && (
+            {isOpen && portalRoot && createPortal(
                 <div
+                    ref={menuRef}
                     role="menu"
                     aria-label={ariaLabel || label}
-                    className="absolute right-0 mt-2 w-44 bg-white border border-gray-200 rounded-md shadow-md z-40"
+                    style={style}
+                    onKeyDown={(event) => {
+                        if (event.key !== 'Escape') return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onClose();
+                        requestAnimationFrame(() => buttonRef.current?.focus());
+                    }}
+                    className="z-40 w-44 overflow-y-auto rounded-md border border-gray-200 bg-white shadow-md"
                 >
                     <ul className="py-1" role="none">
                         {options.map((option) => (
@@ -118,7 +138,8 @@ export function Dropdown({
                             </li>
                         ))}
                     </ul>
-                </div>
+                </div>,
+                portalRoot,
             )}
         </div>
     );

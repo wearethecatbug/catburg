@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
+import { useMenuPlacement } from './useMenuPlacement';
 
 // ============================================================================
 // Dropdown
@@ -34,6 +36,13 @@ export function Dropdown({
   const isOpen = controlledIsOpen !== undefined ? controlledIsOpen : internalIsOpen;
   
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
+  const { triggerRef, menuRef, style } = useMenuPlacement(isOpen, align);
+  const focusFirstAction = () => {
+    requestAnimationFrame(() => {
+      menuRef.current?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), [role="menuitem"]')?.focus();
+    });
+  };
 
   const handleClose = useCallback(() => {
     if (onClose) {
@@ -58,31 +67,46 @@ export function Dropdown({
     function handleClickOutside(event: MouseEvent) {
       if (
         dropdownRef.current &&
-        !dropdownRef.current.contains(event.target as Node)
+        !dropdownRef.current.contains(event.target as Node) &&
+        !menuRef.current?.contains(event.target as Node)
       ) {
         handleClose();
       }
     }
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isOpen, handleClose]);
+  }, [isOpen, handleClose, menuRef]);
+
+  useEffect(() => {
+    setPortalRoot(triggerRef.current?.closest<HTMLElement>('.timetag-shell') ?? document.body);
+  }, [triggerRef]);
 
   // Close on Escape
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') handleClose();
+      if (event.key === 'Escape') {
+        handleClose();
+        triggerRef.current?.focus();
+      }
     }
     if (isOpen) {
       document.addEventListener('keydown', handleEscape);
       return () => document.removeEventListener('keydown', handleEscape);
     }
-  }, [isOpen, handleClose]);
+  }, [isOpen, handleClose, triggerRef]);
 
   return (
     <div ref={dropdownRef} className={`relative ${className}`}>
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => !disabled && (isOpen ? handleClose() : handleOpen())}
+        onKeyDown={(event) => {
+          if (!['ArrowDown', 'Enter', ' '].includes(event.key) || isOpen || disabled) return;
+          event.preventDefault();
+          handleOpen();
+          focusFirstAction();
+        }}
         disabled={disabled}
         className="flex items-center"
         aria-expanded={isOpen}
@@ -91,11 +115,18 @@ export function Dropdown({
         {trigger}
       </button>
 
-      {isOpen && (
+      {isOpen && portalRoot && createPortal(
         <div
-          className={`absolute top-full mt-1 z-50 min-w-[180px] bg-white rounded-lg shadow-lg border border-gray-200 py-1 ${
-            align === 'right' ? 'right-0' : 'left-0'
-          }`}
+          ref={menuRef}
+          style={style}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            handleClose();
+            requestAnimationFrame(() => triggerRef.current?.focus());
+          }}
+          className="z-50 min-w-[180px] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
           role="menu"
         >
           {React.Children.map(children, (child) =>
@@ -115,7 +146,8 @@ export function Dropdown({
                 )
               : child,
           )}
-        </div>
+        </div>,
+        portalRoot,
       )}
     </div>
   );

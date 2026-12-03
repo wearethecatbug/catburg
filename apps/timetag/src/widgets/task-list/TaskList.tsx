@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { TaskRow } from '@/entities';
 import { useTasks } from '@/store';
 import { ClipboardIcon } from '@/shared/icons';
+import styles from './TaskList.module.css';
 
 const ITEMS_PER_PAGE = 10;
 
@@ -50,7 +51,7 @@ export function TaskList({ onDeleteTask }: TaskListProps) {
   };
 
   return (
-    <div className="flex-1 overflow-auto">
+    <div className={`${styles.list} flex-1 overflow-auto`}>
       <div className="divide-y divide-gray-100">
         {visibleTasks.map((task) => (
           <TaskRow
@@ -64,6 +65,7 @@ export function TaskList({ onDeleteTask }: TaskListProps) {
             onArchive={handleArchive}
             onRestore={handleRestore}
             onDelete={onDeleteTask}
+            approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
           />
         ))}
       </div>
