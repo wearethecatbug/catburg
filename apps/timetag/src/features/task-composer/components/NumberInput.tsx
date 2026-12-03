@@ -39,7 +39,7 @@ export function NumberInput({
                     }
                     onChange(clampedValue);
                 }}
-                className="py-2 px-2 text-gray-700 border border-gray-300 rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="py-2 px-2 text-gray-700 border border-gray-300 rounded text-sm"
                 aria-label={ariaLabel}
             />
             {unit && <span className="text-xs text-gray-500 mt-1">{unit}</span>}

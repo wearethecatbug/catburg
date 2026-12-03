@@ -12,6 +12,7 @@ import {
     PomodoroIcon,
 } from '@/shared';
 import { Dropdown, DetailsPanel, type DropdownOption } from './components';
+import styles from './AddTaskInput.module.css';
 
 /**
  * Composer UI layout:
@@ -315,10 +316,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     };
 
     return (
-        <form onSubmit={(e) => handleSubmit(e)} className="space-y-2">
-            <div className="flex items-center gap-2">
+        <form onSubmit={(e) => handleSubmit(e)} className={`${styles.composer} space-y-2`}>
+            <div className={styles.main}>
                 {/* Title input */}
-                <div className="flex-1 relative">
+                <div className={styles.title}>
                     <label className="sr-only" htmlFor="task-title">
                         Task title
                     </label>
@@ -329,11 +330,12 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         value={value}
                         onChange={(e) => setValue(e.target.value)}
                         placeholder="Add a new task..."
-                        className="w-full pl-3 pr-3 py-2.5 text-gray-700 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm text-gray-700"
                         aria-label="Add a new task"
                     />
                 </div>
 
+                <div className={styles.settings}>
                 {/* Mode dropdown */}
                 <Dropdown
                     id="task-mode-btn"
@@ -341,7 +343,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     icon={<ModeIcon size="sm" />}
                     buttonContent={
                         <>
-                            <span className="whitespace-nowrap">{modeLabel}</span>
+                            <span className={styles.controlLabel}>{modeLabel}</span>
                             <ChevronDownIcon size="sm" />
                         </>
                     }
@@ -363,7 +365,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         icon={<ClockIcon size="sm" />}
                         buttonContent={
                             <>
-                                <span className="whitespace-nowrap">{currentPresetLabel}</span>
+                                <span className={styles.controlLabel}>{currentPresetLabel}</span>
                                 <ChevronDownIcon size="sm" />
                             </>
                         }
@@ -385,7 +387,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         icon={<ClockIcon size="sm" />}
                         buttonContent={
                             <>
-                                <span className="whitespace-nowrap">
+                                <span className={styles.controlLabel}>
                                     {DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId)?.label ?? 'Preset'}
                                 </span>
                                 <ChevronDownIcon size="sm" />
@@ -407,25 +409,29 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     <button
                         type="button"
                         onClick={() => setShowDetails((s) => !s)}
-                        className="flex items-center gap-1 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        className="flex items-center gap-1 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white text-gray-700 hover:bg-gray-50"
                         aria-expanded={showDetails}
                         aria-controls="task-composer-details"
+                        aria-label="Show details"
                         title="Show details"
                     >
-                        + Details
+                        <CalendarIcon size="sm" aria-hidden />
+                        <span className={styles.detailsLabel}>Details</span>
                     </button>
                 </div>
 
+                </div>
+
                 {/* Add button */}
-                <div className="flex-shrink-0">
+                <div className={styles.add}>
                     <button
                         type="submit"
-                        className="flex items-center gap-2 px-3 py-2 bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        className="flex items-center gap-2 px-3 py-2 bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-700"
                         aria-label="Add task"
                         title="Add task"
                     >
                         <PlusIcon size="sm" />
-                        Add
+                        <span className={styles.addLabel}>Add</span>
                     </button>
                 </div>
             </div>

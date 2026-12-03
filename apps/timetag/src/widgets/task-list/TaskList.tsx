@@ -4,14 +4,16 @@ import React, { useState } from 'react';
 import { TaskRow } from '@/entities';
 import { useTasks } from '@/store';
 import { ClipboardIcon } from '@/shared/icons';
+import styles from './TaskList.module.css';
 
 const ITEMS_PER_PAGE = 10;
 
 interface TaskListProps {
   onDeleteTask: (id: string) => void;
+  onTogglePin: (id: string) => void;
 }
 
-export function TaskList({ onDeleteTask }: TaskListProps) {
+export function TaskList({ onDeleteTask, onTogglePin }: TaskListProps) {
   const { filteredTasks, toggleTimer, resetTimer, updateTask, toggleSelect, state } = useTasks();
   const [visibleCount, setVisibleCount] = useState(ITEMS_PER_PAGE);
 
@@ -50,7 +52,7 @@ export function TaskList({ onDeleteTask }: TaskListProps) {
   };
 
   return (
-    <div className="flex-1 overflow-auto">
+    <div className={`${styles.list} flex-1 overflow-auto`}>
       <div className="divide-y divide-gray-100">
         {visibleTasks.map((task) => (
           <TaskRow
@@ -64,6 +66,8 @@ export function TaskList({ onDeleteTask }: TaskListProps) {
             onArchive={handleArchive}
             onRestore={handleRestore}
             onDelete={onDeleteTask}
+            onTogglePin={onTogglePin}
+            approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
           />
         ))}
       </div>

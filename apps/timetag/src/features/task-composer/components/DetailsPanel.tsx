@@ -84,7 +84,7 @@ export function DetailsPanel({
                         type="datetime-local"
                         value={deadlineDate}
                         onChange={(e) => onDeadlineDateChange(e.target.value)}
-                        className="py-2 px-3 border border-gray-300 rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-700"
+                        className="py-2 px-3 border border-gray-300 rounded text-sm text-gray-700"
                         aria-label="Deadline date and time"
                     />
                     <div className="text-xs text-gray-500 mt-1">Set specific date and time for this task</div>
@@ -101,7 +101,7 @@ export function DetailsPanel({
                         min={1}
                         value={String(durationMin)}
                         onChange={(e) => onDurationMinChange(Math.max(1, Number(e.target.value || 1)))}
-                        className="py-2 px-3 text-gray-700 border border-gray-300 rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        className="py-2 px-3 text-gray-700 border border-gray-300 rounded text-sm"
                         aria-label="Duration in minutes"
                     />
                     {presetLabel && <div className="text-xs text-gray-500 mt-1">Preset: {presetLabel}</div>}

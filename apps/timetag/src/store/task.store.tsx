@@ -52,6 +52,7 @@ type TaskAction =
   | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; clearSelection: boolean }
   | { type: 'ADD_TASK'; payload: CreateTaskInput }
   | { type: 'UPDATE_TASK'; payload: { id: string; updates: Partial<Task>; nowIso: string } }
+  | { type: 'SET_PINNED'; payload: { id: string; pinned: boolean } }
   | { type: 'DELETE_TASK'; payload: string }
   | { type: 'DELETE_SELECTED' }
   | { type: 'TOGGLE_TIMER'; payload: { id: string; nowIso: string } }
@@ -179,6 +180,7 @@ function freezeTask(task: Task, status: TaskStatus, nowIso: string): Task {
     timerStatus:
       task.timerStatus === 'expired' || timerPatch.timerStatus === 'expired' ? 'expired' : 'paused',
     lastTimerUpdateAt: undefined,
+    ...(task.pinned ? { pinned: false } : {}),
     updatedAt: nowIso,
   };
 }
@@ -248,6 +250,12 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
       };
     }
 
+    case 'SET_PINNED': {
+      const task = state.tasks.find((current) => current.id === action.payload.id);
+      if (!task || task.status !== 'active' || task.pinned === action.payload.pinned) return state;
+      return { ...state, tasks: state.tasks.map((current) => current.id === action.payload.id ? { ...current, pinned: action.payload.pinned } : current) };
+    }
+
     case 'DELETE_TASK': {
       return {
         ...state,
@@ -264,7 +272,7 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
       };
     }
 
-    // Timer actions — delegated to domain/timer.logic
+    // Timer actions вЂ” delegated to domain/timer.logic
     case 'TOGGLE_TIMER':
       return {
         ...state,
@@ -407,6 +415,8 @@ interface TaskContextValue {
   dispatch: React.Dispatch<TaskAction>;
   addTask: (input: CreateTaskInput) => void;
   updateTask: (id: string, updates: Partial<Task>) => void;
+  setPinned: (id: string, pinned: boolean) => void;
+  getTaskById: (id: string) => Task | undefined;
   deleteTask: (id: string) => UndoHandle | null;
   toggleTimer: (id: string) => void;
   resetTimer: (id: string) => void;
@@ -521,6 +531,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   // Convenience dispatchers
   const addTask = useCallback((input: CreateTaskInput) => dispatchWithIntent({ type: 'ADD_TASK', payload: input }), [dispatchWithIntent]);
   const updateTask = useCallback((id: string, updates: Partial<Task>) => dispatchWithIntent({ type: 'UPDATE_TASK', payload: { id, updates, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
+  const setPinned = useCallback((id: string, pinned: boolean) => dispatchWithIntent({ type: 'SET_PINNED', payload: { id, pinned } }), [dispatchWithIntent]);
+  const getTaskById = useCallback((id: string) => stateRef.current.tasks.find((task) => task.id === id), []);
   const createUndoHandle = useCallback((tasks: Task[]): UndoHandle => {
     const generation = stateRef.current.undoGeneration;
     let consumed = false;
@@ -575,6 +587,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     dispatch: dispatchWithIntent,
     addTask,
     updateTask,
+    setPinned,
+    getTaskById,
     deleteTask,
     toggleTimer,
     resetTimer,
