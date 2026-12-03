@@ -416,6 +416,7 @@ interface TaskContextValue {
   addTask: (input: CreateTaskInput) => void;
   updateTask: (id: string, updates: Partial<Task>) => void;
   setPinned: (id: string, pinned: boolean) => void;
+  getTaskById: (id: string) => Task | undefined;
   deleteTask: (id: string) => UndoHandle | null;
   toggleTimer: (id: string) => void;
   resetTimer: (id: string) => void;
@@ -531,6 +532,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const addTask = useCallback((input: CreateTaskInput) => dispatchWithIntent({ type: 'ADD_TASK', payload: input }), [dispatchWithIntent]);
   const updateTask = useCallback((id: string, updates: Partial<Task>) => dispatchWithIntent({ type: 'UPDATE_TASK', payload: { id, updates, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const setPinned = useCallback((id: string, pinned: boolean) => dispatchWithIntent({ type: 'SET_PINNED', payload: { id, pinned } }), [dispatchWithIntent]);
+  const getTaskById = useCallback((id: string) => stateRef.current.tasks.find((task) => task.id === id), []);
   const createUndoHandle = useCallback((tasks: Task[]): UndoHandle => {
     const generation = stateRef.current.undoGeneration;
     let consumed = false;
@@ -586,6 +588,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     addTask,
     updateTask,
     setPinned,
+    getTaskById,
     deleteTask,
     toggleTimer,
     resetTimer,

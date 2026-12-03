@@ -42,7 +42,8 @@ export function Dropdown({
     const { triggerRef: buttonRef, menuRef, style } = useMenuPlacement(isOpen, 'right');
     const focusFirstAction = () => {
         requestAnimationFrame(() => {
-            menuRef.current?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), [role="menuitem"]')?.focus();
+            const first = menuRef.current?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), [role="menuitem"]');
+            if (first?.isConnected) first.focus();
         });
     };
 
@@ -89,9 +90,10 @@ export function Dropdown({
                 aria-expanded={isOpen}
                 onClick={onToggle}
                 onKeyDown={(event) => {
-                    if (!['ArrowDown', 'Enter', ' '].includes(event.key) || isOpen) return;
+                    if (!['ArrowDown', 'Enter', ' '].includes(event.key)) return;
+                    if (isOpen && event.key !== 'ArrowDown') return;
                     event.preventDefault();
-                    onToggle();
+                    if (!isOpen) onToggle();
                     focusFirstAction();
                 }}
                 className="inline-flex items-center gap-2 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white text-gray-700 hover:bg-gray-50"

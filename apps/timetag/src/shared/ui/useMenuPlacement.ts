@@ -50,11 +50,14 @@ export function useMenuPlacement(isOpen: boolean, align: 'left' | 'right' = 'lef
     };
 
     updatePlacement();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updatePlacement);
+    observer?.observe(menuRef.current);
     window.addEventListener('resize', updatePlacement);
     window.addEventListener('scroll', updatePlacement, true);
     return () => {
       window.removeEventListener('resize', updatePlacement);
       window.removeEventListener('scroll', updatePlacement, true);
+      observer?.disconnect();
     };
   }, [align, isOpen]);
 

@@ -36,6 +36,7 @@ export function TaskListWidget() {
     reloadPersistedTasks,
     recoverPersistedTasks,
     setPinned,
+    getTaskById,
     toggleTimer,
     resetTimer,
     updateTask,
@@ -53,7 +54,7 @@ export function TaskListWidget() {
   const handlePinChange = useCallback((change: PinChange) => {
     showToast(change.pinned ? 'Task pinned' : 'Task unpinned', { label: 'Undo', onClick: change.undo, isAvailable: change.isUndoAvailable, unavailableMessage: 'Pin state changed again. Newer choice was kept.' });
   }, [showToast]);
-  const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, handlePinChange);
+  const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, getTaskById, handlePinChange);
 
   // Keyboard shortcuts
   useKeyboardShortcuts({

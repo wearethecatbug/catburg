@@ -36,9 +36,9 @@ export function usePinnedTasks(
   tasks: Task[],
   snapshotGeneration: number,
   onSetPinned: (id: string, pinned: boolean) => void,
+  getTaskById: (id: string) => Task | undefined,
   onPinChange: (change: PinChange) => void,
 ): PinnedTaskController {
-  const tasksRef = useRef(tasks);
   const tokensRef = useRef(new Map<string, number>());
   const tokenSerialRef = useRef(0);
   const cursorVersionRef = useRef(0);
@@ -48,7 +48,6 @@ export function usePinnedTasks(
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
-  tasksRef.current = tasks;
   const pinnedIds = useMemo(
     () =>
       tasks
@@ -112,7 +111,7 @@ export function usePinnedTasks(
   }, []);
   const togglePin = useCallback(
     (id: string) => {
-      const task = tasksRef.current.find((current) => current.id === id);
+      const task = getTaskById(id);
       if (!task) return;
       const wasPinned = task.pinned === true,
         nextPinned = !wasPinned,
@@ -135,12 +134,13 @@ export function usePinnedTasks(
       select(replacement);
       onSetPinned(id, nextPinned);
       let consumed = false;
-      const isUndoAvailable = () =>
-        !consumed &&
-        tokensRef.current.get(id) === token &&
-        tasksRef.current.some(
-          (current) => current.id === id && current.status === "active" && current.pinned === nextPinned,
-        );
+      const isUndoAvailable = () => {
+        const current = getTaskById(id);
+        return !consumed &&
+          tokensRef.current.get(id) === token &&
+          current?.status === "active" &&
+          current.pinned === nextPinned;
+      };
       const undo = () => {
         if (!isUndoAvailable()) return;
         consumed = true;
@@ -182,7 +182,7 @@ export function usePinnedTasks(
         isUndoAvailable,
       });
     },
-    [onPinChange, onSetPinned, order, select, selectedId],
+    [getTaskById, onPinChange, onSetPinned, order, select, selectedId],
   );
   const move = useCallback(
     (offset: number) => {
@@ -325,7 +325,9 @@ export function PinnedTasks({
                       ? "Running"
                       : selectedTask.timerStatus === "paused"
                         ? "Paused"
-                        : "Ready"}
+                        : selectedTask.timerStatus === "expired"
+                          ? "Expired"
+                          : "Ready"}
                   </span>
                 </div>
               </div>
@@ -348,6 +350,7 @@ export function PinnedTasks({
                     type="button"
                     className={styles.primary}
                     onClick={() => onToggleTimer(selectedTask.id)}
+                    disabled={selectedTask.timerStatus === "expired"}
                   >
                     {selectedTask.timerStatus === "running" ? "Pause" : "Start"}
                   </button>

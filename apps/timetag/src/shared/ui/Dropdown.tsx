@@ -40,7 +40,8 @@ export function Dropdown({
   const { triggerRef, menuRef, style } = useMenuPlacement(isOpen, align);
   const focusFirstAction = () => {
     requestAnimationFrame(() => {
-      menuRef.current?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), [role="menuitem"]')?.focus();
+      const first = menuRef.current?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), [role="menuitem"]');
+      if (first?.isConnected) first.focus();
     });
   };
 
@@ -102,9 +103,10 @@ export function Dropdown({
         type="button"
         onClick={() => !disabled && (isOpen ? handleClose() : handleOpen())}
         onKeyDown={(event) => {
-          if (!['ArrowDown', 'Enter', ' '].includes(event.key) || isOpen || disabled) return;
+          if (disabled || !['ArrowDown', 'Enter', ' '].includes(event.key)) return;
+          if (isOpen && event.key !== 'ArrowDown') return;
           event.preventDefault();
-          handleOpen();
+          if (!isOpen) handleOpen();
           focusFirstAction();
         }}
         disabled={disabled}
