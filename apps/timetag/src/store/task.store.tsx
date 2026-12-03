@@ -44,8 +44,29 @@ interface TaskState {
   undoGeneration: number;
   lifecyclePointers: Map<string, number>;
   nextLifecycleToken: number;
-  viewTarget: { id: string; status: TaskStatus } | null;
+  viewTarget: TransientTaskView | null;
 }
+
+interface SavedListView {
+  workspace: WorkspaceType;
+  filter: FilterState;
+  sort: SortState;
+  searchQuery: string;
+  visibleTaskCount: number;
+}
+
+interface SingleTaskView {
+  id: string;
+  status: TaskStatus;
+}
+
+interface TaskGroupView {
+  ids: string[];
+  status: TaskStatus;
+  savedView: SavedListView;
+}
+
+type TransientTaskView = SingleTaskView | TaskGroupView;
 
 interface LifecycleRecord {
   before: Task;
@@ -91,6 +112,8 @@ type TaskAction =
   | { type: 'TRANSITION_TASKS'; payload: { ids: string[]; status: TaskStatus; nowIso: string } }
   | { type: 'UNDO_LIFECYCLE'; payload: { records: LifecycleRecord[]; generation: number } }
   | { type: 'SHOW_TARGET'; payload: { id: string; status: TaskStatus } }
+  | { type: 'SHOW_TARGETS'; payload: { ids: string[]; status: TaskStatus } }
+  | { type: 'RETURN_TO_SAVED_VIEW' }
   | { type: 'UNDO_DELETE'; payload: { records: DeletedRecord[]; currentOrders: Record<string, number>; generation: number } };
 
 // ============================================================================
@@ -133,6 +156,9 @@ const nonPersistentActionTypes = new Set<TaskAction['type']>([
   'SELECT_ALL',
   'SHOW_MORE',
   'CLEAR_SELECTION',
+  'SHOW_TARGET',
+  'SHOW_TARGETS',
+  'RETURN_TO_SAVED_VIEW',
 ]);
 
 // ============================================================================
@@ -216,14 +242,28 @@ function isRunnableTask(task: Task): boolean {
   return task.status === 'active';
 }
 
-/** The transient receipt target is the rendered collection for selection as well as display. */
+function isGroupView(viewTarget: TransientTaskView | null): viewTarget is TaskGroupView {
+  return viewTarget != null && 'ids' in viewTarget;
+}
+
+/** Scoped receipt views deliberately bypass saved filters but retain their saved sort order. */
 function selectRenderedTasks(state: TaskState): Task[] {
-  if (state.viewTarget) {
-    const target = state.tasks.find((task) => task.id === state.viewTarget?.id && task.status === state.viewTarget?.status);
+  const viewTarget = state.viewTarget;
+  if (viewTarget) {
+    if (isGroupView(viewTarget)) {
+      const ids = new Set(viewTarget.ids);
+      return applyPipeline(state.tasks.filter((task) => ids.has(task.id) && task.status === viewTarget.status), {
+        workspace: 'all',
+        filter: { ...initialFilter, status: viewTarget.status },
+        sort: viewTarget.savedView.sort,
+        searchQuery: '',
+      });
+    }
+    const target = state.tasks.find((task) => task.id === viewTarget.id && task.status === viewTarget.status);
     if (target) {
       return applyPipeline([target], {
         workspace: 'all',
-        filter: { ...initialFilter, status: state.viewTarget.status },
+        filter: { ...initialFilter, status: viewTarget.status },
         sort: state.sort,
         searchQuery: '',
       });
@@ -259,6 +299,7 @@ function reconcileVisibleSelection(next: TaskState): TaskState {
 
 function reconcileTransientView(state: TaskState, next: TaskState): TaskState {
   const target = next.viewTarget;
+  if (isGroupView(target)) return next;
   if (target && next.tasks.some((task) => task.id === target.id && task.status === target.status)) return next;
   if (!state.viewTarget && !target) return next;
   return target ? { ...next, viewTarget: null } : next;
@@ -305,9 +346,10 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
       return { ...state, tasks: action.payload };
 
     case 'REPLACE_PERSISTED_TASKS': {
-      // This action clears View's temporary target, so prune selection against
-      // the collection that will render after the replacement.
-      const visibleIds = new Set(selectRenderedTasks({ ...state, tasks: action.payload, viewTarget: null }).map((task) => task.id));
+      // A receipt group remains scoped across a peer/reload replacement. A
+      // singleton View keeps its existing fallback behavior after replacement.
+      const viewTarget = isGroupView(state.viewTarget) ? state.viewTarget : null;
+      const visibleIds = new Set(selectRenderedTasks({ ...state, tasks: action.payload, viewTarget }).map((task) => task.id));
       return {
         ...state,
         tasks: action.payload,
@@ -317,7 +359,7 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
         // A confirmed peer/reload snapshot supersedes local deletion history.
         undoGeneration: state.undoGeneration + 1,
         lifecyclePointers: new Map(),
-        viewTarget: null,
+        viewTarget,
       };
     }
 
@@ -379,7 +421,7 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
         selectedIds: new Set([...state.selectedIds].filter((id) => !ids.has(id))),
         lifecyclePointers,
         nextLifecycleToken,
-        viewTarget: state.viewTarget && ids.has(state.viewTarget.id) && action.payload.status !== state.viewTarget.status
+        viewTarget: state.viewTarget && !isGroupView(state.viewTarget) && ids.has(state.viewTarget.id) && action.payload.status !== state.viewTarget.status
           ? null
           : state.viewTarget,
       };
@@ -410,6 +452,40 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
         filter: { ...state.filter, status: action.payload.status },
         selectedIds: new Set([...state.selectedIds].filter((id) => id === action.payload.id)),
         viewTarget: action.payload,
+      };
+
+    case 'SHOW_TARGETS': {
+      const ids = [...new Set(action.payload.ids)];
+      // Paging through completion receipts must always return to the original list,
+      // not to the previously opened scoped receipt.
+      const savedView = isGroupView(state.viewTarget)
+        ? state.viewTarget.savedView
+        : {
+          workspace: state.workspace,
+          filter: state.filter,
+          sort: state.sort,
+          searchQuery: state.searchQuery,
+          visibleTaskCount: getVisibleTaskCount(state),
+        };
+      return {
+        ...state,
+        filter: { ...state.filter, status: action.payload.status },
+        selectedIds: new Set(),
+        viewTarget: {
+          ids,
+          status: action.payload.status,
+          savedView,
+        },
+      };
+    }
+
+    case 'RETURN_TO_SAVED_VIEW':
+      if (!isGroupView(state.viewTarget)) return state;
+      return {
+        ...state,
+        ...state.viewTarget.savedView,
+        selectedIds: new Set(),
+        viewTarget: null,
       };
 
     case 'SET_PINNED': {
@@ -629,6 +705,9 @@ interface TaskContextValue {
   archiveSelected: () => void;
   transitionTasks: (ids: string[], status: TaskStatus) => LifecycleUndoHandle | null;
   viewTaskById: (id: string, status: TaskStatus) => void;
+  viewTaskGroup: (ids: string[], status: TaskStatus) => void;
+  returnToSavedView: () => void;
+  isViewingTaskGroup: boolean;
   hasSelection: boolean;
   persistence: TaskPersistenceStatus;
   retryPersistence: () => void;
@@ -839,6 +918,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     };
   }, [dispatchWithIntent]);
   const viewTaskById = useCallback((id: string, status: TaskStatus) => dispatchWithIntent({ type: 'SHOW_TARGET', payload: { id, status } }), [dispatchWithIntent]);
+  const viewTaskGroup = useCallback((ids: string[], status: TaskStatus) => dispatchWithIntent({ type: 'SHOW_TARGETS', payload: { ids, status } }), [dispatchWithIntent]);
+  const returnToSavedView = useCallback(() => dispatchWithIntent({ type: 'RETURN_TO_SAVED_VIEW' }), [dispatchWithIntent]);
 
   const value: TaskContextValue = {
     state,
@@ -868,6 +949,9 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     archiveSelected,
     transitionTasks,
     viewTaskById,
+    viewTaskGroup,
+    returnToSavedView,
+    isViewingTaskGroup: isGroupView(state.viewTarget),
     hasSelection: state.selectedIds.size > 0,
     persistence,
     retryPersistence,
