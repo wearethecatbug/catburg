@@ -1,8 +1,22 @@
 'use client';
 
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 
 type MenuStyle = Pick<CSSProperties, 'left' | 'maxHeight' | 'maxWidth' | 'position' | 'top' | 'visibility' | 'width'>;
+
+export function moveMenuItemFocus(event: KeyboardEvent, menu: HTMLElement | null): boolean {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !(event.target instanceof HTMLElement) || !event.target.closest('[role="menuitem"]')) return false;
+  const items = Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled):not([aria-disabled="true"])') ?? []);
+  const index = items.indexOf(document.activeElement as HTMLElement);
+  if (!items.length || index < 0) return false;
+  event.preventDefault();
+  let next = index;
+  if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = items.length - 1;
+  else next = (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  items[next].focus();
+  return true;
+}
 
 export function useMenuPlacement(isOpen: boolean, align: 'left' | 'right' = 'left') {
   const triggerRef = useRef<HTMLButtonElement>(null);

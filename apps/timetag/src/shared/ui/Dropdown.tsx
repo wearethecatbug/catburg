@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { useMenuPlacement } from './useMenuPlacement';
+import { moveMenuItemFocus, useMenuPlacement } from './useMenuPlacement';
 
 // ============================================================================
 // Dropdown
@@ -18,6 +18,7 @@ export interface DropdownProps {
   isOpen?: boolean; // Controlled state (optional)
   onClose?: () => void; // Callback when dropdown should close
   onOpen?: () => void; // Callback when dropdown should open
+  focusFallback?: () => HTMLElement | null;
 }
 
 export function Dropdown({
@@ -30,6 +31,7 @@ export function Dropdown({
   isOpen: controlledIsOpen,
   onClose,
   onOpen,
+  focusFallback,
 }: DropdownProps) {
   const [internalIsOpen, setInternalIsOpen] = useState(false);
   // Use controlled state if provided, otherwise use internal state
@@ -37,7 +39,7 @@ export function Dropdown({
   
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
-  const { triggerRef, menuRef, style } = useMenuPlacement(isOpen, align);
+  const { triggerRef, menuRef, style } = useMenuPlacement(isOpen && portalRoot !== null, align);
   const focusFirstAction = () => {
     requestAnimationFrame(() => {
       const first = menuRef.current?.querySelector<HTMLElement>(':is(button, input, [role="menuitem"]):not(:disabled):not([aria-disabled="true"])');
@@ -128,20 +130,28 @@ export function Dropdown({
             handleClose();
             requestAnimationFrame(() => triggerRef.current?.focus());
           }}
+          onKeyDownCapture={(event) => moveMenuItemFocus(event, menuRef.current)}
           className="z-50 min-w-[180px] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
           role="menu"
         >
           {React.Children.map(children, (child) =>
             React.isValidElement(child)
               ? React.cloneElement(
-                  child as React.ReactElement<{ onClick?: () => void }>,
+                  child as React.ReactElement<{ onClick?: (event: React.MouseEvent) => void }>,
                   {
-                    onClick: () => {
+                    onClick: (event: React.MouseEvent) => {
+                      const restoreKeyboardFocus = event.detail === 0;
+                      const fallback = restoreKeyboardFocus ? focusFallback?.() : null;
                       (
-                        child as React.ReactElement<{ onClick?: () => void }>
-                      ).props.onClick?.();
+                        child as React.ReactElement<{ onClick?: (event: React.MouseEvent) => void }>
+                      ).props.onClick?.(event);
                       if (closeOnSelect) {
                         handleClose();
+                        if (restoreKeyboardFocus) requestAnimationFrame(() => {
+                          if (document.activeElement === document.body) {
+                            (triggerRef.current?.isConnected ? triggerRef.current : fallback?.isConnected ? fallback : null)?.focus();
+                          }
+                        });
                       }
                     },
                   },

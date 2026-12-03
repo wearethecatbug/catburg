@@ -1,6 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useMenuPlacement } from '@/shared/ui/useMenuPlacement';
+import { moveMenuItemFocus, useMenuPlacement } from '@/shared/ui/useMenuPlacement';
 
 export interface DropdownOption {
     id: string;
@@ -39,7 +39,7 @@ export function Dropdown({
 }: DropdownProps) {
     const wrapperRef = useRef<HTMLDivElement | null>(null);
     const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
-    const { triggerRef: buttonRef, menuRef, style } = useMenuPlacement(isOpen, 'right');
+    const { triggerRef: buttonRef, menuRef, style } = useMenuPlacement(isOpen && portalRoot !== null, 'right');
     const focusFirstAction = () => {
         requestAnimationFrame(() => {
             const first = menuRef.current?.querySelector<HTMLElement>(':is(button, input, [role="menuitem"]):not(:disabled):not([aria-disabled="true"])');
@@ -116,6 +116,7 @@ export function Dropdown({
                         onClose();
                         requestAnimationFrame(() => buttonRef.current?.focus());
                     }}
+                    onKeyDownCapture={(event) => moveMenuItemFocus(event, menuRef.current)}
                     className="z-40 w-44 overflow-y-auto rounded-md border border-gray-200 bg-white shadow-md"
                 >
                     <ul className="py-1" role="none">
@@ -124,7 +125,14 @@ export function Dropdown({
                                 <button
                                     role="menuitem"
                                     type="button"
-                                    onClick={() => onSelect(option.id)}
+                                    onClick={(event) => {
+                                        const restoreKeyboardFocus = event.detail === 0;
+                                        onSelect(option.id);
+                                        onClose();
+                                        if (restoreKeyboardFocus) requestAnimationFrame(() => {
+                                            if (document.activeElement === document.body && buttonRef.current?.isConnected) buttonRef.current.focus();
+                                        });
+                                    }}
                                     className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-100 ${
                                         option.id === selectedId ? 'font-medium text-gray-900' : 'text-gray-700'
                                     }`}

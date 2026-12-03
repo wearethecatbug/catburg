@@ -146,6 +146,7 @@ export function TaskRow({
           </span>
             }
             align="right"
+            focusFallback={() => document.querySelector<HTMLElement>('[aria-label="Task list"]')}
         >
           <DropdownItem onClick={() => onResetTimer(task.id)}>Reset timer</DropdownItem>
           <DropdownItem onClick={() => onToggleStatus(task.id)}>

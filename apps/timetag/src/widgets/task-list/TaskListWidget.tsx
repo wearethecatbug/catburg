@@ -135,7 +135,7 @@ export function TaskListWidget() {
       <main className="timetag-workspace flex-1 overflow-hidden bg-white">
         <PinnedTasks controller={pinnedTasks} onToggleTimer={toggleTimer} onToggleStatus={handlePinnedStatus} onResetTimer={resetTimer} />
 
-        <section className="timetag-list-slot flex flex-col overflow-hidden" aria-label="Task list">
+        <section className="timetag-list-slot flex flex-col overflow-hidden" aria-label="Task list" tabIndex={-1}>
           <div className="timetag-date-row">
             <span className="timetag-today">Today</span>
           </div>
