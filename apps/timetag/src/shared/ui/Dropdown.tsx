@@ -88,6 +88,7 @@ export function Dropdown({
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        event.preventDefault();
         handleClose();
         triggerRef.current?.focus();
       }

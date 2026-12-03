@@ -60,6 +60,14 @@
 .unpin {
   color: var(--tt-accent);
 }
+.unpinLabel {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
 .body {
   margin-top: 1rem;
 }
@@ -107,6 +115,9 @@
   font-size: 0.75rem;
   line-height: 1.35;
   overflow-wrap: anywhere;
+}
+.detailSeparator {
+  color: var(--tt-muted);
 }
 .clock {
   min-width: 0;
@@ -196,12 +207,16 @@
 
 @container timetag-pinned-panel (max-width: 360px) {
   .header {
-    align-items: flex-start;
+    align-items: center;
   }
   .headerActions {
-    flex-wrap: wrap;
-    justify-content: flex-end;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: .25rem;
   }
+  .visibility { overflow: hidden; }
+  .visibility > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .navigation { width: 8.25rem; }
   .summary {
     grid-template-columns: minmax(0, 1fr) minmax(5.5rem, auto);
   }

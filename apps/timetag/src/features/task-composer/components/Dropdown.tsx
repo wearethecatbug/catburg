@@ -65,6 +65,7 @@ export function Dropdown({
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
             if (e.key === 'Escape' && isOpen) {
+                e.preventDefault();
                 onClose();
                 buttonRef.current?.focus();
             }
@@ -90,6 +91,12 @@ export function Dropdown({
                 aria-expanded={isOpen}
                 onClick={onToggle}
                 onKeyDown={(event) => {
+                    if (event.key === 'Escape' && isOpen) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onClose();
+                        return;
+                    }
                     if (!['ArrowDown', 'Enter', ' '].includes(event.key)) return;
                     if (isOpen && event.key !== 'ArrowDown') return;
                     event.preventDefault();

@@ -55,7 +55,13 @@ export function TaskRow({
       ? `Break ${pomodoro.currentCycle}/${pomodoro.cycles}`
       : `Work ${pomodoro.currentCycle + 1}/${pomodoro.cycles}`
     : null;
-  const timeStatus = task.timerStatus === 'running' ? 'Running' : task.timerStatus === 'paused' ? 'Paused' : '\u00a0';
+  const timeStatus = task.timerStatus === 'running'
+    ? 'Running'
+    : task.timerStatus === 'paused'
+      ? 'Paused'
+      : task.timerStatus === 'expired'
+        ? 'Expired'
+        : 'Ready';
   const urgencyClass = urgency === 'overdue' || urgency === 'danger'
     ? styles.danger
     : urgency === 'warn'
@@ -100,7 +106,7 @@ export function TaskRow({
             }`}
         >
           <span className="block break-words">{task.title}</span>
-          <span className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs text-gray-500">
+          <span className="timetag-task-metadata mt-1 flex flex-wrap gap-y-1 text-xs text-gray-500">
             {pomodoroPhaseLabel && <span>{pomodoroPhaseLabel}</span>}
             {task.timerMode === 'deadline' && <span>Until deadline</span>}
             {isApproachingRed(task, approachingRedWindowMinutes) && <span>Approaching red</span>}

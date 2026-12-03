@@ -22,6 +22,10 @@
   flex: 0 0 auto;
 }
 
+.presetCompactLabel {
+  display: none;
+}
+
 @container timetag-composer (max-width: 559px) {
   .main {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -61,7 +65,7 @@
 
   .settings {
     display: grid;
-    grid-template-columns: 70px minmax(0, 1fr) 44px;
+    grid-template-columns: minmax(6.25rem, 1fr) minmax(3.75rem, auto) 44px;
     gap: 0.25rem;
   }
 
@@ -77,11 +81,28 @@
     justify-content: flex-start;
   }
 
+  .settings :global([data-dropdown='task-mode-btn']) :global(button) {
+    gap: 0.25rem;
+    padding-right: 0.375rem;
+    padding-left: 0.375rem;
+  }
+
+  .settings :global([data-dropdown='task-preset-btn']) :global(button) > :global(svg):first-child,
+  .settings :global([data-dropdown='task-deadline-preset-btn']) :global(button) > :global(svg):first-child {
+    display: none;
+  }
+
   .controlLabel {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .presetFullLabel {
+    display: none;
+  }
+
+  .presetCompactLabel {
+    display: inline;
   }
 
   .settings > :global(div):nth-child(3) :global(button) {

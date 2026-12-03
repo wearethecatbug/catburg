@@ -291,7 +291,7 @@ export function PinnedTasks({
           onClick={controller.toggleCollapsed}
         >
           <span>
-            Pinned tasks{" "}
+            {collapsed ? 'Show pinned tasks' : 'Pinned tasks'}{" "}
             <span className={styles.count}>· {pinnedTasks.length}</span>
           </span>
           <span aria-hidden="true">{collapsed ? "⌄" : "⌃"}</span>
@@ -328,7 +328,10 @@ export function PinnedTasks({
               aria-label={`Unpin ${selectedTask.title}`}
               onClick={() => controller.togglePin(selectedTask.id)}
             >
-              <span aria-hidden="true">⚑</span>
+              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M8 4h8m-7 0v5l-3 4h12l-3-4V4m-3 9v7m-3 0h6" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
+              </svg>
+              <span className={styles.unpinLabel}>Unpin</span>
             </button>
           </div>
         )}
@@ -350,8 +353,11 @@ export function PinnedTasks({
                     <span className={styles.titleSizer} aria-hidden="true">
                       {pinnedTasks.map((task) => <span key={task.id}>{task.title}</span>)}
                     </span>
-                  <p>{workspaceLabel(selectedTask.workspace)}</p>
-                  <p>{detail(selectedTask)}</p>
+                  <p>
+                    <span>{workspaceLabel(selectedTask.workspace)}</span>
+                    <span className={styles.detailSeparator} aria-hidden="true"> · </span>
+                    <span>{detail(selectedTask)}</span>
+                  </p>
                 </div>
                 <div className={styles.clock}>
                   <strong
