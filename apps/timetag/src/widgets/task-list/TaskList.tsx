@@ -1,12 +1,10 @@
 'use client';
 
-import React, { useState, type RefObject } from 'react';
+import React, { type RefObject } from 'react';
 import { TaskRow } from '@/entities';
 import { useTasks } from '@/store';
 import { ClipboardIcon } from '@/shared/icons';
 import styles from './TaskList.module.css';
-
-const ITEMS_PER_PAGE = 10;
 
 interface TaskListProps {
   resultRef: RefObject<HTMLDivElement | null>;
@@ -16,8 +14,8 @@ interface TaskListProps {
 }
 
 export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition }: TaskListProps) {
-  const { filteredTasks, toggleTimer, resetTimer, toggleSelect, state } = useTasks();
-  const [visibleCount, setVisibleCount] = useState(ITEMS_PER_PAGE);
+  const { filteredTasks, toggleTimer, resetTimer, toggleSelect, showMore, state } = useTasks();
+  const visibleCount = state.visibleTaskCount ?? 10;
 
   const hasMore = visibleCount < filteredTasks.length;
   const visibleTasks = filteredTasks.slice(0, visibleCount);
@@ -79,7 +77,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition }:
         <div className="flex justify-center py-4 border-t border-gray-100">
           <button
             type="button"
-            onClick={() => setVisibleCount((prev) => prev + ITEMS_PER_PAGE)}
+            onClick={showMore}
             className="px-4 py-2 text-sm text-blue-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg"
           >
             Show more ({filteredTasks.length - visibleCount} remaining)
