@@ -144,8 +144,14 @@ export function TaskListWidget() {
       });
     }
   }, [deleteSelected, getSelectedVisibleTaskIds, hasSelection, showToast]);
-  const handleBulkDone = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds(), 'done'), [getSelectedVisibleTaskIds, reportLifecycle]);
-  const handleBulkArchive = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds(), 'archived'), [getSelectedVisibleTaskIds, reportLifecycle]);
+  const selectedStatus = state.filter.status;
+  const handleBulkDone = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds('active'), 'done'), [getSelectedVisibleTaskIds, reportLifecycle]);
+  const handleBulkArchive = useCallback(() => {
+    if (selectedStatus !== 'active' && selectedStatus !== 'done') return;
+    reportLifecycle(getSelectedVisibleTaskIds(selectedStatus), 'archived');
+  }, [getSelectedVisibleTaskIds, reportLifecycle, selectedStatus]);
+  const handleBulkReopen = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds('done'), 'active'), [getSelectedVisibleTaskIds, reportLifecycle]);
+  const handleBulkRestore = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds('archived'), 'active'), [getSelectedVisibleTaskIds, reportLifecycle]);
 
   const disableApproachingRed = () => {
     setFilter({
@@ -208,7 +214,13 @@ export function TaskListWidget() {
               <div className="flex items-center gap-2">
                 <SortDropdown />
                 <FilterDropdown />
-                <BulkDropdown onDeleteSelected={handleDeleteSelected} onMarkDone={handleBulkDone} onArchive={handleBulkArchive} />
+                <BulkDropdown
+                  onDeleteSelected={handleDeleteSelected}
+                  onMarkDone={handleBulkDone}
+                  onArchive={handleBulkArchive}
+                  onReopenSelected={handleBulkReopen}
+                  onRestoreSelected={handleBulkRestore}
+                />
 
                 {/* AR Chip */}
                 {state.filter.approachingRed.enabled && (

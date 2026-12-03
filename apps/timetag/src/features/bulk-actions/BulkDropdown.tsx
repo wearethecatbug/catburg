@@ -8,9 +8,17 @@ interface BulkDropdownProps {
   onDeleteSelected: () => void;
   onMarkDone: () => void;
   onArchive: () => void;
+  onReopenSelected: () => void;
+  onRestoreSelected: () => void;
 }
 
-export function BulkDropdown({ onDeleteSelected, onMarkDone, onArchive }: BulkDropdownProps) {
+export function BulkDropdown({
+  onDeleteSelected,
+  onMarkDone,
+  onArchive,
+  onReopenSelected,
+  onRestoreSelected,
+}: BulkDropdownProps) {
   const {
     hasSelection,
     state,
@@ -21,6 +29,10 @@ export function BulkDropdown({ onDeleteSelected, onMarkDone, onArchive }: BulkDr
     resetSelected,
   } = useTasks();
   const selectedCount = state.selectedIds.size;
+  const selectedStatus = state.filter.status;
+  const hasActiveSelection = hasSelection && selectedStatus === 'active';
+  const hasDoneSelection = hasSelection && selectedStatus === 'done';
+  const hasArchivedSelection = hasSelection && selectedStatus === 'archived';
 
   return (
     <Dropdown
@@ -45,14 +57,16 @@ export function BulkDropdown({ onDeleteSelected, onMarkDone, onArchive }: BulkDr
 
       {hasSelection && <DropdownDivider />}
 
-      {hasSelection && <DropdownItem onClick={pauseSelected}>Pause selected</DropdownItem>}
-      {hasSelection && <DropdownItem onClick={playSelected}>Play selected</DropdownItem>}
-      {hasSelection && <DropdownItem onClick={resetSelected}>Reset selected</DropdownItem>}
+      {hasActiveSelection && <DropdownItem onClick={pauseSelected}>Pause selected</DropdownItem>}
+      {hasActiveSelection && <DropdownItem onClick={playSelected}>Play selected</DropdownItem>}
+      {hasActiveSelection && <DropdownItem onClick={resetSelected}>Reset selected</DropdownItem>}
 
-      {hasSelection && <DropdownDivider />}
+      {hasActiveSelection && <DropdownDivider />}
 
-      {hasSelection && <DropdownItem onClick={onMarkDone}>Mark done</DropdownItem>}
-      {hasSelection && <DropdownItem onClick={onArchive}>Archive</DropdownItem>}
+      {hasActiveSelection && <DropdownItem onClick={onMarkDone}>Mark done</DropdownItem>}
+      {(hasActiveSelection || hasDoneSelection) && <DropdownItem onClick={onArchive}>Archive</DropdownItem>}
+      {hasDoneSelection && <DropdownItem onClick={onReopenSelected}>Reopen</DropdownItem>}
+      {hasArchivedSelection && <DropdownItem onClick={onRestoreSelected}>Restore</DropdownItem>}
 
       {hasSelection && <DropdownDivider />}
 

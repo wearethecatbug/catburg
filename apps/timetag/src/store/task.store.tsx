@@ -245,8 +245,8 @@ function selectVisibleTasks(state: TaskState): Task[] {
   return selectRenderedTasks(state).slice(0, getVisibleTaskCount(state));
 }
 
-function selectSelectedVisibleTasks(state: TaskState): Task[] {
-  return selectVisibleTasks(state).filter((task) => state.selectedIds.has(task.id));
+function selectSelectedVisibleTasks(state: TaskState, status?: TaskStatus): Task[] {
+  return selectVisibleTasks(state).filter((task) => state.selectedIds.has(task.id) && (!status || task.status === status));
 }
 
 function reconcileVisibleSelection(next: TaskState): TaskState {
@@ -620,7 +620,7 @@ interface TaskContextValue {
   selectAll: () => void;
   showMore: () => void;
   clearSelection: () => void;
-  getSelectedVisibleTaskIds: () => string[];
+  getSelectedVisibleTaskIds: (status?: TaskStatus) => string[];
   deleteSelected: () => UndoHandle | null;
   pauseSelected: () => void;
   playSelected: () => void;
@@ -787,9 +787,9 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const selectAll = useCallback(() => dispatchWithIntent({ type: 'SELECT_ALL' }), [dispatchWithIntent]);
   const showMore = useCallback(() => dispatchWithIntent({ type: 'SHOW_MORE' }), [dispatchWithIntent]);
   const clearSelection = useCallback(() => dispatchWithIntent({ type: 'CLEAR_SELECTION' }), [dispatchWithIntent]);
-  const getSelectedVisibleTaskIds = useCallback(() => {
+  const getSelectedVisibleTaskIds = useCallback((status?: TaskStatus) => {
     const current = stateRef.current;
-    return selectSelectedVisibleTasks(current).map((task) => task.id);
+    return selectSelectedVisibleTasks(current, status).map((task) => task.id);
   }, []);
   const deleteSelected = useCallback(() => {
     const selectedIds = new Set(getSelectedVisibleTaskIds());
