@@ -55,7 +55,22 @@ export function TaskListWidget() {
     if (!receipt) return;
     const subject = receipt.targets.length === 1 ? `“${receipt.targets[0].title}”` : `${receipt.targets.length} tasks`;
     const actions = status === 'done' && receipt.targets.length === 1
-      ? [{ label: 'View Done', onClick: () => { viewTaskById(receipt.targets[0].id, 'done'); requestAnimationFrame(() => listResultRef.current?.focus({ preventScroll: true })); }, dismiss: false, isAvailable: () => getTaskById(receipt.targets[0].id)?.status === 'done', unavailableMessage: 'Task is no longer in Done.' }, { label: 'Undo', onClick: () => { restorePinned?.(receipt.undo()); }, isAvailable: receipt.isAvailable }]
+      ? [{
+        label: 'View Done',
+        onClick: () => {
+          viewTaskById(receipt.targets[0].id, 'done');
+          requestAnimationFrame(() => {
+            const list = listResultRef.current;
+            if (!list) return;
+            list.scrollTo({ top: 0, behavior: 'auto' });
+            list.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            list.focus();
+          });
+        },
+        dismiss: false,
+        isAvailable: () => getTaskById(receipt.targets[0].id)?.status === 'done',
+        unavailableMessage: 'Task is no longer in Done.',
+      }, { label: 'Undo', onClick: () => { restorePinned?.(receipt.undo()); }, isAvailable: receipt.isAvailable }]
       : [{ label: 'Undo', onClick: () => { restorePinned?.(receipt.undo()); }, isAvailable: receipt.isAvailable }];
     showToast(`${subject} moved to ${status === 'done' ? 'Done' : status === 'archived' ? 'Archived' : 'Active'}`, actions);
   }, [getTaskById, showToast, transitionTasks, viewTaskById]);

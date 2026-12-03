@@ -51,6 +51,11 @@ interface LifecycleRecord {
   version?: number;
 }
 
+interface DeletedRecord {
+  task: Task;
+  order: number;
+}
+
 function sameTask(left: Task, right: Task): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -85,7 +90,7 @@ type TaskAction =
   | { type: 'TRANSITION_TASKS'; payload: { ids: string[]; status: TaskStatus; nowIso: string } }
   | { type: 'UNDO_LIFECYCLE'; payload: { records: LifecycleRecord[]; generation: number } }
   | { type: 'SHOW_TARGET'; payload: { id: string; status: TaskStatus } }
-  | { type: 'UNDO_DELETE'; payload: { tasks: Task[]; generation: number } };
+  | { type: 'UNDO_DELETE'; payload: { records: DeletedRecord[]; currentOrders: Record<string, number>; generation: number } };
 
 // ============================================================================
 // Defaults
@@ -206,6 +211,20 @@ function isRunnableTask(task: Task): boolean {
   return task.status === 'active';
 }
 
+/** The transient receipt target is the rendered collection for selection as well as display. */
+function selectRenderedTasks(state: TaskState): Task[] {
+  if (state.viewTarget) {
+    const target = state.tasks.find((task) => task.id === state.viewTarget?.id && task.status === state.viewTarget?.status);
+    if (target) return [target];
+  }
+  return applyPipeline(state.tasks, {
+    workspace: state.workspace,
+    filter: state.filter,
+    sort: state.sort,
+    searchQuery: state.searchQuery,
+  });
+}
+
 // ============================================================================
 // Reducer (delegates to domain functions)
 // ============================================================================
@@ -216,12 +235,9 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
       return { ...state, tasks: action.payload };
 
     case 'REPLACE_PERSISTED_TASKS': {
-      const visibleIds = new Set(applyPipeline(action.payload, {
-        workspace: state.workspace,
-        filter: state.filter,
-        sort: state.sort,
-        searchQuery: state.searchQuery,
-      }).map((task) => task.id));
+      // This action clears View's temporary target, so prune selection against
+      // the collection that will render after the replacement.
+      const visibleIds = new Set(selectRenderedTasks({ ...state, tasks: action.payload, viewTarget: null }).map((task) => task.id));
       return {
         ...state,
         tasks: action.payload,
@@ -318,7 +334,12 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
     case 'SHOW_TARGET':
       // Explicit View selects its destination tab but retains every other query;
       // the transient exact-ID target bypasses those retained constraints.
-      return { ...state, filter: { ...state.filter, status: action.payload.status }, viewTarget: action.payload };
+      return {
+        ...state,
+        filter: { ...state.filter, status: action.payload.status },
+        selectedIds: new Set([...state.selectedIds].filter((id) => id === action.payload.id)),
+        viewTarget: action.payload,
+      };
 
     case 'SET_PINNED': {
       const task = state.tasks.find((current) => current.id === action.payload.id);
@@ -393,13 +414,7 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
     }
 
     case 'SELECT_ALL': {
-      const query = {
-        workspace: state.workspace,
-        filter: state.filter,
-        sort: state.sort,
-        searchQuery: state.searchQuery,
-      };
-      const visible = applyPipeline(state.tasks, query);
+      const visible = selectRenderedTasks(state);
       return { ...state, selectedIds: new Set(visible.map((t) => t.id)) };
     }
 
@@ -460,14 +475,18 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
       };
 
     case 'UNDO_DELETE': {
-      const { tasks, generation } = action.payload;
+      const { records, generation } = action.payload;
       if (
         generation !== state.undoGeneration ||
-        tasks.some((task) => state.tasks.some((current) => current.id === task.id))
+        records.some(({ task }) => state.tasks.some((current) => current.id === task.id))
       ) {
         return state;
       }
-      return { ...state, tasks: [...tasks, ...state.tasks] };
+      const orders = new Map(Object.entries(action.payload.currentOrders));
+      records.forEach(({ task, order }) => orders.set(task.id, order));
+      const tasks = [...state.tasks, ...records.map(({ task }) => task)]
+        .sort((left, right) => (orders.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (orders.get(right.id) ?? Number.MAX_SAFE_INTEGER));
+      return { ...state, tasks };
     }
 
     default:
@@ -531,6 +550,8 @@ export interface LifecycleUndoHandle {
 
 export function TaskProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<TaskState>(initialState);
+  const taskOrdersRef = useRef(new Map<string, number>());
+  const nextTaskOrderRef = useRef(-1);
   const applyExternalRef = useRef<(tasks: Task[], clearSelection: boolean) => void>(() => {});
   const applyExternal = useCallback((tasks: Task[], clearSelection: boolean) => applyExternalRef.current(tasks, clearSelection), []);
   const {
@@ -569,6 +590,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         ? { ...task, ...(tickTimer(task, nowIso) ?? {}) }
         : task
     ));
+    taskOrdersRef.current = new Map(reconciledTasks.map((task, index) => [task.id, index]));
+    nextTaskOrderRef.current = -1;
     applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, clearSelection }, false);
   };
 
@@ -596,37 +619,32 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   }, [dispatchWithIntent, needsClock]);
 
   // Pipeline via domain
-  const filteredTasks = useMemo(() => {
-    if (state.viewTarget) {
-      const target = state.tasks.find((task) => task.id === state.viewTarget?.id && task.status === state.viewTarget?.status);
-      return target ? [target] : applyPipeline(state.tasks, {
-        workspace: state.workspace,
-        filter: state.filter,
-        sort: state.sort,
-        searchQuery: state.searchQuery,
-      });
-    }
-    return applyPipeline(state.tasks, {
-        workspace: state.workspace,
-        filter: state.filter,
-        sort: state.sort,
-        searchQuery: state.searchQuery,
-      });
-  }, [state]);
+  const filteredTasks = useMemo(() => selectRenderedTasks(state), [state]);
 
   // Convenience dispatchers
-  const addTask = useCallback((input: CreateTaskInput) => dispatchWithIntent({ type: 'ADD_TASK', payload: input }), [dispatchWithIntent]);
+  const addTask = useCallback((input: CreateTaskInput) => {
+    const beforeIds = new Set(stateRef.current.tasks.map((task) => task.id));
+    const next = dispatchWithIntent({ type: 'ADD_TASK', payload: input });
+    const added = next.tasks.find((task) => !beforeIds.has(task.id));
+    if (added) taskOrdersRef.current.set(added.id, nextTaskOrderRef.current--);
+  }, [dispatchWithIntent]);
   const updateTask = useCallback((id: string, updates: Partial<Task>) => dispatchWithIntent({ type: 'UPDATE_TASK', payload: { id, updates, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const setPinned = useCallback((id: string, pinned: boolean) => dispatchWithIntent({ type: 'SET_PINNED', payload: { id, pinned } }), [dispatchWithIntent]);
   const getTaskById = useCallback((id: string) => stateRef.current.tasks.find((task) => task.id === id), []);
   const createUndoHandle = useCallback((tasks: Task[]): UndoHandle => {
     const generation = stateRef.current.undoGeneration;
+    const currentIds = stateRef.current.tasks.map((task) => task.id);
+    const knownOrders = taskOrdersRef.current;
+    if (knownOrders.size === 0)
+      currentIds.forEach((id, index) => knownOrders.set(id, index));
+    currentIds.filter((id) => !knownOrders.has(id)).forEach((id) => knownOrders.set(id, nextTaskOrderRef.current--));
+    const records = tasks.map((task) => ({ task, order: knownOrders.get(task.id)! }));
     let consumed = false;
 
     const isAvailable = () => (
       !consumed &&
       stateRef.current.undoGeneration === generation &&
-      tasks.every((task) => !stateRef.current.tasks.some((current) => current.id === task.id))
+      records.every(({ task }) => !stateRef.current.tasks.some((current) => current.id === task.id))
     );
 
     return {
@@ -635,7 +653,9 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         if (!isAvailable()) return false;
         consumed = true;
         const before = stateRef.current;
-        const next = dispatchWithIntent({ type: 'UNDO_DELETE', payload: { tasks, generation } });
+        const currentOrders = Object.fromEntries(taskOrdersRef.current);
+        const next = dispatchWithIntent({ type: 'UNDO_DELETE', payload: { records, currentOrders, generation } });
+        if (next !== before) records.forEach(({ task, order }) => taskOrdersRef.current.set(task.id, order));
         return next !== before;
       },
     };
@@ -645,6 +665,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     if (!task) return null;
     const undo = createUndoHandle([task]);
     dispatchWithIntent({ type: 'DELETE_TASK', payload: id });
+    taskOrdersRef.current.delete(id);
     return undo;
   }, [createUndoHandle, dispatchWithIntent]);
   const toggleTimer = useCallback((id: string) => dispatchWithIntent({ type: 'TOGGLE_TIMER', payload: { id, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
@@ -661,6 +682,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     if (selected.length === 0) return null;
     const undo = createUndoHandle(selected);
     dispatchWithIntent({ type: 'DELETE_SELECTED' });
+    selected.forEach((task) => taskOrdersRef.current.delete(task.id));
     return undo;
   }, [createUndoHandle, dispatchWithIntent]);
   const pauseSelected = useCallback(() => dispatchWithIntent({ type: 'PAUSE_SELECTED', payload: { nowIso: new Date().toISOString() } }), [dispatchWithIntent]);

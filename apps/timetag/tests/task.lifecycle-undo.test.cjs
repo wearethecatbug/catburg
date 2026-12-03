@@ -109,3 +109,24 @@ test('lifecycle Undo is rejected after a persisted snapshot supersedes its recei
   assert.equal(afterUndo.tasks[0].status, 'archived');
   assert.equal(afterUndo.tasks[0].pinned, false);
 });
+
+test('Select all follows an explicit Done view target despite a retained search, then deletes only that target', () => {
+  const doneA = task('done-a', { status: 'done', pinned: false, timerStatus: 'paused' });
+  const hiddenB = task('hidden-b', { status: 'done', pinned: false, timerStatus: 'paused' });
+  const activeC = task('active-c', { status: 'active', pinned: true, timerStatus: 'paused' });
+  const searched = { ...stateWith([doneA, hiddenB, activeC]), searchQuery: 'Task hidden-b', selectedIds: new Set([hiddenB.id]) };
+  const viewed = taskReducer(searched, { type: 'SHOW_TARGET', payload: { id: doneA.id, status: 'done' } });
+  const selected = taskReducer(viewed, { type: 'SELECT_ALL' });
+  const deleted = taskReducer(selected, { type: 'DELETE_SELECTED' });
+  const reloaded = taskReducer(deleted, {
+    type: 'REPLACE_PERSISTED_TASKS',
+    payload: deleted.tasks,
+    clearSelection: false,
+  });
+
+  assert.equal(viewed.searchQuery, 'Task hidden-b', 'View Done retains the existing search query');
+  assert.deepEqual([...selected.selectedIds], [doneA.id], 'Select all selects only the explicit View Done target');
+  assert.deepEqual(deleted.tasks.map((item) => item.id), [hiddenB.id, activeC.id], 'bulk delete removes only the selected View Done task');
+  assert.equal(deleted.selectedIds.size, 0, 'bulk delete clears its consumed selection');
+  assert.equal(reloaded.selectedIds.size, 0, 'reload does not restore a deleted target selection');
+});
