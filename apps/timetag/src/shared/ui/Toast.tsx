@@ -23,14 +23,17 @@ interface ToastAction {
   dismiss?: boolean;
 }
 
+function effectiveToastMessage(message: string, actions: ToastAction[], expiresAt: number): string {
+  const expired = Date.now() >= expiresAt;
+  const available = actions.some((action) => !expired && (action.isAvailable?.() ?? true));
+  const unavailable = actions.find((action) => action.isAvailable?.() === false);
+  return !available && unavailable?.unavailableMessage ? unavailable.unavailableMessage : message;
+}
+
 export function Toast({ message, actions = [], expiresAt, onClose, inStack = false }: ToastProps) {
   const [isVisible, setIsVisible] = useState(() => Date.now() < expiresAt);
   const expired = Date.now() >= expiresAt;
-  const availableActions = actions.filter((action) => !expired && (action.isAvailable?.() ?? true));
-  const unavailable = actions.find((action) => action.isAvailable?.() === false);
-  const displayMessage = availableActions.length === 0 && unavailable?.unavailableMessage
-    ? unavailable.unavailableMessage
-    : message;
+  const displayMessage = effectiveToastMessage(message, actions, expiresAt);
 
   useEffect(() => {
     const remaining = Math.max(0, expiresAt - Date.now());
@@ -125,7 +128,7 @@ interface ToastContainerProps {
 
 export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
   const [currentId, setCurrentId] = useState<string | null>(null);
-  const [pageAnnouncement, setPageAnnouncement] = useState<{ id: string; text: string } | null>(null);
+  const [pageAnnouncement, setPageAnnouncement] = useState<{ id: string } | null>(null);
   const currentIndex = Math.max(0, toasts.findIndex((toast) => toast.id === currentId));
   const toast = toasts[currentIndex] ?? null;
   useEffect(() => {
@@ -141,13 +144,13 @@ export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
     const next = toasts[index];
     if (!next) return;
     setCurrentId(next.id);
-    setPageAnnouncement({ id: next.id, text: `Notification ${index + 1} of ${toasts.length}: ${next.message}` });
+    setPageAnnouncement({ id: next.id });
   };
   return (
     <div className="timetag-toast-rail pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col-reverse items-center gap-2" role="status" aria-live="polite" aria-atomic="false">
       <div className="sr-only">
-        {toasts.map((item) => <span key={item.id}>{item.message} </span>)}
-        {pageAnnouncement && pageAnnouncement.id === toast?.id && <span key={`${pageAnnouncement.id}-page`}>{pageAnnouncement.text} </span>}
+        {toasts.map((item) => <span key={item.id}>{effectiveToastMessage(item.message, item.actions ?? [], item.expiresAt)} </span>)}
+        {pageAnnouncement && toast && pageAnnouncement.id === toast.id && <span key={`${pageAnnouncement.id}-page`}>Notification {currentIndex + 1} of {toasts.length}: {effectiveToastMessage(toast.message, toast.actions ?? [], toast.expiresAt)} </span>}
       </div>
       <div className="contents" aria-live="off">
         {toast && (

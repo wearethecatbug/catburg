@@ -59,10 +59,6 @@ interface DeletedRecord {
   lifecyclePointer: number | null;
 }
 
-function sameTask(left: Task, right: Task): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
 // ============================================================================
 // Actions
 // ============================================================================
@@ -219,7 +215,14 @@ function isRunnableTask(task: Task): boolean {
 function selectRenderedTasks(state: TaskState): Task[] {
   if (state.viewTarget) {
     const target = state.tasks.find((task) => task.id === state.viewTarget?.id && task.status === state.viewTarget?.status);
-    if (target) return [target];
+    if (target) {
+      return applyPipeline([target], {
+        workspace: 'all',
+        filter: { ...initialFilter, status: state.viewTarget.status },
+        sort: state.sort,
+        searchQuery: '',
+      });
+    }
   }
   return applyPipeline(state.tasks, {
     workspace: state.workspace,
@@ -240,7 +243,34 @@ function reconcileTransientView(state: TaskState, next: TaskState): TaskState {
 }
 
 function matchesLifecycleRecord(current: Task | undefined, pointer: number | undefined, record: LifecycleRecord): boolean {
-  return current !== undefined && sameTask(current, record.after) && pointer === record.token;
+  return current !== undefined && current.status === record.after.status && pointer === record.token;
+}
+
+const lineageManagedActions = new Set<TaskAction['type']>([
+  'TRANSITION_TASKS',
+  'UNDO_LIFECYCLE',
+  'DELETE_TASK',
+  'DELETE_SELECTED',
+  'UNDO_DELETE',
+  'REPLACE_PERSISTED_TASKS',
+  'TICK_TIMERS',
+]);
+
+function invalidateChangedLifecyclePointers(previous: TaskState, next: TaskState): TaskState {
+  if (previous.tasks === next.tasks || !next.lifecyclePointers || next.lifecyclePointers.size === 0) return next;
+  const previousById = new Map(previous.tasks.map((task) => [task.id, task]));
+  const nextById = new Map(next.tasks.map((task) => [task.id, task]));
+  const lifecyclePointers = new Map(next.lifecyclePointers ?? []);
+  let changed = false;
+  for (const id of lifecyclePointers.keys()) {
+    const before = previousById.get(id);
+    const after = nextById.get(id);
+    if (!after || !before || (before !== after && JSON.stringify(before) !== JSON.stringify(after))) {
+      lifecyclePointers.delete(id);
+      changed = true;
+    }
+  }
+  return changed ? { ...next, lifecyclePointers } : next;
 }
 
 // ============================================================================
@@ -525,7 +555,8 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
 }
 
 function taskReducer(state: TaskState, action: TaskAction): TaskState {
-  return reconcileTransientView(state, reduceTaskAction(state, action));
+  const next = reconcileTransientView(state, reduceTaskAction(state, action));
+  return lineageManagedActions.has(action.type) ? next : invalidateChangedLifecyclePointers(state, next);
 }
 
 // ============================================================================

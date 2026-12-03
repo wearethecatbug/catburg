@@ -175,6 +175,43 @@ test('Undo Done invalidates an explicit Done view and prunes its now-hidden sele
   assert.deepEqual(fallbackDelete.tasks.map((item) => item.id), [activeA.id], 'bulk delete affects visible B and never the restored hidden A');
 });
 
+test('deadline Restore Undo survives only its automatic active clock tick, not a later user decision', () => {
+  const archivedDeadline = task('deadline', {
+    status: 'archived', pinned: false, timerMode: 'deadline', targetAt: at(120), remainingSec: 120,
+    timerStatus: 'paused', lastTimerUpdateAt: undefined,
+  });
+  const unaffected = task('unaffected', { timerStatus: 'paused', remainingSec: 444 });
+  const initial = stateWith([archivedDeadline, unaffected]);
+  const restored = taskReducer(initial, { type: 'TRANSITION_TASKS', payload: { ids: [archivedDeadline.id], status: 'active', nowIso: at(10) } });
+  const [restoreReceipt] = records(initial, restored, [archivedDeadline.id]);
+  const afterTick = taskReducer(restored, { type: 'TICK_TIMERS', payload: { nowIso: at(11) } });
+  const undoneAfterTick = taskReducer(afterTick, { type: 'UNDO_LIFECYCLE', payload: { records: [restoreReceipt], generation: 0 } });
+  const explicitPin = taskReducer(afterTick, { type: 'SET_PINNED', payload: { id: archivedDeadline.id, pinned: true } });
+  const staleAfterPin = taskReducer(explicitPin, { type: 'UNDO_LIFECYCLE', payload: { records: [restoreReceipt], generation: 0 } });
+  const explicitTimer = taskReducer(afterTick, { type: 'TOGGLE_TIMER', payload: { id: archivedDeadline.id, nowIso: at(12) } });
+  const staleAfterTimer = taskReducer(explicitTimer, { type: 'UNDO_LIFECYCLE', payload: { records: [restoreReceipt], generation: 0 } });
+
+  assert.notEqual(afterTick.tasks[0].remainingSec, restored.tasks[0].remainingSec, 'the active deadline clock changes remaining time even while it is paused');
+  assert.deepEqual(undoneAfterTick.tasks[0], archivedDeadline, 'Undo remains available across the automatic tick and restores the exact archived snapshot');
+  assert.deepEqual(undoneAfterTick.tasks[1], unaffected, 'Undo leaves unrelated tasks byte-for-byte intact');
+  assert.strictEqual(staleAfterPin, explicitPin, 'a later explicit Pin decision invalidates the advertised Restore Undo');
+  assert.strictEqual(staleAfterTimer, explicitTimer, 'a later explicit timer decision invalidates the advertised Restore Undo');
+});
+
+test('explicit View target bypasses retained query constraints without rewriting the shared pipeline boundary', () => {
+  const target = task('target', { status: 'done', timerStatus: 'paused' });
+  const other = task('other', { status: 'done', timerStatus: 'paused' });
+  const retainedFilter = { status: 'archived', urgency: { normal: false, warn: false, danger: false, overdue: false }, approachingRed: { enabled: true, windowMinutes: 1 }, mode: { duration: false, pomodoro: false, deadline: false }, hasReminders: 'yes' };
+  const source = { ...stateWith([target, other]), workspace: 'work', searchQuery: 'Task other', filter: retainedFilter, sort: { field: 'title', direction: 'asc' } };
+  const viewed = taskReducer(source, { type: 'SHOW_TARGET', payload: { id: target.id, status: 'done' } });
+  const selected = taskReducer(viewed, { type: 'SELECT_ALL' });
+
+  assert.deepEqual(viewed.filter, { ...retainedFilter, status: 'done' }, 'View changes only its destination status while retaining every other shared filter constraint');
+  assert.equal(viewed.searchQuery, source.searchQuery, 'View retains the existing search query');
+  assert.deepEqual(viewed.sort, source.sort, 'View retains the existing sort boundary');
+  assert.deepEqual([...selected.selectedIds], [target.id], 'the exact target bypasses retained constraints for the shared rendered collection');
+});
+
 test('same task Done then Archive unwinds Archive before Done to recover its original pin and timer', () => {
   const original = task('same-id', { pinned: true, timerStatus: 'running', lastTimerUpdateAt: at(1) });
   const initial = stateWith([original]);

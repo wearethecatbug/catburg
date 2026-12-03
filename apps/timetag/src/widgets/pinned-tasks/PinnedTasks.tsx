@@ -121,6 +121,15 @@ export function usePinnedTasks(
     cursorVersionRef.current += 1;
     setSelectedId(id);
   }, []);
+  const orderActivePins = useCallback((ids: string[], restoringId?: string) => (
+    [...new Set(ids)]
+      .filter((id) => {
+        if (id === restoringId) return true;
+        const task = getTaskById(id);
+        return task?.pinned === true && task.status === "active";
+      })
+      .sort((left, right) => (pinOrdersRef.current.get(left) ?? Number.MAX_SAFE_INTEGER) - (pinOrdersRef.current.get(right) ?? Number.MAX_SAFE_INTEGER))
+  ), [getTaskById]);
   const captureLifecycle = useCallback((ids: string[]) => {
     const affected = new Set(ids);
     order.forEach((id) => {
@@ -138,17 +147,12 @@ export function usePinnedTasks(
       );
       reorderable.forEach((id) => pinOrdersRef.current.set(id, originalOrders.get(id)!));
       setOrder((current) => {
-        const ids = [...new Set([...current, ...reorderable])]
-          .filter((id) => {
-            const task = getTaskById(id);
-            return task?.pinned === true && task.status === "active";
-          });
-        return ids.sort((left, right) => (pinOrdersRef.current.get(left) ?? Number.MAX_SAFE_INTEGER) - (pinOrdersRef.current.get(right) ?? Number.MAX_SAFE_INTEGER));
+        return orderActivePins([...current, ...reorderable]);
       });
       if (previousSelected !== null && restored.has(previousSelected) && cursorVersionRef.current === cursorVersion && pinIntentRef.current.get(previousSelected) === pinIntents.get(previousSelected))
         setSelectedId(previousSelected);
     };
-  }, [getTaskById, order, selectedId]);
+  }, [order, orderActivePins, selectedId]);
   const togglePin = useCallback(
     (id: string) => {
       const task = getTaskById(id);
@@ -161,8 +165,6 @@ export function usePinnedTasks(
         if (!pinOrdersRef.current.has(current)) pinOrdersRef.current.set(current, ++pinOrderSerialRef.current);
       });
       const oldPinOrder = pinOrdersRef.current.get(id);
-      const previousIds = oldOrder.slice(0, oldIndex).reverse();
-      const nextIds = oldOrder.slice(oldIndex + 1);
       const nextOrder = wasPinned
         ? oldOrder.filter((current) => current !== id)
         : [...oldOrder.filter((current) => current !== id), id];
@@ -196,29 +198,10 @@ export function usePinnedTasks(
         if (wasPinned) pinOrdersRef.current.set(id, oldPinOrder ?? ++pinOrderSerialRef.current);
         else pinOrdersRef.current.delete(id);
         setOrder((current) => {
-          const without = current.filter((currentId) => currentId !== id);
-          if (!wasPinned) return without;
-          const nextIndex =
-            nextIds
-              .map((nextId) => without.indexOf(nextId))
-              .find((index) => index >= 0) ?? -1;
-          if (nextIndex >= 0)
-            return [
-              ...without.slice(0, nextIndex),
-              id,
-              ...without.slice(nextIndex),
-            ];
-          const previousIndex =
-            previousIds
-              .map((previousId) => without.indexOf(previousId))
-              .find((index) => index >= 0) ?? -1;
-          if (previousIndex >= 0)
-            return [
-              ...without.slice(0, previousIndex + 1),
-              id,
-              ...without.slice(previousIndex + 1),
-            ];
-          return [...without, id];
+          return orderActivePins(
+            [...current.filter((currentId) => currentId !== id), ...(wasPinned ? [id] : [])],
+            wasPinned ? id : undefined,
+          );
         });
         if (cursorVersionRef.current === cursorVersion)
           select(previousSelected);
@@ -232,7 +215,7 @@ export function usePinnedTasks(
         isUndoAvailable,
       });
     },
-    [getTaskById, onPinChange, onSetPinned, order, select, selectedId],
+    [getTaskById, onPinChange, onSetPinned, order, orderActivePins, select, selectedId],
   );
   const move = useCallback(
     (offset: number) => {
