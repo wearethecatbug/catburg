@@ -52,7 +52,7 @@ export function TaskListWidget() {
     updateTask(id, task.status === 'active' ? { status: 'done', timerStatus: 'paused' } : { status: 'active' });
   }, [state.tasks, updateTask]);
   const handlePinChange = useCallback((change: PinChange) => {
-    showToast(change.pinned ? 'Task pinned' : 'Task unpinned', { label: 'Undo', onClick: change.undo, isAvailable: change.isUndoAvailable, unavailableMessage: 'Pin state changed again. Newer choice was kept.' });
+    showToast(change.pinned ? 'Task pinned' : 'Task unpinned', { label: 'Undo', onClick: change.undo, isAvailable: change.isUndoAvailable, unavailableMessage: 'Task changed. Undo is no longer available.' });
   }, [showToast]);
   const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, getTaskById, handlePinChange);
 

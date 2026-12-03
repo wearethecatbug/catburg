@@ -40,7 +40,7 @@ export function Dropdown({
   const { triggerRef, menuRef, style } = useMenuPlacement(isOpen, align);
   const focusFirstAction = () => {
     requestAnimationFrame(() => {
-      const first = menuRef.current?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), [role="menuitem"]');
+      const first = menuRef.current?.querySelector<HTMLElement>(':is(button, input, [role="menuitem"]):not(:disabled):not([aria-disabled="true"])');
       if (first?.isConnected) first.focus();
     });
   };
