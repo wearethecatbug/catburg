@@ -24,8 +24,9 @@ interface ToastAction {
 }
 
 export function Toast({ message, actions = [], expiresAt, onClose, inStack = false }: ToastProps) {
-  const [isVisible, setIsVisible] = useState(true);
-  const availableActions = actions.filter((action) => action.isAvailable?.() ?? true);
+  const [isVisible, setIsVisible] = useState(() => Date.now() < expiresAt);
+  const expired = Date.now() >= expiresAt;
+  const availableActions = actions.filter((action) => !expired && (action.isAvailable?.() ?? true));
   const unavailable = actions.find((action) => action.isAvailable?.() === false);
   const displayMessage = availableActions.length === 0 && unavailable?.unavailableMessage
     ? unavailable.unavailableMessage
@@ -51,9 +52,9 @@ export function Toast({ message, actions = [], expiresAt, onClose, inStack = fal
           <button
             key={action.label}
             type="button"
-            disabled={action.isAvailable?.() === false}
+            disabled={expired || action.isAvailable?.() === false}
             onClick={() => {
-              if (action.isAvailable?.() === false) return;
+              if (Date.now() >= expiresAt || action.isAvailable?.() === false) return;
               action.onClick();
               if (action.dismiss !== false) onClose();
             }}
@@ -124,6 +125,7 @@ interface ToastContainerProps {
 
 export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
   const [currentId, setCurrentId] = useState<string | null>(null);
+  const [pageAnnouncement, setPageAnnouncement] = useState<{ id: string; text: string } | null>(null);
   const currentIndex = Math.max(0, toasts.findIndex((toast) => toast.id === currentId));
   const toast = toasts[currentIndex] ?? null;
   useEffect(() => {
@@ -135,10 +137,17 @@ export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
     setCurrentId(next?.id ?? null);
     onRemove(toast.id);
   };
+  const changePage = (index: number) => {
+    const next = toasts[index];
+    if (!next) return;
+    setCurrentId(next.id);
+    setPageAnnouncement({ id: next.id, text: `Notification ${index + 1} of ${toasts.length}: ${next.message}` });
+  };
   return (
     <div className="timetag-toast-rail pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col-reverse items-center gap-2" role="status" aria-live="polite" aria-atomic="false">
       <div className="sr-only">
         {toasts.map((item) => <span key={item.id}>{item.message} </span>)}
+        {pageAnnouncement?.id === toast?.id && <span key={`${pageAnnouncement.id}-page`}>{pageAnnouncement.text} </span>}
       </div>
       <div className="contents" aria-live="off">
         {toast && (
@@ -153,9 +162,9 @@ export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
         )}
         {toasts.length > 1 && toast && (
           <div className="pointer-events-auto flex gap-2 text-xs">
-            <button type="button" onClick={() => setCurrentId(toasts[Math.max(0, currentIndex - 1)]?.id ?? toast.id)} disabled={currentIndex === 0}>Previous notification</button>
+            <button type="button" onClick={() => changePage(Math.max(0, currentIndex - 1))} disabled={currentIndex === 0}>Previous notification</button>
             <span>{currentIndex + 1} of {toasts.length}</span>
-            <button type="button" onClick={() => setCurrentId(toasts[Math.min(toasts.length - 1, currentIndex + 1)]?.id ?? toast.id)} disabled={currentIndex === toasts.length - 1}>Next notification</button>
+            <button type="button" onClick={() => changePage(Math.min(toasts.length - 1, currentIndex + 1))} disabled={currentIndex === toasts.length - 1}>Next notification</button>
           </div>
         )}
       </div>

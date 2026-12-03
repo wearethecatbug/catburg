@@ -156,6 +156,25 @@ test('clearing a View Done target prunes its hidden selection before normal bulk
   assert.deepEqual(normalDelete.tasks.map((item) => item.id), [doneA.id, activeC.id], 'normal bulk delete affects the displayed B and preserves hidden A');
 });
 
+test('Undo Done invalidates an explicit Done view and prunes its now-hidden selection before normal bulk actions', () => {
+  const activeA = task('active-a', { pinned: true, timerStatus: 'paused' });
+  const doneB = task('done-b', { status: 'done', timerStatus: 'paused' });
+  const initial = { ...stateWith([activeA, doneB]), searchQuery: 'Task done-b' };
+  const completed = taskReducer(initial, { type: 'TRANSITION_TASKS', payload: { ids: [activeA.id], status: 'done', nowIso: at(10) } });
+  const [doneReceipt] = records(initial, completed, [activeA.id]);
+  const viewed = taskReducer(completed, { type: 'SHOW_TARGET', payload: { id: activeA.id, status: 'done' } });
+  const selected = taskReducer(viewed, { type: 'SELECT_ALL' });
+  const undone = taskReducer(selected, { type: 'UNDO_LIFECYCLE', payload: { records: [doneReceipt], generation: 0 } });
+  const fallbackSelected = taskReducer(undone, { type: 'SELECT_ALL' });
+  const fallbackDelete = taskReducer(fallbackSelected, { type: 'DELETE_SELECTED' });
+
+  assert.deepEqual([...selected.selectedIds], [activeA.id], 'the explicit Done view selects only A despite the retained B search');
+  assert.equal(undone.viewTarget, null, 'Undo Done clears an explicit target whose status is no longer Done');
+  assert.deepEqual([...undone.selectedIds], [], 'Undo Done prunes A after it becomes hidden from the fallback results');
+  assert.deepEqual([...fallbackSelected.selectedIds], [doneB.id], 'normal fallback renders and selects retained-search B');
+  assert.deepEqual(fallbackDelete.tasks.map((item) => item.id), [activeA.id], 'bulk delete affects visible B and never the restored hidden A');
+});
+
 test('same task Done then Archive unwinds Archive before Done to recover its original pin and timer', () => {
   const original = task('same-id', { pinned: true, timerStatus: 'running', lastTimerUpdateAt: at(1) });
   const initial = stateWith([original]);

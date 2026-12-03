@@ -229,10 +229,14 @@ function selectRenderedTasks(state: TaskState): Task[] {
   });
 }
 
-function clearViewTarget(state: TaskState, next: TaskState): TaskState {
-  if (!state.viewTarget) return next;
-  const visibleIds = new Set(selectRenderedTasks(next).map((task) => task.id));
-  return { ...next, selectedIds: new Set([...state.selectedIds].filter((id) => visibleIds.has(id))) };
+function reconcileTransientView(state: TaskState, next: TaskState): TaskState {
+  const target = next.viewTarget;
+  if (target && next.tasks.some((task) => task.id === target.id && task.status === target.status)) return next;
+  if (!state.viewTarget && !target) return next;
+  const cleared = target ? { ...next, viewTarget: null } : next;
+  if (next.selectedIds.size === 0) return cleared;
+  const visibleIds = new Set(selectRenderedTasks(cleared).map((task) => task.id));
+  return { ...cleared, selectedIds: new Set([...next.selectedIds].filter((id) => visibleIds.has(id))) };
 }
 
 function matchesLifecycleRecord(current: Task | undefined, pointer: number | undefined, record: LifecycleRecord): boolean {
@@ -243,7 +247,7 @@ function matchesLifecycleRecord(current: Task | undefined, pointer: number | und
 // Reducer (delegates to domain functions)
 // ============================================================================
 
-function taskReducer(state: TaskState, action: TaskAction): TaskState {
+function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
   switch (action.type) {
     case 'SET_TASKS':
       return { ...state, tasks: action.payload };
@@ -417,20 +421,14 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
     case 'SET_WORKSPACE':
       return { ...state, workspace: action.payload, selectedIds: new Set(), viewTarget: null };
 
-    case 'SET_FILTER': {
-      const next = { ...state, filter: { ...state.filter, ...action.payload }, viewTarget: null };
-      return clearViewTarget(state, next);
-    }
+    case 'SET_FILTER':
+      return { ...state, filter: { ...state.filter, ...action.payload }, viewTarget: null };
 
-    case 'SET_SORT': {
-      const next = { ...state, sort: action.payload, viewTarget: null };
-      return clearViewTarget(state, next);
-    }
+    case 'SET_SORT':
+      return { ...state, sort: action.payload, viewTarget: null };
 
-    case 'SET_SEARCH': {
-      const next = { ...state, searchQuery: action.payload, viewTarget: null };
-      return clearViewTarget(state, next);
-    }
+    case 'SET_SEARCH':
+      return { ...state, searchQuery: action.payload, viewTarget: null };
 
     // Selection
     case 'TOGGLE_SELECT': {
@@ -524,6 +522,10 @@ function taskReducer(state: TaskState, action: TaskAction): TaskState {
     default:
       return state;
   }
+}
+
+function taskReducer(state: TaskState, action: TaskAction): TaskState {
+  return reconcileTransientView(state, reduceTaskAction(state, action));
 }
 
 // ============================================================================
