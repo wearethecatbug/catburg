@@ -147,7 +147,7 @@ export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
     <div className="timetag-toast-rail pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col-reverse items-center gap-2" role="status" aria-live="polite" aria-atomic="false">
       <div className="sr-only">
         {toasts.map((item) => <span key={item.id}>{item.message} </span>)}
-        {pageAnnouncement?.id === toast?.id && <span key={`${pageAnnouncement.id}-page`}>{pageAnnouncement.text} </span>}
+        {pageAnnouncement && pageAnnouncement.id === toast?.id && <span key={`${pageAnnouncement.id}-page`}>{pageAnnouncement.text} </span>}
       </div>
       <div className="contents" aria-live="off">
         {toast && (
