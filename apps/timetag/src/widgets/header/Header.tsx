@@ -90,7 +90,12 @@ export function Header({ theme, onThemeChange }: HeaderProps) {
         </div>
 
         <div className="timetag-header-actions">
-          <div className="timetag-theme-picker">
+          <div
+            className="timetag-theme-picker"
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setThemeMenuOpen(false);
+            }}
+          >
             <button
               ref={triggerRef}
               type="button"
@@ -100,7 +105,12 @@ export function Header({ theme, onThemeChange }: HeaderProps) {
               aria-controls="timetag-theme-menu"
               onClick={() => isThemeMenuOpen ? setThemeMenuOpen(false) : openThemeMenu(true)}
               onKeyDown={(event) => {
-                if (event.key === 'Escape') setThemeMenuOpen(false);
+                if (event.key === 'Escape' && isThemeMenuOpen) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setThemeMenuOpen(false);
+                  return;
+                }
                 if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) && !isThemeMenuOpen) {
                   event.preventDefault();
                   openThemeMenu(true);
@@ -118,11 +128,8 @@ export function Header({ theme, onThemeChange }: HeaderProps) {
                 className="timetag-theme-menu"
                 role="menu"
                 aria-label="Choose planner style"
-                onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node)) setThemeMenuOpen(false);
-                }}
                 onKeyDown={(event) => {
-                  if (event.key === 'Escape') { event.preventDefault(); setThemeMenuOpen(false); triggerRef.current?.focus(); }
+                  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setThemeMenuOpen(false); triggerRef.current?.focus(); }
                   if (event.key === 'ArrowDown') { event.preventDefault(); focusOption(1); }
                   if (event.key === 'ArrowUp') { event.preventDefault(); focusOption(-1); }
                   if (event.key === 'Home') { event.preventDefault(); menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]')?.focus(); }
@@ -150,7 +157,12 @@ export function Header({ theme, onThemeChange }: HeaderProps) {
               </div>
             )}
           </div>
-          <div className="timetag-service-picker">
+          <div
+            className="timetag-service-picker"
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setServiceMenuOpen(false);
+            }}
+          >
             <button
               ref={serviceTriggerRef}
               type="button"
@@ -161,7 +173,12 @@ export function Header({ theme, onThemeChange }: HeaderProps) {
               aria-controls="timetag-service-menu"
               onClick={() => isServiceMenuOpen ? setServiceMenuOpen(false) : openServiceMenu(true)}
               onKeyDown={(event) => {
-                if (event.key === 'Escape') setServiceMenuOpen(false);
+                if (event.key === 'Escape' && isServiceMenuOpen) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setServiceMenuOpen(false);
+                  return;
+                }
                 if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) && !isServiceMenuOpen) {
                   event.preventDefault();
                   openServiceMenu(true);
@@ -178,11 +195,8 @@ export function Header({ theme, onThemeChange }: HeaderProps) {
                 className="timetag-service-menu"
                 role="menu"
                 aria-label="Service actions"
-                onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node)) setServiceMenuOpen(false);
-                }}
                 onKeyDown={(event) => {
-                  if (event.key === 'Escape') { event.preventDefault(); setServiceMenuOpen(false); serviceTriggerRef.current?.focus(); }
+                  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setServiceMenuOpen(false); serviceTriggerRef.current?.focus(); }
                   if (event.key === 'ArrowDown') { event.preventDefault(); focusServiceItem(1); }
                   if (event.key === 'ArrowUp') { event.preventDefault(); focusServiceItem(-1); }
                   if (event.key === 'Home') { event.preventDefault(); serviceMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus(); }

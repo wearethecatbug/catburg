@@ -190,12 +190,18 @@ body {
   .timetag-navigation-shell,
   .timetag-workspace,
   .timetag-persistence { width: min(100% - 1.5rem, 1280px); }
-  .timetag-header-inner { min-height: 3.75rem; gap: .5rem; }
+  .timetag-header-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 3.75rem; column-gap: .5rem; }
   .timetag-header-kicker { display: none; }
-  .timetag-header-identity { gap: .5rem; }
-  .timetag-header-date { overflow: visible; }
+  .timetag-header-identity { display: grid; grid-template-columns: auto auto auto; gap: .375rem; min-width: 0; }
+  .timetag-header-identity h1 { font-size: 1rem; }
+  .timetag-header-date { overflow: visible; font-size: .75rem; }
   .timetag-header-date-full { display: none; }
   .timetag-header-date-short { display: inline; }
+  .timetag-night-lamp { width: 1.5rem; height: 1.5rem; }
+  .timetag-header-actions { flex: 0 0 auto; gap: .375rem; }
+  .timetag-theme-trigger { gap: .25rem; padding: .375rem; font-size: .75rem; }
+  .timetag-theme-swatch { width: .625rem; height: .625rem; flex-basis: .625rem; }
+  .timetag-service-action { width: 2.5rem; }
   .timetag-navigation-shell { min-height: 6.5rem; flex: 0 0 auto; flex-wrap: wrap; gap: 0; }
   .timetag-workspace-tabs { min-height: 3.25rem; flex-basis: 100%; border-bottom: 1px solid var(--tt-line); }
   .timetag-status-filters { min-height: 3.25rem; padding: .375rem 0; }

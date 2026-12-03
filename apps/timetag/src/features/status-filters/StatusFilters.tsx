@@ -2,6 +2,7 @@
 
 import React from 'react';
 import type { TaskStatus } from '@/domain/task.types';
+import { applyPipeline } from '@/domain/task.pipeline';
 import { useTasks } from '@/store';
 
 const STATUS_OPTIONS: { id: TaskStatus; label: string }[] = [
@@ -12,8 +13,14 @@ const STATUS_OPTIONS: { id: TaskStatus; label: string }[] = [
 
 export function StatusFilters() {
   const { state, setFilter } = useTasks();
-  const counts = STATUS_OPTIONS.reduce<Record<TaskStatus, number>>((result, option) => {
-    result[option.id] = state.tasks.filter((task) => task.status === option.id).length;
+  const currentTasks = applyPipeline(state.tasks, {
+    workspace: state.workspace,
+    filter: { ...state.filter, status: 'all' },
+    sort: state.sort,
+    searchQuery: state.searchQuery,
+  });
+  const counts = currentTasks.reduce<Record<TaskStatus, number>>((result, task) => {
+    result[task.status] += 1;
     return result;
   }, { active: 0, done: 0, archived: 0 });
 
