@@ -63,8 +63,24 @@ export function TaskListWidget() {
     workspaceRef.current?.style.setProperty('--tt-compact-anchor-reserve', `${nextReserve}px`);
   }, []);
 
+  const getCompactNaturalMaximum = useCallback(() => {
+    const content = contentRef.current;
+    const workspace = workspaceRef.current;
+    if (!content || !workspace) return 0;
+
+    const workspaceBottom = workspace.getBoundingClientRect().bottom
+      - content.getBoundingClientRect().top
+      + content.scrollTop
+      - reserveRef.current;
+
+    // Keep this signed. scrollHeight bottoms out at clientHeight, which would
+    // hide unused viewport space and under-allocate the temporary reserve.
+    return workspaceBottom - content.clientHeight;
+  }, []);
+
   const clearCompactAnchor = useCallback(() => {
     lifecycleAnchorRef.current = null;
+    expectedScrollTopRef.current = null;
     setCompactAnchorReserve(0);
   }, [setCompactAnchorReserve]);
 
@@ -72,6 +88,12 @@ export function TaskListWidget() {
     const content = contentRef.current;
     const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
     if (!content || !pinned || !window.matchMedia('(max-width: 1023px)').matches) {
+      clearCompactAnchor();
+      return;
+    }
+    // At the viewport edge the browser's natural behavior keeps the top in
+    // place. Do not turn a Pinned panel growing during Undo into a scroll.
+    if (content.scrollTop <= 0.5) {
       clearCompactAnchor();
       return;
     }
@@ -88,15 +110,16 @@ export function TaskListWidget() {
     if (!anchor || !content || !pinned || !window.matchMedia('(max-width: 1023px)').matches) return;
 
     const pinnedHeightDelta = pinned.getBoundingClientRect().height - anchor.pinnedHeight;
-    if (Math.abs(pinnedHeightDelta) <= 0.01) {
-      clearCompactAnchor();
+    if (Math.abs(pinnedHeightDelta) <= 0.01 && reserveRef.current <= 0.01) {
+      lifecycleAnchorRef.current = null;
       return;
     }
     const targetScrollTop = Math.max(0, anchor.scrollTop + pinnedHeightDelta);
-    const currentMaximum = Math.max(0, content.scrollHeight - content.clientHeight);
-    const additionalReserve = Math.max(0, targetScrollTop - currentMaximum);
-    if (additionalReserve > 0) {
-      setCompactAnchorReserve(reserveRef.current + additionalReserve);
+    const requiredReserve = targetScrollTop <= 0.01
+      ? 0
+      : Math.max(0, targetScrollTop - getCompactNaturalMaximum());
+    if (Math.abs(reserveRef.current - requiredReserve) > 0.01) {
+      setCompactAnchorReserve(requiredReserve);
     }
 
     const reconciledMaximum = Math.max(0, content.scrollHeight - content.clientHeight);
@@ -106,12 +129,8 @@ export function TaskListWidget() {
       content.scrollTop = appliedScrollTop;
     }
 
-    // An Undo can use a reserve created by the previous lifecycle change. Once
-    // its target fits in the natural range, drop the temporary blank space.
-    const naturalMaximum = Math.max(0, reconciledMaximum - reserveRef.current);
-    if (targetScrollTop <= naturalMaximum) setCompactAnchorReserve(0);
     lifecycleAnchorRef.current = null;
-  }, [clearCompactAnchor, state.tasks, setCompactAnchorReserve]);
+  }, [getCompactNaturalMaximum, state.tasks, setCompactAnchorReserve]);
 
   useEffect(() => {
     const content = contentRef.current;
@@ -124,7 +143,7 @@ export function TaskListWidget() {
       }
       expectedScrollTopRef.current = null;
       lifecycleAnchorRef.current = null;
-      const naturalMaximum = Math.max(0, content.scrollHeight - content.clientHeight - reserveRef.current);
+      const naturalMaximum = Math.max(0, getCompactNaturalMaximum());
       // Keep the remaining reserve only while removing it would clamp an
       // intentional scroll. It is released as soon as the user returns to
       // the natural scroll range.
@@ -139,7 +158,7 @@ export function TaskListWidget() {
       window.removeEventListener('resize', releaseForResize);
       window.visualViewport?.removeEventListener('resize', releaseForResize);
     };
-  }, [clearCompactAnchor, setCompactAnchorReserve]);
+  }, [clearCompactAnchor, getCompactNaturalMaximum, setCompactAnchorReserve]);
 
   useEffect(() => {
     const syncUsableViewport = () => {
