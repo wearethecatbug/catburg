@@ -38,6 +38,8 @@ function stateWith(tasks) {
     searchQuery: '',
     selectedIds: new Set(),
     undoGeneration: 0,
+    lifecyclePointers: new Map(),
+    nextLifecycleToken: 0,
     viewTarget: null,
     filter: {
       status: 'active',
@@ -54,6 +56,8 @@ function records(before, after, ids) {
   return ids.map((id) => ({
     before: before.tasks.find((item) => item.id === id),
     after: after.tasks.find((item) => item.id === id),
+    token: after.lifecyclePointers.get(id),
+    previousToken: before.lifecyclePointers.get(id) ?? null,
   }));
 }
 
@@ -129,4 +133,82 @@ test('Select all follows an explicit Done view target despite a retained search,
   assert.deepEqual(deleted.tasks.map((item) => item.id), [hiddenB.id, activeC.id], 'bulk delete removes only the selected View Done task');
   assert.equal(deleted.selectedIds.size, 0, 'bulk delete clears its consumed selection');
   assert.equal(reloaded.selectedIds.size, 0, 'reload does not restore a deleted target selection');
+});
+
+test('clearing a View Done target prunes its hidden selection before normal bulk actions', () => {
+  const doneA = task('done-a', { status: 'done', timerStatus: 'paused' });
+  const doneB = task('done-b', { status: 'done', timerStatus: 'paused' });
+  const activeC = task('active-c', { status: 'active', timerStatus: 'paused' });
+  const viewed = taskReducer(stateWith([doneA, doneB, activeC]), {
+    type: 'SHOW_TARGET',
+    payload: { id: doneA.id, status: 'done' },
+  });
+  const selectedTarget = taskReducer(viewed, { type: 'TOGGLE_SELECT', payload: doneA.id });
+  const normal = taskReducer(selectedTarget, { type: 'SET_SEARCH', payload: 'Task done-b' });
+  const unsafeDelete = taskReducer(normal, { type: 'DELETE_SELECTED' });
+  const normalSelected = taskReducer(normal, { type: 'SELECT_ALL' });
+  const normalDelete = taskReducer(normalSelected, { type: 'DELETE_SELECTED' });
+
+  assert.equal(normal.viewTarget, null, 'changing the search returns to the normal rendered collection');
+  assert.deepEqual([...normal.selectedIds], [], 'hidden View Done target is not retained as a bulk selection');
+  assert.deepEqual(unsafeDelete.tasks.map((item) => item.id), [doneA.id, doneB.id, activeC.id], 'a bulk action without visible selection cannot delete hidden A');
+  assert.deepEqual([...normalSelected.selectedIds], [doneB.id], 'normal Select all still selects the single normally visible task');
+  assert.deepEqual(normalDelete.tasks.map((item) => item.id), [doneA.id, activeC.id], 'normal bulk delete affects the displayed B and preserves hidden A');
+});
+
+test('same task Done then Archive unwinds Archive before Done to recover its original pin and timer', () => {
+  const original = task('same-id', { pinned: true, timerStatus: 'running', lastTimerUpdateAt: at(1) });
+  const initial = stateWith([original]);
+  const done = taskReducer(initial, { type: 'TRANSITION_TASKS', payload: { ids: [original.id], status: 'done', nowIso: at(10) } });
+  const [doneRecord] = records(initial, done, [original.id]);
+  const archived = taskReducer(done, { type: 'TRANSITION_TASKS', payload: { ids: [original.id], status: 'archived', nowIso: at(11) } });
+  const [archiveRecord] = records(done, archived, [original.id]);
+
+  assert.equal(typeof doneRecord.token, 'number', 'Done receipt carries the reducer-generated lifecycle token');
+  assert.equal(typeof archiveRecord.token, 'number', 'Archive receipt carries its successor lifecycle token');
+  const afterArchiveUndo = taskReducer(archived, { type: 'UNDO_LIFECYCLE', payload: { records: [archiveRecord], generation: 0 } });
+  const afterDoneUndo = taskReducer(afterArchiveUndo, { type: 'UNDO_LIFECYCLE', payload: { records: [doneRecord], generation: 0 } });
+
+  assert.deepEqual(afterArchiveUndo.tasks[0], done.tasks[0], 'Undo Archive restores the exact Done predecessor before Undo Done is attempted');
+  assert.deepEqual(afterDoneUndo.tasks[0], original, 'Undo Done then restores the original active pin and running timer');
+  assert.equal(afterDoneUndo.lifecyclePointers.has(original.id), false, 'restoring the original predecessor removes its lifecycle pointer');
+});
+
+test('Done then Delete restores lifecycle lineage before the still-available Done receipt is undone', () => {
+  const original = task('done-delete', { pinned: true, timerStatus: 'running', lastTimerUpdateAt: at(1) });
+  const initial = stateWith([original]);
+  const done = taskReducer(initial, { type: 'TRANSITION_TASKS', payload: { ids: [original.id], status: 'done', nowIso: at(10) } });
+  const [doneRecord] = records(initial, done, [original.id]);
+  const deleted = taskReducer(done, { type: 'DELETE_TASK', payload: original.id });
+  const restoredDelete = taskReducer(deleted, {
+    type: 'UNDO_DELETE',
+    payload: { records: [{ task: done.tasks[0], order: 0, lifecyclePointer: doneRecord.token }], currentOrders: {}, generation: 0 },
+  });
+  const restoredOriginal = taskReducer(restoredDelete, { type: 'UNDO_LIFECYCLE', payload: { records: [doneRecord], generation: 0 } });
+
+  assert.equal(deleted.lifecyclePointers.has(original.id), false, 'deleting the Done task removes its live pointer with the task');
+  assert.equal(restoredDelete.lifecyclePointers.get(original.id), doneRecord.token, 'Undo Delete restores the captured Done lineage pointer');
+  assert.deepEqual(restoredOriginal.tasks[0], original, 'the pre-existing Done receipt becomes valid again only after Delete is undone');
+  assert.equal(restoredOriginal.lifecyclePointers.has(original.id), false, 'the final original predecessor has no stale pointer');
+});
+
+test('an older same-ID lifecycle receipt cannot undo a newer branch or an externally replaced snapshot', () => {
+  const original = task('same-id-guard', { pinned: true, timerStatus: 'running', lastTimerUpdateAt: at(1) });
+  const initial = stateWith([original]);
+  const done = taskReducer(initial, { type: 'TRANSITION_TASKS', payload: { ids: [original.id], status: 'done', nowIso: at(10) } });
+  const [doneRecord] = records(initial, done, [original.id]);
+  const archived = taskReducer(done, { type: 'TRANSITION_TASKS', payload: { ids: [original.id], status: 'archived', nowIso: at(11) } });
+  const directOldUndo = taskReducer(archived, { type: 'UNDO_LIFECYCLE', payload: { records: [doneRecord], generation: 0 } });
+  const restoredDone = taskReducer(archived, {
+    type: 'UNDO_LIFECYCLE',
+    payload: { records: records(done, archived, [original.id]), generation: 0 },
+  });
+  const newerBranch = taskReducer(restoredDone, { type: 'TRANSITION_TASKS', payload: { ids: [original.id], status: 'archived', nowIso: at(12) } });
+  const staleBranchUndo = taskReducer(newerBranch, { type: 'UNDO_LIFECYCLE', payload: { records: [doneRecord], generation: 0 } });
+  const external = taskReducer(newerBranch, { type: 'REPLACE_PERSISTED_TASKS', payload: newerBranch.tasks, clearSelection: false });
+  const staleExternalUndo = taskReducer(external, { type: 'UNDO_LIFECYCLE', payload: { records: [doneRecord], generation: 0 } });
+
+  assert.strictEqual(directOldUndo, archived, 'Done receipt is unavailable until its Archive successor has been restored');
+  assert.strictEqual(staleBranchUndo, newerBranch, 'a later same-ID branch invalidates the older Done receipt token');
+  assert.strictEqual(staleExternalUndo, external, 'a persisted replacement invalidates the older same-ID receipt generation');
 });

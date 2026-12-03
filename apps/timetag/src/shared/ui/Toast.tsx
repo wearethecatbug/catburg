@@ -136,24 +136,29 @@ export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
     onRemove(toast.id);
   };
   return (
-      <div className="timetag-toast-rail pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col-reverse items-center gap-2" role="status" aria-live="polite" aria-atomic="true">
-      {toast && (
-        <Toast
-          key={toast.id}
-          message={toast.message}
-          actions={toast.actions}
-          expiresAt={toast.expiresAt}
-          onClose={removeCurrent}
-          inStack
-        />
-      )}
-      {toasts.length > 1 && toast && (
-        <div className="pointer-events-auto flex gap-2 text-xs">
-          <button type="button" onClick={() => setCurrentId(toasts[Math.max(0, currentIndex - 1)]?.id ?? toast.id)} disabled={currentIndex === 0}>Previous notification</button>
-          <span>{currentIndex + 1} of {toasts.length}</span>
-          <button type="button" onClick={() => setCurrentId(toasts[Math.min(toasts.length - 1, currentIndex + 1)]?.id ?? toast.id)} disabled={currentIndex === toasts.length - 1}>Next notification</button>
-        </div>
-      )}
+    <div className="timetag-toast-rail pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col-reverse items-center gap-2" role="status" aria-live="polite" aria-atomic="false">
+      <div className="sr-only">
+        {toasts.map((item) => <span key={item.id}>{item.message} </span>)}
+      </div>
+      <div className="contents" aria-live="off">
+        {toast && (
+          <Toast
+            key={toast.id}
+            message={toast.message}
+            actions={toast.actions}
+            expiresAt={toast.expiresAt}
+            onClose={removeCurrent}
+            inStack
+          />
+        )}
+        {toasts.length > 1 && toast && (
+          <div className="pointer-events-auto flex gap-2 text-xs">
+            <button type="button" onClick={() => setCurrentId(toasts[Math.max(0, currentIndex - 1)]?.id ?? toast.id)} disabled={currentIndex === 0}>Previous notification</button>
+            <span>{currentIndex + 1} of {toasts.length}</span>
+            <button type="button" onClick={() => setCurrentId(toasts[Math.min(toasts.length - 1, currentIndex + 1)]?.id ?? toast.id)} disabled={currentIndex === toasts.length - 1}>Next notification</button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
