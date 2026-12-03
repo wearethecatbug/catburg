@@ -40,6 +40,7 @@ export function TaskListWidget() {
     resetTimer,
     transitionTasks,
     viewTaskById,
+    viewTaskGroup,
     getSelectedVisibleTaskIds,
   } = useTasks();
   const { toasts, showToast, removeToast } = useToast();
@@ -68,16 +69,17 @@ export function TaskListWidget() {
       window.removeEventListener('resize', syncUsableViewport);
     };
   }, []);
-  const reportLifecycle = useCallback((ids: string[], status: 'active' | 'done' | 'archived') => {
+  const reportLifecycle = useCallback((ids: string[], status: 'active' | 'done' | 'archived', viewCompletedGroup = false) => {
     const restorePinned = pinnedControllerRef.current?.captureLifecycle(ids);
     const receipt = transitionTasks(ids, status);
     if (!receipt) return;
     const subject = receipt.targets.length === 1 ? `“${receipt.targets[0].title}”` : `${receipt.targets.length} tasks`;
-    const actions = status === 'done' && receipt.targets.length === 1
+    const actions = status === 'done' && (viewCompletedGroup || receipt.targets.length === 1)
       ? [{
         label: 'View Done',
         onClick: () => {
-          viewTaskById(receipt.targets[0].id, 'done');
+          if (viewCompletedGroup) viewTaskGroup(receipt.targets.map((target) => target.id), 'done');
+          else viewTaskById(receipt.targets[0].id, 'done');
           requestAnimationFrame(() => {
             const list = listResultRef.current;
             if (!list) return;
@@ -87,12 +89,14 @@ export function TaskListWidget() {
           });
         },
         dismiss: false,
-        isAvailable: () => getTaskById(receipt.targets[0].id)?.status === 'done',
+        isAvailable: viewCompletedGroup
+          ? undefined
+          : () => getTaskById(receipt.targets[0].id)?.status === 'done',
         unavailableMessage: 'Task is no longer in Done.',
       }, { label: 'Undo', onClick: () => { restorePinned?.(receipt.undo()); }, isAvailable: receipt.isAvailable }]
       : [{ label: 'Undo', onClick: () => { restorePinned?.(receipt.undo()); }, isAvailable: receipt.isAvailable }];
     showToast(`${subject} moved to ${status === 'done' ? 'Done' : status === 'archived' ? 'Archived' : 'Active'}`, actions);
-  }, [getTaskById, showToast, transitionTasks, viewTaskById]);
+  }, [getTaskById, showToast, transitionTasks, viewTaskById, viewTaskGroup]);
   const handlePinnedStatus = useCallback((id: string) => {
     const task = state.tasks.find((current) => current.id === id);
     if (task) reportLifecycle([id], task.status === 'active' ? 'done' : 'active');
@@ -145,7 +149,7 @@ export function TaskListWidget() {
     }
   }, [deleteSelected, getSelectedVisibleTaskIds, hasSelection, showToast]);
   const selectedStatus = state.filter.status;
-  const handleBulkDone = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds('active'), 'done'), [getSelectedVisibleTaskIds, reportLifecycle]);
+  const handleBulkDone = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds('active'), 'done', true), [getSelectedVisibleTaskIds, reportLifecycle]);
   const handleBulkArchive = useCallback(() => {
     if (selectedStatus !== 'active' && selectedStatus !== 'done') return;
     reportLifecycle(getSelectedVisibleTaskIds(selectedStatus), 'archived');
