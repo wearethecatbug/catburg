@@ -65,6 +65,7 @@ export function Dropdown({
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
             if (e.key === 'Escape' && isOpen) {
+                e.preventDefault();
                 onClose();
                 buttonRef.current?.focus();
             }
