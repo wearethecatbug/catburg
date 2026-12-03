@@ -25,16 +25,11 @@ interface ToastAction {
 
 export function Toast({ message, actions = [], expiresAt, onClose, inStack = false }: ToastProps) {
   const [isVisible, setIsVisible] = useState(true);
-  const onCloseRef = useRef(onClose);
   const availableActions = actions.filter((action) => action.isAvailable?.() ?? true);
   const unavailable = actions.find((action) => action.isAvailable?.() === false);
   const displayMessage = availableActions.length === 0 && unavailable?.unavailableMessage
     ? unavailable.unavailableMessage
     : message;
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
 
   useEffect(() => {
     const remaining = Math.max(0, expiresAt - Date.now());

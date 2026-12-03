@@ -58,9 +58,8 @@ export function usePinnedTasks(
   );
   useEffect(() => {
     setOrder((current) => {
-      // Keep an inactive task's manual slot for a guarded lifecycle Undo. A
-      // deliberate unpin removes it synchronously in togglePin; a deleted ID
-      // remains inert and can never render until a matching task exists again.
+      // Keep an inactive present task's manual slot for guarded lifecycle Undo.
+      // Deliberate unpin removes it synchronously; deleted IDs leave with their task.
       const retained = current.filter((id) => tasks.some((task) => task.id === id));
       const next = [
         ...retained,
