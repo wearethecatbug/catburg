@@ -10,9 +10,10 @@ const ITEMS_PER_PAGE = 10;
 
 interface TaskListProps {
   onDeleteTask: (id: string) => void;
+  onTogglePin: (id: string) => void;
 }
 
-export function TaskList({ onDeleteTask }: TaskListProps) {
+export function TaskList({ onDeleteTask, onTogglePin }: TaskListProps) {
   const { filteredTasks, toggleTimer, resetTimer, updateTask, toggleSelect, state } = useTasks();
   const [visibleCount, setVisibleCount] = useState(ITEMS_PER_PAGE);
 
@@ -65,6 +66,7 @@ export function TaskList({ onDeleteTask }: TaskListProps) {
             onArchive={handleArchive}
             onRestore={handleRestore}
             onDelete={onDeleteTask}
+            onTogglePin={onTogglePin}
             approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
           />
         ))}

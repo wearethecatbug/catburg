@@ -11,9 +11,9 @@ import {
   MoreVerticalIcon,
   TimerRingButton,
 } from '@/shared';
-import { getTimeDisplay } from '@/shared/utils/formatTime';
 import { getUrgencyLevel, isApproachingRed } from '@/domain/task.urgency';
-import { formatMmSs, getActivePomodoroConfig } from '@/domain/timer.logic';
+import { getActivePomodoroConfig } from '@/domain/timer.logic';
+import { getTaskClock, getTaskTimeDescription } from './taskTime';
 import styles from './TaskRow.module.css';
 
 interface TaskRowProps {
@@ -26,6 +26,7 @@ interface TaskRowProps {
   onArchive: (id: string) => void;
   onRestore: (id: string) => void;
   onDelete: (id: string) => void;
+  onTogglePin: (id: string) => void;
   approachingRedWindowMinutes: number;
 }
 
@@ -39,6 +40,7 @@ export function TaskRow({
                           onArchive,
                           onRestore,
                           onDelete,
+                          onTogglePin,
                           approachingRedWindowMinutes,
                         }: TaskRowProps) {
   const isTimerDisabled = task.status !== 'active';
@@ -53,7 +55,6 @@ export function TaskRow({
       ? `Break ${pomodoro.currentCycle}/${pomodoro.cycles}`
       : `Work ${pomodoro.currentCycle + 1}/${pomodoro.cycles}`
     : null;
-  const pomodoroTime = pomodoro ? formatMmSs(task.remainingSec) : null;
   const timeStatus = task.timerStatus === 'running' ? 'Running' : task.timerStatus === 'paused' ? 'Paused' : '\u00a0';
   const urgencyClass = urgency === 'overdue' || urgency === 'danger'
     ? styles.danger
@@ -61,45 +62,6 @@ export function TaskRow({
       ? styles.warn
       : styles.normal;
 
-  const getDisplayTime = (): string => {
-    // For pomodoro mode: show the current persisted phase and interval.
-    if (pomodoroTime) {
-      return pomodoroTime;
-    }
-
-    // For deadline mode with > 24 hours, show days; otherwise use standard format
-    if (task.timerMode === 'deadline' && task.remainingSec > 86400) {
-      const timeDisplay = getTimeDisplay(task.remainingSec);
-      return timeDisplay.short;
-    }
-
-    const absoluteSeconds = Math.abs(Math.trunc(task.remainingSec));
-    const hours = Math.floor(absoluteSeconds / 3600);
-    const minutes = Math.floor((absoluteSeconds % 3600) / 60);
-    const seconds = absoluteSeconds % 60;
-    const clock = hours > 0
-      ? `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
-      : `${minutes}:${String(seconds).padStart(2, '0')}`;
-
-    return task.remainingSec < 0 ? `-${clock}` : clock;
-  };
-
-  const getFullTimeText = (): string => {
-    // For pomodoro mode: retain configuration and add the current phase.
-    if (pomodoro && pomodoroPhaseLabel && pomodoroTime) {
-      return `${pomodoroPhaseLabel}: ${pomodoroTime}. ${pomodoro.cycles} cycles: ${pomodoro.workDurationMin}m work, ${pomodoro.shortBreakMin}m break, ${pomodoro.longBreakMin}m long break`;
-    }
-
-    // Full tooltip text for deadline mode
-    if (task.timerMode === 'deadline') {
-      const timeDisplay = getTimeDisplay(task.remainingSec);
-      return timeDisplay.full;
-    }
-
-    // For duration mode: use full format (includes days, hours, minutes, seconds)
-    const timeDisplay = getTimeDisplay(task.remainingSec);
-    return timeDisplay.full;
-  };
 
   return (
       <div
@@ -145,8 +107,8 @@ export function TaskRow({
           </span>
       </div>
 
-        <div className={styles.time} title={getFullTimeText()}>
-          <span className={`${styles.clock} ${urgencyClass}`}>{getDisplayTime()}</span>
+        <div className={styles.time} title={getTaskTimeDescription(task)}>
+          <span className={`${styles.clock} ${urgencyClass}`}>{getTaskClock(task)}</span>
           <span className={styles.status}>{timeStatus}</span>
         </div>
 
@@ -165,6 +127,18 @@ export function TaskRow({
         </div>
 
         <div className={styles.actions}>
+        <button
+            type="button"
+            onClick={() => onTogglePin(task.id)}
+            className={styles.pin}
+            aria-pressed={task.status === 'active' && task.pinned === true}
+            aria-label={`${task.pinned ? 'Unpin' : 'Pin'} ${task.title}`}
+            disabled={task.status !== 'active'}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M8 4h8m-7 0v5l-3 4h12l-3-4V4m-3 9v7m-3 0h6" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
+          </svg>
+        </button>
         <Dropdown
             trigger={
               <span className="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg">

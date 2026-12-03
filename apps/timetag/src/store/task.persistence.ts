@@ -51,7 +51,8 @@ function isTask(value: unknown): value is Task {
     (value.lastTimerUpdateAt !== undefined && !isIsoTimestamp(value.lastTimerUpdateAt)) ||
     (value.pausedTimerRemainderMs !== undefined && !isIntegerIn(value.pausedTimerRemainderMs, 0, 999)) ||
     (value.timerControls !== undefined && !isTimerControls(value.timerControls)) ||
-    (value.pomodoro !== undefined && !isPomodoro(value.pomodoro))) return false;
+    (value.pomodoro !== undefined && !isPomodoro(value.pomodoro)) ||
+    (value.pinned !== undefined && typeof value.pinned !== 'boolean')) return false;
   return value.reminders.every((reminder) => isRecord(reminder) && isString(reminder.id) && typeof reminder.enabled === 'boolean');
 }
 

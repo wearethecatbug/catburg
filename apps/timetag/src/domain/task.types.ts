@@ -80,6 +80,8 @@ export interface Task {
   timerControls?: TimerControls;
   pomodoro?: PomodoroConfig;
   reminders: Reminder[];
+  /** User-selected membership of the local pinned task panel. */
+  pinned?: boolean;
   createdAt: string;
   updatedAt: string;
 }

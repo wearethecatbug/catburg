@@ -42,6 +42,37 @@
 .actions {
   grid-column: 6;
   grid-row: 1;
+  display: flex;
+  align-items: start;
+}
+
+.pin {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 0.5rem;
+  color: var(--tt-muted);
+}
+
+.pin svg {
+  width: 16px;
+  height: 16px;
+}
+
+.pin[aria-pressed='true'] {
+  color: var(--tt-accent);
+}
+
+.pin[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+
+@media (hover: hover) {
+  .pin:not(:disabled):hover {
+    background: var(--tt-hover);
+    color: var(--tt-accent);
+  }
 }
 
 .normal {

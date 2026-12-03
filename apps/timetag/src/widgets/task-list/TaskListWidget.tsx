@@ -17,10 +17,11 @@ import { ToastContainer } from '@/shared/ui/Toast';
 import { useKeyboardShortcuts } from '@/shared/hooks';
 import { useTasks } from '@/store';
 import { useThemePreference } from '@/features/theme';
+import { PinnedTasks, type PinChange, usePinnedTasks } from '@/widgets/pinned-tasks';
 
 /**
- * TaskListWidget — Screen assembler.
- * Composes all vertical layers: Header → Workspace → Status → Controls → Composer → List → Pagination
+ * TaskListWidget вЂ” Screen assembler.
+ * Composes all vertical layers: Header в†’ Workspace в†’ Status в†’ Controls в†’ Composer в†’ List в†’ Pagination
  */
 export function TaskListWidget() {
   const {
@@ -34,12 +35,25 @@ export function TaskListWidget() {
     retryPersistence,
     reloadPersistedTasks,
     recoverPersistedTasks,
+    setPinned,
+    toggleTimer,
+    resetTimer,
+    updateTask,
   } = useTasks();
   const { toasts, showToast, removeToast } = useToast();
   const { theme, selectTheme } = useThemePreference();
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const handlePinnedStatus = useCallback((id: string) => {
+    const task = state.tasks.find((current) => current.id === id);
+    if (!task) return;
+    updateTask(id, task.status === 'active' ? { status: 'done', timerStatus: 'paused' } : { status: 'active' });
+  }, [state.tasks, updateTask]);
+  const handlePinChange = useCallback((change: PinChange) => {
+    showToast(change.pinned ? 'Task pinned' : 'Task unpinned', { label: 'Undo', onClick: change.undo, isAvailable: change.isUndoAvailable, unavailableMessage: 'Pin state changed again. Newer choice was kept.' });
+  }, [showToast]);
+  const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, handlePinChange);
 
   // Keyboard shortcuts
   useKeyboardShortcuts({
@@ -118,9 +132,7 @@ export function TaskListWidget() {
       )}
 
       <main className="timetag-workspace flex-1 overflow-hidden bg-white">
-        <section className="timetag-pinned-slot" aria-label="Pinned tasks">
-          <h2>Pinned tasks</h2>
-        </section>
+        <PinnedTasks controller={pinnedTasks} onToggleTimer={toggleTimer} onToggleStatus={handlePinnedStatus} onResetTimer={resetTimer} />
 
         <section className="timetag-list-slot flex flex-col overflow-hidden" aria-label="Task list">
           <div className="timetag-date-row">
@@ -152,7 +164,7 @@ export function TaskListWidget() {
           </div>
 
           {/* Task List */}
-          <TaskList onDeleteTask={handleDeleteTask} />
+          <TaskList onDeleteTask={handleDeleteTask} onTogglePin={pinnedTasks.togglePin} />
         </section>
       </main>
 
