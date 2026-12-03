@@ -16,9 +16,9 @@ import styles from './AddTaskInput.module.css';
 
 /**
  * Composer UI layout:
- * [ Title ] [ Mode ▾ (icon) ] [ Preset ▾ (with clock icon) ] [ + Details ] [ Add ]
+ * [ Title ] [ Mode ▾ ] [ Preset ▾ ] [ Details ] [ Add ]
  *
- * Enter submits. + Details раскрывает дополнительные поля (mode/duration).
+ * Enter submits. Details раскрывает дополнительные поля (mode/duration).
  *
  * Changes:
  * - Added 'pomodoro' timerMode
@@ -252,15 +252,20 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const deadlinePresetOptions: DropdownOption[] = DEADLINE_PRESETS.map((p) => ({ id: p.id, label: p.label }));
 
 
-    // Choose icon for current mode
-    const ModeIcon = timerMode === 'duration' ? HourglassIcon : timerMode === 'deadline' ? CalendarIcon : PomodoroIcon;
     const modeLabel = timerMode === 'duration' ? 'Duration' : timerMode === 'deadline' ? 'Deadline' : 'Pomodoro';
 
     // Prepare current preset label and options based on mode
-    const currentPresetLabel =
-        timerMode === 'pomodoro'
-            ? POMODORO_PRESETS.find((p) => p.id === pomodoroPresetId)?.label ?? 'Preset'
-            : PRESETS.find((p) => p.id === presetId)?.label ?? 'Preset';
+    const currentPomodoroPreset = POMODORO_PRESETS.find((p) => p.id === pomodoroPresetId);
+    const currentDurationPreset = PRESETS.find((p) => p.id === presetId);
+    const currentDeadlinePreset = DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId);
+    const currentPresetLabel = timerMode === 'pomodoro'
+        ? currentPomodoroPreset?.label ?? 'Preset'
+        : currentDurationPreset?.label ?? 'Preset';
+    const compactPresetLabel = timerMode === 'pomodoro'
+        ? currentPomodoroPreset ? `${currentPomodoroPreset.cycles}×${currentPomodoroPreset.workDurationMin}m` : 'Preset'
+        : currentPresetLabel;
+    const currentDeadlinePresetLabel = currentDeadlinePreset?.label ?? 'Preset';
+    const compactDeadlinePresetLabel = currentDeadlinePreset?.id ?? 'Preset';
 
     const currentPresetOptions = timerMode === 'pomodoro' ? pomodoroPresetOptions : presetOptions;
     const currentPresetId = timerMode === 'pomodoro' ? pomodoroPresetId : presetId;
@@ -340,7 +345,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                 <Dropdown
                     id="task-mode-btn"
                     label="Timer mode"
-                    icon={<ModeIcon size="sm" />}
+                    icon={null}
                     buttonContent={
                         <>
                             <span className={styles.controlLabel}>{modeLabel}</span>
@@ -361,11 +366,12 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                 {timerMode !== 'deadline' && (
                     <Dropdown
                         id="task-preset-btn"
-                        label={timerMode === 'pomodoro' ? 'Pomodoro preset' : 'Preset duration'}
+                        label={`${timerMode === 'pomodoro' ? 'Pomodoro preset' : 'Preset duration'}: ${currentPresetLabel}`}
                         icon={<ClockIcon size="sm" />}
                         buttonContent={
                             <>
-                                <span className={styles.controlLabel}>{currentPresetLabel}</span>
+                                <span className={`${styles.controlLabel} ${styles.presetFullLabel}`}>{currentPresetLabel}</span>
+                                <span className={`${styles.controlLabel} ${styles.presetCompactLabel}`}>{compactPresetLabel}</span>
                                 <ChevronDownIcon size="sm" />
                             </>
                         }
@@ -383,13 +389,12 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                 {timerMode === 'deadline' && (
                     <Dropdown
                         id="task-deadline-preset-btn"
-                        label="Deadline preset"
+                        label={`Deadline preset: ${currentDeadlinePresetLabel}`}
                         icon={<ClockIcon size="sm" />}
                         buttonContent={
                             <>
-                                <span className={styles.controlLabel}>
-                                    {DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId)?.label ?? 'Preset'}
-                                </span>
+                                <span className={`${styles.controlLabel} ${styles.presetFullLabel}`}>{currentDeadlinePresetLabel}</span>
+                                <span className={`${styles.controlLabel} ${styles.presetCompactLabel}`}>{compactDeadlinePresetLabel}</span>
                                 <ChevronDownIcon size="sm" />
                             </>
                         }

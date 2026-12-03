@@ -147,7 +147,7 @@ export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
     setPageAnnouncement({ id: next.id });
   };
   return (
-    <div className="timetag-toast-rail pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col-reverse items-center gap-2" role="status" aria-live="polite" aria-atomic="false">
+    <div className="timetag-toast-rail pointer-events-none flex flex-col-reverse items-center gap-2" role="status" aria-live="polite" aria-atomic="false">
       <div className="sr-only">
         {toasts.map((item) => <span key={item.id}>{effectiveToastMessage(item.message, item.actions ?? [], item.expiresAt)} </span>)}
         {pageAnnouncement && toast && pageAnnouncement.id === toast.id && <span key={`${pageAnnouncement.id}-page`}>Notification {currentIndex + 1} of {toasts.length}: {effectiveToastMessage(toast.message, toast.actions ?? [], toast.expiresAt)} </span>}

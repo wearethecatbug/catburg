@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useCallback } from 'react';
+import React, { useEffect, useRef, useCallback } from 'react';
 import { Header } from '@/widgets/header';
 import {
   WorkspaceSwitch,
@@ -20,8 +20,7 @@ import { useThemePreference } from '@/features/theme';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
 
 /**
- * TaskListWidget вЂ” Screen assembler.
- * Composes all vertical layers: Header в†’ Workspace в†’ Status в†’ Controls в†’ Composer в†’ List в†’ Pagination
+ * Screen assembler for the planner header, navigation, workspace, and feedback.
  */
 export function TaskListWidget() {
   const {
@@ -49,6 +48,25 @@ export function TaskListWidget() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listResultRef = useRef<HTMLDivElement>(null);
   const pinnedControllerRef = useRef<PinnedTaskController | null>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const syncUsableViewport = () => {
+      const height = window.visualViewport?.height ?? window.innerHeight;
+      shellRef.current?.style.setProperty('--tt-usable-viewport-height', `${Math.round(height)}px`);
+    };
+    const viewport = window.visualViewport;
+    // Mobile keyboards may only resize visualViewport, so reserve the receipt rail inside it.
+    syncUsableViewport();
+    viewport?.addEventListener('resize', syncUsableViewport);
+    viewport?.addEventListener('scroll', syncUsableViewport);
+    window.addEventListener('resize', syncUsableViewport);
+    return () => {
+      viewport?.removeEventListener('resize', syncUsableViewport);
+      viewport?.removeEventListener('scroll', syncUsableViewport);
+      window.removeEventListener('resize', syncUsableViewport);
+    };
+  }, []);
   const reportLifecycle = useCallback((ids: string[], status: 'active' | 'done' | 'archived') => {
     const restorePinned = pinnedControllerRef.current?.captureLifecycle(ids);
     const receipt = transitionTasks(ids, status);
@@ -140,13 +158,16 @@ export function TaskListWidget() {
   };
 
   return (
-    <div className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme}>
+    <div ref={shellRef} className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme}>
       <Header theme={theme} onThemeChange={selectTheme} />
-      <WorkspaceSwitch />
-      <StatusFilters />
+      <div className="timetag-content">
+        <nav className="timetag-navigation-shell" aria-label="Planner navigation">
+          <WorkspaceSwitch />
+          <StatusFilters />
+        </nav>
 
-      {persistence.kind !== 'ready' && (
-        <section className="mx-4 mt-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950" role="status" aria-live="polite">
+        {persistence.kind !== 'ready' && (
+          <section className="timetag-persistence mx-auto mt-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950" role="status" aria-live="polite">
           <p>{persistence.message}</p>
           <div className="mt-2 flex gap-2">
             {persistence.kind !== 'unsupported' && !(persistence.kind === 'unsaved' && persistence.reason === 'replace') && (
@@ -163,10 +184,10 @@ export function TaskListWidget() {
               Reload saved tasks
             </button>
           </div>
-        </section>
-      )}
+          </section>
+        )}
 
-      <main className="timetag-workspace flex-1 overflow-hidden bg-white">
+        <main className="timetag-workspace flex-1 overflow-hidden bg-white">
         <PinnedTasks controller={pinnedTasks} onToggleTimer={toggleTimer} onToggleStatus={handlePinnedStatus} onResetTimer={resetTimer} />
 
         <section className="timetag-list-slot flex flex-col overflow-hidden" aria-label="Task list" tabIndex={-1}>
@@ -201,7 +222,8 @@ export function TaskListWidget() {
           {/* Task List */}
           <TaskList resultRef={listResultRef} onDeleteTask={handleDeleteTask} onTogglePin={pinnedTasks.togglePin} onTransition={reportLifecycle} />
         </section>
-      </main>
+        </main>
+      </div>
 
       <ToastContainer toasts={toasts} onRemove={removeToast} />
     </div>

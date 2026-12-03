@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import type { WorkspaceType } from '@/domain/task.types';
 import { generateId } from '@/domain/helpers';
 import { useTasks } from '@/store';
@@ -38,6 +38,7 @@ function createWorkspaceId(label: string): WorkspaceType {
  */
 export function WorkspaceSwitch() {
   const { state, setWorkspace } = useTasks();
+  const tabListRef = useRef<HTMLDivElement>(null);
 
   // Use the SSR-safe localStorage hook
   const [userWorkspaces, setUserWorkspaces] = useLocalStorage<WorkspaceTab[]>(
@@ -60,6 +61,37 @@ export function WorkspaceSwitch() {
   // Combined tabs for rendering: user tabs (order preserved) + All tab
   const visibleUserWorkspaces = userWorkspaces.filter((workspace) => workspace.id !== ALL_TAB.id);
   const tabs = [ALL_TAB, ...visibleUserWorkspaces];
+
+  const keepActiveTabVisible = useCallback(() => {
+    const scroller = tabListRef.current;
+    const active = scroller?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!scroller || !active) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    const leftEdge = activeRect.left - scrollerRect.left + scroller.scrollLeft;
+    const rightEdge = activeRect.right - scrollerRect.left + scroller.scrollLeft;
+    const nextLeft = leftEdge < scroller.scrollLeft
+      ? leftEdge
+      : rightEdge > scroller.scrollLeft + scroller.clientWidth
+        ? rightEdge - scroller.clientWidth
+        : scroller.scrollLeft;
+    if (nextLeft !== scroller.scrollLeft) scroller.scrollLeft = Math.max(0, nextLeft);
+  }, []);
+
+  useEffect(() => {
+    if (!isMounted) return;
+    const frame = requestAnimationFrame(keepActiveTabVisible);
+    const scroller = tabListRef.current;
+    let observer: ResizeObserver | null = null;
+    if (scroller && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(keepActiveTabVisible);
+      observer.observe(scroller);
+    }
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [isMounted, keepActiveTabVisible, state.workspace, tabs.length]);
 
   // Toggle add input
   const handleToggleAdd = useCallback(() => {
@@ -93,6 +125,11 @@ export function WorkspaceSwitch() {
     setNewWorkspaceName('');
   }, [newWorkspaceName, userWorkspaces, setUserWorkspaces, setWorkspace]);
 
+  const selectWorkspace = useCallback((id: WorkspaceType) => {
+    setWorkspace(id);
+    requestAnimationFrame(keepActiveTabVisible);
+  }, [keepActiveTabVisible, setWorkspace]);
+
   // Cancel add
   const handleCancelAdd = useCallback(() => {
     setIsAdding(false);
@@ -122,7 +159,7 @@ export function WorkspaceSwitch() {
   );
 
   return (
-      <div className="flex items-center border-b border-gray-200 px-2" role="tablist" aria-label="Workspaces">
+      <div className="timetag-workspace-tabs" ref={tabListRef} role="tablist" aria-label="Workspaces">
         {!isMounted ? (
             // Skeleton loader during SSR/initial mount to prevent flash
             <>
@@ -139,10 +176,10 @@ export function WorkspaceSwitch() {
                           type="button"
                           role="tab"
                           aria-selected={selected}
-                          onClick={() => setWorkspace(ws.id)}
-                          className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${
+                          onClick={() => selectWorkspace(ws.id)}
+                          className={`timetag-workspace-tab px-4 py-2 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${
                               selected
-                                  ? 'border-blue-600 text-blue-600'
+                                  ? 'timetag-workspace-tab--selected'
                                   : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
                           }`}
                       >
@@ -170,7 +207,7 @@ export function WorkspaceSwitch() {
 
               {/* Add button or inline input */}
               {!isAdding ? (
-                  <div className="ml-2">
+                  <div className="timetag-workspace-add ml-2">
                     <button
                         type="button"
                         aria-label="Add workspace"
@@ -184,7 +221,7 @@ export function WorkspaceSwitch() {
                     </button>
                   </div>
               ) : (
-                  <div className="ml-2 flex items-center gap-2 border-b-2 border-blue-600 pb-2">
+                  <div className="timetag-workspace-adding ml-2 flex items-center gap-2 pb-2">
                     <input
                         type="text"
                         value={newWorkspaceName}

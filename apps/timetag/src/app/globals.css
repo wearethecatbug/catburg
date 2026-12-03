@@ -22,7 +22,11 @@ body {
 
 /* TimeTag V3.2: theme tokens are scoped to the app shell so other consumers keep their own colors. */
 .timetag-shell {
-  --tt-feedback-reserve: 6.5rem;
+  --tt-feedback-reserve: 7rem;
+  --tt-feedback-reserve-effective: min(
+    var(--tt-feedback-reserve),
+    calc(var(--tt-usable-viewport-height, 100dvh) * 0.35)
+  );
   --tt-bg: #f7f6f2;
   --tt-surface: #fffefa;
   --tt-text: #2e3731;
@@ -44,9 +48,15 @@ body {
   --tt-avatar-text: #536247;
   background: var(--tt-bg);
   color: var(--tt-text);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) var(--tt-feedback-reserve-effective);
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
+  height: var(--tt-usable-viewport-height, 100dvh);
   box-sizing: border-box;
-  padding-bottom: var(--tt-feedback-reserve);
+  overflow: clip;
 }
 
 .timetag-shell[data-theme='classic-dark'] {
@@ -89,25 +99,66 @@ body {
 .timetag-shell input:focus-visible,
 .timetag-shell select:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
 
-.timetag-shell header { align-items: flex-start; gap: 12px; }
-.timetag-header-controls { min-width: 0; }
-.timetag-header-date { align-self: center; color: var(--tt-muted); font-size: 12px; white-space: nowrap; }
-.timetag-theme-picker { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--tt-muted); }
-.timetag-theme-options { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; min-width: 0; }
-.timetag-theme-choice { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--tt-line); border-radius: 8px; padding: 6px 8px; font-size: 12px; color: var(--tt-muted); background: var(--tt-surface); white-space: nowrap; }
-.timetag-theme-choice-check { display: inline-flex; flex: 0 0 12px; width: 12px; height: 12px; align-items: center; justify-content: center; }
-.timetag-theme-choice[aria-pressed='true'] { color: var(--tt-on-accent); background: var(--tt-accent); border-color: var(--tt-accent); }
+.timetag-header { flex: 0 0 auto; }
+.timetag-header-inner,
+.timetag-navigation-shell,
+.timetag-workspace,
+.timetag-persistence { width: min(100% - 2rem, 1280px); }
+.timetag-header-inner { display: flex; min-height: 4.25rem; align-items: center; justify-content: space-between; gap: 1rem; margin: 0 auto; padding: .625rem 0; }
+.timetag-header-identity,
+.timetag-header-actions { display: flex; min-width: 0; align-items: center; gap: .75rem; }
+.timetag-header-identity h1 { color: var(--tt-text); font-size: 1.125rem; font-weight: 700; line-height: 1.15; }
+.timetag-header-kicker { color: var(--tt-muted); font-size: .6875rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+.timetag-header-date { min-width: 0; color: var(--tt-muted); font-size: .8125rem; white-space: nowrap; }
+.timetag-header-date-short { display: none; }
+.timetag-night-lamp { width: 2.125rem; height: 2.125rem; flex: 0 0 auto; border-radius: .5rem; background-image: url('../features/theme/assets/night-shift-light.svg'), url('../features/theme/assets/night-shift-industrial-off.webp'); background-position: center; background-repeat: no-repeat; background-size: contain; }
+.timetag-theme-picker,
+.timetag-service-picker { position: relative; }
+.timetag-theme-trigger,
+.timetag-service-action { display: inline-flex; min-height: 2.25rem; align-items: center; justify-content: center; gap: .5rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); }
+.timetag-theme-trigger { padding: .375rem .625rem; font-size: .8125rem; white-space: nowrap; }
+.timetag-service-action { width: 2.75rem; gap: .125rem; }
+.timetag-theme-swatch,
+.timetag-theme-option-swatch { display: inline-block; width: .75rem; height: .75rem; flex: 0 0 .75rem; border: 1px solid color-mix(in srgb, var(--tt-text) 30%, transparent); border-radius: 999px; background: var(--tt-accent); }
+.timetag-theme-menu { position: absolute; z-index: 60; top: calc(100% + .375rem); right: 0; display: grid; min-width: 12.5rem; max-height: calc(var(--tt-usable-viewport-height, 100dvh) - 4rem); overflow-y: auto; border: 1px solid var(--tt-line); border-radius: .625rem; background: var(--tt-surface); box-shadow: 0 12px 28px color-mix(in srgb, var(--tt-text) 18%, transparent); }
+.timetag-theme-option { display: grid; grid-template-columns: auto minmax(0, 1fr) 1rem; align-items: center; gap: .625rem; padding: .625rem .75rem; color: var(--tt-text); font-size: .8125rem; text-align: left; }
+.timetag-theme-option:hover { background: var(--tt-hover); }
+.timetag-theme-choice-check { display: grid; width: 1rem; height: 1rem; place-items: center; color: var(--tt-accent); }
+.timetag-theme-option-swatch--classic-light { background: #3b684f; }
+.timetag-theme-option-swatch--classic-dark { background: #b6a2ca; }
+.timetag-theme-option-swatch--airy-pink { background: #8a4d64; }
+.timetag-theme-option-swatch--night-shift { background: #dcb070; }
+.timetag-service-menu { position: absolute; z-index: 60; top: calc(100% + .375rem); right: 0; display: grid; min-width: 11.5rem; max-height: calc(var(--tt-usable-viewport-height, 100dvh) - 4rem); overflow-y: auto; border: 1px solid var(--tt-line); border-radius: .625rem; background: var(--tt-surface); box-shadow: 0 12px 28px color-mix(in srgb, var(--tt-text) 18%, transparent); }
+.timetag-service-menu button { display: flex; align-items: center; gap: .625rem; padding: .625rem .75rem; color: var(--tt-text); font-size: .8125rem; text-align: left; }
+.timetag-service-menu button:hover { background: var(--tt-hover); }
 
-.timetag-workspace { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; gap: 24px; min-height: 0; padding: 22px 28px 26px; overflow: hidden; }
+.timetag-header-inner,
+.timetag-content,
+.timetag-navigation-shell,
+.timetag-workspace { min-width: 0; max-width: 100%; }
+.timetag-content { display: flex; min-height: 0; flex-direction: column; overflow: hidden; }
+.timetag-navigation-shell { display: flex; min-width: 0; min-height: 3.25rem; flex: 0 0 auto; align-items: stretch; justify-content: space-between; gap: .75rem; margin: 0 auto; border-bottom: 1px solid var(--tt-line); }
+.timetag-workspace-tabs { display: flex; min-width: 0; max-width: 100%; flex: 1 1 auto; align-items: stretch; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; }
+.timetag-workspace-tabs > div { display: flex; flex: 0 0 auto; align-items: center; }
+.timetag-workspace-tab { min-height: 3.25rem; border-color: transparent; color: var(--tt-muted); }
+.timetag-workspace-tab--selected { border-color: var(--tt-accent); color: var(--tt-accent); }
+.timetag-workspace-adding { border-bottom: 2px solid var(--tt-accent); }
+.timetag-status-filters { display: flex; flex: 0 0 auto; align-items: center; gap: .25rem; padding: .375rem 0; white-space: nowrap; }
+.timetag-status-filter { display: inline-flex; align-items: center; gap: .25rem; border: 1px solid var(--tt-line); background: var(--tt-surface); color: var(--tt-muted); }
+.timetag-status-filter[aria-pressed='true'] { border-color: var(--tt-accent); background: var(--tt-accent); color: var(--tt-on-accent); }
+.timetag-status-count { min-width: 1.1rem; font-variant-numeric: tabular-nums; text-align: center; }
+
+.timetag-workspace { display: grid; grid-template-columns: minmax(0, 2fr) minmax(17rem, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; gap: 24px; min-height: 0; flex: 1 1 auto; margin: 0 auto; padding: 22px 0 26px; overflow: hidden; }
 .timetag-list-slot { min-width: 0; min-height: 0; grid-column: 1; grid-row: 1; }
-.timetag-workspace > .timetag-list-slot { overflow-x: hidden; overflow-y: auto; }
+.timetag-workspace > .timetag-list-slot { overflow-x: hidden; overflow-y: auto; padding-bottom: var(--tt-feedback-reserve); }
 .timetag-pinned-slot { align-self: start; min-width: 0; grid-column: 2; grid-row: 1; padding: 18px; border: 1px solid var(--tt-line); border-radius: 17px; background: var(--tt-surface); color: var(--tt-text); }
 .timetag-pinned-slot h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .timetag-date-row { display: flex; justify-content: flex-end; padding: 0 0 15px; border-bottom: 1px solid var(--tt-line); }
-.timetag-today { border: 1px solid var(--tt-accent); border-radius: 999px; padding: 4px 9px; color: var(--tt-accent); font-size: 12px; font-weight: 600; }
+.timetag-today { color: var(--tt-accent); font-size: 12px; font-weight: 700; }
+.timetag-task-metadata > span + span::before { content: '·'; margin: 0 .375rem; color: var(--tt-muted); }
 
-/* Feedback is an overlay rail: it never participates in list or pinned layout. */
-.timetag-toast-rail { width: min(calc(100vw - 2rem), 40rem); max-height: var(--tt-feedback-reserve); overflow: auto; padding: 2px; }
+/* A permanently reserved grid row keeps feedback out of the task viewport, including after a resize. */
+.timetag-toast-rail { align-self: stretch; display: flex; width: min(calc(100vw - 2rem), 40rem); max-height: var(--tt-feedback-reserve-effective); justify-self: center; overflow: auto; padding: 2px; }
 .timetag-toast-card { min-width: 0; width: 100%; }
 .timetag-toast-message { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
 .timetag-toast-card button { flex: 0 0 auto; min-height: 2.25rem; }
@@ -119,43 +170,37 @@ body {
   min-width: min(14rem, 100%);
 }
 
-/* The lamp is decoration only: it has no hit target and leaves the header actions unobscured. */
-.timetag-shell[data-theme='night-shift'] header::after { content: ''; pointer-events: none; flex: 0 0 86px; width: 86px; height: 52px; border-radius: 10px; background-image: url('../features/theme/assets/night-shift-light.svg'), url('../features/theme/assets/night-shift-industrial-off.webp'); background-position: center; background-repeat: no-repeat; background-size: contain; }
-
-@media (max-width: 960px) {
-  .timetag-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 16px; padding: 19px 22px 22px; }
+@media (max-width: 1023px) {
+  /* The compact viewport owns one vertical scrollport; its pinned and list tools never become clipped flex children. */
+  .timetag-content { overflow-y: auto; overscroll-behavior-block: contain; }
+  .timetag-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; gap: 16px; min-height: max-content; flex: 0 0 auto; padding: 19px 0 22px; overflow: visible; }
   .timetag-pinned-slot { grid-column: 1; grid-row: 1; }
-  .timetag-list-slot { grid-column: 1; grid-row: 2; }
+  .timetag-list-slot,
+  .timetag-workspace > .timetag-list-slot { grid-column: 1; grid-row: 2; overflow: visible; padding-bottom: 0; }
 }
 
-/* Short viewports need document scrolling even when their width is not compact. */
-@media (max-width: 600px), (max-height: 600px) {
-  .timetag-shell { height: auto; min-height: 100vh; }
-  .timetag-workspace,
-  .timetag-workspace > .timetag-list-slot { overflow: visible; }
+@media (max-height: 600px) and (min-width: 1024px) {
+  .timetag-content { overflow-y: auto; overscroll-behavior-block: contain; }
+  .timetag-workspace { min-height: max-content; flex: 0 0 auto; overflow: visible; }
+  .timetag-workspace > .timetag-list-slot { overflow: visible; padding-bottom: 0; }
 }
 
 @media (max-width: 600px) {
-  .timetag-shell header { padding: 12px; }
-  .timetag-shell header { flex-wrap: wrap; }
-  .timetag-header-settings { min-height: 36px; }
-  .timetag-header-controls { width: 100%; flex-wrap: wrap; justify-content: space-between; }
-  .timetag-header-date { order: -1; }
-  .timetag-theme-picker { align-items: flex-start; width: 100%; }
-  .timetag-theme-options { justify-content: flex-start; }
-  .timetag-theme-choice { min-height: 36px; }
-  .timetag-shell header::after { display: none; }
-  .timetag-workspace { padding: 15px 13px 20px; }
+  .timetag-header-inner,
+  .timetag-navigation-shell,
+  .timetag-workspace,
+  .timetag-persistence { width: min(100% - 1.5rem, 1280px); }
+  .timetag-header-inner { min-height: 3.75rem; gap: .5rem; }
+  .timetag-header-kicker { display: none; }
+  .timetag-header-identity { gap: .5rem; }
+  .timetag-header-date { overflow: visible; }
+  .timetag-header-date-full { display: none; }
+  .timetag-header-date-short { display: inline; }
+  .timetag-navigation-shell { min-height: 6.5rem; flex: 0 0 auto; flex-wrap: wrap; gap: 0; }
+  .timetag-workspace-tabs { min-height: 3.25rem; flex-basis: 100%; border-bottom: 1px solid var(--tt-line); }
+  .timetag-status-filters { min-height: 3.25rem; padding: .375rem 0; }
+  .timetag-workspace { padding: 15px 0 20px; }
   .timetag-date-row { align-items: center; }
-
-  /* Existing workspace controls remain usable without changing their feature markup. */
-  .timetag-shell [role='tablist'] { flex-wrap: wrap; align-items: center; }
-  .timetag-shell [role='tablist'] > div,
-  .timetag-shell [role='tablist'] button { min-width: 0; }
-  .timetag-shell [role='tablist'] [role='tab'] .whitespace-nowrap {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
 
   /* Let the existing composer and list tools form compact rows instead of overflowing. */
   .timetag-list-slot > .space-y-3 > form > .flex.items-center,
@@ -167,7 +212,7 @@ body {
   /* Details mode choices retain their labels while breaking onto another compact row. */
   #task-composer-details > .flex.flex-col > .flex.gap-2 { flex-wrap: wrap; }
   .timetag-shell { --tt-feedback-reserve: 8rem; }
-  .timetag-toast-rail { bottom: max(1rem, env(safe-area-inset-bottom)); width: calc(100vw - 1.5rem); max-height: var(--tt-feedback-reserve); }
+  .timetag-toast-rail { width: calc(100vw - 1.5rem); max-height: var(--tt-feedback-reserve); }
   .timetag-toast-card { flex-wrap: wrap; align-items: flex-start; }
   .timetag-toast-message { flex-basis: 100%; }
 }
