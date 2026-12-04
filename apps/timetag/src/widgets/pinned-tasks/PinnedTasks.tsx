@@ -240,6 +240,7 @@ export function usePinnedTasks(
 
 interface PinnedTasksProps {
   controller: PinnedTaskController;
+  onBeforeLayoutChange: () => void;
   onToggleTimer: (id: string) => void;
   onToggleStatus: (id: string) => void;
   onResetTimer: (id: string) => void;
@@ -260,6 +261,7 @@ function workspaceLabel(workspace: string) {
 
 export function PinnedTasks({
   controller,
+  onBeforeLayoutChange,
   onToggleTimer,
   onToggleStatus,
   onResetTimer,
@@ -288,7 +290,10 @@ export function PinnedTasks({
           className={styles.visibility}
           aria-expanded={!collapsed}
           aria-controls="pinned-tasks-body"
-          onClick={controller.toggleCollapsed}
+          onClick={() => {
+            onBeforeLayoutChange();
+            controller.toggleCollapsed();
+          }}
         >
           <span>
             {collapsed ? 'Show pinned tasks' : 'Pinned tasks'}{" "}
@@ -418,7 +423,10 @@ export function PinnedTasks({
                     type="button"
                     aria-expanded={showDetails}
                     aria-controls="pinned-task-details"
-                    onClick={controller.toggleDetails}
+                    onClick={() => {
+                      onBeforeLayoutChange();
+                      controller.toggleDetails();
+                    }}
                   >
                     Details
                   </button>
