@@ -180,6 +180,14 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         setFormError(null);
     };
 
+    const handleDetailsTimerModeChange = (mode: TimerMode) => {
+        handleTimerModeChange(mode);
+        if (mode === 'deadline' && !deadlineDate) {
+            const preset = DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId) ?? DEADLINE_PRESETS[0];
+            setDeadlineDate(getDeadlinePresetLocalDateTime(preset));
+        }
+    };
+
     const handleSubmit = (e?: React.FormEvent) => {
         if (e && typeof e.preventDefault === 'function') e.preventDefault();
         const title = value.trim();
@@ -506,7 +514,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     autoResetEnabled={autoResetEnabled}
                     overdueEnabled={overdueEnabled}
                     presetLabel={PRESETS.find((p) => p.id === presetId)?.label}
-                    onTimerModeChange={handleTimerModeChange}
+                    onTimerModeChange={handleDetailsTimerModeChange}
                     onDurationMinChange={setDurationMin}
                     onDeadlineDateChange={(date) => {
                         setDeadlineDate(date);
