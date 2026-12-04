@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { Dropdown, DropdownDivider, Checkbox, FilterIcon } from '@/shared';
 import { URGENCY_FILTER_OPTIONS } from '@/domain';
 import { useTasks } from '@/store';
-import type { UrgencyLevel, TimerMode } from '@/domain/task.types';
+import type { TaskTimeBand, UrgencyLevel, TimerMode } from '@/domain/task.types';
 
 const MODE_OPTIONS: { id: TimerMode; label: string }[] = [
   { id: 'duration', label: 'Duration' },
@@ -18,8 +18,17 @@ const AR_WINDOWS: { value: number; label: string }[] = [
   { value: 30, label: '30 min' },
 ];
 
+const TIME_BAND_OPTIONS: { value: TaskTimeBand; label: string }[] = [
+  { value: 'any', label: 'Any time' },
+  { value: 'within15Minutes', label: '15 min or less' },
+  { value: 'withinHour', label: '1 hour or less' },
+  { value: 'expired', label: 'Expired' },
+  { value: 'critical', label: 'Critical time (10% or less)' },
+  { value: 'approachingCritical', label: 'Approaching critical (over 10% to 25%)' },
+];
+
 export function FilterDropdown() {
-  const { state, setFilter } = useTasks();
+  const { state, setFilter, clearFilters } = useTasks();
   const [isOpen, setIsOpen] = useState(false);
 
   const toggleUrgency = (urgency: UrgencyLevel) => {
@@ -50,14 +59,7 @@ export function FilterDropdown() {
     });
   };
 
-  const clearAll = () => {
-    setFilter({
-      urgency: { normal: true, warn: true, danger: true, overdue: true },
-      mode: { duration: true, pomodoro: true, deadline: true },
-      approachingRed: { enabled: false, windowMinutes: 10 },
-      hasReminders: 'any',
-    });
-  };
+  const setTimeBand = (timeBand: TaskTimeBand) => setFilter({ timeBand });
 
   return (
       <Dropdown
@@ -72,47 +74,48 @@ export function FilterDropdown() {
           isOpen={isOpen}
           onOpen={() => setIsOpen(true)}
           onClose={() => setIsOpen(false)}
+          dialogLabel="Task filters"
       >
-        <div className="px-4 py-2">
-          <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Urgency</p>
+        <fieldset className="px-4 py-2">
+          <legend className="text-xs font-semibold text-gray-500 uppercase mb-2">Urgency</legend>
           {URGENCY_FILTER_OPTIONS.map((option) => (
-              <div key={option.id} className="flex items-center gap-2 py-1">
+              <div key={option.id} className="py-1">
                 <Checkbox
                     checked={state.filter.urgency[option.id]}
                     onChange={() => toggleUrgency(option.id)}
+                    label={option.label}
                 />
-                <span className="text-sm text-gray-700">{option.label}</span>
               </div>
           ))}
-        </div>
+        </fieldset>
 
         <DropdownDivider />
 
-        <div className="px-4 py-2">
-          <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Mode</p>
+        <fieldset className="px-4 py-2">
+          <legend className="text-xs font-semibold text-gray-500 uppercase mb-2">Mode</legend>
           <div className="flex flex-col gap-1">
             {MODE_OPTIONS.map((m) => (
-                <label key={m.id} className="inline-flex items-center gap-2 py-1">
+                <div key={m.id} className="py-1">
                   <Checkbox
                       checked={Boolean(state.filter.mode[m.id])}
                       onChange={() => toggleMode(m.id)}
+                      label={m.label}
                   />
-                  <span className="text-sm text-gray-700">{m.label}</span>
-                </label>
+                </div>
             ))}
             <div className="text-xs text-gray-500 mt-1">If none selected — all modes are shown</div>
           </div>
-        </div>
+        </fieldset>
 
         <DropdownDivider />
 
-        <div className="px-4 py-2">
-          <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Approaching Red</p>
+        <fieldset className="px-4 py-2">
+          <legend className="text-xs font-semibold text-gray-500 uppercase mb-2">Forecast</legend>
           <div className="flex items-center gap-2 mb-2">
             <Checkbox
                 checked={state.filter.approachingRed.enabled}
                 onChange={toggleApproachingRed}
-                label="Show approaching red"
+                label="Approaching Red, Red & Overdue"
             />
           </div>
           {state.filter.approachingRed.enabled && (
@@ -122,6 +125,7 @@ export function FilterDropdown() {
                         key={w.value}
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setARWindow(w.value); }}
+                        aria-pressed={state.filter.approachingRed.windowMinutes === w.value}
                         className={`px-2 py-1 text-xs rounded ${
                             state.filter.approachingRed.windowMinutes === w.value
                                 ? 'bg-blue-600 text-white'
@@ -133,12 +137,12 @@ export function FilterDropdown() {
                 ))}
               </div>
           )}
-        </div>
+        </fieldset>
 
         <DropdownDivider />
 
-        <div className="px-4 py-2">
-          <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Reminders</p>
+        <fieldset className="px-4 py-2">
+          <legend className="text-xs font-semibold text-gray-500 uppercase mb-2">Reminders</legend>
           <div className="flex items-center gap-2">
             <button
                 type="button"
@@ -163,12 +167,50 @@ export function FilterDropdown() {
             </button>
           </div>
           <div className="text-xs text-gray-500 mt-2">Filter by presence of reminders</div>
-        </div>
+        </fieldset>
+
+        <DropdownDivider />
+
+        <fieldset className="px-4 py-2">
+          <legend className="text-xs font-semibold text-gray-500 uppercase mb-2">Task state</legend>
+          <div className="flex flex-col gap-1">
+            <Checkbox
+              checked={Boolean(state.filter.runningOnly)}
+              onChange={() => setFilter({ runningOnly: !state.filter.runningOnly })}
+              label="Running only"
+            />
+            <Checkbox
+              checked={Boolean(state.filter.hasDueDate)}
+              onChange={() => setFilter({ hasDueDate: !state.filter.hasDueDate })}
+              label="Has due date"
+            />
+          </div>
+        </fieldset>
+
+        <DropdownDivider />
+
+        <fieldset className="px-4 py-2">
+          <legend className="text-xs font-semibold text-gray-500 uppercase mb-2">Time bands</legend>
+          <div className="flex flex-col gap-1">
+            {TIME_BAND_OPTIONS.map((option) => (
+              <label key={option.value} className="inline-flex items-center gap-2 py-1 text-sm text-gray-700">
+                <input
+                  type="radio"
+                  name="timetag-time-band"
+                  value={option.value}
+                  checked={(state.filter.timeBand ?? 'any') === option.value}
+                  onChange={() => setTimeBand(option.value)}
+                />
+                <span>{option.label}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
 
         <div className="px-4 py-2 flex justify-end gap-2 border-t border-gray-100">
           <button
               type="button"
-              onClick={(e) => { e.stopPropagation(); clearAll(); }}
+              onClick={(e) => { e.stopPropagation(); clearFilters(); }}
               className="px-3 py-1 text-sm rounded bg-gray-100 text-gray-700 hover:bg-gray-200"
           >
             Clear
@@ -176,7 +218,7 @@ export function FilterDropdown() {
           {/* Apply button closes the filter dropdown */}
           <button
               type="button"
-              onClick={(e) => { e.stopPropagation(); setIsOpen(false); }}
+              data-dropdown-close
               className="px-3 py-1 text-sm rounded bg-blue-600 text-white hover:bg-blue-700"
           >
             Apply

@@ -48,6 +48,8 @@ interface TaskState {
   nextLifecycleToken: number;
   viewTarget: TransientTaskView | null;
   workspaceEntries: readonly WorkspaceEntry[];
+  /** Nonpersistent sample for all query consumers; never changes task data. */
+  queryNowMs?: number;
 }
 
 interface SavedListView {
@@ -101,9 +103,12 @@ type TaskAction =
   | { type: 'TICK_TIMERS'; payload: { nowIso: string } }
   | { type: 'SET_WORKSPACE'; payload: WorkspaceType }
   | { type: 'SET_WORKSPACE_ENTRIES'; payload: readonly WorkspaceEntry[] }
+  | { type: 'REFRESH_QUERY_CLOCK'; payload: number }
   | { type: 'SET_FILTER'; payload: Partial<FilterState> }
+  | { type: 'CLEAR_FILTERS' }
   | { type: 'SET_SORT'; payload: SortState }
   | { type: 'SET_SEARCH'; payload: string }
+  | { type: 'CLEAR_SEARCH_AND_FILTERS' }
   | { type: 'TOGGLE_SELECT'; payload: string }
   | { type: 'SELECT_ALL' }
   | { type: 'SHOW_MORE' }
@@ -119,6 +124,9 @@ type TaskAction =
   | { type: 'SHOW_TARGETS'; payload: { ids: string[]; status: TaskStatus } }
   | { type: 'RETURN_TO_SAVED_VIEW' }
   | { type: 'UNDO_DELETE'; payload: { records: DeletedRecord[]; currentOrders: Record<string, number>; generation: number } };
+
+/** A user query change and its wall-clock sample must publish atomically. */
+type QueryStampedAction = TaskAction & { queryNowMs?: number };
 
 // ============================================================================
 // Defaults
@@ -155,9 +163,12 @@ const nonPersistentActionTypes = new Set<TaskAction['type']>([
   'TICK_TIMERS',
   'SET_WORKSPACE',
   'SET_WORKSPACE_ENTRIES',
+  'REFRESH_QUERY_CLOCK',
   'SET_FILTER',
+  'CLEAR_FILTERS',
   'SET_SORT',
   'SET_SEARCH',
+  'CLEAR_SEARCH_AND_FILTERS',
   'TOGGLE_SELECT',
   'SELECT_ALL',
   'SHOW_MORE',
@@ -286,6 +297,7 @@ function selectRenderedTasks(state: TaskState): Task[] {
         sort: viewTarget.savedView.sort,
         searchQuery: '',
         workspaceEntries: state.workspaceEntries,
+        nowMs: state.queryNowMs,
       });
     }
     const target = state.tasks.find((task) => task.id === viewTarget.id && task.status === viewTarget.status);
@@ -296,6 +308,7 @@ function selectRenderedTasks(state: TaskState): Task[] {
         sort: state.sort,
         searchQuery: '',
         workspaceEntries: state.workspaceEntries,
+        nowMs: state.queryNowMs,
       });
     }
   }
@@ -305,6 +318,7 @@ function selectRenderedTasks(state: TaskState): Task[] {
     sort: state.sort,
     searchQuery: state.searchQuery,
     workspaceEntries: state.workspaceEntries,
+    nowMs: state.queryNowMs,
   });
 }
 
@@ -371,7 +385,7 @@ function invalidateChangedLifecyclePointers(previous: TaskState, next: TaskState
 // Reducer (delegates to domain functions)
 // ============================================================================
 
-function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
+function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskState {
   switch (action.type) {
     case 'SET_TASKS':
       return { ...state, tasks: action.payload };
@@ -575,6 +589,7 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
     case 'TICK_TIMERS':
       return {
         ...state,
+        queryNowMs: new Date(action.payload.nowIso).getTime(),
         tasks: state.tasks.map((t) => {
           if (!isRunnableTask(t)) return t;
           const patch = tickTimer(t, action.payload.nowIso);
@@ -587,15 +602,22 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
       return { ...state, workspace: action.payload, selectedIds: new Set(), viewTarget: null };
     case 'SET_WORKSPACE_ENTRIES':
       return { ...state, workspaceEntries: action.payload };
+    case 'REFRESH_QUERY_CLOCK':
+      return state.queryNowMs === action.payload ? state : { ...state, queryNowMs: action.payload };
 
     case 'SET_FILTER':
       return { ...state, filter: { ...state.filter, ...action.payload }, viewTarget: null };
+
+    case 'CLEAR_FILTERS':
+      return { ...state, filter: { ...initialFilter, status: state.filter.status }, viewTarget: null };
 
     case 'SET_SORT':
       return { ...state, sort: action.payload, viewTarget: null };
 
     case 'SET_SEARCH':
       return { ...state, searchQuery: action.payload, viewTarget: null };
+    case 'CLEAR_SEARCH_AND_FILTERS':
+      return { ...state, filter: { ...initialFilter, status: state.filter.status }, searchQuery: '', viewTarget: null };
 
     // Selection
     case 'TOGGLE_SELECT': {
@@ -705,8 +727,10 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
   }
 }
 
-function taskReducer(state: TaskState, action: TaskAction): TaskState {
-  const next = reconcileVisibleSelection(reconcileTransientView(state, reduceTaskAction(state, action)));
+function taskReducer(state: TaskState, action: QueryStampedAction): TaskState {
+  const reduced = reduceTaskAction(state, action);
+  const withQueryClock = action.queryNowMs === undefined ? reduced : { ...reduced, queryNowMs: action.queryNowMs };
+  const next = reconcileVisibleSelection(reconcileTransientView(state, withQueryClock));
   return lineageManagedActions.has(action.type) ? next : invalidateChangedLifecyclePointers(state, next);
 }
 
@@ -727,6 +751,8 @@ interface TaskContextValue {
   resetTimer: (id: string) => void;
   setWorkspace: (workspace: WorkspaceType) => void;
   setFilter: (filter: Partial<FilterState>) => void;
+  clearFilters: () => void;
+  clearSearchAndFilters: () => void;
   setSort: (sort: SortState) => void;
   setSearch: (query: string) => void;
   toggleSelect: (id: string) => void;
@@ -745,6 +771,8 @@ interface TaskContextValue {
   viewTaskGroup: (ids: string[], status: TaskStatus) => void;
   returnToSavedView: () => void;
   isViewingTaskGroup: boolean;
+  /** Current workspace/status contains a task before search and facets. */
+  hasBaseTasks: boolean;
   hasSelection: boolean;
   persistence: TaskPersistenceStatus;
   retryPersistence: () => void;
@@ -790,6 +818,13 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   // the synchronous transition owner; React state is its single publication.
   const [state, setState] = useState<TaskState>(initialState);
   const [, setLocalDateRevision] = useState(0);
+  const parseWorkspaceEntries = useCallback((raw: string | null): readonly WorkspaceEntry[] | null => {
+    if (raw === null) return DEFAULT_WORKSPACES;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter((entry): entry is WorkspaceEntry => Boolean(entry) && typeof entry.id === 'string' && typeof entry.label === 'string' && entry.id !== 'all');
+  }, []);
+
   useEffect(() => {
     let timer: number;
     const schedule = () => {
@@ -802,7 +837,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearTimeout(timer);
   }, []);
 
-  const applyAction = useCallback((action: TaskAction, persistTasks: boolean) => {
+  const applyAction = useCallback((action: QueryStampedAction, persistTasks: boolean) => {
     const previous = stateRef.current;
     const next = taskReducer(previous, action);
     if (next === previous) return previous;
@@ -817,18 +852,24 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   }, [persist, registerLocalSnapshot]);
 
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
-      if (raw === null) {
-        window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(DEFAULT_WORKSPACES));
-      } else {
-        const parsed: unknown = JSON.parse(raw);
-        if (!Array.isArray(parsed)) return;
-        const entries = parsed.filter((entry): entry is WorkspaceEntry => Boolean(entry) && typeof entry.id === 'string' && typeof entry.label === 'string' && entry.id !== 'all');
-        applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: entries }, false);
-      }
-    } catch (error) { console.error(`Error reading localStorage key "${WORKSPACE_STORAGE_KEY}":`, error); }
-  }, [applyAction]);
+    const applyWorkspaceStorage = (initialize: boolean) => {
+      try {
+        const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+        if (raw === null && initialize) {
+          window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(DEFAULT_WORKSPACES));
+        }
+        const entries = parseWorkspaceEntries(raw);
+        if (entries) applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: entries }, false);
+      } catch (error) { console.error(`Error reading localStorage key "${WORKSPACE_STORAGE_KEY}":`, error); }
+    };
+    applyWorkspaceStorage(true);
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== window.localStorage || (event.key !== WORKSPACE_STORAGE_KEY && event.key !== null)) return;
+      applyWorkspaceStorage(false);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [applyAction, parseWorkspaceEntries]);
 
   // Accept an external snapshot through the same synchronous owner before the
   // persistence layer advances its confirmed raw baseline.
@@ -841,16 +882,27 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     ));
     taskOrdersRef.current = new Map(reconciledTasks.map((task, index) => [task.id, index]));
     nextTaskOrderRef.current = -1;
-    applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, clearSelection }, false);
+    applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, clearSelection, queryNowMs: Date.now() }, false);
   };
 
-  const dispatchWithIntent = useCallback((action: TaskAction) => {
+  const dispatchWithIntent = useCallback((action: QueryStampedAction) => {
     return applyAction(action, !nonPersistentActionTypes.has(action.type));
   }, [applyAction]);
 
   // Timer tick engine
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const needsClock = state.tasks.some((task) => isRunnableTask(task) && shouldTickTimer(task));
+  const queryNeedsTime = state.filter.timeBand !== undefined && state.filter.timeBand !== 'any'
+    || state.filter.approachingRed.enabled
+    || !Object.values(state.filter.urgency).every(Boolean)
+    || state.sort.field === 'remainingSec';
+  const needsQueryClock = !needsClock && queryNeedsTime && state.tasks.some((task) => (
+    task.status === 'active' && task.timerMode === 'deadline' && isCanonicalIsoTimestamp(task.targetAt)
+  ));
+
+  useEffect(() => {
+    dispatchWithIntent({ type: 'REFRESH_QUERY_CLOCK', payload: Date.now() });
+  }, [dispatchWithIntent]);
 
   useEffect(() => {
     if (needsClock) {
@@ -867,8 +919,23 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     };
   }, [dispatchWithIntent, needsClock]);
 
+  useEffect(() => {
+    if (!needsQueryClock) return;
+    const refresh = () => dispatchWithIntent({ type: 'REFRESH_QUERY_CLOCK', payload: Date.now() });
+    refresh();
+    const timer = window.setInterval(refresh, 1000);
+    return () => window.clearInterval(timer);
+  }, [dispatchWithIntent, needsQueryClock]);
+
   // Pipeline via domain
   const filteredTasks = useMemo(() => selectRenderedTasks(state), [state]);
+  const hasBaseTasks = useMemo(() => {
+    if (isGroupView(state.viewTarget)) return false;
+    return state.tasks.some((task) => (
+      (state.workspace === 'all' || task.workspace === state.workspace) &&
+      (state.filter.status === 'all' || task.status === state.filter.status)
+    ));
+  }, [state]);
 
   // Convenience dispatchers
   const addTask = useCallback((input: CreateTaskInput) => {
@@ -923,15 +990,32 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   }, [createUndoHandle, dispatchWithIntent]);
   const toggleTimer = useCallback((id: string) => dispatchWithIntent({ type: 'TOGGLE_TIMER', payload: { id, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const resetTimer = useCallback((id: string) => dispatchWithIntent({ type: 'RESET_TIMER', payload: { id, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
-  const setWorkspace = useCallback((ws: WorkspaceType) => dispatchWithIntent({ type: 'SET_WORKSPACE', payload: ws }), [dispatchWithIntent]);
+  const dispatchQueryAction = useCallback((action: TaskAction) => (
+    dispatchWithIntent({ ...action, queryNowMs: Date.now() })
+  ), [dispatchWithIntent]);
+  const setWorkspace = useCallback((ws: WorkspaceType) => (
+    dispatchQueryAction({ type: 'SET_WORKSPACE', payload: ws })
+  ), [dispatchQueryAction]);
   const setWorkspaceEntries = useCallback((entries: readonly WorkspaceEntry[]) => {
     try { window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(entries)); }
     catch (error) { console.error(`Error setting localStorage key "${WORKSPACE_STORAGE_KEY}":`, error); }
     dispatchWithIntent({ type: 'SET_WORKSPACE_ENTRIES', payload: entries });
   }, [dispatchWithIntent]);
-  const setFilter = useCallback((f: Partial<FilterState>) => dispatchWithIntent({ type: 'SET_FILTER', payload: f }), [dispatchWithIntent]);
-  const setSort = useCallback((s: SortState) => dispatchWithIntent({ type: 'SET_SORT', payload: s }), [dispatchWithIntent]);
-  const setSearch = useCallback((q: string) => dispatchWithIntent({ type: 'SET_SEARCH', payload: q }), [dispatchWithIntent]);
+  const setFilter = useCallback((f: Partial<FilterState>) => {
+    return dispatchQueryAction({ type: 'SET_FILTER', payload: f });
+  }, [dispatchQueryAction]);
+  const clearFilters = useCallback(() => {
+    return dispatchQueryAction({ type: 'CLEAR_FILTERS' });
+  }, [dispatchQueryAction]);
+  const clearSearchAndFilters = useCallback(() => {
+    return dispatchQueryAction({ type: 'CLEAR_SEARCH_AND_FILTERS' });
+  }, [dispatchQueryAction]);
+  const setSort = useCallback((s: SortState) => {
+    return dispatchQueryAction({ type: 'SET_SORT', payload: s });
+  }, [dispatchQueryAction]);
+  const setSearch = useCallback((q: string) => {
+    return dispatchQueryAction({ type: 'SET_SEARCH', payload: q });
+  }, [dispatchQueryAction]);
   const toggleSelect = useCallback((id: string) => dispatchWithIntent({ type: 'TOGGLE_SELECT', payload: id }), [dispatchWithIntent]);
   const selectAll = useCallback(() => dispatchWithIntent({ type: 'SELECT_ALL' }), [dispatchWithIntent]);
   const showMore = useCallback(() => dispatchWithIntent({ type: 'SHOW_MORE' }), [dispatchWithIntent]);
@@ -1004,6 +1088,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     resetTimer,
     setWorkspace,
     setFilter,
+    clearFilters,
+    clearSearchAndFilters,
     setSort,
     setSearch,
     toggleSelect,
@@ -1022,6 +1108,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     viewTaskGroup,
     returnToSavedView,
     isViewingTaskGroup: isGroupView(state.viewTarget),
+    hasBaseTasks,
     hasSelection: state.selectedIds.size > 0,
     persistence,
     retryPersistence,

@@ -127,12 +127,26 @@ export interface FilterState {
     deadline: boolean;
   };
   hasReminders?: 'any' | 'yes' | 'no';
+  /** Restricts results to actively running timers without changing timer state. */
+  runningOnly?: boolean;
+  /** Matches a valid effective date: Deadline targetAt, otherwise dueAt. */
+  hasDueDate?: boolean;
+  /** Query-only remaining-time range. */
+  timeBand?: TaskTimeBand;
 }
+
+export type TaskTimeBand =
+  | 'any'
+  | 'within15Minutes'
+  | 'withinHour'
+  | 'expired'
+  | 'critical'
+  | 'approachingCritical';
 
 // ============================================================================
 // Sort Options
 // ============================================================================
-export type SortField = 'createdAt' | 'updatedAt' | 'remainingSec' | 'title';
+export type SortField = 'myOrder' | 'createdAt' | 'updatedAt' | 'remainingSec' | 'title';
 export type SortDirection = 'asc' | 'desc';
 
 export interface SortState {
