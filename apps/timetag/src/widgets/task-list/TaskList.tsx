@@ -23,6 +23,8 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition }:
     state,
     isViewingTaskGroup,
     returnToSavedView,
+    hasBaseTasks,
+    clearSearchAndFilters,
   } = useTasks();
   const visibleCount = state.visibleTaskCount ?? 10;
 
@@ -33,17 +35,35 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition }:
     requestAnimationFrame(() => resultRef.current?.focus());
   };
 
+  const handleClearSearchAndFilters = () => {
+    clearSearchAndFilters();
+    requestAnimationFrame(() => resultRef.current?.focus());
+  };
+
   if (filteredTasks.length === 0) {
     return (
       <div ref={resultRef} tabIndex={-1} aria-label="Task list results" className="flex flex-col items-center justify-center py-12 px-4">
         <ClipboardIcon size="lg" color="text-gray-300" className="mb-4" />
         <p className="text-gray-500 text-center">
-          {isViewingTaskGroup ? 'No tasks from this completion remain in Done.' : 'No tasks found.'}
-          {!isViewingTaskGroup && <><br /><span className="text-sm text-gray-400">Add a new task to get started!</span></>}
+          {isViewingTaskGroup
+            ? 'No tasks from this completion remain in Done.'
+            : hasBaseTasks
+              ? 'No tasks match your search or filters.'
+              : 'No tasks in this view.'}
+          {!isViewingTaskGroup && !hasBaseTasks && <><br /><span className="text-sm text-gray-400">Add a new task to get started!</span></>}
         </p>
         {isViewingTaskGroup && (
           <button type="button" onClick={handleReturn} className="mt-4 rounded-lg px-3 py-2 text-sm font-medium text-blue-600 hover:bg-blue-50">
             Return to previous view
+          </button>
+        )}
+        {!isViewingTaskGroup && hasBaseTasks && (
+          <button
+            type="button"
+            onClick={handleClearSearchAndFilters}
+            className="mt-4 rounded-lg px-3 py-2 text-sm font-medium text-blue-600 hover:bg-blue-50"
+          >
+            Clear search and filters
           </button>
         )}
       </div>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { moveMenuItemFocus, useMenuPlacement } from './useMenuPlacement';
 
@@ -19,6 +19,12 @@ export interface DropdownProps {
   onClose?: () => void; // Callback when dropdown should close
   onOpen?: () => void; // Callback when dropdown should open
   focusFallback?: () => HTMLElement | null;
+  /**
+   * Gives a form-control popover dialog semantics instead of the default
+   * menu semantics. Menu keyboard navigation remains untouched for callers
+   * that do not opt in.
+   */
+  dialogLabel?: string;
 }
 
 export function Dropdown({
@@ -32,12 +38,15 @@ export function Dropdown({
   onClose,
   onOpen,
   focusFallback,
+  dialogLabel,
 }: DropdownProps) {
   const [internalIsOpen, setInternalIsOpen] = useState(false);
   // Use controlled state if provided, otherwise use internal state
   const isOpen = controlledIsOpen !== undefined ? controlledIsOpen : internalIsOpen;
   
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const popupId = useId();
+  const isDialog = dialogLabel !== undefined;
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
   const { triggerRef, menuRef, style } = useMenuPlacement(isOpen && portalRoot !== null, align);
   const focusFirstAction = () => {
@@ -115,7 +124,8 @@ export function Dropdown({
         disabled={disabled}
         className="flex items-center"
         aria-expanded={isOpen}
-        aria-haspopup="true"
+        aria-haspopup={isDialog ? 'dialog' : 'menu'}
+        aria-controls={isOpen ? popupId : undefined}
       >
         {trigger}
       </button>
@@ -123,6 +133,7 @@ export function Dropdown({
       {isOpen && portalRoot && createPortal(
         <div
           ref={menuRef}
+          id={popupId}
           style={style}
           onKeyDown={(event) => {
             if (event.key !== 'Escape') return;
@@ -131,9 +142,10 @@ export function Dropdown({
             handleClose();
             requestAnimationFrame(() => triggerRef.current?.focus());
           }}
-          onKeyDownCapture={(event) => moveMenuItemFocus(event, menuRef.current)}
+          onKeyDownCapture={isDialog ? undefined : (event) => moveMenuItemFocus(event, menuRef.current)}
           className="z-50 min-w-[180px] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
-          role="menu"
+          role={isDialog ? 'dialog' : 'menu'}
+          aria-label={isDialog ? dialogLabel : undefined}
         >
           {React.Children.map(children, (child) =>
             React.isValidElement(child)
@@ -146,7 +158,8 @@ export function Dropdown({
                       (
                         child as React.ReactElement<{ onClick?: (event: React.MouseEvent) => void }>
                       ).props.onClick?.(event);
-                      if (closeOnSelect) {
+                      const explicitClose = event.target instanceof Element && Boolean(event.target.closest('[data-dropdown-close]'));
+                      if (closeOnSelect || explicitClose) {
                         handleClose();
                         if (restoreKeyboardFocus) requestAnimationFrame(() => {
                           if (document.activeElement === document.body) {

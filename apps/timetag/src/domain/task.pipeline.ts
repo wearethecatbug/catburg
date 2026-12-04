@@ -2,10 +2,14 @@ import {
   Task,
   FilterState,
   SortState,
+  TaskTimeBand,
+  TimerMode,
+  UrgencyLevel,
   WorkspaceType,
 } from './task.types';
-import { getUrgencyLevel, isApproachingRed } from './task.urgency';
-import { getWorkspaceLabel, type WorkspaceEntry } from './workspaces';
+import { getUrgencyLevel, isApproachingRed, URGENCY_NORMAL_MIN_RATIO, URGENCY_WARN_MIN_RATIO } from './task.urgency';
+import { DEFAULT_WORKSPACES, type WorkspaceEntry } from './workspaces';
+import { isCanonicalIsoTimestamp } from './task.date';
 
 // ============================================================================
 // Pipeline Query (input for the pipeline)
@@ -16,6 +20,81 @@ export interface PipelineQuery {
   sort: SortState;
   searchQuery: string;
   workspaceEntries?: readonly WorkspaceEntry[];
+  /** One Provider-owned sample shared by list, badges and selection. */
+  nowMs?: number;
+}
+
+interface QueryTiming {
+  remainingSec: number;
+  totalSec: number;
+  liveDeadline: boolean;
+}
+
+const MODE_LABELS: Record<TimerMode, string> = {
+  duration: 'Duration',
+  pomodoro: 'Pomodoro',
+  deadline: 'Deadline',
+};
+
+function validInstantMs(value: string | undefined): number | null {
+  if (!isCanonicalIsoTimestamp(value)) return null;
+  const milliseconds = new Date(value).getTime();
+  return Number.isFinite(milliseconds) ? milliseconds : null;
+}
+
+function queryTiming(task: Task, nowMs: number | undefined): QueryTiming {
+  const targetMs = validInstantMs(task.targetAt);
+  if (task.status === 'active' && task.timerMode === 'deadline' && targetMs !== null && typeof nowMs === 'number' && Number.isFinite(nowMs)) {
+    return {
+      remainingSec: (targetMs - nowMs) / 1000,
+      totalSec: task.originalDurationSec,
+      liveDeadline: true,
+    };
+  }
+  return { remainingSec: task.remainingSec, totalSec: task.originalDurationSec, liveDeadline: false };
+}
+
+function queryUrgency(task: Task, timing: QueryTiming): UrgencyLevel {
+  if (!timing.liveDeadline) return getUrgencyLevel(task);
+  if (timing.remainingSec <= 0) return 'overdue';
+  if (!Number.isFinite(timing.totalSec) || timing.totalSec <= 0) return 'danger';
+  const ratio = timing.remainingSec / timing.totalSec;
+  if (ratio >= URGENCY_NORMAL_MIN_RATIO) return 'normal';
+  if (ratio >= URGENCY_WARN_MIN_RATIO) return 'warn';
+  return 'danger';
+}
+
+function isApproachingRedAt(task: Task, timing: QueryTiming, windowMinutes: number): boolean {
+  if (!timing.liveDeadline) return isApproachingRed(task, windowMinutes);
+  if (queryUrgency(task, timing) !== 'warn' || !Number.isFinite(timing.totalSec) || timing.totalSec <= 0) return false;
+  return timing.remainingSec <= timing.totalSec * URGENCY_WARN_MIN_RATIO + windowMinutes * 60;
+}
+
+function matchesTimeBand(task: Task, timing: QueryTiming, timeBand: TaskTimeBand): boolean {
+  const { remainingSec, totalSec } = timing;
+  const missingDeadlineTarget = task.timerMode === 'deadline' && validInstantMs(task.targetAt) === null;
+  switch (timeBand) {
+    case 'any': return true;
+    case 'within15Minutes': return !missingDeadlineTarget && remainingSec > 0 && remainingSec <= 900;
+    case 'withinHour': return !missingDeadlineTarget && remainingSec > 0 && remainingSec <= 3600;
+    case 'expired': return !missingDeadlineTarget && remainingSec <= 0;
+    case 'critical':
+      return (!missingDeadlineTarget && remainingSec <= 0) ||
+        (remainingSec > 0 && Number.isFinite(totalSec) && totalSec > 0 && remainingSec / totalSec <= 0.1);
+    case 'approachingCritical':
+      return remainingSec > 0 && Number.isFinite(totalSec) && totalSec > 0 &&
+        remainingSec / totalSec > 0.1 && remainingSec / totalSec <= 0.25;
+  }
+}
+
+function hasEffectiveDueDate(task: Task): boolean {
+  return task.timerMode === 'deadline' ? validInstantMs(task.targetAt) !== null : validInstantMs(task.dueAt) !== null;
+}
+
+function matchesWorkspaceLabel(task: Task, query: string, entries: readonly WorkspaceEntry[] | undefined): boolean {
+  const knownEntry = entries?.find((entry) => entry.id === task.workspace)
+    ?? DEFAULT_WORKSPACES.find((entry) => entry.id === task.workspace);
+  return knownEntry?.label.toLowerCase().includes(query) ?? false;
 }
 
 // ============================================================================
@@ -27,6 +106,7 @@ export interface PipelineQuery {
  * Pure function — no side effects.
  */
 export function applyPipeline(tasks: Task[], query: PipelineQuery): Task[] {
+  const nowMs = Number.isFinite(query.nowMs) ? query.nowMs : undefined;
   let result = tasks;
 
   // 1. Workspace filter
@@ -41,18 +121,17 @@ export function applyPipeline(tasks: Task[], query: PipelineQuery): Task[] {
 
   // 3. Urgency filter
   result = result.filter((t) => {
-    const urgency = getUrgencyLevel(t);
+    const urgency = queryUrgency(t, queryTiming(t, nowMs));
     return query.filter.urgency[urgency];
   });
 
   // 4. Approaching Red filter (if enabled, show only AR + red + overdue)
   if (query.filter.approachingRed.enabled) {
-    result = result.filter(
-      (t) =>
-        isApproachingRed(t, query.filter.approachingRed.windowMinutes) ||
-        getUrgencyLevel(t) === 'danger' ||
-        getUrgencyLevel(t) === 'overdue',
-    );
+    result = result.filter((t) => {
+      const timing = queryTiming(t, nowMs);
+      const urgency = queryUrgency(t, timing);
+      return isApproachingRedAt(t, timing, query.filter.approachingRed.windowMinutes) || urgency === 'danger' || urgency === 'overdue';
+    });
   }
 
   // 5. Mode filter (show only tasks with selected timer modes)
@@ -69,13 +148,25 @@ export function applyPipeline(tasks: Task[], query: PipelineQuery): Task[] {
     });
   }
 
+  if (query.filter.runningOnly) result = result.filter((t) => t.status === 'active' && t.timerStatus === 'running');
+  if (query.filter.hasDueDate) result = result.filter(hasEffectiveDueDate);
+  const timeBand = query.filter.timeBand ?? 'any';
+  if (timeBand !== 'any') result = result.filter((t) => matchesTimeBand(t, queryTiming(t, nowMs), timeBand));
+
   // 7. Search filter
   if (query.searchQuery.trim()) {
-    const q = query.searchQuery.toLowerCase();
-    result = result.filter((t) => t.title.toLowerCase().includes(q) || getWorkspaceLabel(t.workspace, query.workspaceEntries).toLowerCase().includes(q));
+    const q = query.searchQuery.trim().toLowerCase();
+    result = result.filter((t) =>
+      t.title.toLowerCase().includes(q) ||
+      matchesWorkspaceLabel(t, q, query.workspaceEntries) ||
+      MODE_LABELS[t.timerMode].toLowerCase().includes(q),
+    );
   }
 
-  // 8. Sort
+  // 8. My order is the filtered canonical task-array sequence.
+  if (query.sort.field === 'myOrder') return result;
+
+  // 9. Explicit sort (the ECMAScript stable sort retains source order for ties).
   result = [...result].sort((a, b) => {
     let cmp = 0;
 
@@ -87,7 +178,7 @@ export function applyPipeline(tasks: Task[], query: PipelineQuery): Task[] {
         cmp = new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
         break;
       case 'remainingSec':
-        cmp = a.remainingSec - b.remainingSec;
+        cmp = queryTiming(a, nowMs).remainingSec - queryTiming(b, nowMs).remainingSec;
         break;
       case 'title':
         cmp = a.title.localeCompare(b.title);
