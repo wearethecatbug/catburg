@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import type { PomodoroConfig, Task, TaskStatus, TimerControls, TimerMode, TimerStatus } from '@/domain/task.types';
 import { shouldTickTimer } from '@/domain/timer.logic';
 
@@ -24,11 +25,6 @@ function isIntegerIn(value: unknown, minimum: number, maximum: number): value is
   return isFiniteNumber(value) && Number.isInteger(value) && value >= minimum && value <= maximum;
 }
 function isOneOf<T extends string>(value: unknown, values: readonly T[]): value is T { return typeof value === 'string' && values.includes(value as T); }
-function isIsoTimestamp(value: unknown): value is string {
-  if (!isString(value)) return false;
-  const timestamp = new Date(value);
-  return Number.isFinite(timestamp.getTime()) && timestamp.toISOString() === value;
-}
 function isTimerControls(value: unknown): value is TimerControls {
   return isRecord(value) && ['autoStart', 'autoPlay', 'autoReset', 'allowOverdue'].every((field) => typeof value[field] === 'boolean');
 }
@@ -46,13 +42,15 @@ function isTask(value: unknown): value is Task {
     !isOneOf<TimerMode>(value.timerMode, ['duration', 'pomodoro', 'deadline']) ||
     !isFiniteNumber(value.remainingSec) || !isFiniteNumber(value.originalDurationSec) ||
     !isOneOf<TimerStatus>(value.timerStatus, ['running', 'paused', 'idle', 'expired']) ||
-    !Array.isArray(value.reminders) || !isIsoTimestamp(value.createdAt) || !isIsoTimestamp(value.updatedAt)) return false;
-  if ((value.targetAt !== undefined && !isIsoTimestamp(value.targetAt)) ||
-    (value.lastTimerUpdateAt !== undefined && !isIsoTimestamp(value.lastTimerUpdateAt)) ||
+    !Array.isArray(value.reminders) || !isCanonicalIsoTimestamp(value.createdAt) || !isCanonicalIsoTimestamp(value.updatedAt)) return false;
+  if ((value.targetAt !== undefined && !isCanonicalIsoTimestamp(value.targetAt)) ||
+    (value.dueAt !== undefined && !isCanonicalIsoTimestamp(value.dueAt)) ||
+    (value.lastTimerUpdateAt !== undefined && !isCanonicalIsoTimestamp(value.lastTimerUpdateAt)) ||
     (value.pausedTimerRemainderMs !== undefined && !isIntegerIn(value.pausedTimerRemainderMs, 0, 999)) ||
     (value.timerControls !== undefined && !isTimerControls(value.timerControls)) ||
     (value.pomodoro !== undefined && !isPomodoro(value.pomodoro)) ||
-    (value.pinned !== undefined && typeof value.pinned !== 'boolean')) return false;
+    (value.pinned !== undefined && typeof value.pinned !== 'boolean') ||
+    (value.timerMode === 'deadline' && value.dueAt !== undefined)) return false;
   return value.reminders.every((reminder) => isRecord(reminder) && isString(reminder.id) && typeof reminder.enabled === 'boolean');
 }
 

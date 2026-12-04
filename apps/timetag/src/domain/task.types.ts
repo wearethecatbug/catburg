@@ -68,6 +68,8 @@ export interface Task {
   timerMode: TimerMode;
   /** Target time as ISO string (for deadline mode) */
   targetAt?: string;
+  /** Optional calendar due time, independent from timer state. */
+  dueAt?: string;
   /** Remaining seconds (for duration mode) */
   remainingSec: number;
   /** Original duration in seconds (for reset) */
@@ -94,6 +96,7 @@ export interface CreateTaskInput {
   workspace?: WorkspaceType;
   timerMode?: TimerMode;
   targetAt?: string;
+  dueAt?: string;
   durationSec?: number;
   timerControls?: TimerControls;
   pomodoro?: PomodoroConfig;

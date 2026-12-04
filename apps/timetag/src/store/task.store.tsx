@@ -27,7 +27,9 @@ import {
   tickTimer,
 } from '@/domain/timer.logic';
 import { generateId } from '@/domain/helpers';
+import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { useTaskPersistence, type TaskPersistenceStatus } from './task.persistence';
+import { DEFAULT_WORKSPACES, WORKSPACE_STORAGE_KEY, type WorkspaceEntry } from '@/domain/workspaces';
 
 // ============================================================================
 // State
@@ -45,6 +47,7 @@ interface TaskState {
   lifecyclePointers: Map<string, number>;
   nextLifecycleToken: number;
   viewTarget: TransientTaskView | null;
+  workspaceEntries: readonly WorkspaceEntry[];
 }
 
 interface SavedListView {
@@ -97,6 +100,7 @@ type TaskAction =
   | { type: 'RESET_TIMER'; payload: { id: string; nowIso: string } }
   | { type: 'TICK_TIMERS'; payload: { nowIso: string } }
   | { type: 'SET_WORKSPACE'; payload: WorkspaceType }
+  | { type: 'SET_WORKSPACE_ENTRIES'; payload: readonly WorkspaceEntry[] }
   | { type: 'SET_FILTER'; payload: Partial<FilterState> }
   | { type: 'SET_SORT'; payload: SortState }
   | { type: 'SET_SEARCH'; payload: string }
@@ -143,12 +147,14 @@ const initialState: TaskState = {
   lifecyclePointers: new Map(),
   nextLifecycleToken: 0,
   viewTarget: null,
+  workspaceEntries: DEFAULT_WORKSPACES,
 };
 
 const nonPersistentActionTypes = new Set<TaskAction['type']>([
   'REPLACE_PERSISTED_TASKS',
   'TICK_TIMERS',
   'SET_WORKSPACE',
+  'SET_WORKSPACE_ENTRIES',
   'SET_FILTER',
   'SET_SORT',
   'SET_SEARCH',
@@ -165,13 +171,15 @@ const nonPersistentActionTypes = new Set<TaskAction['type']>([
 // Task Factory
 // ============================================================================
 
-function createTask(input: CreateTaskInput): Task {
+function createTask(input: CreateTaskInput): Task | null {
   const now = new Date().toISOString();
 
   // For deadline mode: calculate remainingSec from targetAt
   // For other modes: use durationSec with default fallback
   const timerMode = input.timerMode ?? 'duration';
   const isDeadlineMode = timerMode === 'deadline';
+  if (isDeadlineMode && !isCanonicalIsoTimestamp(input.targetAt)) return null;
+  if (!isDeadlineMode && input.dueAt !== undefined && !isCanonicalIsoTimestamp(input.dueAt)) return null;
   const pomodoro = timerMode === 'pomodoro'
     ? getActivePomodoroConfig(input.pomodoro)
     : null;
@@ -201,6 +209,7 @@ function createTask(input: CreateTaskInput): Task {
     status: 'active',
     timerMode,
     targetAt: input.targetAt,
+    dueAt: isDeadlineMode ? undefined : input.dueAt,
     remainingSec: durationSec,
     originalDurationSec: durationSec,
     timerStatus: shouldAutoStart ? 'running' : 'idle',
@@ -213,6 +222,25 @@ function createTask(input: CreateTaskInput): Task {
     createdAt: now,
     updatedAt: now,
   };
+}
+
+function taskUpdatesPreserveDateInvariants(task: Task, updates: Partial<Task>): boolean {
+  const nextMode = updates.timerMode ?? task.timerMode;
+  if (nextMode !== 'deadline') {
+    return updates.dueAt === undefined || isCanonicalIsoTimestamp(updates.dueAt);
+  }
+  const nextTargetAt = Object.hasOwn(updates, 'targetAt') ? updates.targetAt : task.targetAt;
+
+  // Old releases could persist a Deadline without a target. Keep that record
+  // readable and operable until its date/mode is actually changed.
+  if (task.timerMode === 'deadline' && task.targetAt === undefined && nextTargetAt === undefined) return true;
+  return isCanonicalIsoTimestamp(nextTargetAt);
+}
+
+function withoutDeadlineDueAt(task: Task, updates: Partial<Task>): Partial<Task> {
+  if ((updates.timerMode ?? task.timerMode) !== 'deadline' || (task.dueAt === undefined && !Object.hasOwn(updates, 'dueAt'))) return updates;
+  const remainingUpdates = { ...updates };
+  return { ...remainingUpdates, dueAt: undefined };
 }
 
 function freezeTask(task: Task, status: TaskStatus, nowIso: string): Task {
@@ -257,6 +285,7 @@ function selectRenderedTasks(state: TaskState): Task[] {
         filter: { ...initialFilter, status: viewTarget.status },
         sort: viewTarget.savedView.sort,
         searchQuery: '',
+        workspaceEntries: state.workspaceEntries,
       });
     }
     const target = state.tasks.find((task) => task.id === viewTarget.id && task.status === viewTarget.status);
@@ -266,6 +295,7 @@ function selectRenderedTasks(state: TaskState): Task[] {
         filter: { ...initialFilter, status: viewTarget.status },
         sort: state.sort,
         searchQuery: '',
+        workspaceEntries: state.workspaceEntries,
       });
     }
   }
@@ -274,6 +304,7 @@ function selectRenderedTasks(state: TaskState): Task[] {
     filter: state.filter,
     sort: state.sort,
     searchQuery: state.searchQuery,
+    workspaceEntries: state.workspaceEntries,
   });
 }
 
@@ -363,8 +394,10 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
       };
     }
 
-    case 'ADD_TASK':
-      return { ...state, tasks: [createTask(action.payload), ...state.tasks] };
+    case 'ADD_TASK': {
+      const task = createTask(action.payload);
+      return task ? { ...state, tasks: [task, ...state.tasks] } : state;
+    }
 
     case 'UPDATE_TASK': {
       const { id, updates, nowIso } = action.payload;
@@ -372,10 +405,12 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
         ...state,
         tasks: state.tasks.map((t) => {
           if (t.id !== id) return t;
-          if (!updates.status || updates.status === 'active') {
-            const updatedTask = { ...t, ...updates, updatedAt: nowIso };
+          if (!taskUpdatesPreserveDateInvariants(t, updates)) return t;
+          const safeUpdates = withoutDeadlineDueAt(t, updates);
+          if (!safeUpdates.status || safeUpdates.status === 'active') {
+            const updatedTask = { ...t, ...safeUpdates, updatedAt: nowIso };
             if (
-              updates.status === 'active' &&
+              safeUpdates.status === 'active' &&
               !isRunnableTask(t) &&
               updatedTask.timerStatus === 'running' &&
               updatedTask.timerMode !== 'deadline'
@@ -385,10 +420,10 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
             return updatedTask;
           }
 
-          const frozen = freezeTask(t, updates.status, nowIso);
+          const frozen = freezeTask(t, safeUpdates.status, nowIso);
           return {
             ...frozen,
-            ...updates,
+            ...safeUpdates,
             timerStatus: frozen.timerStatus,
             lastTimerUpdateAt: undefined,
             updatedAt: nowIso,
@@ -550,6 +585,8 @@ function reduceTaskAction(state: TaskState, action: TaskAction): TaskState {
     // Query actions
     case 'SET_WORKSPACE':
       return { ...state, workspace: action.payload, selectedIds: new Set(), viewTarget: null };
+    case 'SET_WORKSPACE_ENTRIES':
+      return { ...state, workspaceEntries: action.payload };
 
     case 'SET_FILTER':
       return { ...state, filter: { ...state.filter, ...action.payload }, viewTarget: null };
@@ -713,6 +750,8 @@ interface TaskContextValue {
   retryPersistence: () => void;
   reloadPersistedTasks: () => void;
   recoverPersistedTasks: () => void;
+  workspaceEntries: readonly WorkspaceEntry[];
+  setWorkspaceEntries: (entries: readonly WorkspaceEntry[]) => void;
 }
 
 const TaskContext = createContext<TaskContextValue | null>(null);
@@ -750,6 +789,18 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   // Always initialize with empty tasks to avoid hydration mismatch. stateRef is
   // the synchronous transition owner; React state is its single publication.
   const [state, setState] = useState<TaskState>(initialState);
+  const [, setLocalDateRevision] = useState(0);
+  useEffect(() => {
+    let timer: number;
+    const schedule = () => {
+      const now = new Date();
+      const next = new Date(now);
+      next.setHours(24, 0, 1, 0);
+      timer = window.setTimeout(() => { setLocalDateRevision((revision) => revision + 1); schedule(); }, next.getTime() - now.getTime());
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const applyAction = useCallback((action: TaskAction, persistTasks: boolean) => {
     const previous = stateRef.current;
@@ -764,6 +815,20 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     }
     return next;
   }, [persist, registerLocalSnapshot]);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+      if (raw === null) {
+        window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(DEFAULT_WORKSPACES));
+      } else {
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return;
+        const entries = parsed.filter((entry): entry is WorkspaceEntry => Boolean(entry) && typeof entry.id === 'string' && typeof entry.label === 'string' && entry.id !== 'all');
+        applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: entries }, false);
+      }
+    } catch (error) { console.error(`Error reading localStorage key "${WORKSPACE_STORAGE_KEY}":`, error); }
+  }, [applyAction]);
 
   // Accept an external snapshot through the same synchronous owner before the
   // persistence layer advances its confirmed raw baseline.
@@ -859,6 +924,11 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const toggleTimer = useCallback((id: string) => dispatchWithIntent({ type: 'TOGGLE_TIMER', payload: { id, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const resetTimer = useCallback((id: string) => dispatchWithIntent({ type: 'RESET_TIMER', payload: { id, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const setWorkspace = useCallback((ws: WorkspaceType) => dispatchWithIntent({ type: 'SET_WORKSPACE', payload: ws }), [dispatchWithIntent]);
+  const setWorkspaceEntries = useCallback((entries: readonly WorkspaceEntry[]) => {
+    try { window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(entries)); }
+    catch (error) { console.error(`Error setting localStorage key "${WORKSPACE_STORAGE_KEY}":`, error); }
+    dispatchWithIntent({ type: 'SET_WORKSPACE_ENTRIES', payload: entries });
+  }, [dispatchWithIntent]);
   const setFilter = useCallback((f: Partial<FilterState>) => dispatchWithIntent({ type: 'SET_FILTER', payload: f }), [dispatchWithIntent]);
   const setSort = useCallback((s: SortState) => dispatchWithIntent({ type: 'SET_SORT', payload: s }), [dispatchWithIntent]);
   const setSearch = useCallback((q: string) => dispatchWithIntent({ type: 'SET_SEARCH', payload: q }), [dispatchWithIntent]);
@@ -957,6 +1027,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     retryPersistence,
     reloadPersistedTasks,
     recoverPersistedTasks,
+    workspaceEntries: state.workspaceEntries,
+    setWorkspaceEntries,
   };
 
   return <TaskContext.Provider value={value}>{children}</TaskContext.Provider>;

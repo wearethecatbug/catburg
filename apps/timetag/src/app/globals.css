@@ -109,7 +109,7 @@ body {
 .timetag-header-actions { display: flex; min-width: 0; align-items: center; gap: .75rem; }
 .timetag-header-identity h1 { color: var(--tt-text); font-size: 1.125rem; font-weight: 700; line-height: 1.15; }
 .timetag-header-kicker { color: var(--tt-muted); font-size: .6875rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-.timetag-header-date { min-width: 0; color: var(--tt-muted); font-size: .8125rem; white-space: nowrap; }
+.timetag-header-date { min-width: 0; color: var(--tt-accent); font-size: .8125rem; font-weight: 700; white-space: nowrap; }
 .timetag-header-date-short { display: none; }
 .timetag-night-lamp { width: 2.125rem; height: 2.125rem; flex: 0 0 auto; border-radius: .5rem; background-image: url('../features/theme/assets/night-shift-light.svg'), url('../features/theme/assets/night-shift-industrial-off.webp'); background-position: center; background-repeat: no-repeat; background-size: contain; }
 .timetag-theme-picker,
@@ -153,8 +153,6 @@ body {
 .timetag-workspace > .timetag-list-slot { overflow-x: hidden; overflow-y: auto; padding-bottom: var(--tt-feedback-reserve); }
 .timetag-pinned-slot { align-self: start; min-width: 0; grid-column: 2; grid-row: 1; padding: 18px; border: 1px solid var(--tt-line); border-radius: 17px; background: var(--tt-surface); color: var(--tt-text); }
 .timetag-pinned-slot h2 { margin: 0; font-size: 16px; font-weight: 600; }
-.timetag-date-row { display: flex; justify-content: flex-end; padding: 0 0 15px; border-bottom: 1px solid var(--tt-line); }
-.timetag-today { color: var(--tt-accent); font-size: 12px; font-weight: 700; }
 .timetag-task-metadata > span + span::before { content: '·'; margin: 0 .375rem; color: var(--tt-muted); }
 
 /* A permanently reserved grid row keeps feedback out of the task viewport, including after a resize. */
@@ -206,7 +204,6 @@ body {
   .timetag-workspace-tabs { min-height: 3.25rem; flex-basis: 100%; border-bottom: 1px solid var(--tt-line); }
   .timetag-status-filters { min-height: 3.25rem; padding: .375rem 0; }
   .timetag-workspace { padding: 15px 0 calc(20px + var(--tt-compact-anchor-reserve, 0px)); }
-  .timetag-date-row { align-items: center; }
 
   /* Let the existing composer and list tools form compact rows instead of overflowing. */
   .timetag-list-slot > .space-y-3 > form > .flex.items-center,
