@@ -5,6 +5,7 @@ import {
   WorkspaceType,
 } from './task.types';
 import { getUrgencyLevel, isApproachingRed } from './task.urgency';
+import { getWorkspaceLabel, type WorkspaceEntry } from './workspaces';
 
 // ============================================================================
 // Pipeline Query (input for the pipeline)
@@ -14,6 +15,7 @@ export interface PipelineQuery {
   filter: FilterState;
   sort: SortState;
   searchQuery: string;
+  workspaceEntries?: readonly WorkspaceEntry[];
 }
 
 // ============================================================================
@@ -70,7 +72,7 @@ export function applyPipeline(tasks: Task[], query: PipelineQuery): Task[] {
   // 7. Search filter
   if (query.searchQuery.trim()) {
     const q = query.searchQuery.toLowerCase();
-    result = result.filter((t) => t.title.toLowerCase().includes(q));
+    result = result.filter((t) => t.title.toLowerCase().includes(q) || getWorkspaceLabel(t.workspace, query.workspaceEntries).toLowerCase().includes(q));
   }
 
   // 8. Sort

@@ -4,16 +4,11 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import type { WorkspaceType } from '@/domain/task.types';
 import { generateId } from '@/domain/helpers';
 import { useTasks } from '@/store';
-import { useLocalStorage } from '@/shared/hooks/useLocalStorage';
+import type { WorkspaceEntry } from '@/domain/workspaces';
 
-type WorkspaceTab = { id: WorkspaceType; label: string };
+type WorkspaceTab = WorkspaceEntry;
 
 // Default user tabs (these are defaults and can be removed by user)
-const DEFAULT_USER_WORKSPACES: WorkspaceTab[] = [
-  { id: 'work', label: 'Work' },
-  { id: 'home', label: 'Home' },
-];
-
 // 'All' is a special, functional tab — always present
 const ALL_TAB = { id: 'all' as WorkspaceType, label: 'All' };
 
@@ -37,14 +32,8 @@ function createWorkspaceId(label: string): WorkspaceType {
  * Workspaces list persisted to localStorage so user changes survive reloads.
  */
 export function WorkspaceSwitch() {
-  const { state, setWorkspace } = useTasks();
+  const { state, setWorkspace, workspaceEntries: userWorkspaces, setWorkspaceEntries } = useTasks();
   const tabListRef = useRef<HTMLDivElement>(null);
-
-  // Use the SSR-safe localStorage hook
-  const [userWorkspaces, setUserWorkspaces] = useLocalStorage<WorkspaceTab[]>(
-      'timetag-workspaces',
-      DEFAULT_USER_WORKSPACES
-  );
 
   // Track if component is mounted (client-side) to prevent flash
   const [isMounted, setIsMounted] = useState(false);
@@ -117,13 +106,13 @@ export function WorkspaceSwitch() {
       return;
     }
     const next: WorkspaceTab[] = [...userWorkspaces, { id, label }];
-    setUserWorkspaces(next);
+    setWorkspaceEntries(next);
     // switch to new workspace immediately
     setWorkspace(id);
     // reset state
     setIsAdding(false);
     setNewWorkspaceName('');
-  }, [newWorkspaceName, userWorkspaces, setUserWorkspaces, setWorkspace]);
+  }, [newWorkspaceName, userWorkspaces, setWorkspaceEntries, setWorkspace]);
 
   const selectWorkspace = useCallback((id: WorkspaceType) => {
     setWorkspace(id);
@@ -149,13 +138,13 @@ export function WorkspaceSwitch() {
   const handleRemove = useCallback(
       (id: WorkspaceType) => {
         const next = userWorkspaces.filter((w) => w.id !== id);
-        setUserWorkspaces(next);
+        setWorkspaceEntries(next);
         // if removed one was active, fallback to 'all'
         if (state.workspace === id) {
           setWorkspace('all');
         }
       },
-      [userWorkspaces, setUserWorkspaces, state.workspace, setWorkspace],
+      [userWorkspaces, setWorkspaceEntries, state.workspace, setWorkspace],
   );
 
   return (

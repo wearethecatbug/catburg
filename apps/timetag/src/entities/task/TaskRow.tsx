@@ -14,6 +14,9 @@ import {
 import { getUrgencyLevel, isApproachingRed } from '@/domain/task.urgency';
 import { getActivePomodoroConfig } from '@/domain/timer.logic';
 import { getTaskClock, getTaskTimeDescription } from './taskTime';
+import { formatTaskDate } from '@/domain/task.date';
+import { getWorkspaceLabel } from '@/domain/workspaces';
+import { useTasks } from '@/store';
 import styles from './TaskRow.module.css';
 
 interface TaskRowProps {
@@ -43,6 +46,8 @@ export function TaskRow({
                           onTogglePin,
                           approachingRedWindowMinutes,
                         }: TaskRowProps) {
+  const { workspaceEntries } = useTasks();
+  const taskDate = formatTaskDate(task.timerMode === 'deadline' ? task.targetAt : task.dueAt);
   const isTimerDisabled = task.status !== 'active';
   
   // Calculate urgency level for timer ring visualization
@@ -107,6 +112,8 @@ export function TaskRow({
         >
           <span className="block break-words">{task.title}</span>
           <span className="timetag-task-metadata mt-1 flex flex-wrap gap-y-1 text-xs text-gray-500">
+            <span>{getWorkspaceLabel(task.workspace, workspaceEntries)}</span>
+            {taskDate && <span>{taskDate}</span>}
             {pomodoroPhaseLabel && <span>{pomodoroPhaseLabel}</span>}
             {task.timerMode === 'deadline' && <span>Until deadline</span>}
             {isApproachingRed(task, approachingRedWindowMinutes) && <span>Approaching red</span>}

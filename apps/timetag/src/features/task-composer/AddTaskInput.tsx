@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, forwardRef, useRef } from 'react';
+import React, { useEffect, useId, useState, forwardRef, useRef } from 'react';
 import { useTasks } from '@/store';
 import type { WorkspaceType, CreateTaskInput } from '@/domain/task.types';
 import {
@@ -13,6 +13,8 @@ import {
 } from '@/shared';
 import { Dropdown, DetailsPanel, type DropdownOption } from './components';
 import styles from './AddTaskInput.module.css';
+import { parseLocalDateTime } from '@/domain/task.date';
+import { DEFAULT_WORKSPACES } from '@/domain/workspaces';
 
 /**
  * Composer UI layout:
@@ -84,6 +86,12 @@ const POMODORO_PRESETS = [
 ];
 
 type TimerMode = 'duration' | 'deadline' | 'pomodoro';
+type DateField = 'deadline' | 'due';
+
+interface FormError {
+    field: DateField;
+    message: string;
+}
 
 export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(function AddTaskInput(
     { defaultWorkspace },
@@ -97,6 +105,9 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const [durationMin, setDurationMin] = useState(PRESETS[2].durationSec / 60);
     const [timerMode, setTimerMode] = useState<TimerMode>('duration');
     const [deadlineDate, setDeadlineDate] = useState('');
+    const [dueDate, setDueDate] = useState('');
+    const [workspace, setWorkspace] = useState<WorkspaceType | undefined>(undefined);
+    const [formError, setFormError] = useState<FormError | null>(null);
 
     // Pomodoro-specific settings
     const [pomoCycles, setPomoCycles] = useState(4);
@@ -110,8 +121,15 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const [autoResetEnabled, setAutoResetEnabled] = useState(false);
     const [overdueEnabled, setOverdueEnabled] = useState(false);
 
-    const { addTask, state } = useTasks();
+    const { addTask, state, workspaceEntries } = useTasks();
+    const composerWorkspaces = [...DEFAULT_WORKSPACES, ...workspaceEntries.filter((entry) => !DEFAULT_WORKSPACES.some((base) => base.id === entry.id))];
+    const requestedWorkspace = workspace ?? (defaultWorkspace && defaultWorkspace !== 'all' ? defaultWorkspace : state.workspace === 'all' ? 'work' : state.workspace);
+    const effectiveWorkspace = composerWorkspaces.some((entry) => entry.id === requestedWorkspace)
+        ? requestedWorkspace
+        : composerWorkspaces[0]?.id ?? 'work';
     const localInputRef = useRef<HTMLInputElement | null>(null);
+    const dateInputRef = useRef<HTMLInputElement | null>(null);
+    const formErrorId = useId();
 
     // Dropdown states
     const [presetOpen, setPresetOpen] = useState(false);
@@ -126,6 +144,26 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         } else {
             (ref as React.MutableRefObject<HTMLInputElement | null>).current = el;
         }
+    };
+
+    useEffect(() => {
+        if (!formError) return;
+
+        dateInputRef.current?.focus();
+    }, [formError]);
+
+    const showDateFieldError = (field: DateField, message: string) => {
+        setShowDetails(true);
+        setFormError({ field, message });
+    };
+
+    const clearDateFieldError = (field: DateField) => {
+        setFormError((current) => current?.field === field ? null : current);
+    };
+
+    const handleTimerModeChange = (mode: TimerMode) => {
+        setTimerMode(mode);
+        setFormError(null);
     };
 
     const handleSubmit = (e?: React.FormEvent) => {
@@ -144,20 +182,25 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                   : Math.max(1, Math.floor(Number(durationMin))) * 60;
 
         // Convert local datetime-local to UTC ISO string for correct server parsing
-        let targetAt: string | undefined = undefined;
-        if (timerMode === 'deadline' && deadlineDate) {
-            // deadlineDate is in format "2026-03-01T00:02" (local time from datetime-local input)
-            // Parse it as local time and convert to UTC ISO string
-            const localDate = new Date(deadlineDate + ':00'); // add seconds
-            targetAt = localDate.toISOString();
+        const targetAt = timerMode === 'deadline' ? parseLocalDateTime(deadlineDate) : undefined;
+        const dueAt = timerMode === 'deadline' ? undefined : (dueDate ? parseLocalDateTime(dueDate) : undefined);
+        if (timerMode === 'deadline' && !targetAt) {
+            showDateFieldError('deadline', 'A valid deadline date and time is required.');
+            return;
         }
+        if (dueDate && timerMode !== 'deadline' && !dueAt) {
+            showDateFieldError('due', 'Enter a valid due date and time.');
+            return;
+        }
+        setFormError(null);
 
         const taskData: CreateTaskInput = {
             title,
-            workspace: defaultWorkspace ?? state.workspace,
+            workspace: effectiveWorkspace,
             timerMode,
             durationSec,
-            targetAt,
+            targetAt: targetAt ?? undefined,
+            dueAt: dueAt ?? undefined,
             timerControls: {
                 autoStart: autoEnabled,
                 autoPlay: playEnabled,
@@ -187,6 +230,8 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         setDurationMin(preset.durationSec / 60);
         // reset deadline date
         setDeadlineDate('');
+        setDueDate('');
+        setWorkspace(undefined);
         
         // reset timer control toggles to default values
         setAutoEnabled(false);
@@ -212,7 +257,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
 
     // Handle mode selection
     const onModeSelect = (mode: TimerMode) => {
-        setTimerMode(mode);
+        handleTimerModeChange(mode);
         setModeOpen(false);
 
         // Apply presets based on mode
@@ -298,6 +343,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
             const hours = String(now.getHours()).padStart(2, '0');
             const minutes = String(now.getMinutes()).padStart(2, '0');
             setDeadlineDate(`${year}-${month}-${day}T${hours}:${minutes}`);
+            clearDateFieldError('deadline');
         }
         requestAnimationFrame(() => localInputRef.current?.focus());
     };
@@ -447,6 +493,9 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     timerMode={timerMode}
                     durationMin={durationMin}
                     deadlineDate={deadlineDate}
+                    dueDate={dueDate}
+                    workspace={effectiveWorkspace}
+                    workspaces={composerWorkspaces}
                     pomoCycles={pomoCycles}
                     pomoWorkMin={pomoWorkMin}
                     pomoShortBreakMin={pomoShortBreakMin}
@@ -456,9 +505,17 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     autoResetEnabled={autoResetEnabled}
                     overdueEnabled={overdueEnabled}
                     presetLabel={PRESETS.find((p) => p.id === presetId)?.label}
-                    onTimerModeChange={setTimerMode}
+                    onTimerModeChange={handleTimerModeChange}
                     onDurationMinChange={setDurationMin}
-                    onDeadlineDateChange={setDeadlineDate}
+                    onDeadlineDateChange={(date) => {
+                        setDeadlineDate(date);
+                        clearDateFieldError('deadline');
+                    }}
+                    onDueDateChange={(date) => {
+                        setDueDate(date);
+                        clearDateFieldError('due');
+                    }}
+                    onWorkspaceChange={setWorkspace}
                     onPomoCyclesChange={setPomoCycles}
                     onPomoWorkMinChange={setPomoWorkMin}
                     onPomoShortBreakMinChange={setPomoShortBreakMin}
@@ -467,8 +524,12 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     onPlayEnabledChange={setPlayEnabled}
                     onAutoResetEnabledChange={handleAutoResetChange}
                     onOverdueEnabledChange={handleOverdueChange}
+                    dateInputRef={dateInputRef}
+                    invalidField={formError?.field}
+                    formErrorId={formErrorId}
                 />
             )}
+            {formError && <p id={formErrorId} className="text-sm text-red-600" role="alert">{formError.message}</p>}
         </form>
     );
 });

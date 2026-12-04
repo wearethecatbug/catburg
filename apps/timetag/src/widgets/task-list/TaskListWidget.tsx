@@ -350,9 +350,6 @@ export function TaskListWidget() {
         />
 
         <section className="timetag-list-slot flex flex-col overflow-hidden" aria-label="Task list" tabIndex={-1}>
-          <div className="timetag-date-row">
-            <span className="timetag-today">Today</span>
-          </div>
           {/* List Controls + Composer area */}
           <div className="p-4 space-y-3 bg-white border-b border-gray-200">
             {/* Add Task Input (Composer) */}

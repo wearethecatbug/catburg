@@ -4,6 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Task } from "@/domain/task.types";
 import { getActivePomodoroConfig } from "@/domain/timer.logic";
 import { getTaskClock } from "@/entities/task/taskTime";
+import { formatTaskDate } from "@/domain/task.date";
+import { getWorkspaceLabel } from "@/domain/workspaces";
+import { useTasks } from "@/store";
 import styles from "./PinnedTasks.module.css";
 
 export interface PinChange {
@@ -251,14 +254,6 @@ function detail(task: Task): string {
     return `Pomodoro · ${getActivePomodoroConfig(task.pomodoro)?.cycles ?? 0} cycles`;
   return `Duration · ${Math.round(task.originalDurationSec / 60)} min`;
 }
-function workspaceLabel(workspace: string) {
-  return workspace === "work"
-    ? "Work"
-    : workspace === "home"
-      ? "Home"
-      : workspace;
-}
-
 export function PinnedTasks({
   controller,
   onBeforeLayoutChange,
@@ -266,6 +261,7 @@ export function PinnedTasks({
   onToggleStatus,
   onResetTimer,
 }: PinnedTasksProps) {
+  const { workspaceEntries } = useTasks();
   const { pinnedTasks, selectedTask, selectedIndex, collapsed, showDetails } =
     controller;
   const progress = selectedTask
@@ -359,9 +355,10 @@ export function PinnedTasks({
                       {pinnedTasks.map((task) => <span key={task.id}>{task.title}</span>)}
                     </span>
                   <p>
-                    <span>{workspaceLabel(selectedTask.workspace)}</span>
+                    <span>{getWorkspaceLabel(selectedTask.workspace, workspaceEntries)}</span>
                     <span className={styles.detailSeparator} aria-hidden="true"> · </span>
                     <span>{detail(selectedTask)}</span>
+                    {formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt) && <><span className={styles.detailSeparator} aria-hidden="true"> · </span><span>{formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt)}</span></>}
                   </p>
                 </div>
                 <div className={styles.clock}>
@@ -434,7 +431,7 @@ export function PinnedTasks({
               </div>
               {showDetails && (
                 <p id="pinned-task-details" className={styles.details}>
-                  Workspace: {workspaceLabel(selectedTask.workspace)}.{" "}
+                  Workspace: {getWorkspaceLabel(selectedTask.workspace, workspaceEntries)}.{" "}
                   {detail(selectedTask)}. Timer is {selectedTask.timerStatus}.
                 </p>
               )}
