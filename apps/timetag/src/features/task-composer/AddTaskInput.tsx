@@ -31,15 +31,19 @@ import { DEFAULT_WORKSPACES, getWorkspaceLabel } from '@/domain/workspaces';
 
 interface AddTaskInputProps {
     defaultWorkspace?: WorkspaceType;
+    defaultDurationMin?: number;
 }
 
 const PRESETS = [
     { id: '5', label: '5m', durationSec: 5 * 60 },
     { id: '10', label: '10m', durationSec: 10 * 60 },
+    { id: '15', label: '15m', durationSec: 15 * 60 },
     { id: '25', label: '25m', durationSec: 25 * 60 }, // default: 25m (pomodoro-friendly)
+    { id: '30', label: '30m', durationSec: 30 * 60 },
     { id: '45', label: '45m', durationSec: 45 * 60 },
     { id: '60', label: '1h', durationSec: 60 * 60 },
 ];
+const DEFAULT_DURATION_MIN = 25;
 
 // Deadline presets: quick dates from now
 const DEADLINE_PRESETS = [
@@ -105,15 +109,14 @@ interface FormError {
 }
 
 export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(function AddTaskInput(
-    { defaultWorkspace },
+    { defaultWorkspace, defaultDurationMin = DEFAULT_DURATION_MIN },
     ref,
 ) {
     const [value, setValue] = useState('');
-    const [presetId, setPresetId] = useState(PRESETS[2].id);
     const [pomodoroPresetId, setPomodoroPresetId] = useState(POMODORO_PRESETS[0].id);
     const [deadlinePresetId, setDeadlinePresetId] = useState(DEADLINE_PRESETS[0].id);
     const [showDetails, setShowDetails] = useState(false);
-    const [durationMin, setDurationMin] = useState(PRESETS[2].durationSec / 60);
+    const [durationOverride, setDurationOverride] = useState<number | null>(null);
     const [timerMode, setTimerMode] = useState<TimerMode>('duration');
     const [deadlineDate, setDeadlineDate] = useState('');
     const [dueDate, setDueDate] = useState('');
@@ -165,6 +168,8 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
 
         dateInputRef.current?.focus();
     }, [formError]);
+
+    const durationMin = durationOverride ?? defaultDurationMin;
 
     const showDateFieldError = (field: DateField, message: string) => {
         setShowDetails(true);
@@ -248,8 +253,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         // reset input, keep selected preset and mode
         setValue('');
         // reset duration input to preset value
-        const preset = PRESETS.find((p) => p.id === presetId) ?? PRESETS[2];
-        setDurationMin(preset.durationSec / 60);
+        setDurationOverride(null);
         // A deadline reset keeps its selected preset but starts the next task from a fresh local target.
         const selectedDeadlinePreset = DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId) ?? DEADLINE_PRESETS[0];
         setDeadlineDate(timerMode === 'deadline' ? getDeadlinePresetLocalDateTime(selectedDeadlinePreset) : '');
@@ -270,9 +274,8 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
 
     // when preset changes — update durationMin
     const onPresetSelect = (id: string) => {
-        setPresetId(id);
         const p = PRESETS.find((x) => x.id === id);
-        if (p) setDurationMin(p.durationSec / 60);
+        if (p) setDurationOverride(p.durationSec / 60);
         setPresetOpen(false);
         // keep focus on input for quick typing
         requestAnimationFrame(() => localInputRef.current?.focus());
@@ -293,9 +296,6 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         } else if (mode === 'deadline') {
             const dlPreset = DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId) ?? DEADLINE_PRESETS[0];
             setDeadlineDate(getDeadlinePresetLocalDateTime(dlPreset));
-        } else if (mode === 'duration') {
-            const preset = PRESETS.find((p) => p.id === presetId) ?? PRESETS[2];
-            setDurationMin(preset.durationSec / 60);
         }
 
         requestAnimationFrame(() => localInputRef.current?.focus());
@@ -317,7 +317,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
 
     // Prepare current preset label and options based on mode
     const currentPomodoroPreset = POMODORO_PRESETS.find((p) => p.id === pomodoroPresetId);
-    const currentDurationPreset = PRESETS.find((p) => p.id === presetId);
+    const currentDurationPreset = PRESETS.find((p) => p.durationSec === durationMin * 60);
     const currentDeadlinePreset = DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId);
     const currentPresetLabel = timerMode === 'pomodoro'
         ? currentPomodoroPreset?.label ?? 'Preset'
@@ -329,7 +329,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const compactDeadlinePresetLabel = currentDeadlinePreset?.id ?? 'Preset';
 
     const currentPresetOptions = timerMode === 'pomodoro' ? pomodoroPresetOptions : presetOptions;
-    const currentPresetId = timerMode === 'pomodoro' ? pomodoroPresetId : presetId;
+    const currentPresetId = timerMode === 'pomodoro' ? pomodoroPresetId : currentDurationPreset?.id ?? PRESETS[3].id;
 
     // Handlers for preset selection
     const handlePresetSelect = (id: string) => {
@@ -513,9 +513,9 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     playEnabled={playEnabled}
                     autoResetEnabled={autoResetEnabled}
                     overdueEnabled={overdueEnabled}
-                    presetLabel={PRESETS.find((p) => p.id === presetId)?.label}
+                    presetLabel={currentDurationPreset?.label}
                     onTimerModeChange={handleDetailsTimerModeChange}
-                    onDurationMinChange={setDurationMin}
+                    onDurationMinChange={setDurationOverride}
                     onDeadlineDateChange={(date) => {
                         setDeadlineDate(date);
                         clearDateFieldError('deadline');
