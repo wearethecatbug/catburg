@@ -285,6 +285,12 @@ function isGroupView(viewTarget: TransientTaskView | null): viewTarget is TaskGr
   return viewTarget != null && 'ids' in viewTarget;
 }
 
+function hasWorkspaceScope(workspace: WorkspaceType, entries?: readonly WorkspaceEntry[]): boolean {
+  // Legacy state fixtures can lack a registry snapshot; retain their saved
+  // workspace until a live entries array establishes that it was removed.
+  return workspace === 'all' || entries?.some((entry) => entry.id === workspace) !== false;
+}
+
 /** Scoped receipt views deliberately bypass saved filters but retain their saved sort order. */
 function selectRenderedTasks(state: TaskState): Task[] {
   const viewTarget = state.viewTarget;
@@ -394,13 +400,10 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       // A receipt group remains scoped across a peer/reload replacement. A
       // singleton View keeps its existing fallback behavior after replacement.
       const viewTarget = isGroupView(state.viewTarget) ? state.viewTarget : null;
-      const visibleIds = new Set(selectRenderedTasks({ ...state, tasks: action.payload, viewTarget }).map((task) => task.id));
       return {
         ...state,
         tasks: action.payload,
-        selectedIds: action.clearSelection
-          ? new Set()
-          : new Set([...state.selectedIds].filter((id) => visibleIds.has(id))),
+        selectedIds: action.clearSelection ? new Set() : state.selectedIds,
         // A confirmed peer/reload snapshot supersedes local deletion history.
         undoGeneration: state.undoGeneration + 1,
         lifecyclePointers: new Map(),
@@ -530,9 +533,11 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
 
     case 'RETURN_TO_SAVED_VIEW':
       if (!isGroupView(state.viewTarget)) return state;
+      const savedView = state.viewTarget.savedView;
       return {
         ...state,
-        ...state.viewTarget.savedView,
+        ...savedView,
+        workspace: hasWorkspaceScope(savedView.workspace, state.workspaceEntries) ? savedView.workspace : 'all',
         selectedIds: new Set(),
         viewTarget: null,
       };
@@ -600,8 +605,18 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
     // Query actions
     case 'SET_WORKSPACE':
       return { ...state, workspace: action.payload, selectedIds: new Set(), viewTarget: null };
-    case 'SET_WORKSPACE_ENTRIES':
-      return { ...state, workspaceEntries: action.payload };
+    case 'SET_WORKSPACE_ENTRIES': {
+      // Registry updates may remove defaults as well as custom entries. A
+      // receipt remains open, but its stale underlying tab still falls back.
+      if (hasWorkspaceScope(state.workspace, action.payload))
+        return { ...state, workspaceEntries: action.payload };
+      return {
+        ...state,
+        workspace: 'all',
+        workspaceEntries: action.payload,
+        selectedIds: new Set(),
+      };
+    }
     case 'REFRESH_QUERY_CLOCK':
       return state.queryNowMs === action.payload ? state : { ...state, queryNowMs: action.payload };
 
@@ -874,7 +889,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   // Accept an external snapshot through the same synchronous owner before the
   // persistence layer advances its confirmed raw baseline.
   applyExternalRef.current = (tasks, clearSelection) => {
-    const nowIso = new Date().toISOString();
+    const now = new Date();
+    const nowIso = now.toISOString();
     const reconciledTasks = tasks.map((task) => (
       isRunnableTask(task) && shouldTickTimer(task)
         ? { ...task, ...(tickTimer(task, nowIso) ?? {}) }
@@ -882,7 +898,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     ));
     taskOrdersRef.current = new Map(reconciledTasks.map((task, index) => [task.id, index]));
     nextTaskOrderRef.current = -1;
-    applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, clearSelection, queryNowMs: Date.now() }, false);
+    applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, clearSelection, queryNowMs: now.getTime() }, false);
   };
 
   const dispatchWithIntent = useCallback((action: QueryStampedAction) => {
