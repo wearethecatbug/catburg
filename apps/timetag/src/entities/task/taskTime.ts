@@ -1,6 +1,18 @@
-import type { Task } from "@/domain/task.types";
+import type { Task, WorkspaceType } from "@/domain/task.types";
 import { getTimeDisplay } from "@/shared/utils/formatTime";
 import { formatMmSs, getActivePomodoroConfig } from "@/domain/timer.logic";
+import { DEFAULT_WORKSPACES, getWorkspaceLabel, type WorkspaceEntry } from "@/domain/workspaces";
+
+/** Keeps unknown stored IDs intelligible without altering workspace identity. */
+export function getReadableWorkspaceLabel(
+  id: WorkspaceType,
+  entries: readonly WorkspaceEntry[] = DEFAULT_WORKSPACES,
+): string {
+  const label = getWorkspaceLabel(id, entries);
+  const isKnown = entries.some((entry) => entry.id === id) ||
+    DEFAULT_WORKSPACES.some((entry) => entry.id === id);
+  return isKnown ? label : `Unknown workspace (${id})`;
+}
 
 export function getTaskClock(task: Task): string {
   if (task.timerMode === "pomodoro") return formatMmSs(task.remainingSec);

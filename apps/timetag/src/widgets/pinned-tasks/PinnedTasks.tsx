@@ -3,9 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Task } from "@/domain/task.types";
 import { getActivePomodoroConfig } from "@/domain/timer.logic";
-import { getTaskClock } from "@/entities/task/taskTime";
+import { getReadableWorkspaceLabel, getTaskClock } from "@/entities/task/taskTime";
 import { formatTaskDate } from "@/domain/task.date";
-import { getWorkspaceLabel } from "@/domain/workspaces";
 import { useTasks } from "@/store";
 import styles from "./PinnedTasks.module.css";
 
@@ -355,7 +354,7 @@ export function PinnedTasks({
                       {pinnedTasks.map((task) => <span key={task.id}>{task.title}</span>)}
                     </span>
                   <p>
-                    <span>{getWorkspaceLabel(selectedTask.workspace, workspaceEntries)}</span>
+                    <span>{getReadableWorkspaceLabel(selectedTask.workspace, workspaceEntries)}</span>
                     <span className={styles.detailSeparator} aria-hidden="true"> · </span>
                     <span>{detail(selectedTask)}</span>
                     {formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt) && <><span className={styles.detailSeparator} aria-hidden="true"> · </span><span>{formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt)}</span></>}
@@ -431,7 +430,7 @@ export function PinnedTasks({
               </div>
               {showDetails && (
                 <p id="pinned-task-details" className={styles.details}>
-                  Workspace: {getWorkspaceLabel(selectedTask.workspace, workspaceEntries)}.{" "}
+                  Workspace: {getReadableWorkspaceLabel(selectedTask.workspace, workspaceEntries)}.{" "}
                   {detail(selectedTask)}. Timer is {selectedTask.timerStatus}.
                 </p>
               )}

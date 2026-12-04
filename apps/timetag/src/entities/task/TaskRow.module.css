@@ -6,6 +6,7 @@
 .time {
   grid-column: 4;
   grid-row: 1;
+  width: 112px;
   min-width: 112px;
   text-align: right;
 }
@@ -17,7 +18,7 @@
   font-size: 1.125rem;
   line-height: 1.5rem;
   letter-spacing: -0.025em;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .status {
@@ -26,6 +27,11 @@
   color: var(--tt-muted);
   font-size: 0.75rem;
   line-height: 1rem;
+}
+
+.metadata > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .play {
@@ -69,6 +75,15 @@
 }
 
 @media (hover: hover) {
+  .pin[aria-pressed='false'] {
+    opacity: 0;
+  }
+
+  .row:hover .pin:not(:disabled),
+  .row:focus-within .pin:not(:disabled) {
+    opacity: 1;
+  }
+
   .pin:not(:disabled):hover {
     background: var(--tt-hover);
     color: var(--tt-accent);
@@ -98,6 +113,7 @@
   .time {
     grid-column: 3;
     grid-row: 2;
+    justify-self: end;
   }
 
   .play {
@@ -109,5 +125,9 @@
   .actions {
     grid-column: 4;
     grid-row: 1;
+  }
+
+  .pin {
+    display: none;
   }
 }

@@ -13,9 +13,8 @@ import {
 } from '@/shared';
 import { getUrgencyLevel, isApproachingRed } from '@/domain/task.urgency';
 import { getActivePomodoroConfig } from '@/domain/timer.logic';
-import { getTaskClock, getTaskTimeDescription } from './taskTime';
+import { getReadableWorkspaceLabel, getTaskClock, getTaskTimeDescription } from './taskTime';
 import { formatTaskDate } from '@/domain/task.date';
-import { getWorkspaceLabel } from '@/domain/workspaces';
 import { useTasks } from '@/store';
 import styles from './TaskRow.module.css';
 
@@ -111,8 +110,8 @@ export function TaskRow({
             }`}
         >
           <span className="block break-words">{task.title}</span>
-          <span className="timetag-task-metadata mt-1 flex flex-wrap gap-y-1 text-xs text-gray-500">
-            <span>{getWorkspaceLabel(task.workspace, workspaceEntries)}</span>
+          <span className={`timetag-task-metadata ${styles.metadata} mt-1 flex flex-wrap gap-y-1 text-xs text-gray-500`}>
+            <span>{getReadableWorkspaceLabel(task.workspace, workspaceEntries)}</span>
             {taskDate && <span>{taskDate}</span>}
             {pomodoroPhaseLabel && <span>{pomodoroPhaseLabel}</span>}
             {task.timerMode === 'deadline' && <span>Until deadline</span>}
@@ -162,6 +161,12 @@ export function TaskRow({
             focusFallback={() => document.querySelector<HTMLElement>('[aria-label="Task list"]')}
         >
           <DropdownItem onClick={() => onResetTimer(task.id)}>Reset timer</DropdownItem>
+          <DropdownItem
+            onClick={() => onTogglePin(task.id)}
+            disabled={task.status !== 'active'}
+          >
+            {task.pinned ? 'Unpin task' : 'Pin task'}
+          </DropdownItem>
           <DropdownItem onClick={() => onToggleStatus(task.id)}>
             {task.status === 'done' ? 'Reopen' : 'Mark as done'}
           </DropdownItem>
