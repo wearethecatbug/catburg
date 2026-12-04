@@ -75,7 +75,7 @@ export function TaskRow({
 
   return (
       <div
-          className={`${styles.row} grid gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 transition-colors hover:bg-gray-50 ${
+          className={`${styles.row} grid gap-x-3 gap-y-2 border-b border-gray-100 px-4 transition-colors hover:bg-gray-50 ${
               task.timerStatus === 'running' ? 'bg-[var(--tt-running-bg)]' : isSelected ? 'bg-blue-50' : ''
           }`}
           data-running={task.timerStatus === 'running'}

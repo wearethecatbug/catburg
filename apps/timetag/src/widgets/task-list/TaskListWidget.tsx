@@ -44,7 +44,17 @@ export function TaskListWidget() {
     getSelectedVisibleTaskIds,
   } = useTasks();
   const { toasts, showToast, removeToast } = useToast();
-  const { theme, selectTheme } = useThemePreference();
+  const {
+    appearance,
+    defaultDurationMin,
+    density,
+    nightShiftLampOn,
+    theme,
+    selectAppearance,
+    selectDefaultDuration,
+    selectDensity,
+    selectNightShiftLamp,
+  } = useThemePreference();
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -311,8 +321,18 @@ export function TaskListWidget() {
   };
 
   return (
-    <div ref={shellRef} className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme}>
-      <Header theme={theme} onThemeChange={selectTheme} />
+    <div ref={shellRef} className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme} data-density={density}>
+      <Header
+        appearance={appearance}
+        defaultDurationMin={defaultDurationMin}
+        density={density}
+        nightShiftLampOn={nightShiftLampOn}
+        theme={theme}
+        onAppearanceChange={selectAppearance}
+        onDefaultDurationChange={selectDefaultDuration}
+        onDensityChange={selectDensity}
+        onNightShiftLampChange={selectNightShiftLamp}
+      />
       <div ref={contentRef} className="timetag-content">
         <nav className="timetag-navigation-shell" aria-label="Planner navigation">
           <WorkspaceSwitch />
@@ -353,7 +373,7 @@ export function TaskListWidget() {
           {/* List Controls + Composer area */}
           <div className="p-4 space-y-3 bg-white border-b border-gray-200">
             {/* Add Task Input (Composer) */}
-            <AddTaskInput ref={addInputRef} />
+            <AddTaskInput ref={addInputRef} defaultDurationMin={defaultDurationMin} />
 
             {/* Search + Tools Row */}
             <div className="flex gap-3 items-center">
