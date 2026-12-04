@@ -18,6 +18,7 @@ export function StatusFilters() {
     filter: { ...state.filter, status: 'all' },
     sort: state.sort,
     searchQuery: state.searchQuery,
+    workspaceEntries: state.workspaceEntries,
   });
   const counts = currentTasks.reduce<Record<TaskStatus, number>>((result, task) => {
     result[task.status] += 1;

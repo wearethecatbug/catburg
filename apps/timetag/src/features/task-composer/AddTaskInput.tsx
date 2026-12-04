@@ -14,7 +14,7 @@ import {
 import { Dropdown, DetailsPanel, type DropdownOption } from './components';
 import styles from './AddTaskInput.module.css';
 import { parseLocalDateTime } from '@/domain/task.date';
-import { DEFAULT_WORKSPACES } from '@/domain/workspaces';
+import { DEFAULT_WORKSPACES, getWorkspaceLabel } from '@/domain/workspaces';
 
 /**
  * Composer UI layout:
@@ -122,7 +122,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const [overdueEnabled, setOverdueEnabled] = useState(false);
 
     const { addTask, state, workspaceEntries } = useTasks();
-    const composerWorkspaces = [...DEFAULT_WORKSPACES, ...workspaceEntries.filter((entry) => !DEFAULT_WORKSPACES.some((base) => base.id === entry.id))];
+    const composerWorkspaces = [
+        ...DEFAULT_WORKSPACES.map((entry) => ({ ...entry, label: getWorkspaceLabel(entry.id, workspaceEntries) })),
+        ...workspaceEntries.filter((entry) => !DEFAULT_WORKSPACES.some((base) => base.id === entry.id)),
+    ];
     const requestedWorkspace = workspace ?? (defaultWorkspace && defaultWorkspace !== 'all' ? defaultWorkspace : state.workspace === 'all' ? 'work' : state.workspace);
     const effectiveWorkspace = composerWorkspaces.some((entry) => entry.id === requestedWorkspace)
         ? requestedWorkspace
