@@ -84,6 +84,16 @@ export function TaskListWidget() {
     setCompactAnchorReserve(0);
   }, [setCompactAnchorReserve]);
 
+  const releaseCompactReserveIfNatural = useCallback(() => {
+    const content = contentRef.current;
+    if (!content || reserveRef.current <= 0.01) return;
+
+    const naturalMaximum = Math.max(0, getCompactNaturalMaximum());
+    if (content.scrollTop <= naturalMaximum + 0.5) {
+      setCompactAnchorReserve(0);
+    }
+  }, [getCompactNaturalMaximum, setCompactAnchorReserve]);
+
   const captureCompactAnchor = useCallback(() => {
     const content = contentRef.current;
     const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
@@ -107,7 +117,11 @@ export function TaskListWidget() {
     const anchor = lifecycleAnchorRef.current;
     const content = contentRef.current;
     const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
-    if (!anchor || !content || !pinned || !window.matchMedia('(max-width: 1023px)').matches) return;
+    if (!content || !pinned || !window.matchMedia('(max-width: 1023px)').matches) return;
+    if (!anchor) {
+      releaseCompactReserveIfNatural();
+      return;
+    }
 
     const pinnedHeightDelta = pinned.getBoundingClientRect().height - anchor.pinnedHeight;
     if (Math.abs(pinnedHeightDelta) <= 0.01 && reserveRef.current <= 0.01) {
@@ -130,7 +144,7 @@ export function TaskListWidget() {
     }
 
     lifecycleAnchorRef.current = null;
-  }, [getCompactNaturalMaximum, state.tasks, setCompactAnchorReserve]);
+  }, [getCompactNaturalMaximum, releaseCompactReserveIfNatural, state, setCompactAnchorReserve]);
 
   useEffect(() => {
     const content = contentRef.current;
@@ -143,11 +157,10 @@ export function TaskListWidget() {
       }
       expectedScrollTopRef.current = null;
       lifecycleAnchorRef.current = null;
-      const naturalMaximum = Math.max(0, getCompactNaturalMaximum());
       // Keep the remaining reserve only while removing it would clamp an
       // intentional scroll. It is released as soon as the user returns to
       // the natural scroll range.
-      if (content.scrollTop <= naturalMaximum + 0.5) setCompactAnchorReserve(0);
+      releaseCompactReserveIfNatural();
     };
     const releaseForResize = () => clearCompactAnchor();
     content.addEventListener('scroll', releaseForUserScroll, { passive: true });
@@ -158,7 +171,7 @@ export function TaskListWidget() {
       window.removeEventListener('resize', releaseForResize);
       window.visualViewport?.removeEventListener('resize', releaseForResize);
     };
-  }, [clearCompactAnchor, getCompactNaturalMaximum, setCompactAnchorReserve]);
+  }, [clearCompactAnchor, releaseCompactReserveIfNatural]);
 
   useEffect(() => {
     const syncUsableViewport = () => {
