@@ -70,42 +70,61 @@ export function useThemePreference() {
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     setSystemDark(media.matches);
-    const applyStoredPreferences = () => {
-      try {
-        const storedAppearance = window.localStorage.getItem(APPEARANCE_STORAGE_KEY);
-        const storedDensity = window.localStorage.getItem(DENSITY_STORAGE_KEY);
-        const storedLamp = window.localStorage.getItem(NIGHT_SHIFT_LAMP_STORAGE_KEY);
-        const storedDuration = window.localStorage.getItem(DEFAULT_DURATION_STORAGE_KEY);
-        setAppearance(isAppearance(storedAppearance) ? storedAppearance : DEFAULT_APPEARANCE);
-        setDensity(isDensity(storedDensity) ? storedDensity : DEFAULT_DENSITY);
-        setNightShiftLampOn(parseLamp(storedLamp));
-        setDefaultDurationMin(parseDefaultDuration(storedDuration));
-      } catch {
-        // Deterministic defaults remain usable in restricted browser contexts.
-      }
+    const applyStoredAppearance = (storage: Storage) => {
+      const storedAppearance = storage.getItem(APPEARANCE_STORAGE_KEY);
+      setAppearance(isAppearance(storedAppearance) ? storedAppearance : DEFAULT_APPEARANCE);
+    };
+    const applyStoredDensity = (storage: Storage) => {
+      const storedDensity = storage.getItem(DENSITY_STORAGE_KEY);
+      setDensity(isDensity(storedDensity) ? storedDensity : DEFAULT_DENSITY);
+    };
+    const applyStoredLamp = (storage: Storage) => {
+      setNightShiftLampOn(parseLamp(storage.getItem(NIGHT_SHIFT_LAMP_STORAGE_KEY)));
+    };
+    const applyStoredDuration = (storage: Storage) => {
+      setDefaultDurationMin(parseDefaultDuration(storage.getItem(DEFAULT_DURATION_STORAGE_KEY)));
+    };
+    const applyStoredPreferences = (storage: Storage) => {
+      const storedAppearance = storage.getItem(APPEARANCE_STORAGE_KEY);
+      const storedDensity = storage.getItem(DENSITY_STORAGE_KEY);
+      const storedLamp = storage.getItem(NIGHT_SHIFT_LAMP_STORAGE_KEY);
+      const storedDuration = storage.getItem(DEFAULT_DURATION_STORAGE_KEY);
+      setAppearance(isAppearance(storedAppearance) ? storedAppearance : DEFAULT_APPEARANCE);
+      setDensity(isDensity(storedDensity) ? storedDensity : DEFAULT_DENSITY);
+      setNightShiftLampOn(parseLamp(storedLamp));
+      setDefaultDurationMin(parseDefaultDuration(storedDuration));
     };
 
-    applyStoredPreferences();
+    try {
+      applyStoredPreferences(window.localStorage);
+    } catch {
+      // Deterministic defaults remain usable in restricted browser contexts.
+    }
+
     const updateSystemTheme = () => setSystemDark(media.matches);
     const updateFromPeer = (event: StorageEvent) => {
-      let storage: Storage;
       try {
-        storage = window.localStorage;
+        const storage = window.localStorage;
+        if (event.storageArea !== storage) return;
+        if (event.key === null) {
+          applyStoredPreferences(storage);
+          return;
+        }
+        if (event.key === APPEARANCE_STORAGE_KEY) {
+          applyStoredAppearance(storage);
+        }
+        if (event.key === DENSITY_STORAGE_KEY) {
+          applyStoredDensity(storage);
+        }
+        if (event.key === NIGHT_SHIFT_LAMP_STORAGE_KEY) {
+          applyStoredLamp(storage);
+        }
+        if (event.key === DEFAULT_DURATION_STORAGE_KEY) {
+          applyStoredDuration(storage);
+        }
       } catch {
+        // The current in-memory preferences remain usable when storage reads fail.
         return;
-      }
-      if (event.storageArea !== storage) return;
-      if (event.key === null || event.key === APPEARANCE_STORAGE_KEY) {
-        setAppearance(isAppearance(event.newValue) ? event.newValue : DEFAULT_APPEARANCE);
-      }
-      if (event.key === null || event.key === DENSITY_STORAGE_KEY) {
-        setDensity(isDensity(event.newValue) ? event.newValue : DEFAULT_DENSITY);
-      }
-      if (event.key === null || event.key === NIGHT_SHIFT_LAMP_STORAGE_KEY) {
-        setNightShiftLampOn(parseLamp(event.newValue));
-      }
-      if (event.key === null || event.key === DEFAULT_DURATION_STORAGE_KEY) {
-        setDefaultDurationMin(parseDefaultDuration(event.newValue));
       }
     };
 
