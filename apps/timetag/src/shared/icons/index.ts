@@ -13,6 +13,7 @@ export {
   PlayIcon,
   PauseIcon,
   RestartIcon,
+  PinIcon,
   SortIcon,
   FilterIcon,
   MenuIcon,
