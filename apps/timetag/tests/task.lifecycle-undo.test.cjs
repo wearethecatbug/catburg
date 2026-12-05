@@ -114,6 +114,39 @@ test('lifecycle Undo is rejected after a persisted snapshot supersedes its recei
   assert.equal(afterUndo.tasks[0].pinned, false);
 });
 
+test('sequential single Done receipts remain task-bound when Reopen invalidates only the older task', () => {
+  const a = task('A', { pinned: true });
+  const b = task('B', { timerStatus: 'paused', remainingSec: 444 });
+  const initial = stateWith([a, b]);
+  const doneA = taskReducer(initial, {
+    type: 'TRANSITION_TASKS',
+    payload: { ids: [a.id], status: 'done', nowIso: at(10) },
+  });
+  const [receiptA] = records(initial, doneA, [a.id]);
+  const doneB = taskReducer(doneA, {
+    type: 'TRANSITION_TASKS',
+    payload: { ids: [b.id], status: 'done', nowIso: at(11) },
+  });
+  const [receiptB] = records(doneA, doneB, [b.id]);
+  const reopenedA = taskReducer(doneB, {
+    type: 'TRANSITION_TASKS',
+    payload: { ids: [a.id], status: 'active', nowIso: at(12) },
+  });
+  const staleAUndo = taskReducer(reopenedA, {
+    type: 'UNDO_LIFECYCLE',
+    payload: { records: [receiptA], generation: 0 },
+  });
+  const restoredB = taskReducer(staleAUndo, {
+    type: 'UNDO_LIFECYCLE',
+    payload: { records: [receiptB], generation: 0 },
+  });
+
+  assert.strictEqual(staleAUndo, reopenedA, 'Reopen invalidates only A’s older Done receipt');
+  assert.equal(staleAUndo.tasks.find((item) => item.id === b.id).status, 'done', 'A’s stale receipt cannot consume B’s receipt');
+  assert.deepEqual(restoredB.tasks.find((item) => item.id === b.id), b, 'the later B receipt restores only B’s predecessor');
+  assert.deepEqual(restoredB.tasks.find((item) => item.id === a.id), reopenedA.tasks.find((item) => item.id === a.id), 'B Undo preserves the independent Reopen of A');
+});
+
 test('Select all follows an explicit Done view target despite a retained search, then deletes only that target', () => {
   const doneA = task('done-a', { status: 'done', pinned: false, timerStatus: 'paused' });
   const hiddenB = task('hidden-b', { status: 'done', pinned: false, timerStatus: 'paused' });

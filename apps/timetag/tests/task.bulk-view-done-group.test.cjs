@@ -155,3 +155,51 @@ test('rapid Done groups keep distinct result views and return from an empty scop
   assert.equal(returned.workspace, initial.workspace, 'return after an empty group restores workspace context');
   assert.deepEqual(returned.sort, initial.sort, 'return after an empty group restores sort context');
 });
+
+test('Group A and B can be revisited around single C before Return restores the original Active context', () => {
+  const a = task('A');
+  const b = task('B');
+  const c = task('C');
+  const initial = stateWith([a, b, c], {
+    workspace: 'work',
+    searchQuery: 'Task',
+    filter: {
+      status: 'active',
+      urgency: { normal: true, warn: false, danger: false, overdue: false },
+      approachingRed: { enabled: false, windowMinutes: 10 },
+      mode: { duration: true, pomodoro: false, deadline: false },
+      hasReminders: 'any',
+    },
+  });
+  assert.deepEqual(idsInView(initial), [a.id, b.id, c.id], 'A, B, and C are initially visible through the retained Active workspace, filter, and search');
+  const groupDone = taskReducer(initial, {
+    type: 'TRANSITION_TASKS',
+    payload: { ids: [a.id, b.id], status: 'done', nowIso: at(10) },
+  });
+  const singleDone = taskReducer(groupDone, {
+    type: 'TRANSITION_TASKS',
+    payload: { ids: [c.id], status: 'done', nowIso: at(11) },
+  });
+  const firstGroupView = taskReducer(singleDone, {
+    type: 'SHOW_TARGETS',
+    payload: { ids: [a.id, b.id], status: 'done' },
+  });
+  const singleView = taskReducer(firstGroupView, {
+    type: 'SHOW_TARGET',
+    payload: { id: c.id, status: 'done' },
+  });
+  const secondGroupView = taskReducer(singleView, {
+    type: 'SHOW_TARGETS',
+    payload: { ids: [a.id, b.id], status: 'done' },
+  });
+  const returned = taskReducer(secondGroupView, { type: 'RETURN_TO_SAVED_VIEW' });
+
+  assert.deepEqual(idsInView(firstGroupView), [a.id, b.id], 'the first group receipt excludes single C');
+  assert.deepEqual(idsInView(singleView), [c.id], 'the single receipt remains task-bound between group views');
+  assert.deepEqual(idsInView(secondGroupView), [a.id, b.id], 'reopening the group restores its own receipt members');
+  assert.equal(returned.viewTarget, null, 'Return closes the group receipt view');
+  assert.equal(returned.workspace, initial.workspace, 'Return restores the original workspace');
+  assert.equal(returned.searchQuery, initial.searchQuery, 'Return restores the original search');
+  assert.deepEqual(returned.filter, initial.filter, 'Return restores the original Active filter after group to C to group');
+  assert.deepEqual(returned.sort, initial.sort, 'Return restores the original sort');
+});
