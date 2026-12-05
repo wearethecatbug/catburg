@@ -38,11 +38,19 @@ export function useMenuPlacement(isOpen: boolean, align: 'left' | 'right' = 'lef
       if (!trigger || !menu) return;
 
       const triggerRect = trigger.getBoundingClientRect();
-      const naturalHeight = menu.scrollHeight;
+      const computedStyle = window.getComputedStyle(menu);
+      const verticalBorder = Number.parseFloat(computedStyle.borderTopWidth) + Number.parseFloat(computedStyle.borderBottomWidth);
+      // scrollHeight excludes borders. Placement must compare the complete
+      // border-box popup with the available viewport space.
+      const naturalHeight = menu.scrollHeight + verticalBorder;
       const naturalWidth = menu.scrollWidth;
       const below = window.innerHeight - triggerRect.bottom - 8;
-      const above = triggerRect.top - 8;
-      const openDownward = naturalHeight <= below || below >= above;
+      // Reserve both the viewport edge and the trigger-to-menu gap above.
+      const above = Math.max(0, triggerRect.top - 16);
+      const topEdgeFallback = above < 48 && below > above;
+      // A complete menu opens down; every other ordinary case opens above.
+      // At the narrow top edge, retain the larger reachable downward area.
+      const openDownward = naturalHeight <= below || topEdgeFallback;
       const availableHeight = Math.max(0, openDownward ? below : above);
       const unclampedLeft = align === 'right'
         ? triggerRect.right - naturalWidth

@@ -17,16 +17,9 @@ import { parseLocalDateTime } from '@/domain/task.date';
 import { DEFAULT_WORKSPACES, getWorkspaceLabel } from '@/domain/workspaces';
 
 /**
- * Composer UI layout:
- * [ Title ] [ Mode ▾ ] [ Preset ▾ ] [ Details ] [ Add ]
- *
- * Enter submits. Details раскрывает дополнительные поля (mode/duration).
- *
- * Changes:
- * - Added 'pomodoro' timerMode
- * - Added mode selector button (with chevron)
- * - PRESETS now include 25m and default is 25m
- * - Details panel reflects the selected mode
+ * Composer keeps title, mode/preset, a compact calendar toggle, and submit
+ * controls in the same form while the expanded panel owns optional date and
+ * workspace fields.
  */
 
 interface AddTaskInputProps {
@@ -464,19 +457,24 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     />
                 )}
 
-                {/* Details toggle */}
+                {/* Calendar, workspace and optional-date controls */}
                 <div className="flex-shrink-0">
                     <button
                         type="button"
                         onClick={() => setShowDetails((s) => !s)}
-                        className="flex items-center gap-1 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white text-gray-700 hover:bg-gray-50"
+                        onKeyDown={(event) => {
+                            if (event.key !== 'Escape' || !showDetails) return;
+                            event.preventDefault();
+                            setShowDetails(false);
+                        }}
+                        className="timetag-composer-calendar-trigger flex items-center gap-1 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white text-gray-700 hover:bg-gray-50"
                         aria-expanded={showDetails}
                         aria-controls="task-composer-details"
-                        aria-label="Show details"
-                        title="Show details"
+                        aria-label={showDetails ? 'Hide calendar, workspace, and optional date' : 'Show calendar, workspace, and optional date'}
+                        title={showDetails ? 'Hide calendar controls' : 'Show calendar controls'}
                     >
                         <CalendarIcon size="sm" aria-hidden />
-                        <span className={styles.detailsLabel}>Details</span>
+                        <span className="sr-only">Calendar</span>
                     </button>
                 </div>
 
@@ -486,7 +484,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                 <div className={styles.add}>
                     <button
                         type="submit"
-                        className="flex items-center gap-2 px-3 py-2 bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-700"
+                        className="timetag-composer-add flex items-center gap-2 px-3 py-2 bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-700"
                         aria-label="Add task"
                         title="Add task"
                     >

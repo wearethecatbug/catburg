@@ -87,6 +87,7 @@ export function FilterDropdown() {
                 />
               </div>
           ))}
+          <p className="mt-1 text-xs text-gray-500">Red means less than 20% remaining.</p>
         </fieldset>
 
         <DropdownDivider />
@@ -126,7 +127,7 @@ export function FilterDropdown() {
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setARWindow(w.value); }}
                         aria-pressed={state.filter.approachingRed.windowMinutes === w.value}
-                        className={`px-2 py-1 text-xs rounded ${
+                        className={`timetag-menu-option px-2 py-1 text-xs rounded ${
                             state.filter.approachingRed.windowMinutes === w.value
                                 ? 'bg-blue-600 text-white'
                                 : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
@@ -147,21 +148,21 @@ export function FilterDropdown() {
             <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); setHasReminders('any'); }}
-                className={`px-2 py-1 text-xs rounded ${state.filter.hasReminders === 'any' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}
+                className={`timetag-menu-option px-2 py-1 text-xs rounded ${state.filter.hasReminders === 'any' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}
             >
               Any
             </button>
             <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); setHasReminders('yes'); }}
-                className={`px-2 py-1 text-xs rounded ${state.filter.hasReminders === 'yes' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}
+                className={`timetag-menu-option px-2 py-1 text-xs rounded ${state.filter.hasReminders === 'yes' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}
             >
               Yes
             </button>
             <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); setHasReminders('no'); }}
-                className={`px-2 py-1 text-xs rounded ${state.filter.hasReminders === 'no' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}
+                className={`timetag-menu-option px-2 py-1 text-xs rounded ${state.filter.hasReminders === 'no' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}
             >
               No
             </button>
@@ -211,7 +212,7 @@ export function FilterDropdown() {
           <button
               type="button"
               onClick={(e) => { e.stopPropagation(); clearFilters(); }}
-              className="px-3 py-1 text-sm rounded bg-gray-100 text-gray-700 hover:bg-gray-200"
+              className="timetag-menu-option px-3 py-1 text-sm rounded bg-gray-100 text-gray-700 hover:bg-gray-200"
           >
             Clear
           </button>
@@ -219,7 +220,7 @@ export function FilterDropdown() {
           <button
               type="button"
               data-dropdown-close
-              className="px-3 py-1 text-sm rounded bg-blue-600 text-white hover:bg-blue-700"
+              className="timetag-menu-option px-3 py-1 text-sm rounded bg-blue-600 text-white hover:bg-blue-700"
           >
             Apply
           </button>
