@@ -253,6 +253,10 @@ function detail(task: Task): string {
     return `Pomodoro · ${getActivePomodoroConfig(task.pomodoro)?.cycles ?? 0} cycles`;
   return `Duration · ${Math.round(task.originalDurationSec / 60)} min`;
 }
+function displayClock(task: Task): string {
+  const clock = getTaskClock(task);
+  return clock === '00:00' ? '0:00' : clock;
+}
 export function PinnedTasks({
   controller,
   onBeforeLayoutChange,
@@ -263,6 +267,22 @@ export function PinnedTasks({
   const { workspaceEntries } = useTasks();
   const { pinnedTasks, selectedTask, selectedIndex, collapsed, showDetails } =
     controller;
+  const isRestartable = selectedTask?.status === 'active'
+    && selectedTask.timerStatus === 'expired'
+    && selectedTask.timerMode !== 'deadline';
+  const isOverdueDeadline = selectedTask?.status === 'active'
+    && selectedTask.timerMode === 'deadline'
+    && selectedTask.remainingSec <= 0
+    && selectedTask.timerStatus !== 'paused';
+  const handleTimerAction = () => {
+    if (!selectedTask) return;
+    if (isRestartable) {
+      onResetTimer(selectedTask.id);
+      onToggleTimer(selectedTask.id);
+      return;
+    }
+    onToggleTimer(selectedTask.id);
+  };
   const progress = selectedTask
     ? Math.max(
         0,
@@ -274,6 +294,7 @@ export function PinnedTasks({
         ),
       )
     : 0;
+  const selectedClock = selectedTask ? displayClock(selectedTask) : '';
   return (
     <section
       className={`${styles.slot} timetag-pinned-slot ${collapsed ? styles.collapsed : ""}`}
@@ -362,17 +383,19 @@ export function PinnedTasks({
                 </div>
                 <div className={styles.clock}>
                   <strong
-                    data-long-time={getTaskClock(selectedTask).length > 8}
+                    data-long-time={selectedClock.length > 8}
                   >
-                    {getTaskClock(selectedTask)}
+                    {selectedClock}
                   </strong>
                   <span>
-                    {selectedTask.timerStatus === "running"
-                      ? "Running"
-                      : selectedTask.timerStatus === "paused"
-                        ? "Paused"
-                        : selectedTask.timerStatus === "expired"
-                          ? "Expired"
+                    {isOverdueDeadline
+                      ? "Overdue"
+                      : selectedTask.timerStatus === "running"
+                        ? "Running"
+                        : selectedTask.timerStatus === "paused"
+                          ? "Paused"
+                          : selectedTask.timerStatus === "expired"
+                          ? "Time is up"
                           : "Ready"}
                   </span>
                 </div>
@@ -395,10 +418,10 @@ export function PinnedTasks({
                   <button
                     type="button"
                     className={styles.primary}
-                    onClick={() => onToggleTimer(selectedTask.id)}
-                    disabled={selectedTask.timerStatus === "expired"}
+                    onClick={handleTimerAction}
+                    disabled={isOverdueDeadline || selectedTask.status !== 'active'}
                   >
-                    {selectedTask.timerStatus === "running" ? "Pause" : "Start"}
+                    {isOverdueDeadline ? "Overdue" : selectedTask.timerStatus === "running" ? "Pause" : isRestartable ? "Restart" : "Start"}
                   </button>
                   <button
                     type="button"

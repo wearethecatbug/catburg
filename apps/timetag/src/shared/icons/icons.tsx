@@ -76,6 +76,15 @@ export function PauseIcon(props: IconProps) {
   );
 }
 
+export function RestartIcon(props: IconProps) {
+  return (
+    <IconBase {...props} fill="none" stroke="currentColor">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 11a8 8 0 1 0 2.1 5.4" />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 4v7h-7" />
+    </IconBase>
+  );
+}
+
 export function SortIcon(props: IconProps) {
   return (
     <IconBase {...props}>

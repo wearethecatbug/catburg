@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useCallback, useState } from 'react';
 import { Header } from '@/widgets/header';
 import {
   WorkspaceSwitch,
@@ -33,6 +33,7 @@ export function TaskListWidget() {
     deleteTask,
     deleteSelected,
     hasSelection,
+    clearSelection,
     state,
     setFilter,
     setSearch,
@@ -49,6 +50,8 @@ export function TaskListWidget() {
     viewTaskGroup,
     getSelectedVisibleTaskIds,
   } = useTasks();
+  const [isExplicitlySelecting, setIsExplicitlySelecting] = useState(false);
+  const isSelecting = isExplicitlySelecting || hasSelection;
   const { toasts, showToast, removeToast } = useToast();
   const {
     appearance,
@@ -297,6 +300,7 @@ export function TaskListWidget() {
     const ids = getSelectedVisibleTaskIds();
     const restorePinned = pinnedControllerRef.current?.captureLifecycle(ids);
     const undo = deleteSelected();
+    setIsExplicitlySelecting(false);
     if (undo) {
       showToast('Tasks deleted', {
         label: 'Undo',
@@ -307,13 +311,27 @@ export function TaskListWidget() {
     }
   }, [deleteSelected, getSelectedVisibleTaskIds, hasSelection, showToast]);
   const selectedStatus = state.filter.status;
-  const handleBulkDone = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds('active'), 'done', true), [getSelectedVisibleTaskIds, reportLifecycle]);
+  const handleBulkDone = useCallback(() => {
+    reportLifecycle(getSelectedVisibleTaskIds('active'), 'done', true);
+    setIsExplicitlySelecting(false);
+  }, [getSelectedVisibleTaskIds, reportLifecycle]);
   const handleBulkArchive = useCallback(() => {
     if (selectedStatus !== 'active' && selectedStatus !== 'done') return;
     reportLifecycle(getSelectedVisibleTaskIds(selectedStatus), 'archived');
+    setIsExplicitlySelecting(false);
   }, [getSelectedVisibleTaskIds, reportLifecycle, selectedStatus]);
-  const handleBulkReopen = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds('done'), 'active'), [getSelectedVisibleTaskIds, reportLifecycle]);
-  const handleBulkRestore = useCallback(() => reportLifecycle(getSelectedVisibleTaskIds('archived'), 'active'), [getSelectedVisibleTaskIds, reportLifecycle]);
+  const handleBulkReopen = useCallback(() => {
+    reportLifecycle(getSelectedVisibleTaskIds('done'), 'active');
+    setIsExplicitlySelecting(false);
+  }, [getSelectedVisibleTaskIds, reportLifecycle]);
+  const handleBulkRestore = useCallback(() => {
+    reportLifecycle(getSelectedVisibleTaskIds('archived'), 'active');
+    setIsExplicitlySelecting(false);
+  }, [getSelectedVisibleTaskIds, reportLifecycle]);
+  const toggleSelectMode = useCallback(() => {
+    if (isSelecting) clearSelection();
+    setIsExplicitlySelecting(!isSelecting);
+  }, [clearSelection, isSelecting]);
 
   const disableApproachingRed = () => {
     setFilter({
@@ -393,6 +411,18 @@ export function TaskListWidget() {
               <div className="flex items-center gap-2">
                 <SortDropdown />
                 <FilterDropdown />
+                <button
+                  type="button"
+                  onClick={toggleSelectMode}
+                  aria-pressed={isSelecting}
+                  className={`rounded-lg border px-3 py-1.5 text-sm ${
+                    isSelecting
+                      ? 'border-[var(--tt-accent)] bg-[var(--tt-accent)] text-[var(--tt-on-accent)]'
+                      : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
+                  }`}
+                >
+                  Select
+                </button>
                 <BulkDropdown
                   onDeleteSelected={handleDeleteSelected}
                   onMarkDone={handleBulkDone}
@@ -412,7 +442,7 @@ export function TaskListWidget() {
           </div>
 
           {/* Task List */}
-          <TaskList resultRef={listResultRef} onDeleteTask={handleDeleteTask} onTogglePin={pinnedTasks.togglePin} onTransition={reportLifecycle} />
+          <TaskList resultRef={listResultRef} onDeleteTask={handleDeleteTask} onTogglePin={pinnedTasks.togglePin} onTransition={reportLifecycle} isSelecting={isSelecting} />
         </section>
         </main>
       </div>

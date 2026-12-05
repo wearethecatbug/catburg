@@ -11,9 +11,10 @@ interface TaskListProps {
   onDeleteTask: (id: string) => void;
   onTogglePin: (id: string) => void;
   onTransition: (ids: string[], status: 'active' | 'done' | 'archived') => void;
+  isSelecting: boolean;
 }
 
-export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition }: TaskListProps) {
+export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, isSelecting }: TaskListProps) {
   const {
     filteredTasks,
     toggleTimer,
@@ -103,6 +104,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition }:
             key={task.id}
             task={task}
             isSelected={state.selectedIds.has(task.id)}
+            isSelecting={isSelecting}
             onToggleSelect={toggleSelect}
             onToggleStatus={handleToggleStatus}
             onToggleTimer={toggleTimer}
