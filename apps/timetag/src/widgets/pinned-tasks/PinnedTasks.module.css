@@ -56,6 +56,7 @@
   place-items: center;
   border-radius: 0.5rem;
   color: var(--tt-muted);
+  transition: background-color 150ms ease, color 150ms ease;
 }
 .navigation span {
   min-width: 2.75rem;
@@ -63,9 +64,14 @@
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
+.navigation button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
 .unpin {
   color: var(--tt-accent);
 }
+
 .unpinLabel {
   position: absolute;
   width: 1px;
@@ -209,6 +215,13 @@
   .secondary:hover {
     background: var(--tt-hover);
   }
+
+}
+
+.navigation button:not(:disabled):active,
+.unpin:not(:disabled):active {
+  background: var(--tt-soft);
+  color: var(--tt-accent);
 }
 
 @container timetag-pinned-panel (max-width: 300px) {

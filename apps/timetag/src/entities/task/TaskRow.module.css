@@ -46,6 +46,18 @@
   overflow-wrap: anywhere;
 }
 
+.title {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.pinMarker {
+  display: none;
+  margin-inline-start: 0.375rem;
+  vertical-align: baseline;
+  color: var(--tt-accent);
+}
+
 .play {
   grid-column: 4;
   grid-row: 1;
@@ -81,6 +93,7 @@
   height: 32px;
   border-radius: 0.5rem;
   color: var(--tt-muted);
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
 .pin svg {
@@ -92,8 +105,9 @@
   color: var(--tt-accent);
 }
 
-.pin[aria-pressed='true'] svg {
-  fill: currentColor;
+.pin:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 @media (hover: hover) {
@@ -110,6 +124,34 @@
     background: var(--tt-hover);
     color: var(--tt-accent);
   }
+}
+
+.pin:not(:disabled):active,
+.actions :global(button[aria-haspopup='menu']):not(:disabled):active {
+  background: var(--tt-soft);
+  color: var(--tt-accent);
+}
+
+.actions :global(button[aria-haspopup='menu']) {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 0.5rem;
+  color: var(--tt-muted);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.overflowTrigger {
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.actions :global(button[aria-haspopup='menu'][aria-expanded='true']),
+.actions :global(button[aria-haspopup='menu']:hover) {
+  background: var(--tt-hover);
+  color: var(--tt-accent);
 }
 
 .normal {
@@ -158,11 +200,25 @@
   .pin {
     display: none;
   }
+
+  .pinMarker {
+    display: inline-flex;
+  }
+
+  .actions :global(button[aria-haspopup='menu']) {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 @media (pointer: coarse) {
   .play :global(button) {
     width: 44px !important;
     height: 44px !important;
+  }
+
+  .actions :global(button[aria-haspopup='menu']) {
+    width: 44px;
+    height: 44px;
   }
 }

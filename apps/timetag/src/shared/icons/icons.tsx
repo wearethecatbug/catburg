@@ -85,6 +85,23 @@ export function RestartIcon(props: IconProps) {
   );
 }
 
+export interface PinIconProps extends IconProps {
+  filled?: boolean;
+}
+
+export function PinIcon({ filled = false, ...props }: PinIconProps) {
+  return (
+    <IconBase {...props} fill={filled ? 'currentColor' : 'none'}>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={1.7}
+        d="M8.4 3.5h7.2v5.4l3 3.2v1.4H13v6.2l-1 1-1-1v-6.2H5.4v-1.4l3-3.2V3.5Z"
+      />
+    </IconBase>
+  );
+}
+
 export function SortIcon(props: IconProps) {
   return (
     <IconBase {...props}>

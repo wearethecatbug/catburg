@@ -9,6 +9,7 @@ import {
   Checkbox,
   CheckIcon,
   MoreVerticalIcon,
+  PinIcon,
   TimerRingButton,
 } from '@/shared';
 import { getUrgencyLevel, isApproachingRed } from '@/domain/task.urgency';
@@ -122,7 +123,10 @@ export function TaskRow({
                         : 'text-gray-900'
             }`}
         >
-          <span className="block break-words">{task.title}</span>
+          <span className={styles.title}>
+            {task.title}
+            {task.pinned && <PinIcon size="xs" filled className={styles.pinMarker} aria-hidden />}
+          </span>
           <span className={`timetag-task-metadata ${styles.metadata} mt-1 flex flex-wrap gap-y-1 text-xs text-gray-500`}>
             <span>{getReadableWorkspaceLabel(task.workspace, workspaceEntries)}</span>
             {taskDate && <span>{taskDate}</span>}
@@ -169,14 +173,13 @@ export function TaskRow({
             aria-label={`${task.pinned ? 'Unpin' : 'Pin'} ${task.title}`}
             disabled={task.status !== 'active'}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <path d="M8 4h8m-7 0v5l-3 4h12l-3-4V4m-3 9v7m-3 0h6" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
-          </svg>
+          <PinIcon size="sm" filled={task.pinned === true} aria-hidden />
         </button>
         <Dropdown
             trigger={
-              <span className="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg">
-            <MoreVerticalIcon size="sm" aria-label="Task options" />
+              <span className={styles.overflowTrigger}>
+            <MoreVerticalIcon size="sm" aria-hidden />
+            <span className="sr-only">Task options</span>
           </span>
             }
             align="right"

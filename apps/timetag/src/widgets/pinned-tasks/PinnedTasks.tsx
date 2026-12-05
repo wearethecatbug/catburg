@@ -6,6 +6,7 @@ import { getActivePomodoroConfig } from "@/domain/timer.logic";
 import { getReadableWorkspaceLabel, getTaskClock } from "@/entities/task/taskTime";
 import { formatTaskDate } from "@/domain/task.date";
 import { useTasks } from "@/store";
+import { PinIcon } from "@/shared/icons";
 import styles from "./PinnedTasks.module.css";
 
 export interface PinChange {
@@ -349,9 +350,7 @@ export function PinnedTasks({
               aria-label={`Unpin ${selectedTask.title}`}
               onClick={() => controller.togglePin(selectedTask.id)}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M8 4h8m-7 0v5l-3 4h12l-3-4V4m-3 9v7m-3 0h6" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
-              </svg>
+              <PinIcon size="sm" filled aria-hidden />
               <span className={styles.unpinLabel}>Unpin</span>
             </button>
           </div>
