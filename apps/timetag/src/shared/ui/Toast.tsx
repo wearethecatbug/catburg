@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { CloseIcon } from '@/shared/icons';
 
 // ============================================================================
@@ -90,6 +90,11 @@ interface ToastItem {
   expiresAt: number;
 }
 
+function hasAvailableToastAction(toast: ToastItem): boolean {
+  if (Date.now() >= toast.expiresAt) return false;
+  return (toast.actions ?? []).some((action) => action.isAvailable?.() ?? true);
+}
+
 export function useToast() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
@@ -129,14 +134,31 @@ interface ToastContainerProps {
 export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [pageAnnouncement, setPageAnnouncement] = useState<{ id: string } | null>(null);
-  const currentIndex = Math.max(0, toasts.findIndex((toast) => toast.id === currentId));
+  const knownToastIdsRef = useRef<string[]>([]);
+  const selectedIndex = toasts.findIndex((toast) => toast.id === currentId);
+  const currentIndex = Math.max(0, selectedIndex);
   const toast = toasts[currentIndex] ?? null;
-  useEffect(() => {
-    if (!toasts.some((item) => item.id === currentId)) setCurrentId(toasts[0]?.id ?? null);
-  }, [currentId, toasts]);
+  useLayoutEffect(() => {
+    const knownIds = knownToastIdsRef.current;
+    const hasNewReceipt = toasts.some((item) => !knownIds.includes(item.id));
+    knownToastIdsRef.current = toasts.map((item) => item.id);
+    const currentExists = selectedIndex >= 0;
+    const latestActionableToast = [...toasts].reverse().find(hasAvailableToastAction);
+    const preferredToast = latestActionableToast ?? toasts[toasts.length - 1] ?? null;
+    if (!currentExists) {
+      setCurrentId(preferredToast?.id ?? null);
+      return;
+    }
+    // Keep a valid receipt in its existing place. A newer actionable receipt
+    // replaces only a stale one, while manual paging still exposes every item.
+    if (hasNewReceipt && (!toast || !hasAvailableToastAction(toast)) && preferredToast?.id !== currentId)
+      setCurrentId(preferredToast.id);
+  }, [currentId, selectedIndex, toast, toasts]);
   const removeCurrent = () => {
     if (!toast) return;
-    const next = toasts[Math.min(currentIndex + 1, toasts.length - 1)] ?? toasts[currentIndex - 1] ?? null;
+    const remaining = toasts.filter((item) => item.id !== toast.id);
+    const next = remaining[Math.min(currentIndex, remaining.length - 1)]
+      ?? null;
     setCurrentId(next?.id ?? null);
     onRemove(toast.id);
   };

@@ -19,6 +19,7 @@ import { useTasks } from '@/store';
 import { useThemePreference } from '@/features/theme';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
 
+// Short landscape uses the side-by-side override, so vertical anchoring applies only to stacked Pinned layouts.
 function usesStackedPinnedLayout() {
   const compactWorkspace = window.matchMedia('(max-width: 1023px)').matches;
   const shortLandscapeOverride = window.matchMedia('(min-width: 821px) and (max-height: 600px)').matches;

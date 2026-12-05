@@ -63,6 +63,8 @@ interface SavedListView {
 interface SingleTaskView {
   id: string;
   status: TaskStatus;
+  /** Carries the original group receipt context through a singleton receipt view. */
+  savedView?: SavedListView;
 }
 
 interface TaskGroupView {
@@ -503,16 +505,17 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         ...state,
         filter: { ...state.filter, status: action.payload.status },
         selectedIds: new Set([...state.selectedIds].filter((id) => id === action.payload.id)),
-        viewTarget: action.payload,
+        viewTarget: {
+          ...action.payload,
+          ...(state.viewTarget?.savedView ? { savedView: state.viewTarget.savedView } : {}),
+        },
       };
 
     case 'SHOW_TARGETS': {
       const ids = [...new Set(action.payload.ids)];
       // Paging through completion receipts must always return to the original list,
       // not to the previously opened scoped receipt.
-      const savedView = isGroupView(state.viewTarget)
-        ? state.viewTarget.savedView
-        : {
+      const savedView = state.viewTarget?.savedView ?? {
           workspace: state.workspace,
           filter: state.filter,
           sort: state.sort,
