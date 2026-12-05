@@ -90,6 +90,29 @@ test('critical predicates handle expiry before zero denominators and preserve le
   ]);
 });
 
+test('offered critical and approaching-critical filters keep the 10%, 20%, and 25% boundaries distinct', () => {
+  const tasks = [
+    task('critical-9', { remainingSec: 324, originalDurationSec: 3_600 }),
+    task('critical-10', { remainingSec: 360, originalDurationSec: 3_600 }),
+    task('approaching-10.01', { remainingSec: 360.36, originalDurationSec: 3_600 }),
+    task('approaching-19.99', { remainingSec: 719.64, originalDurationSec: 3_600 }),
+    task('warn-20', { remainingSec: 720, originalDurationSec: 3_600 }),
+    task('approaching-25', { remainingSec: 900, originalDurationSec: 3_600 }),
+    task('outside-25.01', { remainingSec: 900.36, originalDurationSec: 3_600 }),
+  ];
+  const redOnly = { normal: false, warn: false, danger: true, overdue: false };
+
+  assert.deepEqual(ids(tasks, query({ filter: { urgency: redOnly } })), [
+    'critical-9', 'critical-10', 'approaching-10.01', 'approaching-19.99',
+  ], 'Red is strictly below 20%, so the exact 20% task must be excluded');
+  assert.deepEqual(ids(tasks, query({ filter: { timeBand: 'critical' } })), [
+    'critical-9', 'critical-10',
+  ], 'Critical time includes exactly 10%');
+  assert.deepEqual(ids(tasks, query({ filter: { timeBand: 'approachingCritical' } })), [
+    'approaching-10.01', 'approaching-19.99', 'warn-20', 'approaching-25',
+  ], 'Approaching critical is over 10% through exactly 25%');
+});
+
 test('due-date and running toggles intersect all selected predicates instead of replacing one another', () => {
   const tasks = [
     task('running-due', { timerStatus: 'running', dueAt: iso(7_200), remainingSec: 7_201 }),

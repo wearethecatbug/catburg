@@ -100,6 +100,18 @@ body {
 .timetag-shell input:focus-visible,
 .timetag-shell select:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
 
+/* V3.2 composer and menus use shell tokens in every theme instead of browser-blue feedback. */
+.timetag-shell .timetag-composer-add,
+.timetag-shell .timetag-menu-option.bg-blue-600 { background-color: var(--tt-accent); color: var(--tt-on-accent); }
+.timetag-shell .timetag-composer-add:hover,
+.timetag-shell .timetag-menu-option.bg-blue-600:hover { background-color: color-mix(in srgb, var(--tt-accent) 84%, var(--tt-text)); }
+.timetag-shell :is(.timetag-composer-add, .timetag-composer-calendar-trigger, .timetag-menu-trigger, .timetag-menu-option, .timetag-menu-item):active { transform: translateY(1px); }
+.timetag-shell :is(.timetag-composer-calendar-trigger, .timetag-menu-trigger)[aria-expanded='true'] { border-color: var(--tt-accent); background-color: var(--tt-soft); color: var(--tt-text); }
+.timetag-shell .timetag-menu-trigger[aria-expanded='true'] > .bg-white { background-color: var(--tt-soft); }
+.timetag-shell .timetag-menu { border-color: var(--tt-line); background-color: var(--tt-surface); color: var(--tt-text); box-shadow: 0 12px 28px color-mix(in srgb, var(--tt-text) 18%, transparent); }
+.timetag-shell .timetag-menu-item:hover,
+.timetag-shell .timetag-menu-option:hover { background-color: var(--tt-hover); }
+
 .timetag-header { flex: 0 0 auto; }
 .timetag-header-inner,
 .timetag-navigation-shell,
