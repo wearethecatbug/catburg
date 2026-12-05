@@ -47,10 +47,10 @@ export function useMenuPlacement(isOpen: boolean, align: 'left' | 'right' = 'lef
       const below = window.innerHeight - triggerRect.bottom - 8;
       // Reserve both the viewport edge and the trigger-to-menu gap above.
       const above = Math.max(0, triggerRect.top - 16);
-      // Prefer the complete downward menu. Otherwise place it above the
-      // trigger; at the very top there is no reachable upward scroll area, so
-      // retain a bounded downward menu instead of rendering it at zero height.
-      const openDownward = naturalHeight <= below || above < 48;
+      const topEdgeFallback = above < 48 && below > above;
+      // A complete menu opens down; every other ordinary case opens above.
+      // At the narrow top edge, retain the larger reachable downward area.
+      const openDownward = naturalHeight <= below || topEdgeFallback;
       const availableHeight = Math.max(0, openDownward ? below : above);
       const unclampedLeft = align === 'right'
         ? triggerRect.right - naturalWidth
