@@ -122,7 +122,7 @@ export function Dropdown({
           focusFirstAction();
         }}
         disabled={disabled}
-        className="flex items-center"
+        className="timetag-menu-trigger flex items-center"
         aria-expanded={isOpen}
         aria-haspopup={isDialog ? 'dialog' : 'menu'}
         aria-controls={isOpen ? popupId : undefined}
@@ -143,7 +143,7 @@ export function Dropdown({
             requestAnimationFrame(() => triggerRef.current?.focus());
           }}
           onKeyDownCapture={isDialog ? undefined : (event) => moveMenuItemFocus(event, menuRef.current)}
-          className="z-50 min-w-[180px] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
+          className="timetag-menu z-50 min-w-[180px] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
           role={isDialog ? 'dialog' : 'menu'}
           aria-label={isDialog ? dialogLabel : undefined}
         >
@@ -201,7 +201,7 @@ export function DropdownItem({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`w-full text-left px-4 py-2 text-sm hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed ${
+      className={`timetag-menu-item w-full text-left px-4 py-2 text-sm hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed ${
         danger ? 'text-red-600 hover:bg-red-50' : 'text-gray-700'
       }`}
       role="menuitem"

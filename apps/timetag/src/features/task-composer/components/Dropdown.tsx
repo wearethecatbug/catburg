@@ -103,7 +103,7 @@ export function Dropdown({
                     if (!isOpen) onToggle();
                     focusFirstAction();
                 }}
-                className="inline-flex items-center gap-2 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white text-gray-700 hover:bg-gray-50"
+                className="timetag-menu-trigger inline-flex items-center gap-2 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white text-gray-700 hover:bg-gray-50"
                 title={title}
             >
                 {icon}
@@ -124,7 +124,7 @@ export function Dropdown({
                         requestAnimationFrame(() => buttonRef.current?.focus());
                     }}
                     onKeyDownCapture={(event) => moveMenuItemFocus(event, menuRef.current)}
-                    className="z-40 w-44 overflow-y-auto rounded-md border border-gray-200 bg-white shadow-md"
+                    className="timetag-menu z-40 w-44 overflow-y-auto rounded-md border border-gray-200 bg-white shadow-md"
                 >
                     <ul className="py-1" role="none">
                         {options.map((option) => (
@@ -140,7 +140,7 @@ export function Dropdown({
                                             if (document.activeElement === document.body && buttonRef.current?.isConnected) buttonRef.current.focus();
                                         });
                                     }}
-                                    className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-100 ${
+                                    className={`timetag-menu-item w-full text-left px-3 py-2 text-sm hover:bg-gray-100 ${
                                         option.id === selectedId ? 'font-medium text-gray-900' : 'text-gray-700'
                                     }`}
                                 >
