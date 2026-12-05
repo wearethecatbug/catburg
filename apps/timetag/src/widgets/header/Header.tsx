@@ -19,8 +19,10 @@ interface HeaderProps {
 function getLocalDay() {
   const now = new Date();
   const dateTime = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
-  const label = new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric' }).format(now);
-  const shortLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(now);
+  const dayLabel = new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric' }).format(now);
+  const shortDayLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(now);
+  const label = `Today · ${dayLabel}`;
+  const shortLabel = `Today · ${shortDayLabel}`;
   return { dateTime, label, shortLabel };
 }
 
@@ -111,14 +113,13 @@ export function Header({
     <header className="timetag-header bg-white border-b border-gray-200">
       <div className="timetag-header-inner">
         <div className="timetag-header-identity">
-          <div>
-            <p className="timetag-header-kicker">Planner</p>
+          <div className="timetag-header-title-block">
             <h1>TimeTag</h1>
+            <time className="timetag-header-date" dateTime={localDay?.dateTime} aria-label={localDay?.label}>
+              <span className="timetag-header-date-full">{localDay?.label}</span>
+              <span className="timetag-header-date-short">{localDay?.shortLabel}</span>
+            </time>
           </div>
-          <time className="timetag-header-date" dateTime={localDay?.dateTime} aria-label={localDay?.label}>
-            <span className="timetag-header-date-full">{localDay?.label}</span>
-            <span className="timetag-header-date-short">{localDay?.shortLabel}</span>
-          </time>
           {theme === 'night-shift' && (
             <button type="button" className={`timetag-night-lamp ${nightShiftLampOn ? 'timetag-night-lamp--on' : ''}`} aria-pressed={nightShiftLampOn} aria-label={`Night Shift lamp ${nightShiftLampOn ? 'on' : 'off'}`} onClick={() => onNightShiftLampChange(!nightShiftLampOn)} />
           )}
