@@ -100,3 +100,95 @@ test('bulk done and archive retain expired timer state while clearing the select
     { status: 'archived', timerStatus: 'expired', remainingSec: 0, selected: 0 },
   );
 });
+
+for (const expiredTask of [
+  task({ timerMode: 'duration', timerStatus: 'expired', remainingSec: 0, originalDurationSec: 100 }),
+  task({
+    timerMode: 'pomodoro',
+    timerStatus: 'expired',
+    remainingSec: 0,
+    originalDurationSec: 180,
+    pomodoro: {
+      cycles: 2,
+      workDurationMin: 2,
+      shortBreakMin: 1,
+      longBreakMin: 3,
+      currentCycle: 2,
+      isBreak: true,
+    },
+  }),
+]) {
+  test(`expired ${expiredTask.timerMode} resets before its next start without retaining terminal state`, () => {
+    const reset = taskReducer(stateWith(expiredTask, [expiredTask.id]), {
+      type: 'RESET_TIMER', payload: { id: expiredTask.id, nowIso: at(11) },
+    });
+    const started = taskReducer(reset, {
+      type: 'TOGGLE_TIMER', payload: { id: expiredTask.id, nowIso: at(12) },
+    });
+
+    const expectedRemainingSec = expiredTask.timerMode === 'pomodoro' ? 120 : 100;
+    assert.deepEqual(
+      {
+        timerStatus: reset.tasks[0].timerStatus,
+        remainingSec: reset.tasks[0].remainingSec,
+        originalDurationSec: reset.tasks[0].originalDurationSec,
+        currentCycle: reset.tasks[0].pomodoro?.currentCycle,
+        isBreak: reset.tasks[0].pomodoro?.isBreak,
+        selected: [...reset.selectedIds],
+      },
+      {
+        timerStatus: 'idle', remainingSec: expectedRemainingSec, originalDurationSec: expectedRemainingSec,
+        currentCycle: expiredTask.timerMode === 'pomodoro' ? 0 : undefined,
+        isBreak: expiredTask.timerMode === 'pomodoro' ? false : undefined,
+        selected: [expiredTask.id],
+      },
+      'the visible Restart action must reset the terminal timer without changing shared selection',
+    );
+    assert.deepEqual(
+      {
+        timerStatus: started.tasks[0].timerStatus,
+        remainingSec: started.tasks[0].remainingSec,
+        currentCycle: started.tasks[0].pomodoro?.currentCycle,
+        isBreak: started.tasks[0].pomodoro?.isBreak,
+        selected: [...started.selectedIds],
+      },
+      {
+        timerStatus: 'running', remainingSec: expectedRemainingSec,
+        currentCycle: expiredTask.timerMode === 'pomodoro' ? 0 : undefined,
+        isBreak: expiredTask.timerMode === 'pomodoro' ? false : undefined,
+        selected: [expiredTask.id],
+      },
+      'a subsequent Start must reach the established running state with restored data',
+    );
+  });
+}
+
+test('an overdue Deadline remains non-startable and preserves its clock data', () => {
+  const overdue = task({
+    timerMode: 'deadline',
+    targetAt: at(0),
+    timerStatus: 'expired',
+    remainingSec: -11,
+    originalDurationSec: 0,
+    timerControls: { autoStart: false, autoPlay: false, autoReset: false, allowOverdue: true },
+  });
+  const afterToggle = taskReducer(stateWith(overdue, [overdue.id]), {
+    type: 'TOGGLE_TIMER', payload: { id: overdue.id, nowIso: at(11) },
+  });
+
+  assert.deepEqual(
+    {
+      timerStatus: afterToggle.tasks[0].timerStatus,
+      remainingSec: afterToggle.tasks[0].remainingSec,
+      targetAt: afterToggle.tasks[0].targetAt,
+      timerControls: afterToggle.tasks[0].timerControls,
+      selected: [...afterToggle.selectedIds],
+    },
+    {
+      timerStatus: 'expired', remainingSec: -11, targetAt: at(0),
+      timerControls: { autoStart: false, autoPlay: false, autoReset: false, allowOverdue: true },
+      selected: [overdue.id],
+    },
+    'an overdue Deadline has no start transition or hidden clock rewrite',
+  );
+});

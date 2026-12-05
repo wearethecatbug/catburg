@@ -21,6 +21,7 @@ import styles from './TaskRow.module.css';
 interface TaskRowProps {
   task: Task;
   isSelected: boolean;
+  isSelecting: boolean;
   onToggleSelect: (id: string) => void;
   onToggleStatus: (id: string) => void;
   onToggleTimer: (id: string) => void;
@@ -35,6 +36,7 @@ interface TaskRowProps {
 export function TaskRow({
                           task,
                           isSelected,
+                          isSelecting,
                           onToggleSelect,
                           onToggleStatus,
                           onToggleTimer,
@@ -47,9 +49,18 @@ export function TaskRow({
                         }: TaskRowProps) {
   const { workspaceEntries } = useTasks();
   const taskDate = formatTaskDate(task.timerMode === 'deadline' ? task.targetAt : task.dueAt);
+  const rawTaskClock = getTaskClock(task);
+  const taskClock = rawTaskClock === '00:00' ? '0:00' : rawTaskClock;
   const isTimerDisabled = task.status !== 'active';
-  
-  // Calculate urgency level for timer ring visualization
+  const isRestartable = task.status === 'active' && task.timerStatus === 'expired' && task.timerMode !== 'deadline';
+  const isOverdueDeadline = task.status === 'active'
+    && task.timerMode === 'deadline'
+    && task.remainingSec <= 0
+    && task.timerStatus !== 'paused';
+  const isVisuallyRunning = task.status === 'active'
+    && task.timerStatus === 'running'
+    && !isOverdueDeadline;
+
   const urgency = getUrgencyLevel(task);
   const pomodoro = task.timerMode === 'pomodoro'
     ? getActivePomodoroConfig(task.pomodoro)
@@ -59,13 +70,11 @@ export function TaskRow({
       ? `Break ${pomodoro.currentCycle}/${pomodoro.cycles}`
       : `Work ${pomodoro.currentCycle + 1}/${pomodoro.cycles}`
     : null;
-  const timeStatus = task.timerStatus === 'running'
-    ? 'Running'
-    : task.timerStatus === 'paused'
-      ? 'Paused'
-      : task.timerStatus === 'expired'
-        ? 'Expired'
-        : 'Ready';
+  const timeStatus = isOverdueDeadline ? 'Overdue'
+    : task.timerStatus === 'running' ? 'Running'
+    : task.timerStatus === 'paused' ? 'Paused'
+    : task.timerStatus === 'expired' ? 'Time is up'
+    : 'Ready';
   const urgencyClass = urgency === 'overdue' || urgency === 'danger'
     ? styles.danger
     : urgency === 'warn'
@@ -75,18 +84,20 @@ export function TaskRow({
 
   return (
       <div
-          className={`${styles.row} grid gap-x-3 gap-y-2 border-b border-gray-100 px-4 transition-colors hover:bg-gray-50 ${
-              task.timerStatus === 'running' ? 'bg-[var(--tt-running-bg)]' : isSelected ? 'bg-blue-50' : ''
+          className={`${styles.row} grid gap-x-3 gap-y-2 px-4 transition-colors hover:bg-gray-50 ${
+              isVisuallyRunning ? 'bg-[var(--tt-running-bg)]' : ''
           }`}
-          data-running={task.timerStatus === 'running'}
+          data-running={isVisuallyRunning}
       >
-        <Checkbox
-            checked={isSelected}
-            onChange={() => onToggleSelect(task.id)}
-            aria-label={`Select ${task.title}`}
-        />
-
-        <button
+        <div className={styles.primaryAction}>
+          {isSelecting ? (
+            <Checkbox
+                checked={isSelected}
+                onChange={() => onToggleSelect(task.id)}
+                aria-label={`Select ${task.title}`}
+            />
+          ) : (
+            <button
             type="button"
             onClick={() => onToggleStatus(task.id)}
             className={`flex-shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
@@ -98,7 +109,9 @@ export function TaskRow({
             disabled={task.status === 'archived'}
         >
           {task.status === 'done' && <CheckIcon size="xs" />}
-        </button>
+            </button>
+          )}
+        </div>
 
         <div
             className={`min-w-0 text-sm ${
@@ -120,21 +133,30 @@ export function TaskRow({
       </div>
 
         <div className={styles.time} title={getTaskTimeDescription(task)}>
-          <span className={`${styles.clock} ${urgencyClass}`}>{getTaskClock(task)}</span>
+          <span className={`${styles.clock} ${urgencyClass}`}>{taskClock}</span>
           <span className={styles.status}>{timeStatus}</span>
         </div>
 
         <div className={styles.play}>
         <TimerRingButton
-            isRunning={task.timerStatus === 'running'}
+            isRunning={isVisuallyRunning}
             isPaused={task.timerStatus === 'paused'}
             remainingSec={task.remainingSec}
             totalSec={task.originalDurationSec}
             urgency={urgency}
-            disabled={isTimerDisabled}
-            onClick={() => onToggleTimer(task.id)}
-            sizePx={32}
+            onClick={() => {
+              if (isRestartable) {
+                onResetTimer(task.id);
+                onToggleTimer(task.id);
+                return;
+              }
+              onToggleTimer(task.id);
+            }}
+            sizePx={35}
             strokeWidth={3}
+            isRestart={isRestartable}
+            isOverdue={isOverdueDeadline}
+            disabled={isTimerDisabled || isOverdueDeadline}
         />
         </div>
 
