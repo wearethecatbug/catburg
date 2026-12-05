@@ -19,6 +19,12 @@ import { useTasks } from '@/store';
 import { useThemePreference } from '@/features/theme';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
 
+function usesStackedPinnedLayout() {
+  const compactWorkspace = window.matchMedia('(max-width: 1023px)').matches;
+  const shortLandscapeOverride = window.matchMedia('(min-width: 821px) and (max-height: 600px)').matches;
+  return compactWorkspace && !shortLandscapeOverride;
+}
+
 /**
  * Screen assembler for the planner header, navigation, workspace, and feedback.
  */
@@ -107,7 +113,7 @@ export function TaskListWidget() {
   const captureCompactAnchor = useCallback(() => {
     const content = contentRef.current;
     const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
-    if (!content || !pinned || !window.matchMedia('(max-width: 1023px)').matches) {
+    if (!content || !pinned || !usesStackedPinnedLayout()) {
       clearCompactAnchor();
       return;
     }
@@ -127,7 +133,7 @@ export function TaskListWidget() {
     const anchor = lifecycleAnchorRef.current;
     const content = contentRef.current;
     const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
-    if (!content || !pinned || !window.matchMedia('(max-width: 1023px)').matches) return;
+    if (!content || !pinned || !usesStackedPinnedLayout()) return;
     if (!anchor) {
       releaseCompactReserveIfNatural();
       return;
