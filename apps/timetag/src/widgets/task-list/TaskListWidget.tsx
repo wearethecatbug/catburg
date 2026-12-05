@@ -334,9 +334,13 @@ export function TaskListWidget() {
         onNightShiftLampChange={selectNightShiftLamp}
       />
       <div ref={contentRef} className="timetag-content">
-        <nav className="timetag-navigation-shell" aria-label="Planner navigation">
-          <WorkspaceSwitch />
-          <StatusFilters />
+        <nav className="timetag-navigation-shell" aria-label="Task navigation">
+          <section className="timetag-navigation-workspaces" aria-label="Workspaces">
+            <WorkspaceSwitch />
+          </section>
+          <section className="timetag-navigation-statuses" aria-label="Task status">
+            <StatusFilters />
+          </section>
         </nav>
 
         {persistence.kind !== 'ready' && (
