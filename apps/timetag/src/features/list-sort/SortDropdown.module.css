@@ -1,0 +1,49 @@
+.dropdown {
+  min-width: 0;
+}
+
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  white-space: nowrap;
+}
+
+.menu:global(.timetag-menu) {
+  width: min(10.25rem, calc(100vw - 1rem)) !important;
+  min-width: 0 !important;
+  padding: 0.25rem !important;
+  border-radius: 0.625rem !important;
+  background: var(--tt-bg);
+  box-shadow: 0 8px 24px var(--tt-shadow-small) !important;
+}
+
+.menu:global(.timetag-menu) :global(.timetag-menu-item) {
+  min-height: 2rem;
+  padding: 0.5rem 0.75rem !important;
+  border-radius: 0.5rem;
+  color: var(--tt-text);
+  font-size: 0.75rem !important;
+  line-height: 1.25 !important;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.item svg {
+  flex: 0 0 auto;
+  width: 0.875rem;
+  height: 0.875rem;
+  color: var(--tt-accent);
+}
+
+@media (pointer: coarse) {
+  .menu:global(.timetag-menu) :global(.timetag-menu-item) {
+    min-height: 2.75rem;
+  }
+}

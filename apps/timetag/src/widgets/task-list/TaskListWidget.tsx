@@ -8,7 +8,8 @@ import {
   SearchInput,
   SortDropdown,
   FilterDropdown,
-  BulkDropdown,
+  InlineFilterPanel,
+  BulkActionsBar,
   AddTaskInput,
 } from '@/features';
 import { TaskList } from '@/widgets';
@@ -18,13 +19,7 @@ import { useKeyboardShortcuts } from '@/shared/hooks';
 import { useTasks } from '@/store';
 import { useThemePreference } from '@/features/theme';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
-
-// Short landscape uses the side-by-side override, so vertical anchoring applies only to stacked Pinned layouts.
-function usesStackedPinnedLayout() {
-  const compactWorkspace = window.matchMedia('(max-width: 1023px)').matches;
-  const shortLandscapeOverride = window.matchMedia('(min-width: 821px) and (max-height: 600px)').matches;
-  return compactWorkspace && !shortLandscapeOverride;
-}
+import { ListChecksIcon, PanelTopIcon } from '@/shared/icons';
 
 /**
  * Screen assembler for the planner header, navigation, workspace, and feedback.
@@ -35,6 +30,11 @@ export function TaskListWidget() {
     deleteSelected,
     hasSelection,
     clearSelection,
+    selectAll,
+    pauseSelected,
+    playSelected,
+    resetSelected,
+    filteredTasks,
     state,
     setFilter,
     setSearch,
@@ -52,6 +52,7 @@ export function TaskListWidget() {
     getSelectedVisibleTaskIds,
   } = useTasks();
   const [isExplicitlySelecting, setIsExplicitlySelecting] = useState(false);
+  const [isFilterOpen, setIsFilterOpen] = useState(false);
   const isSelecting = isExplicitlySelecting || hasSelection;
   const { toasts, showToast, removeToast } = useToast();
   const {
@@ -68,9 +69,24 @@ export function TaskListWidget() {
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const filterTriggerRef = useRef<HTMLButtonElement>(null);
+  const selectModeButtonRef = useRef<HTMLButtonElement>(null);
   const listResultRef = useRef<HTMLDivElement>(null);
   const pinnedControllerRef = useRef<PinnedTaskController | null>(null);
+  const pendingDoneCancellerRef = useRef<(ids: string[]) => void>(() => {});
+  const delayedDoneToastTimersRef = useRef(new Map<string, number>());
   const shellRef = useRef<HTMLDivElement>(null);
+  const registerPendingDoneCancellation = useCallback((cancel: (ids: string[]) => void) => {
+    pendingDoneCancellerRef.current = cancel;
+  }, []);
+  const cancelDelayedDoneToasts = useCallback((ids: string[]) => {
+    ids.forEach((id) => {
+      const timer = delayedDoneToastTimersRef.current.get(id);
+      if (timer === undefined) return;
+      window.clearTimeout(timer);
+      delayedDoneToastTimersRef.current.delete(id);
+    });
+  }, []);
   const contentRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const lifecycleAnchorRef = useRef<{ scrollTop: number; pinnedHeight: number } | null>(null);
@@ -117,7 +133,7 @@ export function TaskListWidget() {
   const captureCompactAnchor = useCallback(() => {
     const content = contentRef.current;
     const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
-    if (!content || !pinned || !usesStackedPinnedLayout()) {
+    if (!content || !pinned) {
       clearCompactAnchor();
       return;
     }
@@ -137,7 +153,7 @@ export function TaskListWidget() {
     const anchor = lifecycleAnchorRef.current;
     const content = contentRef.current;
     const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
-    if (!content || !pinned || !usesStackedPinnedLayout()) return;
+    if (!content || !pinned) return;
     if (!anchor) {
       releaseCompactReserveIfNatural();
       return;
@@ -210,13 +226,25 @@ export function TaskListWidget() {
       window.removeEventListener('resize', syncUsableViewport);
     };
   }, []);
-  const reportLifecycle = useCallback((ids: string[], status: 'active' | 'done' | 'archived', viewCompletedGroup = false) => {
+  useEffect(() => () => {
+    delayedDoneToastTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+    delayedDoneToastTimersRef.current.clear();
+  }, []);
+
+  const reportLifecycle = useCallback((
+    ids: string[],
+    status: 'active' | 'done' | 'archived',
+    viewCompletedGroup = false,
+    toastDelayMs = 0,
+  ) => {
+    pendingDoneCancellerRef.current(ids);
+    cancelDelayedDoneToasts(ids);
     captureCompactAnchor();
     const restorePinned = pinnedControllerRef.current?.captureLifecycle(ids);
     const receipt = transitionTasks(ids, status);
     if (!receipt) {
       clearCompactAnchor();
-      return;
+      return false;
     }
     const undoLifecycle = () => {
       captureCompactAnchor();
@@ -231,6 +259,7 @@ export function TaskListWidget() {
     const actions = status === 'done' && (viewCompletedGroup || receipt.targets.length === 1)
       ? [{
         label: 'View Done',
+        emphasis: 'quiet' as const,
         onClick: () => {
           if (viewCompletedGroup) viewTaskGroup(receipt.targets.map((target) => target.id), 'done');
           else viewTaskById(receipt.targets[0].id, 'done');
@@ -249,25 +278,48 @@ export function TaskListWidget() {
         unavailableMessage: 'Task is no longer in Done.',
       }, {
         label: 'Undo',
+        emphasis: 'primary' as const,
         onClick: undoLifecycle,
         isAvailable: receipt.isAvailable,
       }]
       : [{
         label: 'Undo',
+        emphasis: 'primary' as const,
         onClick: undoLifecycle,
         isAvailable: receipt.isAvailable,
       }];
-    showToast(`${subject} moved to ${status === 'done' ? 'Done' : status === 'archived' ? 'Archived' : 'Active'}`, actions);
-  }, [captureCompactAnchor, clearCompactAnchor, getTaskById, showToast, transitionTasks, viewTaskById, viewTaskGroup]);
+    const showReceipt = () => {
+      showToast(`${subject} moved to ${status === 'done' ? 'Done' : status === 'archived' ? 'Archived' : 'Active'}`, actions);
+    };
+    if (toastDelayMs > 0) {
+      const timer = window.setTimeout(() => {
+        receipt.targets.forEach((target) => delayedDoneToastTimersRef.current.delete(target.id));
+        showReceipt();
+      }, toastDelayMs);
+      receipt.targets.forEach((target) => {
+        delayedDoneToastTimersRef.current.set(target.id, timer);
+      });
+    } else {
+      showReceipt();
+    }
+    return true;
+  }, [cancelDelayedDoneToasts, captureCompactAnchor, clearCompactAnchor, getTaskById, showToast, transitionTasks, viewTaskById, viewTaskGroup]);
+  const completeRow = useCallback((id: string, exitDelayMs: number) => (
+    reportLifecycle([id], 'done', false, exitDelayMs)
+  ), [reportLifecycle]);
   const handlePinnedStatus = useCallback((id: string) => {
     const task = state.tasks.find((current) => current.id === id);
     if (task) reportLifecycle([id], task.status === 'active' ? 'done' : 'active');
   }, [reportLifecycle, state.tasks]);
   const handlePinChange = useCallback((change: PinChange) => {
-    showToast(change.pinned ? 'Task pinned' : 'Task unpinned', { label: 'Undo', onClick: change.undo, isAvailable: change.isUndoAvailable, unavailableMessage: 'Task changed. Undo is no longer available.' });
+    showToast(change.pinned ? 'Task pinned' : 'Task unpinned', { label: 'Undo', emphasis: 'primary', onClick: change.undo, isAvailable: change.isUndoAvailable, unavailableMessage: 'Task changed. Undo is no longer available.' });
   }, [showToast]);
   const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, getTaskById, handlePinChange);
   pinnedControllerRef.current = pinnedTasks;
+  const togglePinnedPanel = useCallback(() => {
+    clearCompactAnchor();
+    pinnedTasks.toggleCollapsed();
+  }, [clearCompactAnchor, pinnedTasks]);
 
   // Keyboard shortcuts
   useKeyboardShortcuts({
@@ -281,12 +333,14 @@ export function TaskListWidget() {
   // Delete with undo toast
   const handleDeleteTask = useCallback(
     (id: string) => {
+      pendingDoneCancellerRef.current([id]);
       const restorePinned = pinnedControllerRef.current?.captureLifecycle([id]);
       const title = getTaskById(id)?.title;
       const undo = deleteTask(id);
       if (undo) {
         showToast(title ? `“${title}” deleted` : 'Task deleted', {
           label: 'Undo',
+          emphasis: 'primary',
           onClick: () => { if (undo.undo()) restorePinned?.([id]); },
           isAvailable: undo.isAvailable,
           unavailableMessage: 'Task deleted. Undo unavailable after saved tasks changed.',
@@ -299,12 +353,14 @@ export function TaskListWidget() {
   const handleDeleteSelected = useCallback(() => {
     if (!hasSelection) return;
     const ids = getSelectedVisibleTaskIds();
+    pendingDoneCancellerRef.current(ids);
     const restorePinned = pinnedControllerRef.current?.captureLifecycle(ids);
     const undo = deleteSelected();
     setIsExplicitlySelecting(false);
     if (undo) {
       showToast('Tasks deleted', {
         label: 'Undo',
+        emphasis: 'primary',
         onClick: () => { if (undo.undo()) restorePinned?.(ids); },
         isAvailable: undo.isAvailable,
         unavailableMessage: 'Tasks deleted. Undo unavailable after saved tasks changed.',
@@ -330,9 +386,18 @@ export function TaskListWidget() {
     setIsExplicitlySelecting(false);
   }, [getSelectedVisibleTaskIds, reportLifecycle]);
   const toggleSelectMode = useCallback(() => {
-    if (isSelecting) clearSelection();
-    setIsExplicitlySelecting(!isSelecting);
+    if (isSelecting) {
+      clearSelection();
+      setIsExplicitlySelecting(false);
+      return;
+    }
+    setIsExplicitlySelecting(true);
   }, [clearSelection, isSelecting]);
+  const returnSelectFocus = useCallback(() => {
+    selectModeButtonRef.current?.focus({ preventScroll: true });
+  }, []);
+  const visibleCount = Math.min(filteredTasks.length, state.visibleTaskCount ?? 10);
+  const allVisibleSelected = visibleCount > 0 && state.selectedIds.size === visibleCount;
 
   const disableApproachingRed = () => {
     setFilter({
@@ -357,8 +422,7 @@ export function TaskListWidget() {
         onDefaultDurationChange={selectDefaultDuration}
         onDensityChange={selectDensity}
         onNightShiftLampChange={selectNightShiftLamp}
-      />
-      <div ref={contentRef} className="timetag-content">
+      >
         <nav className="timetag-navigation-shell" aria-label="Task navigation">
           <section className="timetag-navigation-workspaces" aria-label="Workspaces">
             <WorkspaceSwitch />
@@ -367,7 +431,8 @@ export function TaskListWidget() {
             <StatusFilters />
           </section>
         </nav>
-
+      </Header>
+      <div ref={contentRef} className="timetag-content">
         {persistence.kind !== 'ready' && (
           <section className="timetag-persistence mx-auto mt-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950" role="status" aria-live="polite">
           <p>{persistence.message}</p>
@@ -389,48 +454,36 @@ export function TaskListWidget() {
           </section>
         )}
 
-        <main ref={workspaceRef} className="timetag-workspace flex-1 overflow-hidden bg-white">
-        <PinnedTasks
-          controller={pinnedTasks}
-          onBeforeLayoutChange={clearCompactAnchor}
-          onToggleTimer={toggleTimer}
-          onToggleStatus={handlePinnedStatus}
-          onResetTimer={resetTimer}
-        />
-
-        <section className="timetag-list-slot flex flex-col overflow-hidden" aria-label="Task list" tabIndex={-1}>
+        <main ref={workspaceRef} className="timetag-workspace bg-white">
+        <section className="timetag-list-slot" aria-label="Task list" tabIndex={-1}>
           {/* List Controls + Composer area */}
-          <div className="p-4 space-y-3 bg-white border-b border-gray-200">
+          <div className="timetag-list-controls p-4 space-y-3 bg-white border-b border-gray-200">
             {/* Add Task Input (Composer) */}
             <AddTaskInput ref={addInputRef} defaultDurationMin={defaultDurationMin} />
 
             {/* Search + Tools Row */}
-            <div className="flex gap-3 items-center">
-              <div className="flex-1">
+            <div className="timetag-task-toolbar">
+              <div className="timetag-task-toolbar-search">
                 <SearchInput ref={searchInputRef} />
               </div>
-              <div className="flex items-center gap-2">
+              <div className="timetag-task-toolbar-actions">
                 <SortDropdown />
-                <FilterDropdown />
+                <FilterDropdown
+                  isOpen={isFilterOpen}
+                  onToggle={() => setIsFilterOpen((open) => !open)}
+                  onClose={() => setIsFilterOpen(false)}
+                  triggerRef={filterTriggerRef}
+                />
                 <button
+                  ref={selectModeButtonRef}
                   type="button"
                   onClick={toggleSelectMode}
                   aria-pressed={isSelecting}
-                  className={`rounded-lg border px-3 py-1.5 text-sm ${
-                    isSelecting
-                      ? 'border-[var(--tt-accent)] bg-[var(--tt-accent)] text-[var(--tt-on-accent)]'
-                      : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
-                  }`}
+                  className="timetag-task-toolbar-control timetag-task-select"
                 >
+                  <ListChecksIcon size="sm" aria-hidden />
                   Select
                 </button>
-                <BulkDropdown
-                  onDeleteSelected={handleDeleteSelected}
-                  onMarkDone={handleBulkDone}
-                  onArchive={handleBulkArchive}
-                  onReopenSelected={handleBulkReopen}
-                  onRestoreSelected={handleBulkRestore}
-                />
 
                 {/* AR Chip */}
                 {state.filter.approachingRed.enabled && (
@@ -440,10 +493,72 @@ export function TaskListWidget() {
                 )}
               </div>
             </div>
+            <InlineFilterPanel
+              isOpen={isFilterOpen}
+              onClose={() => setIsFilterOpen(false)}
+              triggerRef={filterTriggerRef}
+            />
+            {isSelecting && (
+              <BulkActionsBar
+                selectedCount={state.selectedIds.size}
+                selectedStatus={selectedStatus}
+                visibleCount={visibleCount}
+                allVisibleSelected={allVisibleSelected}
+                onSelectVisible={selectAll}
+                onClearSelection={clearSelection}
+                onPauseSelected={pauseSelected}
+                onPlaySelected={playSelected}
+                onResetSelected={resetSelected}
+                onMarkDone={handleBulkDone}
+                onArchive={handleBulkArchive}
+                onReopenSelected={handleBulkReopen}
+                onRestoreSelected={handleBulkRestore}
+                onDeleteSelected={handleDeleteSelected}
+                onExit={toggleSelectMode}
+                returnFocus={returnSelectFocus}
+              />
+            )}
           </div>
 
+          <div className="timetag-workspace-heading">
+            <h2>Your tasks</h2>
+            <div className="timetag-pinned-toggle-wrap">
+              <button
+                type="button"
+                className="timetag-pinned-toggle"
+                aria-expanded={!pinnedTasks.collapsed}
+                aria-controls="timetag-pinned-panel"
+                aria-describedby="timetag-pinned-toggle-tip"
+                onClick={togglePinnedPanel}
+              >
+                <PanelTopIcon size="xs" aria-hidden />
+                <span>Pinned · {pinnedTasks.pinnedTasks.length}</span>
+              </button>
+              <span id="timetag-pinned-toggle-tip" className="timetag-pinned-toggle-tip" role="tooltip" lang="ru">
+                Показать или скрыть закреплённые
+              </span>
+            </div>
+          </div>
+          <PinnedTasks
+            controller={pinnedTasks}
+            onBeforeLayoutChange={clearCompactAnchor}
+            onToggleTimer={toggleTimer}
+            onToggleStatus={handlePinnedStatus}
+            onResetTimer={resetTimer}
+          />
+
           {/* Task List */}
-          <TaskList resultRef={listResultRef} onDeleteTask={handleDeleteTask} onTogglePin={pinnedTasks.togglePin} onTransition={reportLifecycle} isSelecting={isSelecting} />
+          <div className="timetag-task-results">
+            <TaskList
+              resultRef={listResultRef}
+              onDeleteTask={handleDeleteTask}
+              onTogglePin={pinnedTasks.togglePin}
+              onTransition={reportLifecycle}
+              onMarkDone={completeRow}
+              onRegisterPendingDoneCancellation={registerPendingDoneCancellation}
+              isSelecting={isSelecting}
+            />
+          </div>
         </section>
         </main>
       </div>

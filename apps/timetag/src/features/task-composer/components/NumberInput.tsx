@@ -3,11 +3,10 @@ import React from 'react';
 interface NumberInputProps {
     id: string;
     label: string;
-    value: number;
-    onChange: (value: number) => void;
+    value: string;
+    onChange: (value: string) => void;
     min?: number;
     max?: number;
-    unit?: string;
     ariaLabel: string;
 }
 
@@ -18,7 +17,6 @@ export function NumberInput({
     onChange,
     min = 1,
     max,
-    unit,
     ariaLabel,
 }: NumberInputProps) {
     return (
@@ -31,18 +29,12 @@ export function NumberInput({
                 type="number"
                 min={min}
                 max={max}
+                step={1}
+                required
                 value={value}
-                onChange={(e) => {
-                    let clampedValue = Math.max(min, Number(e.target.value || min));
-                    if (max !== undefined) {
-                        clampedValue = Math.min(max, clampedValue);
-                    }
-                    onChange(clampedValue);
-                }}
-                className="py-2 px-2 text-gray-700 border border-gray-300 rounded text-sm"
+                onChange={(event) => onChange(event.target.value)}
                 aria-label={ariaLabel}
             />
-            {unit && <span className="text-xs text-gray-500 mt-1">{unit}</span>}
         </div>
     );
 }

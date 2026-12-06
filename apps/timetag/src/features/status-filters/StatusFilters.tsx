@@ -33,11 +33,7 @@ export function StatusFilters() {
           key={opt.id}
           type="button"
           onClick={() => setFilter({ status: opt.id })}
-          className={`timetag-status-filter px-3 py-1 text-xs font-medium rounded-full transition-colors ${
-            state.filter.status === opt.id
-              ? 'bg-blue-600 text-white'
-              : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-300'
-          }`}
+          className="timetag-status-filter"
           aria-pressed={state.filter.status === opt.id}
         >
           <span>{opt.label}</span><span className="timetag-status-count">{counts[opt.id]}</span>

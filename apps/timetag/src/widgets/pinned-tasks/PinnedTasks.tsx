@@ -6,7 +6,14 @@ import { getActivePomodoroConfig } from "@/domain/timer.logic";
 import { getReadableWorkspaceLabel, getTaskClock } from "@/entities/task/taskTime";
 import { formatTaskDate } from "@/domain/task.date";
 import { useTasks } from "@/store";
-import { PinIcon } from "@/shared/icons";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  PauseIcon,
+  PinIcon,
+  PlayIcon,
+  RestartIcon,
+} from "@/shared/icons";
 import styles from "./PinnedTasks.module.css";
 
 export interface PinChange {
@@ -53,7 +60,7 @@ export function usePinnedTasks(
     tasks.filter((task) => task.pinned).map((task) => task.id),
   );
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const [showDetails, setShowDetails] = useState(false);
   const pinnedIds = useMemo(
     () =>
@@ -255,6 +262,13 @@ function detail(task: Task): string {
   return `Duration · ${Math.round(task.originalDurationSec / 60)} min`;
 }
 function displayClock(task: Task): string {
+  if (task.timerMode === "deadline" && task.remainingSec >= 86400) {
+    const seconds = Math.trunc(task.remainingSec);
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    return `${days}d ${hours}h ${minutes}m`;
+  }
   const clock = getTaskClock(task);
   return clock === '00:00' ? '0:00' : clock;
 }
@@ -298,27 +312,13 @@ export function PinnedTasks({
   const selectedClock = selectedTask ? displayClock(selectedTask) : '';
   return (
     <section
-      className={`${styles.slot} timetag-pinned-slot ${collapsed ? styles.collapsed : ""}`}
+      id="timetag-pinned-panel"
+      className={`${styles.slot} timetag-pinned-slot`}
       aria-label={`Pinned tasks, ${pinnedTasks.length} pinned`}
+      hidden={collapsed}
     >
       <div className={styles.header}>
-        <button
-          type="button"
-          className={styles.visibility}
-          aria-expanded={!collapsed}
-          aria-controls="pinned-tasks-body"
-          onClick={() => {
-            onBeforeLayoutChange();
-            controller.toggleCollapsed();
-          }}
-        >
-          <span>
-            {collapsed ? 'Show pinned tasks' : 'Pinned tasks'}{" "}
-            <span className={styles.count}>· {pinnedTasks.length}</span>
-          </span>
-          <span aria-hidden="true">{collapsed ? "⌄" : "⌃"}</span>
-        </button>
-        {!collapsed && selectedTask && (
+        {selectedTask && (
           <div className={styles.headerActions}>
             <div
               className={styles.navigation}
@@ -356,8 +356,7 @@ export function PinnedTasks({
           </div>
         )}
       </div>
-      {!collapsed && (
-        <div id="pinned-tasks-body" className={styles.body}>
+        <div className={styles.body}>
           {!selectedTask ? (
             <div className={styles.empty} role="status">
               <strong>No pinned tasks</strong>
@@ -367,18 +366,19 @@ export function PinnedTasks({
             <>
               <div className={styles.summary}>
                 <div className={styles.content}>
-                  <h2>{selectedTask.title}</h2>
+                  <h2 className={styles.title}>{selectedTask.title}</h2>
                     {/* Intrinsic, inert sizing keeps a short selected pin from shrinking
                         the panel before another eligible pin with a wrapped title is shown. */}
                     <span className={styles.titleSizer} aria-hidden="true">
                       {pinnedTasks.map((task) => <span key={task.id}>{task.title}</span>)}
                     </span>
-                  <p>
-                    <span>{getReadableWorkspaceLabel(selectedTask.workspace, workspaceEntries)}</span>
-                    <span className={styles.detailSeparator} aria-hidden="true"> · </span>
-                    <span>{detail(selectedTask)}</span>
-                    {formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt) && <><span className={styles.detailSeparator} aria-hidden="true"> · </span><span>{formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt)}</span></>}
-                  </p>
+                  <div className={styles.metadata}>
+                    <p className={styles.meta}>
+                      <span>{getReadableWorkspaceLabel(selectedTask.workspace, workspaceEntries)}</span>
+                      {formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt) && <><span className={styles.detailSeparator} aria-hidden="true"> · </span><span>{formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt)}</span></>}
+                    </p>
+                    <p className={styles.modeDetail}>{detail(selectedTask)}</p>
+                  </div>
                 </div>
                 <div className={styles.clock}>
                   <strong
@@ -420,14 +420,14 @@ export function PinnedTasks({
                     onClick={handleTimerAction}
                     disabled={isOverdueDeadline || selectedTask.status !== 'active'}
                   >
-                    {isOverdueDeadline ? "Overdue" : selectedTask.timerStatus === "running" ? "Pause" : isRestartable ? "Restart" : "Start"}
+                    {isOverdueDeadline ? "Overdue" : selectedTask.timerStatus === "running" ? <><PauseIcon size="xs" aria-hidden />Pause</> : isRestartable ? <><RestartIcon size="xs" aria-hidden />Restart</> : <><PlayIcon size="xs" aria-hidden />Start</>}
                   </button>
                   <button
                     type="button"
                     className={styles.secondary}
                     onClick={() => onToggleStatus(selectedTask.id)}
                   >
-                    Done
+                    <CheckIcon size="xs" aria-hidden />Done
                   </button>
                 </div>
                 <div className={styles.quietActions}>
@@ -446,7 +446,7 @@ export function PinnedTasks({
                       controller.toggleDetails();
                     }}
                   >
-                    Details
+                    Details <ChevronDownIcon size="xs" aria-hidden />
                   </button>
                 </div>
               </div>
@@ -459,7 +459,6 @@ export function PinnedTasks({
             </>
           )}
         </div>
-      )}
     </section>
   );
 }

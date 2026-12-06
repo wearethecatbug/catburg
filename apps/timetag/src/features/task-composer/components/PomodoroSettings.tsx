@@ -1,15 +1,16 @@
 import React from 'react';
 import { NumberInput } from './NumberInput';
+import styles from '../AddTaskInput.module.css';
 
 interface PomodoroSettingsProps {
-    cycles: number;
-    workMin: number;
-    shortBreakMin: number;
-    longBreakMin: number;
-    onCyclesChange: (value: number) => void;
-    onWorkMinChange: (value: number) => void;
-    onShortBreakMinChange: (value: number) => void;
-    onLongBreakMinChange: (value: number) => void;
+    cycles: string;
+    workMin: string;
+    shortBreakMin: string;
+    longBreakMin: string;
+    onCyclesChange: (value: string) => void;
+    onWorkMinChange: (value: string) => void;
+    onShortBreakMinChange: (value: string) => void;
+    onLongBreakMinChange: (value: string) => void;
 }
 
 export function PomodoroSettings({
@@ -23,48 +24,46 @@ export function PomodoroSettings({
     onLongBreakMinChange,
 }: PomodoroSettingsProps) {
     return (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <NumberInput
-                id="pomo-cycles"
-                label="Cycles"
-                value={cycles}
-                onChange={onCyclesChange}
-                min={1}
-                max={10}
-                unit="cycles"
-                ariaLabel="Number of Pomodoro cycles"
-            />
+        <fieldset className={styles.pomodoroConfig}>
+            <legend>Pomodoro</legend>
             <NumberInput
                 id="pomo-work"
-                label="Work"
+                label="Work, min"
                 value={workMin}
                 onChange={onWorkMinChange}
                 min={1}
                 max={60}
-                unit="min"
                 ariaLabel="Work duration in minutes"
             />
             <NumberInput
                 id="pomo-short-break"
-                label="Short Break"
+                label="Short break, min"
                 value={shortBreakMin}
                 onChange={onShortBreakMinChange}
                 min={1}
                 max={30}
-                unit="min"
                 ariaLabel="Short break duration in minutes"
             />
             <NumberInput
                 id="pomo-long-break"
-                label="Long Break"
+                label="Long break, min"
                 value={longBreakMin}
                 onChange={onLongBreakMinChange}
                 min={1}
                 max={60}
-                unit="min"
                 ariaLabel="Long break duration in minutes"
             />
-        </div>
+            <NumberInput
+                id="pomo-cycles"
+                label="Work sessions"
+                value={cycles}
+                onChange={onCyclesChange}
+                min={1}
+                max={10}
+                ariaLabel="Work sessions per timer"
+            />
+            <p>Phases continue automatically. Pause stops the current phase. Reset returns to Work 1.</p>
+        </fieldset>
     );
 }
 

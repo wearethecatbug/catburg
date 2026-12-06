@@ -3,6 +3,11 @@
   container-name: timetag-pinned-panel;
 }
 
+.slot {
+  background: var(--tt-pinned-surface, var(--tt-surface));
+  box-shadow: var(--tt-pinned-shadow, none);
+}
+
 .header,
 .headerActions,
 .navigation,
@@ -15,31 +20,21 @@
 
 .header {
   flex-wrap: wrap;
-  gap: 0.375rem;
+  gap: 0.25rem 0.375rem;
   min-width: 0;
-}
-.visibility {
-  display: flex;
-  flex: 1 1 8rem;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  color: var(--tt-text);
-  font-size: 1rem;
-  font-weight: 600;
-  text-align: left;
 }
 .count,
 .navigation span,
-.content p,
+.meta,
+.modeDetail,
 .clock span,
 .details {
   color: var(--tt-muted);
 }
 .headerActions {
-  flex: 0 0 auto;
-  margin-left: auto;
+  flex: 1 1 100%;
+  width: 100%;
+  justify-content: space-between;
   gap: 0.375rem;
 }
 .navigation {
@@ -65,7 +60,7 @@
   font-variant-numeric: tabular-nums;
 }
 .navigation button:disabled {
-  cursor: not-allowed;
+  cursor: default;
   opacity: 0.45;
 }
 .unpin {
@@ -92,22 +87,26 @@
 }
 .summary {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) 7.25rem;
+  align-items: start;
   gap: 0.75rem;
 }
 .content {
   display: grid;
   min-width: 0;
 }
-.content h2,
+.title,
 .titleSizer {
   grid-area: 1 / 1;
 }
-.content h2 {
+.content .title,
+.titleSizer > span {
   overflow-wrap: anywhere;
-  font-size: 1rem;
-  font-weight: 600;
-  line-height: 1.35;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-size: 1.0625rem;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: -0.01875rem;
 }
 .titleSizer {
   display: grid;
@@ -116,17 +115,26 @@
 }
 .titleSizer > span {
   grid-area: 1 / 1;
-  overflow-wrap: anywhere;
-  font-size: 1rem;
-  font-weight: 600;
-  line-height: 1.35;
 }
-.content p {
+.metadata {
   grid-column: 1;
-  margin-top: 0.25rem;
-  font-size: 0.75rem;
-  line-height: 1.35;
+  min-width: 0;
+  margin-top: 0.375rem;
+}
+.meta,
+.modeDetail {
+  font-size: 0.6875rem;
+  line-height: 1.4;
   overflow-wrap: anywhere;
+}
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+.modeDetail {
+  margin-top: 0.3125rem;
 }
 .detailSeparator {
   color: var(--tt-muted);
@@ -138,28 +146,33 @@
 .clock strong {
   display: block;
   color: var(--tt-text);
-  font-size: 2.375rem;
+  font-size: 2.25rem;
   font-weight: 400;
   line-height: 1.1;
   letter-spacing: -0.08em;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  width: 100%;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .clock strong[data-long-time="true"] {
   font-size: 1.625rem;
-  letter-spacing: -0.03em;
+  line-height: 1.2;
+  letter-spacing: -0.028rem;
 }
 .clock span {
   display: block;
-  min-height: 1rem;
+  min-height: 0.9375rem;
   margin-top: 0.375rem;
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
+  line-height: 0.9375rem;
 }
 .progress {
   height: 0.25rem;
-  margin-top: 1rem;
+  margin-top: 0.875rem;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: 5px;
   background: var(--tt-track);
 }
 .progress span {
@@ -172,23 +185,44 @@
   background: var(--tt-muted);
 }
 .actions {
-  justify-content: space-between;
-  gap: 0.5rem;
-  margin-top: 1rem;
+  flex-wrap: wrap;
+  gap: 0.4375rem 0.625rem;
+  margin-top: 0.875rem;
 }
 .primaryActions,
 .quietActions {
-  gap: 0.375rem;
+  min-width: 0;
+}
+.primaryActions {
+  flex: 0 1 13.125rem;
+  gap: 0.4375rem;
+}
+.quietActions {
+  flex: 0 1 auto;
+  justify-content: space-between;
+  gap: 0.25rem;
 }
 .primary,
 .secondary,
 .quietActions button {
-  min-height: 2.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-width: 0;
+  min-height: 2.1875rem;
   border-radius: 0.5rem;
-  padding: 0.4375rem 0.625rem;
-  font-size: 0.8125rem;
+  padding: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.primary,
+.secondary {
+  flex: 1 1 0;
 }
 .primary {
+  border: 1px solid var(--tt-accent);
   background: var(--tt-accent);
   color: var(--tt-on-accent);
 }
@@ -197,7 +231,10 @@
   color: var(--tt-text);
 }
 .quietActions button {
+  min-width: 2.75rem;
+  padding: 0.4375rem 0.3125rem;
   color: var(--tt-muted);
+  font-size: 0.6875rem;
 }
 .details {
   margin-top: 0.75rem;
@@ -225,44 +262,59 @@
 }
 
 @container timetag-pinned-panel (max-width: 300px) {
-  .headerActions {
-    flex-basis: 100%;
-    justify-content: flex-end;
-  }
   .navigation { width: 7rem; }
-  .actions { flex-wrap: wrap; }
   .summary {
     grid-template-columns: minmax(0, 1fr) minmax(5.5rem, auto);
   }
+}
+
+@container timetag-pinned-panel (max-width: 360px) {
+  .content .title,
+  .titleSizer > span {
+    font-size: 0.9375rem;
+  }
+  .clock strong {
+    font-size: 2.25rem;
+  }
+  .clock strong[data-long-time="true"] {
+    font-size: 1.5rem;
+  }
   .actions {
-    align-items: stretch;
-    flex-direction: column;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
   }
   .primaryActions,
   .quietActions {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    display: flex;
+    width: auto;
+  }
+  .primaryActions {
+    flex: 0 1 13.125rem;
+  }
+  .quietActions {
+    flex: 0 1 auto;
   }
 }
 
 @media (max-height: 600px) and (min-width: 821px) {
   .header { gap: .25rem; }
-  .visibility { flex: 0 1 auto; font-size: .75rem; }
   .headerActions { gap: .25rem; }
   .body { margin-top: .75rem; }
   .progress,
   .actions { margin-top: .75rem; }
   .clock strong { font-size: 2rem; }
-}
 
-.collapsed {
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.collapsed .visibility {
-  min-height: 2.75rem;
+  .navigation {
+    grid-template-columns: 2.75rem minmax(2.75rem, 1fr) 2.75rem;
+    width: 8.25rem;
+  }
+
+  .navigation button,
+  .unpin {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
 }
 
 @media (max-width: 600px) {
@@ -274,5 +326,34 @@
   .unpin {
     width: 2.75rem;
     height: 2.75rem;
+  }
+
+}
+
+@media (pointer: coarse) {
+  .primary,
+  .secondary,
+  .quietActions button {
+    min-height: 2.75rem;
+  }
+}
+
+@container timetag-pinned-panel (min-width: 480px) {
+  .primaryActions {
+    flex: 0 1 13.125rem;
+  }
+
+  .summary {
+    grid-template-columns: minmax(0, 1fr) 180px;
+  }
+
+  .clock strong {
+    font-size: 46px;
+    letter-spacing: -1.6px;
+  }
+
+  .clock strong[data-long-time="true"] {
+    font-size: 30px;
+    letter-spacing: -0.55px;
   }
 }

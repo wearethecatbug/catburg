@@ -1,38 +1,168 @@
 .composer {
   container-type: inline-size;
   container-name: timetag-composer;
+  padding: 7px;
+  border: 1px solid var(--tt-line);
+  border-radius: 12px;
+  background: var(--tt-composer-surface, var(--tt-surface));
 }
 
 .main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.375rem;
+}
+
+.main :global(input),
+.main :global(button) {
+  min-height: 35px;
 }
 
 .title {
+  flex: 1 1 10.5rem;
   min-width: 0;
 }
 
 .settings {
-  display: contents;
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.actions {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.trailingActions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.375rem;
 }
 
 .add {
   flex: 0 0 auto;
 }
 
+.duration {
+  min-width: 0;
+}
+
+.calendar :global(button) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  padding-inline: 0.5rem;
+}
+
+.calendar :global(button:hover) {
+  background: var(--tt-soft);
+}
+
 .presetCompactLabel {
   display: none;
 }
 
-@container timetag-composer (max-width: 559px) {
+.pomodoroConfig {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0 -7px;
+  padding: 0.75rem 14px 0.875rem;
+  border: 0;
+  border-top: 1px solid var(--tt-line);
+  min-width: 0;
+}
+
+.pomodoroConfig legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+
+.pomodoroConfig label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3125rem;
+  min-width: 0;
+  color: var(--tt-muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.pomodoroConfig input {
+  width: 100%;
+  min-width: 0;
+  min-height: 35px;
+  padding: 0.5rem;
+  border: 1px solid var(--tt-line);
+  border-radius: 0.5rem;
+  color: var(--tt-text);
+  background: var(--tt-surface);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.pomodoroConfig p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--tt-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+/* Keep the full title hint visible in the desktop one-line composer. The
+   compact container and coarse-pointer layouts retain their existing targets. */
+@media (pointer: fine) {
+  @container timetag-composer (width > 480px) {
+    .title {
+      flex-basis: 12rem;
+    }
+
+    .title input {
+      padding-right: 0.5rem;
+      padding-left: 0.625rem;
+    }
+
+    .settings :global([data-dropdown='task-mode-btn']) :global(button) {
+      padding-right: 0.375rem;
+      padding-left: 0.375rem;
+    }
+
+    .settings .duration :global(.timetag-menu-trigger) {
+      padding-right: 0.5rem;
+      padding-left: 0.5rem;
+    }
+
+    .add :global(button) {
+      padding-right: 0.5rem;
+      padding-left: 0.5rem;
+    }
+  }
+}
+
+/* The title gets its own line only when the controls no longer fit beside it.
+   The controls themselves remain one natural, wrapping group. */
+@container timetag-composer (max-width: 480px) {
   .main {
-    grid-template-columns: minmax(0, 1fr) auto;
+    display: flex;
+    flex-wrap: wrap;
   }
 
   .title {
-    grid-column: 1 / -1;
+    flex: 1 0 100%;
   }
 
   .title input {
@@ -40,45 +170,43 @@
     font-size: 1rem;
   }
 
-  .settings {
-    grid-column: 1;
+  .actions {
     display: flex;
-    min-width: 0;
-    align-items: center;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    max-width: 100%;
     gap: 0.375rem;
   }
 
-  .add {
-    grid-column: 2;
+  .settings {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    max-width: 100%;
+    gap: 0.375rem;
   }
 
-  .settings :global(button),
-  .add :global(button) {
-    min-height: 44px;
+  .trailingActions {
+    flex: 0 0 auto;
   }
 }
 
 @container timetag-composer (max-width: 480px) {
-  .main {
-    gap: 0.375rem;
-  }
-
-  .settings {
-    display: grid;
-    grid-template-columns: minmax(6.25rem, 1fr) minmax(3.75rem, auto) 44px;
-    gap: 0.25rem;
-  }
-
   .settings :global([data-dropdown]) {
     min-width: 0;
   }
 
   .settings :global([data-dropdown]) :global(button) {
-    min-width: 44px;
-    width: 100%;
+    min-width: 0;
+    width: auto;
     padding-right: 0.5rem;
     padding-left: 0.5rem;
     justify-content: flex-start;
+  }
+
+  .settings .duration :global(.timetag-menu-trigger) {
+    width: auto;
+    min-width: 0;
   }
 
   .settings :global([data-dropdown='task-mode-btn']) :global(button) {
@@ -105,9 +233,15 @@
     display: inline;
   }
 
-  .settings > :global(div):nth-child(3) :global(button) {
-    width: 44px;
+  .calendar :global(button) {
+    width: 35px;
+    min-width: 35px;
     justify-content: center;
+  }
+
+  .pomodoroConfig input {
+    min-height: 44px;
+    font-size: 1rem;
   }
 
   .addLabel {
@@ -115,10 +249,50 @@
   }
 
   .add :global(button) {
-    min-width: 44px;
-    width: 44px;
+    min-width: 35px;
+    width: 35px;
     justify-content: center;
     padding-right: 0.5rem;
     padding-left: 0.5rem;
+  }
+}
+
+@container timetag-composer (max-width: 360px) {
+  .pomodoroConfig {
+    gap: 0.625rem;
+    padding-inline: 12px;
+  }
+}
+
+@media (pointer: coarse) {
+  .main :global(input),
+  .main :global(button) {
+    min-height: 44px;
+  }
+
+  .settings :global(button) {
+    min-width: 44px;
+  }
+
+  .settings .duration :global(.timetag-menu-trigger) {
+    min-height: 44px;
+  }
+
+  .calendar :global(button) {
+    width: 44px;
+    min-width: 44px;
+  }
+
+  @container timetag-composer (max-width: 480px) {
+    .calendar :global(button),
+    .add :global(button) {
+      width: 44px;
+      min-width: 44px;
+    }
+  }
+
+  .pomodoroConfig input {
+    min-height: 44px;
+    font-size: 1rem;
   }
 }

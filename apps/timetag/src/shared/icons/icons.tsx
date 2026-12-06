@@ -11,11 +11,21 @@ export function ClockIcon(props: IconProps) {
   );
 }
 
+export function TimerIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="12" cy="14" r="8" strokeWidth={1.7} />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="M10 2h4m-2 12 3-3" />
+    </IconBase>
+  );
+}
+
 export function SettingsIcon(props: IconProps) {
   return (
     <IconBase {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="M10 7h9M5 17h9" />
+      <circle cx="7" cy="7" r="3" strokeWidth={1.7} />
+      <circle cx="17" cy="17" r="3" strokeWidth={1.7} />
     </IconBase>
   );
 }
@@ -62,16 +72,17 @@ export function CheckIcon(props: IconProps) {
 
 export function PlayIcon(props: IconProps) {
   return (
-    <IconBase {...props} fill="currentColor" stroke="none">
-      <path d="M8 5v14l11-7z" />
+    <IconBase {...props} fill="none" stroke="currentColor">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="M5 3v18l16-9L5 3Z" />
     </IconBase>
   );
 }
 
 export function PauseIcon(props: IconProps) {
   return (
-    <IconBase {...props} fill="currentColor" stroke="none">
-      <path d="M6 4h4v16H6V4zm8 0h4v16h-4V4z" />
+    <IconBase {...props} fill="none" stroke="currentColor">
+      <rect x="5" y="3" width="5" height="18" rx="1" strokeWidth={1.7} />
+      <rect x="14" y="3" width="5" height="18" rx="1" strokeWidth={1.7} />
     </IconBase>
   );
 }
@@ -79,8 +90,32 @@ export function PauseIcon(props: IconProps) {
 export function RestartIcon(props: IconProps) {
   return (
     <IconBase {...props} fill="none" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 11a8 8 0 1 0 2.1 5.4" />
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 4v7h-7" />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.4} d="M21 14a9 8 0 1 1-9-8h8m-5.5-4L20 6l-5.5 4" />
+    </IconBase>
+  );
+}
+
+export function ArchiveIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="M4 7h16v13H4V7Zm-1-3h18v3H3V4Zm6 7h6" />
+    </IconBase>
+  );
+}
+
+export function RestoreIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="M4 10h16v10H4V10Zm-1-4h18v4H3V6Zm8 8a4 4 0 1 0 4-4" />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="m15 8 1.5 2L19 8" />
+    </IconBase>
+  );
+}
+
+export function TrashIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="M4 7h16m-10 4v5m4-5v5M9 7l1-3h4l1 3m-9 0 1 13h10l1-13" />
     </IconBase>
   );
 }
@@ -110,10 +145,21 @@ export function SortIcon(props: IconProps) {
   );
 }
 
-export function FilterIcon(props: IconProps) {
+export function ListChecksIcon(props: IconProps) {
   return (
     <IconBase {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="m3.5 7 2 2 3.5-4m3.5 2h8m-17 10 2 2 3.5-4m3.5 2h8" />
+    </IconBase>
+  );
+}
+
+export function SlidersIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path strokeLinecap="round" strokeWidth={1.7} d="M4 6h16M4 12h16M4 18h16" />
+      <circle cx="9" cy="6" r="1.5" strokeWidth={1.7} />
+      <circle cx="15" cy="12" r="1.5" strokeWidth={1.7} />
+      <circle cx="11" cy="18" r="1.5" strokeWidth={1.7} />
     </IconBase>
   );
 }
@@ -142,10 +188,35 @@ export function ClipboardIcon(props: IconProps) {
   );
 }
 
+export function PanelTopIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="4" y="4" width="16" height="16" rx="2" strokeWidth={1.7} />
+      <path strokeLinecap="round" strokeWidth={1.7} d="M4 9h16" />
+    </IconBase>
+  );
+}
+
 export function SunIcon(props: IconProps) {
   return (
     <IconBase {...props}>
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+    </IconBase>
+  );
+}
+
+export function MoonIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.4 15.4A8.8 8.8 0 018.6 3.6 8.8 8.8 0 1020.4 15.4z" />
+    </IconBase>
+  );
+}
+
+export function MonitorIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 5h16v11H4V5Zm4 15h8m-4-4v4" />
     </IconBase>
   );
 }
