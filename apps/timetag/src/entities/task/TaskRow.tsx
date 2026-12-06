@@ -112,7 +112,7 @@ export function TaskRow({
                 onClick={() => onToggleStatus(task.id)}
                 className={`flex-shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
                     task.status === 'done'
-                        ? 'bg-green-500 border-green-500 text-white'
+                        ? styles.completedStatusAction
                         : 'border-gray-300 hover:border-gray-400'
                 } ${task.status === 'archived' ? 'opacity-50' : ''}`}
                 aria-label={task.status === 'done' ? 'Mark as active' : 'Mark as done'}
