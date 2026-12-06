@@ -5,11 +5,14 @@ import type { Task } from '@/domain/task.types';
 import {
   Dropdown,
   DropdownItem,
-  DropdownDivider,
   Checkbox,
   CheckIcon,
   MoreVerticalIcon,
   PinIcon,
+  RestartIcon,
+  ArchiveIcon,
+  RestoreIcon,
+  TrashIcon,
   TimerRingButton,
 } from '@/shared';
 import { getUrgencyLevel, isApproachingRed } from '@/domain/task.urgency';
@@ -23,7 +26,9 @@ interface TaskRowProps {
   task: Task;
   isSelected: boolean;
   isSelecting: boolean;
+  isCompleting: boolean;
   onToggleSelect: (id: string) => void;
+  onMarkDone: (id: string) => void;
   onToggleStatus: (id: string) => void;
   onToggleTimer: (id: string) => void;
   onResetTimer: (id: string) => void;
@@ -38,7 +43,9 @@ export function TaskRow({
                           task,
                           isSelected,
                           isSelecting,
+                          isCompleting,
                           onToggleSelect,
+                          onMarkDone,
                           onToggleStatus,
                           onToggleTimer,
                           onResetTimer,
@@ -85,37 +92,41 @@ export function TaskRow({
 
   return (
       <div
-          className={`${styles.row} grid gap-x-3 gap-y-2 px-4 transition-colors hover:bg-gray-50 ${
-              isVisuallyRunning ? 'bg-[var(--tt-running-bg)]' : ''
-          }`}
+          className={`${styles.row} grid gap-x-3 gap-y-2 px-4 transition-colors ${isSelecting ? styles.selecting : ''}`}
           data-running={isVisuallyRunning}
       >
-        <div className={styles.primaryAction}>
-          {isSelecting ? (
+        {(isSelecting || task.status !== 'active') && (
+          <div className={`${styles.primaryAction} ${isSelecting ? styles.selectionAction : ''}`}>
+            {isSelecting ? (
             <Checkbox
                 checked={isSelected}
                 onChange={() => onToggleSelect(task.id)}
+                disabled={isCompleting}
                 aria-label={`Select ${task.title}`}
+                className={styles.selectCheckbox}
             />
-          ) : (
-            <button
-            type="button"
-            onClick={() => onToggleStatus(task.id)}
-            className={`flex-shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
-                task.status === 'done'
-                    ? 'bg-green-500 border-green-500 text-white'
-                    : 'border-gray-300 hover:border-gray-400'
-            } ${task.status === 'archived' ? 'opacity-50' : ''}`}
-            aria-label={task.status === 'done' ? 'Mark as active' : 'Mark as done'}
-            disabled={task.status === 'archived'}
-        >
-          {task.status === 'done' && <CheckIcon size="xs" />}
-            </button>
-          )}
-        </div>
+            ) : (
+            task.status !== 'active' && (
+              <button
+                type="button"
+                onClick={() => onToggleStatus(task.id)}
+                className={`flex-shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
+                    task.status === 'done'
+                        ? 'bg-green-500 border-green-500 text-white'
+                        : 'border-gray-300 hover:border-gray-400'
+                } ${task.status === 'archived' ? 'opacity-50' : ''}`}
+                aria-label={task.status === 'done' ? 'Mark as active' : 'Mark as done'}
+                disabled={task.status === 'archived'}
+              >
+                {task.status === 'done' && <CheckIcon size="xs" />}
+              </button>
+            )
+            )}
+          </div>
+        )}
 
         <div
-            className={`min-w-0 text-sm ${
+            className={`${styles.content} min-w-0 text-sm ${
                 task.status === 'done'
                     ? 'text-gray-400 line-through'
                     : task.status === 'archived'
@@ -144,10 +155,6 @@ export function TaskRow({
         <div className={styles.play}>
         <TimerRingButton
             isRunning={isVisuallyRunning}
-            isPaused={task.timerStatus === 'paused'}
-            remainingSec={task.remainingSec}
-            totalSec={task.originalDurationSec}
-            urgency={urgency}
             onClick={() => {
               if (isRestartable) {
                 onResetTimer(task.id);
@@ -156,13 +163,28 @@ export function TaskRow({
               }
               onToggleTimer(task.id);
             }}
-            sizePx={35}
-            strokeWidth={3}
             isRestart={isRestartable}
             isOverdue={isOverdueDeadline}
-            disabled={isTimerDisabled || isOverdueDeadline}
+            disabled={isCompleting || isTimerDisabled || isOverdueDeadline}
         />
         </div>
+
+        {!isSelecting && task.status === 'active' && (
+          <div className={styles.complete}>
+            <button
+              type="button"
+              onClick={() => onMarkDone(task.id)}
+              className={styles.doneAction}
+              aria-label="Mark as done"
+              aria-describedby={`done-tooltip-${task.id}`}
+              data-completing={isCompleting || undefined}
+              disabled={isCompleting}
+            >
+              <CheckIcon size="sm" aria-hidden />
+            </button>
+            <span id={`done-tooltip-${task.id}`} role="tooltip" className={styles.doneTooltip}>Mark as done</span>
+          </div>
+        )}
 
         <div className={styles.actions}>
         <button
@@ -171,7 +193,7 @@ export function TaskRow({
             className={styles.pin}
             aria-pressed={task.status === 'active' && task.pinned === true}
             aria-label={`${task.pinned ? 'Unpin' : 'Pin'} ${task.title}`}
-            disabled={task.status !== 'active'}
+            disabled={isCompleting || task.status !== 'active'}
         >
           <PinIcon size="sm" filled={task.pinned === true} aria-hidden />
         </button>
@@ -183,26 +205,43 @@ export function TaskRow({
           </span>
             }
             align="right"
+            disabled={isCompleting}
+            menuClassName={styles.taskMenu}
             focusFallback={() => document.querySelector<HTMLElement>('[aria-label="Task list"]')}
         >
-          <DropdownItem onClick={() => onResetTimer(task.id)}>Reset timer</DropdownItem>
+          <DropdownItem onClick={() => onResetTimer(task.id)}>
+            <RestartIcon size="xs" aria-hidden />
+            Reset timer
+          </DropdownItem>
           <DropdownItem
             onClick={() => onTogglePin(task.id)}
             disabled={task.status !== 'active'}
           >
-            {task.pinned ? 'Unpin task' : 'Pin task'}
+            <PinIcon size="xs" filled={task.pinned} aria-hidden />
+            <span className={task.pinned ? styles.menuPinned : undefined}>
+              {task.pinned ? 'Unpin task' : 'Pin task'}
+            </span>
           </DropdownItem>
-          <DropdownItem onClick={() => onToggleStatus(task.id)}>
-            {task.status === 'done' ? 'Reopen' : 'Mark as done'}
-          </DropdownItem>
-          {task.status !== 'archived' ? (
-              <DropdownItem onClick={() => onArchive(task.id)}>Archive</DropdownItem>
-          ) : (
-              <DropdownItem onClick={() => onRestore(task.id)}>Restore</DropdownItem>
+          {task.status === 'done' && (
+            <DropdownItem onClick={() => onToggleStatus(task.id)}>
+              <RestartIcon size="xs" aria-hidden />
+              Reopen
+            </DropdownItem>
           )}
-          <DropdownDivider />
-          <DropdownItem onClick={() => onDelete(task.id)} danger>
-            Delete
+          {task.status !== 'archived' ? (
+              <DropdownItem onClick={() => onArchive(task.id)}>
+                <ArchiveIcon size="xs" aria-hidden />
+                Archive task
+              </DropdownItem>
+          ) : (
+              <DropdownItem onClick={() => onRestore(task.id)}>
+                <RestoreIcon size="xs" aria-hidden />
+                Restore task
+              </DropdownItem>
+          )}
+          <DropdownItem onClick={() => onDelete(task.id)}>
+            <TrashIcon size="xs" aria-hidden />
+            Delete task
           </DropdownItem>
         </Dropdown>
         </div>

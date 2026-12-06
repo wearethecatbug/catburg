@@ -1,0 +1,264 @@
+.dropdown :global(.timetag-menu-trigger) {
+  min-height: 35px;
+  max-width: 12.5rem;
+  gap: 0.375rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--tt-line);
+  border-radius: 0.5rem;
+  color: var(--tt-text);
+  background: var(--tt-surface);
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+.dropdown :global(.timetag-menu-trigger:hover) {
+  background: var(--tt-soft);
+}
+
+.fullLabel,
+.compactLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compactLabel {
+  display: none;
+}
+
+.dialog {
+  width: min(20rem, calc(100vw - 1rem)) !important;
+  max-height: min(39rem, calc(100dvh - 1rem));
+  padding: 1rem !important;
+  overflow: auto;
+  border: 1px solid var(--tt-line) !important;
+  border-radius: 0.875rem !important;
+  color: var(--tt-text);
+  background: var(--tt-surface) !important;
+  box-shadow: 0 0.75rem 2rem color-mix(in srgb, var(--tt-text) 14%, transparent) !important;
+}
+
+.content {
+  display: grid;
+  gap: 1rem;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.header h2,
+.section h3,
+.custom h3 {
+  margin: 0;
+  color: var(--tt-text);
+}
+
+.header h2 {
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+.section,
+.custom {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.section h3,
+.custom h3,
+.fields label {
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  min-height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.5rem;
+  color: var(--tt-muted);
+  background: transparent;
+}
+
+.close:hover {
+  color: var(--tt-text);
+  background: var(--tt-soft);
+}
+
+.presets,
+.fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.presets button,
+.apply {
+  min-height: 2.4375rem;
+  border: 1px solid var(--tt-line);
+  border-radius: 0.5rem;
+  color: var(--tt-text);
+  background: var(--tt-bg);
+  font-size: 0.75rem;
+}
+
+.presets button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: 0.375rem;
+}
+
+.presets button:hover {
+  background: var(--tt-soft);
+}
+
+.presets .selected {
+  border-color: var(--tt-accent);
+  color: var(--tt-accent);
+  background: color-mix(in srgb, var(--tt-accent) 12%, var(--tt-bg));
+}
+
+.custom {
+  padding-top: 1rem;
+  border-top: 1px solid var(--tt-line);
+}
+
+.fields label {
+  display: grid;
+  gap: 0.3125rem;
+  color: var(--tt-muted);
+}
+
+.content .fields input[type='number'] {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.3125rem;
+  padding: 0.5rem;
+  border: 1px solid var(--tt-line);
+  border-radius: 0.5rem;
+  color: var(--tt-text);
+  background: var(--tt-bg);
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+.apply {
+  width: 100%;
+  border-color: var(--tt-accent);
+  color: var(--tt-on-accent);
+  background: var(--tt-accent);
+  font-weight: 600;
+}
+
+.apply:hover {
+  background: var(--tt-accent-active);
+}
+
+.error {
+  margin: -0.25rem 0 0;
+  color: var(--tt-danger, #b91c1c);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+@container timetag-composer (max-width: 480px) {
+  .dropdown :global(.timetag-menu-trigger) {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    padding-inline: 0.5rem;
+  }
+
+  .fullLabel {
+    display: none;
+  }
+
+  .compactLabel {
+    display: inline;
+  }
+}
+
+@media (max-width: 520px) {
+  .close,
+  .presets button,
+  .apply {
+    min-height: 2.75rem;
+  }
+
+  .content .fields input[type='number'] {
+    min-height: 2.75rem;
+    font-size: 1rem;
+  }
+}
+
+.compactTrigger {
+  display: inline-flex;
+  min-height: 35px;
+  max-width: 12.5rem;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--tt-line);
+  border-radius: 0.5rem;
+  color: var(--tt-text);
+  background: var(--tt-surface);
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+.compactDialog {
+  position: fixed;
+  top: auto;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  max-width: none;
+  max-height: min(86dvh, 40rem);
+  margin: 0;
+  padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom, 0px));
+  overflow: auto;
+  border: 1px solid var(--tt-line);
+  border-radius: 1rem 1rem 0 0;
+  color: var(--tt-text);
+  background: var(--tt-surface);
+  box-shadow: 0 -0.75rem 2rem color-mix(in srgb, var(--tt-text) 14%, transparent);
+}
+
+.compactDialog::backdrop {
+  background: rgb(0 0 0 / 28%);
+  background: color-mix(in srgb, var(--tt-text) 30%, transparent);
+}
+
+.grip {
+  display: block;
+  width: 2.125rem;
+  height: 0.25rem;
+  margin: 0 auto 0.625rem;
+  border-radius: 999px;
+  background: var(--tt-line);
+}
+
+@media (max-width: 520px) {
+  .compactTrigger {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    min-height: 44px;
+    padding-inline: 0.5rem;
+  }
+
+  .compactDialog .close {
+    width: 2.75rem;
+  }
+}

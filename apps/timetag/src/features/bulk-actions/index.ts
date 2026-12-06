@@ -1,2 +1,2 @@
-export { BulkDropdown } from './BulkDropdown';
+export { BulkActionsBar } from './BulkActionsBar';
 

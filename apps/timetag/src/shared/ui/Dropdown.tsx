@@ -14,6 +14,7 @@ export interface DropdownProps {
   align?: 'left' | 'right';
   disabled?: boolean;
   className?: string;
+  menuClassName?: string;
   closeOnSelect?: boolean; // Whether to close dropdown when item is clicked
   isOpen?: boolean; // Controlled state (optional)
   onClose?: () => void; // Callback when dropdown should close
@@ -33,6 +34,7 @@ export function Dropdown({
   align = 'left',
   disabled = false,
   className = '',
+  menuClassName = '',
   closeOnSelect = true,
   isOpen: controlledIsOpen,
   onClose,
@@ -143,7 +145,7 @@ export function Dropdown({
             requestAnimationFrame(() => triggerRef.current?.focus());
           }}
           onKeyDownCapture={isDialog ? undefined : (event) => moveMenuItemFocus(event, menuRef.current)}
-          className="timetag-menu z-50 min-w-[180px] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
+          className={`timetag-menu z-50 min-w-[180px] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg ${menuClassName}`}
           role={isDialog ? 'dialog' : 'menu'}
           aria-label={isDialog ? dialogLabel : undefined}
         >

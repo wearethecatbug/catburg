@@ -18,6 +18,7 @@ interface ToastProps {
 interface ToastAction {
   label: string;
   onClick: () => void;
+  emphasis?: 'primary' | 'quiet';
   isAvailable?: () => boolean;
   unavailableMessage?: string;
   dismiss?: boolean;
@@ -49,7 +50,7 @@ export function Toast({ message, actions = [], expiresAt, onClose, inStack = fal
         isVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
       }`}
     >
-      <div className="timetag-toast-card flex items-center gap-3 px-4 py-3 bg-gray-900 text-white rounded-lg shadow-lg">
+      <div className="timetag-toast-card flex items-center gap-3 px-4 py-2">
         <span className="timetag-toast-message text-sm">{displayMessage}</span>
         {isVisible && actions.map((action) => (
           <button
@@ -61,7 +62,7 @@ export function Toast({ message, actions = [], expiresAt, onClose, inStack = fal
               action.onClick();
               if (action.dismiss !== false) onClose();
             }}
-            className="text-sm font-medium text-blue-400 hover:text-blue-300"
+            className={`timetag-toast-action timetag-toast-action-${action.emphasis ?? 'quiet'}`}
           >
             {action.label}
           </button>
@@ -69,7 +70,7 @@ export function Toast({ message, actions = [], expiresAt, onClose, inStack = fal
         <button
           type="button"
           onClick={onClose}
-          className="text-gray-400 hover:text-white"
+          className="timetag-toast-close"
           aria-label="Close"
         >
           <CloseIcon size="sm" />

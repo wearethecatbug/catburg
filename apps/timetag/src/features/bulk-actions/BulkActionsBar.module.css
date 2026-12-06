@@ -1,0 +1,100 @@
+.bar {
+  cursor: pointer;
+  --bulk-control-size: 35px;
+  --bulk-block-padding: 7px;
+  --bulk-inline-padding: 9px;
+  position: relative; isolation: isolate;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 4px;
+  padding-block: var(--bulk-block-padding);
+  padding-inline: var(--bulk-inline-padding) calc(var(--bulk-inline-padding) + var(--bulk-control-size) + 4px);
+  color: var(--tt-text);
+}
+
+.bar::after {
+  position: absolute;
+  z-index: -1;
+  inset: -6px;
+  content: '';
+}
+
+
+.bar::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: 9px;
+  background: var(--tt-selection-bg);
+  content: '';
+  pointer-events: none;
+}
+
+
+.count {
+  margin-inline-end: auto;
+  white-space: nowrap;
+  color: var(--tt-selection-ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+}
+
+.action,
+.exit {
+  min-height: var(--bulk-control-size);
+  padding: 0 7px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--tt-text);
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+
+.action:not(:disabled):hover,
+.exit:hover {
+  background: var(--tt-hover);
+}
+
+.action:disabled {
+  cursor: pointer;
+  color: var(--tt-muted);
+  opacity: 0.58;
+}
+
+.mutation {
+  background: var(--tt-surface);
+}
+
+.exit {
+  position: absolute;
+  inset-block-start: var(--bulk-block-padding);
+  inset-inline-end: var(--bulk-inline-padding);
+  display: grid;
+  width: var(--bulk-control-size);
+  padding: 0;
+  place-items: center;
+}
+
+.exit svg {
+  width: 16px;
+  height: 16px;
+}
+
+.action:focus-visible,
+.exit:focus-visible {
+  outline: 2px solid var(--tt-accent);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .bar {
+    --bulk-control-size: 44px;
+  }
+
+  .action {
+    min-width: var(--bulk-control-size);
+  }
+}

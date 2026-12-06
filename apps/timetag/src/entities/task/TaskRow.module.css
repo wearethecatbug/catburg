@@ -1,14 +1,234 @@
 .row {
+  background: var(--tt-bg);
+  --tt-row-control: 35px;
+  --tt-done-control: 28px;
   align-items: center;
-  grid-template-columns: auto minmax(0, 1fr) 112px 35px auto;
-  padding-block: var(--tt-row-block-padding, 0.75rem);
+  grid-template-columns: minmax(0, 1fr) 112px var(--tt-row-control) var(--tt-done-control) auto;
+  --tt-row-gap: 10px;
+  gap: var(--tt-row-gap);
+  padding: var(--tt-row-block-padding, 15px) 12px var(--tt-row-block-padding, 15px) 14px;
 }
 
 .primaryAction {
+  grid-column: 1;
+  position: relative;
   display: grid;
   width: 20px;
   height: 20px;
   place-items: center;
+}
+
+.selectionAction {
+  width: 32px;
+  height: 44px;
+}
+
+.selecting {
+  grid-template-columns: 32px minmax(0, 1fr) 112px var(--tt-row-control) auto;
+}
+
+.selecting .actions {
+  grid-column: 5;
+}
+
+.content {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.selecting .content {
+  grid-column: 2;
+}
+
+.selecting .time {
+  grid-column: 3;
+}
+
+.selecting .play {
+  grid-column: 4;
+}
+
+.row:has(.primaryAction):not(.selecting) {
+  grid-template-columns: 20px minmax(0, 1fr) 112px var(--tt-row-control) auto;
+}
+
+.row:has(.primaryAction):not(.selecting) .content {
+  grid-column: 2;
+}
+
+.row:has(.primaryAction):not(.selecting) .time {
+  grid-column: 3;
+}
+
+.row:has(.primaryAction):not(.selecting) .play {
+  grid-column: 4;
+}
+
+.row:has(.primaryAction):not(.selecting) .actions {
+  grid-column: 5;
+}
+
+label.selectCheckbox {
+  position: relative;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  margin-inline: -6px;
+  place-items: center;
+}
+
+.selectCheckbox :global(input[type='checkbox']) {
+  display: block;
+  flex: 0 0 21px;
+  width: 21px;
+  height: 21px;
+  margin: 0;
+  appearance: none;
+  border: 1.5px solid var(--tt-select-checkbox-border, var(--tt-muted));
+  border-radius: 5px;
+  background: var(--tt-surface);
+  color: var(--tt-on-accent);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.selectCheckbox :global(input[type='checkbox']:checked) {
+  border-color: var(--tt-selection);
+  background: var(--tt-selection);
+}
+
+.selectCheckbox:has(:global(input[type='checkbox']:checked))::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 10px;
+  border: solid var(--tt-on-accent);
+  border-width: 0 2px 2px 0;
+  content: '';
+  pointer-events: none;
+  transform: translate(-50%, -60%) rotate(45deg);
+}
+
+:global(.timetag-shell[data-theme='classic-dark']) .selectCheckbox {
+  --tt-select-checkbox-border: #91889a;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .selectCheckbox {
+  --tt-select-checkbox-border: #7b887a;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .selectCheckbox {
+  --tt-select-checkbox-border: #906a79;
+}
+
+:global(.timetag-shell[data-theme='night-shift']) .selectCheckbox {
+  --tt-select-checkbox-border: #8d9892;
+}
+
+@media (hover: hover) {
+  .selectCheckbox:hover :global(input[type='checkbox']:not(:checked)) {
+    border-color: var(--tt-accent);
+    background: var(--tt-soft);
+  }
+}
+
+@media (forced-colors: active) {
+  .selectCheckbox :global(input[type='checkbox']) {
+    appearance: auto;
+    accent-color: auto;
+  }
+
+  .selectCheckbox:has(:global(input[type='checkbox']:checked))::after {
+    content: none;
+  }
+}
+
+.doneAction {
+  position: relative;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  margin: -4px;
+  place-items: center;
+  border: 0;
+  border-radius: 0.5rem;
+  color: var(--tt-muted);
+  opacity: 0;
+  transition: color 150ms ease, opacity 150ms ease, background-color 150ms ease;
+}
+
+.doneAction svg {
+  width: 16px;
+  height: 16px;
+}
+
+.doneTooltip {
+  position: absolute;
+  z-index: 2;
+  right: 50%;
+  bottom: calc(100% + 0.5rem);
+  width: max-content;
+  max-width: 12rem;
+  padding: 0.375rem 0.5rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--tt-line);
+  background: var(--tt-bg);
+  color: var(--tt-text);
+  box-shadow: 0 4px 12px var(--tt-shadow-small);
+  font-size: 0.75rem;
+  line-height: 1.1;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(50%, 2px);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+@media (hover: hover) {
+  .row:hover .doneAction,
+  .row:focus-within .doneAction {
+    opacity: 0.72;
+  }
+
+  .complete .doneAction:hover {
+    background: var(--tt-hover);
+    color: color-mix(in srgb, var(--tt-muted) 45%, var(--tt-accent));
+    opacity: 1;
+  }
+
+  .complete:has(.doneAction:hover) .doneTooltip {
+    opacity: 1;
+    transform: translate(50%, 0);
+    transition-delay: 1500ms;
+  }
+}
+
+.complete .doneAction:focus-visible {
+  background: var(--tt-hover);
+  color: color-mix(in srgb, var(--tt-muted) 45%, var(--tt-accent));
+  opacity: 1;
+}
+
+.complete:has(.doneAction:focus-visible) .doneTooltip {
+  opacity: 1;
+  transform: translate(50%, 0);
+  transition-delay: 0ms;
+}
+
+.doneAction[data-completing='true'] {
+  background: var(--tt-soft);
+  color: var(--tt-accent);
+  opacity: 1;
+}
+
+.row:has(.doneAction[data-completing='true']) {
+  animation: complete-row 220ms ease 780ms forwards;
+}
+
+@keyframes complete-row {
+  to {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
 }
 
 :global(.timetag-shell .divide-y.divide-gray-100) > .row + .row {
@@ -16,7 +236,7 @@
 }
 
 .time {
-  grid-column: 3;
+  grid-column: 2;
   grid-row: 1;
   width: 112px;
   min-width: 112px;
@@ -27,7 +247,7 @@
   display: block;
   min-height: 24px;
   font-variant-numeric: tabular-nums;
-  font-size: 1.125rem;
+  font-size: 1.3125rem;
   line-height: 1.5rem;
   letter-spacing: -0.025em;
   overflow-wrap: anywhere;
@@ -59,24 +279,51 @@
 }
 
 .play {
-  grid-column: 4;
+  grid-column: 3;
   grid-row: 1;
 }
 
 .play :global(button) {
-  width: 35px !important;
-  height: 35px !important;
+  width: var(--tt-row-control) !important;
+  height: var(--tt-row-control) !important;
 }
 
 .play :global(svg) {
   inset: 0;
   margin: auto;
+  width: 17px !important;
+  height: 17px !important;
 }
 
-.row[data-running='true'] .play :global(button) {
-  border-color: var(--tt-accent);
+.row[data-running='true'] {
+  position: relative;
+  background: var(--tt-running-bg);
+}
+
+.row[data-running='true']::before {
+  position: absolute;
+  inset-block: 11px;
+  inset-inline-start: 0;
+  width: 1px;
   background: var(--tt-accent);
-  color: var(--tt-on-accent);
+  content: '';
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .row:not([data-running='true']):hover {
+    background: var(--tt-row-hover);
+  }
+}
+
+.complete {
+  position: relative;
+  grid-column: 4;
+  grid-row: 1;
+  display: grid;
+  width: var(--tt-done-control);
+  height: var(--tt-done-control);
+  place-items: center;
 }
 
 .actions {
@@ -86,11 +333,30 @@
   align-items: center;
 }
 
+/* Keep the first row's action strip continuous below the collapsed Pinned control. */
+@media (hover: hover) {
+  :global(.timetag-workspace:has(.timetag-pinned-toggle[aria-expanded='false'])) .row:first-child .actions {
+    position: relative;
+    align-self: stretch;
+    margin-inline: calc(-1 * var(--tt-row-gap)) -.75rem;
+    padding-inline: var(--tt-row-gap) .75rem;
+    cursor: pointer;
+  }
+
+  :global(.timetag-workspace:has(.timetag-pinned-toggle[aria-expanded='false'])) .row:first-child .actions::before {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 100%;
+    height: var(--tt-row-block-padding, .75rem);
+    content: '';
+  }
+}
+
 .pin {
   display: grid;
   place-items: center;
   width: 32px;
-  height: 32px;
+  height: 34px;
   border-radius: 0.5rem;
   color: var(--tt-muted);
   transition: background-color 150ms ease, color 150ms ease;
@@ -135,7 +401,7 @@
 .actions :global(button[aria-haspopup='menu']) {
   display: grid;
   width: 32px;
-  height: 32px;
+  height: 34px;
   place-items: center;
   border-radius: 0.5rem;
   color: var(--tt-muted);
@@ -146,6 +412,33 @@
   display: grid;
   place-items: center;
   pointer-events: none;
+}
+
+.taskMenu {
+  min-width: 164px !important;
+  padding: 5px !important;
+  border-radius: 10px !important;
+  box-shadow: 0 8px 24px var(--tt-shadow-small) !important;
+}
+
+.taskMenu:global(.timetag-menu) :global(.timetag-menu-item) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px !important;
+  border-radius: 6px;
+  color: var(--tt-text);
+  font-size: 0.75rem !important;
+  line-height: 1.45 !important;
+}
+
+.taskMenu:global(.timetag-menu) :global(.timetag-menu-item svg) {
+  width: 14px;
+  height: 14px;
+}
+
+.taskMenu:global(.timetag-menu) :global(.timetag-menu-item):has(.menuPinned) {
+  color: var(--tt-accent);
 }
 
 .actions :global(button[aria-haspopup='menu'][aria-expanded='true']),
@@ -168,21 +461,21 @@
 
 @container timetag-task-list (max-width: 480px) {
   .row {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) 44px 44px 44px;
     grid-template-rows: auto auto;
-    gap: 0.5rem;
+    --tt-row-gap: 0.5rem;
     padding-block: var(--tt-row-block-padding, 0.75rem);
     padding-inline: 0.75rem;
   }
 
   .time {
-    grid-column: 2;
+    grid-column: 1;
     grid-row: 2;
     justify-self: end;
   }
 
   .play {
-    grid-column: 3;
+    grid-column: 2;
     grid-row: 2;
     align-self: center;
   }
@@ -192,9 +485,61 @@
     height: 44px !important;
   }
 
-  .actions {
+  .complete {
     grid-column: 3;
+    grid-row: 2;
+    width: 44px;
+    height: 44px;
+  }
+
+  .actions {
+    grid-column: 4;
     grid-row: 1;
+  }
+
+  .content {
+    grid-column: 1 / 4;
+    grid-row: 1;
+  }
+
+  .selecting {
+    grid-template-columns: 32px minmax(0, 1fr) 44px 44px;
+  }
+
+  .selecting .content {
+    grid-column: 2 / 4;
+  }
+
+  .selecting .time {
+    grid-column: 2;
+  }
+
+  .selecting .play {
+    grid-column: 3;
+  }
+
+  .selecting .actions {
+    grid-column: 4;
+  }
+
+  .row:has(.primaryAction):not(.selecting) {
+    grid-template-columns: 20px minmax(0, 1fr) 44px 44px;
+  }
+
+  .row:has(.primaryAction):not(.selecting) .content {
+    grid-column: 2 / 4;
+  }
+
+  .row:has(.primaryAction):not(.selecting) .time {
+    grid-column: 2;
+  }
+
+  .row:has(.primaryAction):not(.selecting) .play {
+    grid-column: 3;
+  }
+
+  .row:has(.primaryAction):not(.selecting) .actions {
+    grid-column: 4;
   }
 
   .pin {
@@ -212,6 +557,18 @@
 }
 
 @media (pointer: coarse) {
+  .row {
+    --tt-row-control: 44px;
+    --tt-done-control: 44px;
+  }
+
+  .doneAction {
+    width: 44px;
+    height: 44px;
+    margin: -12px;
+    opacity: 0.72;
+  }
+
   .play :global(button) {
     width: 44px !important;
     height: 44px !important;
@@ -220,5 +577,20 @@
   .actions :global(button[aria-haspopup='menu']) {
     width: 44px;
     height: 44px;
+  }
+
+  .taskMenu :global(.timetag-menu-item) {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doneAction,
+  .doneTooltip {
+    transition-duration: 0ms;
+  }
+
+  .row:has(.doneAction[data-completing='true']) {
+    animation: none;
   }
 }
