@@ -20,8 +20,8 @@ const TIME_BAND_OPTIONS: { value: TaskTimeBand; label: string }[] = [
   { value: 'within15Minutes', label: '15 minutes or less' },
   { value: 'withinHour', label: '1 hour or less' },
   { value: 'expired', label: 'Overdue / expired' },
-  { value: 'critical', label: 'Red time (10% or less)' },
-  { value: 'approachingCritical', label: 'Approaching red (10% to 25%)' },
+  { value: 'critical', label: 'Critical time (10% or less, or expired)' },
+  { value: 'approachingCritical', label: 'Approaching critical (more than 10% to 25%)' },
 ];
 
 type FilterDisclosureProps = {
@@ -128,7 +128,7 @@ export function InlineFilterPanel({ isOpen, onClose, triggerRef }: Omit<FilterDi
         </label>
       )}
 
-      <p className={styles.help}>Time bands use the task&apos;s remaining time. Red time means 10% or less remains.</p>
+      <p className={styles.help}>Time bands use the task&apos;s remaining time. Critical time includes 10% or less remaining and expired tasks. Red urgency uses a separate 20% threshold.</p>
 
       <details className={styles.advanced}>
         <summary>More filters</summary>

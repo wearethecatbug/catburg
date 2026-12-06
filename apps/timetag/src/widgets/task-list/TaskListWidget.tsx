@@ -266,9 +266,16 @@ export function TaskListWidget() {
           requestAnimationFrame(() => {
             const list = listResultRef.current;
             if (!list) return;
-            list.scrollTo({ top: 0, behavior: 'auto' });
-            list.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-            list.focus();
+            const content = contentRef.current;
+            if (viewCompletedGroup && content) {
+              const listTop = list.getBoundingClientRect().top
+                - content.getBoundingClientRect().top
+                + content.scrollTop;
+              content.scrollTo({ top: Math.max(0, listTop), behavior: 'auto' });
+            } else {
+              list.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            }
+            list.focus({ preventScroll: true });
           });
         },
         dismiss: false,
@@ -338,6 +345,7 @@ export function TaskListWidget() {
       const title = getTaskById(id)?.title;
       const undo = deleteTask(id);
       if (undo) {
+        if (!getTaskById(id)) cancelDelayedDoneToasts([id]);
         showToast(title ? `“${title}” deleted` : 'Task deleted', {
           label: 'Undo',
           emphasis: 'primary',
@@ -347,7 +355,7 @@ export function TaskListWidget() {
         });
       }
     },
-    [deleteTask, getTaskById, showToast],
+    [cancelDelayedDoneToasts, deleteTask, getTaskById, showToast],
   );
 
   const handleDeleteSelected = useCallback(() => {
@@ -358,6 +366,7 @@ export function TaskListWidget() {
     const undo = deleteSelected();
     setIsExplicitlySelecting(false);
     if (undo) {
+      cancelDelayedDoneToasts(ids.filter((id) => !getTaskById(id)));
       showToast('Tasks deleted', {
         label: 'Undo',
         emphasis: 'primary',
@@ -366,7 +375,7 @@ export function TaskListWidget() {
         unavailableMessage: 'Tasks deleted. Undo unavailable after saved tasks changed.',
       });
     }
-  }, [deleteSelected, getSelectedVisibleTaskIds, hasSelection, showToast]);
+  }, [cancelDelayedDoneToasts, deleteSelected, getSelectedVisibleTaskIds, getTaskById, hasSelection, showToast]);
   const selectedStatus = state.filter.status;
   const handleBulkDone = useCallback(() => {
     reportLifecycle(getSelectedVisibleTaskIds('active'), 'done', true);
