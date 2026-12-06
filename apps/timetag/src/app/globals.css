@@ -134,9 +134,16 @@ body {
 .timetag-task-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .625rem; min-width: 0; }
 .timetag-task-toolbar-search { flex: 1 1 9.375rem; min-width: 0; max-width: 14.375rem; }
 .timetag-task-toolbar-actions { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .25rem; min-width: 0; margin-inline-start: auto; }
-.timetag-task-search { display: flex; align-items: center; min-height: 2.125rem; gap: .4375rem; color: var(--tt-muted); }
+@media (min-width: 641px) {
+  .timetag-task-toolbar { column-gap: 1rem; }
+  .timetag-task-toolbar-search { max-width: 22.5rem; }
+  .timetag-task-toolbar-actions { margin-inline-start: 0; }
+}
+.timetag-task-search { display: flex; align-items: center; min-height: 2.125rem; gap: .4375rem; border-radius: .625rem; color: var(--tt-muted); padding-inline: .5rem; }
+.timetag-task-search:focus-within { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
 .timetag-task-search > svg { flex: 0 0 auto; }
 .timetag-shell .timetag-task-search-input[type='text'] { min-width: 0; flex: 1 1 auto; border: 0; border-radius: .5rem; background: transparent; color: var(--tt-text); padding: .5rem 0; font-size: .75rem; line-height: 1.25; }
+.timetag-shell .timetag-task-search-input[type='text']:focus-visible { outline: none; }
 .timetag-shell .timetag-task-search-input[type='text']::placeholder { color: var(--tt-muted); }
 .timetag-task-search-clear { display: inline-grid; flex: 0 0 auto; place-items: center; min-width: 1.75rem; min-height: 1.75rem; border: 0; border-radius: .375rem; color: var(--tt-muted); }
 .timetag-task-search-clear:hover { background: var(--tt-hover); color: var(--tt-text); }
@@ -172,7 +179,12 @@ body {
 .timetag-header-inner { display: flex; min-height: 4.25rem; align-items: center; justify-content: space-between; gap: 1rem; margin: 0 auto; padding: .625rem 0; }
 .timetag-header-identity,
 .timetag-header-actions { display: flex; min-width: 0; align-items: center; gap: .75rem; }
-.timetag-header-logo { display: grid; width: 2.5rem; height: 2.5rem; flex: 0 0 2.5rem; place-items: center; border-radius: .8125rem; background: var(--tt-accent); color: var(--tt-on-accent); }
+.timetag-header-logo { display: grid; width: 2.5rem; height: 2.5rem; flex: 0 0 2.5rem; place-items: center; color: var(--tt-accent); }
+.timetag-header-logo .timetag-header-mark { display: block; width: 100%; height: 100%; }
+.timetag-header-mark-ring,
+.timetag-header-mark-hand { stroke: currentColor; }
+.timetag-header-mark-ring { stroke-width: 4; stroke-linecap: butt; }
+.timetag-header-mark-hand { stroke-width: 3.6; stroke-linecap: round; }
 .timetag-header-title-block { display: grid; min-width: 0; gap: .25rem; }
 .timetag-header-identity h1 { color: var(--tt-text); font-size: 1.5rem; font-weight: 500; letter-spacing: -.044em; line-height: 1.2; }
 .timetag-header-date { min-width: 0; color: var(--tt-muted); font-size: .75rem; font-weight: 400; line-height: 1.25; white-space: nowrap; }
@@ -310,8 +322,7 @@ body {
   .timetag-workspace { padding: 2rem 0 calc(20px + var(--tt-compact-anchor-reserve, 0px)); }
   .timetag-header-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 3.75rem; column-gap: .5rem; }
   .timetag-header-identity { gap: .375rem; min-width: 0; }
-  .timetag-header-logo { width: 2.25rem; height: 2.25rem; flex-basis: 2.25rem; border-radius: .6875rem; }
-  .timetag-header-logo svg { width: 1.3125rem; height: 1.3125rem; }
+  .timetag-header-logo { width: 2.25rem; height: 2.25rem; flex-basis: 2.25rem; }
   .timetag-header-identity h1 { font-size: 1.1875rem; }
   .timetag-header-date { overflow: visible; font-size: .6875rem; overflow-wrap: anywhere; white-space: normal; }
   .timetag-night-lamp { width: 1.5rem; height: 1.5rem; }

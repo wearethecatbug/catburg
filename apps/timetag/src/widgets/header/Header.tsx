@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckIcon, CloseIcon, MonitorIcon, MoonIcon, SettingsIcon, SunIcon, TimerIcon } from '@/shared';
+import { CheckIcon, CloseIcon, MonitorIcon, MoonIcon, SettingsIcon, SunIcon } from '@/shared';
 import { THEME_OPTIONS, type Appearance, type Density, type ThemeId } from '@/features/theme';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
 
@@ -151,7 +151,12 @@ export function Header({
     <header className="timetag-header bg-white">
       <div className="timetag-header-inner">
         <div className="timetag-header-identity">
-          <span className="timetag-header-logo" aria-hidden="true"><TimerIcon size="lg" /></span>
+          <span className="timetag-header-logo" aria-hidden="true">
+            <svg className="timetag-header-mark" viewBox="0 0 40 40" fill="none" focusable="false">
+              <path className="timetag-header-mark-ring" d="M 34.50 16.12 A 15 15 0 1 1 26.34 6.41" />
+              <path className="timetag-header-mark-hand" d="M 20 20 L 31.6 8.4" />
+            </svg>
+          </span>
           <div className="timetag-header-title-block">
             <h1>TimeTag</h1>
             <time className="timetag-header-date" dateTime={localDay?.dateTime} aria-label={localDay?.label}>

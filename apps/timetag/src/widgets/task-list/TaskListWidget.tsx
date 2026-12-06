@@ -543,8 +543,8 @@ export function TaskListWidget() {
                 <PanelTopIcon size="xs" aria-hidden />
                 <span>Pinned · {pinnedTasks.pinnedTasks.length}</span>
               </button>
-              <span id="timetag-pinned-toggle-tip" className="timetag-pinned-toggle-tip" role="tooltip" lang="ru">
-                Показать или скрыть закреплённые
+              <span id="timetag-pinned-toggle-tip" className="timetag-pinned-toggle-tip" role="tooltip" lang="en">
+                Show or hide pinned tasks
               </span>
             </div>
           </div>

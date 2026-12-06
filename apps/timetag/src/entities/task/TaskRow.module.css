@@ -18,6 +18,12 @@
   place-items: center;
 }
 
+.completedStatusAction {
+  border-color: var(--tt-accent);
+  background: var(--tt-accent);
+  color: var(--tt-on-accent);
+}
+
 .selectionAction {
   width: 32px;
   height: 44px;
@@ -340,7 +346,6 @@ label.selectCheckbox {
     align-self: stretch;
     margin-inline: calc(-1 * var(--tt-row-gap)) -.75rem;
     padding-inline: var(--tt-row-gap) .75rem;
-    cursor: pointer;
   }
 
   :global(.timetag-workspace:has(.timetag-pinned-toggle[aria-expanded='false'])) .row:first-child .actions::before {
@@ -381,6 +386,10 @@ label.selectCheckbox {
     opacity: 0;
   }
 
+  .pin:disabled[aria-pressed='false'] {
+    pointer-events: none;
+  }
+
   .row:hover .pin:not(:disabled),
   .row:focus-within .pin:not(:disabled) {
     opacity: 1;
@@ -399,6 +408,7 @@ label.selectCheckbox {
 }
 
 .actions :global(button[aria-haspopup='menu']) {
+  position: relative;
   display: grid;
   width: 32px;
   height: 34px;
@@ -406,6 +416,36 @@ label.selectCheckbox {
   border-radius: 0.5rem;
   color: var(--tt-muted);
   transition: background-color 150ms ease, color 150ms ease;
+}
+
+/* Keep the rectangular control hit area behind its rounded visual surface. */
+.actions :global(button[aria-haspopup='menu'])::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* Keep the button still while pressed inside its expanded pointer rim. */
+  .actions :global(.timetag-menu-trigger[aria-haspopup='menu']):active {
+    transform: none;
+  }
+
+  /* Shift Pin inward so its full target and ⋮ edge halo meet without overlap. */
+  .pin:not(:disabled) {
+    position: relative;
+    margin-inline: -4px 4px;
+  }
+
+  .pin:not(:disabled)::after {
+    position: absolute;
+    inset: 0 -1px 0 0;
+    content: '';
+  }
+
+  .actions :global(button[aria-haspopup='menu']:not(:disabled))::after {
+    inset: -4px -4px -4px -3px;
+  }
 }
 
 .overflowTrigger {
