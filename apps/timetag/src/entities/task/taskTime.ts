@@ -1,5 +1,5 @@
 import type { Task, WorkspaceType } from "@/domain/task.types";
-import { getTimeDisplay } from "@/shared/utils/formatTime";
+import { formatTimeFull } from "@/shared/utils/formatTime";
 import { formatMmSs, getActivePomodoroConfig } from "@/domain/timer.logic";
 import { DEFAULT_WORKSPACES, getWorkspaceLabel, type WorkspaceEntry } from "@/domain/workspaces";
 
@@ -14,10 +14,21 @@ export function getReadableWorkspaceLabel(
   return isKnown ? label : `Unknown workspace (${id})`;
 }
 
-export function getTaskClock(task: Task): string {
+export function getTaskClock(
+  task: Task,
+  surface: "row" | "pinned" = "row",
+): string {
   if (task.timerMode === "pomodoro") return formatMmSs(task.remainingSec);
-  if (task.timerMode === "deadline" && task.remainingSec > 86400)
-    return getTimeDisplay(task.remainingSec).short;
+  if (task.timerMode === "deadline" && task.remainingSec >= 86400) {
+    const seconds = Math.trunc(task.remainingSec);
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const clock = `${days}d ${hours}h`;
+
+    // Rows prioritize scanning while the Pinned card has room for the extra minute.
+    return surface === "pinned" ? `${clock} ${minutes}m` : clock;
+  }
   const seconds = Math.abs(Math.trunc(task.remainingSec));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
@@ -40,5 +51,5 @@ export function getTaskTimeDescription(task: Task): string {
       : `Work ${pomodoro.currentCycle + 1}/${pomodoro.cycles}`;
     return `${phase}: ${formatMmSs(task.remainingSec)}. ${pomodoro.cycles} cycles: ${pomodoro.workDurationMin}m work, ${pomodoro.shortBreakMin}m break, ${pomodoro.longBreakMin}m long break`;
   }
-  return getTimeDisplay(task.remainingSec).full;
+  return formatTimeFull(task.remainingSec);
 }

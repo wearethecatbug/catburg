@@ -34,6 +34,11 @@ body {
   --tt-line: #dddeda;
   --tt-accent: #3b684f;
   --tt-accent-active: #284d39;
+  /* Keep action fills on this shared anchor when a dark theme paints only its header differently. */
+  --tt-header-rail: #293730;
+  --tt-header-background: var(--tt-header-rail);
+  --tt-button-accent: color-mix(in srgb, var(--tt-accent) 75%, var(--tt-header-rail));
+  --tt-button-accent-hover: color-mix(in srgb, var(--tt-button-accent) 80%, var(--tt-accent-active));
   --tt-on-accent: #ffffff;
   --tt-soft: #eaf0e5;
   --tt-running-bg: #e9eee4;
@@ -67,6 +72,7 @@ body {
 }
 
 .timetag-shell[data-theme='classic-dark'] {
+  --tt-header-background: #141417;
   --tt-bg: #202024; --tt-surface: #29292e; --tt-text: #efedf2; --tt-muted: #b6b0bf;
   --tt-line: #404047; --tt-accent: #b6a2ca; --tt-accent-active: #a18bb8; --tt-on-accent: #282032; --tt-soft: #34303b; --tt-running-bg: #29262f;
   --tt-hover: #343238; --tt-track: #46404e; --tt-selection: #b5a0ca; --tt-selection-ink: #c3afd8; --tt-selection-bg: #38303f;
@@ -89,6 +95,7 @@ body {
 }
 
 .timetag-shell[data-theme='night-shift'] {
+  --tt-header-background: #090b0c;
   --tt-bg: #111518; --tt-surface: #1d2326; --tt-text: #e8e5d6; --tt-muted: #a7b0ad;
   --tt-line: #343c3e; --tt-accent: #dcb070; --tt-accent-active: #c49a5c; --tt-on-accent: #282316; --tt-soft: #34372c; --tt-running-bg: #24261f;
   --tt-hover: #272e30; --tt-track: #394342; --tt-selection: #d2b177; --tt-selection-ink: #e0bf85; --tt-selection-bg: #34382c;
@@ -119,9 +126,9 @@ body {
 .timetag-shell select:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
 
 /* V3.2 composer and menus use shell tokens in every theme instead of browser-blue feedback. */
-.timetag-shell .timetag-composer-add,
+.timetag-shell .timetag-composer-add { background-color: var(--tt-button-accent); color: var(--tt-on-accent); }
+.timetag-shell .timetag-composer-add:hover { background-color: var(--tt-button-accent-hover); }
 .timetag-shell .timetag-menu-option.bg-blue-600 { background-color: var(--tt-accent); color: var(--tt-on-accent); }
-.timetag-shell .timetag-composer-add:hover,
 .timetag-shell .timetag-menu-option.bg-blue-600:hover { background-color: color-mix(in srgb, var(--tt-accent) 84%, var(--tt-text)); }
 .timetag-shell :is(.timetag-composer-add, .timetag-composer-calendar-trigger, .timetag-menu-trigger, .timetag-menu-option, .timetag-menu-item):active { transform: translateY(1px); }
 .timetag-shell :is(.timetag-composer-calendar-trigger, .timetag-menu-trigger)[aria-expanded='true'] { border-color: var(--tt-accent); background-color: var(--tt-soft); color: var(--tt-text); }
@@ -137,7 +144,6 @@ body {
 @media (min-width: 641px) {
   .timetag-task-toolbar { column-gap: 1rem; }
   .timetag-task-toolbar-search { max-width: 22.5rem; }
-  .timetag-task-toolbar-actions { margin-inline-start: 0; }
 }
 .timetag-task-search { display: flex; align-items: center; min-height: 2.125rem; gap: .4375rem; border-radius: .625rem; color: var(--tt-muted); padding-inline: .5rem; }
 .timetag-task-search:focus-within { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
@@ -152,10 +158,10 @@ body {
 .timetag-task-toolbar-control[data-active='true'],
 .timetag-task-select[aria-pressed='true'] { background: var(--tt-soft); color: var(--tt-text); }
 .timetag-task-select { position: relative; isolation: isolate; border-radius: 0; cursor: pointer; }
-/* Include the rounded rim and adjacent pixels in the pointer target. */
+/* Preserve a one-pixel rounding allowance without letting neighboring toolbar
+   controls overlap, including when the action group wraps onto another row. */
 .timetag-pinned-toggle::after,
-.timetag-task-select::after { position: absolute; z-index: -1; inset: -6px -4px; content: ''; }
-.timetag-pinned-toggle::after { inset-inline: -6px; }
+.timetag-task-select::after { position: absolute; z-index: -1; inset: -1px; content: ''; }
 .timetag-task-select::before { position: absolute; z-index: -1; inset: 0; border-radius: .5rem; content: ''; pointer-events: none; }
 .timetag-task-select:is(:hover, [aria-pressed='true']) { background: transparent; }
 .timetag-task-select:is(:hover, [aria-pressed='true'])::before { background: var(--tt-soft); }
@@ -172,34 +178,37 @@ body {
 }
 
 .timetag-shell .timetag-header { flex: 0 0 auto; background: var(--tt-bg); font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
-.timetag-header-inner,
 .timetag-navigation-shell,
 .timetag-workspace,
 .timetag-persistence { width: min(100% - 2rem, 1180px); }
-.timetag-header-inner { display: flex; min-height: 4.25rem; align-items: center; justify-content: space-between; gap: 1rem; margin: 0 auto; padding: .625rem 0; }
+.timetag-header-inner { --tt-header-ink: #f7f6f2; box-sizing: border-box; display: flex; width: 100%; min-height: 4.25rem; align-items: center; justify-content: space-between; gap: 1rem; margin: 0 auto; padding: .625rem max(1rem, calc((100% - 1180px) / 2)); background: var(--tt-header-background); }
 .timetag-header-identity,
 .timetag-header-actions { display: flex; min-width: 0; align-items: center; gap: .75rem; }
-.timetag-header-logo { display: grid; width: 2.5rem; height: 2.5rem; flex: 0 0 2.5rem; place-items: center; color: var(--tt-accent); }
+.timetag-header-logo { display: grid; width: 2.5rem; height: 2.5rem; flex: 0 0 2.5rem; place-items: center; color: var(--tt-header-ink); }
 .timetag-header-logo .timetag-header-mark { display: block; width: 100%; height: 100%; }
 .timetag-header-mark-ring,
 .timetag-header-mark-hand { stroke: currentColor; }
 .timetag-header-mark-ring { stroke-width: 4; stroke-linecap: butt; }
 .timetag-header-mark-hand { stroke-width: 3.6; stroke-linecap: round; }
 .timetag-header-title-block { display: grid; min-width: 0; gap: .25rem; }
-.timetag-header-identity h1 { color: var(--tt-text); font-size: 1.5rem; font-weight: 500; letter-spacing: -.044em; line-height: 1.2; }
-.timetag-header-date { min-width: 0; color: var(--tt-muted); font-size: .75rem; font-weight: 400; line-height: 1.25; white-space: nowrap; }
+.timetag-header-identity h1 { color: var(--tt-header-ink); font-size: 1.5rem; font-weight: 500; letter-spacing: -.044em; line-height: 1.2; }
+.timetag-header-date { min-width: 0; color: var(--tt-header-ink); font-size: .75rem; font-weight: 400; line-height: 1.25; white-space: nowrap; }
 .timetag-night-lamp { width: 2.125rem; height: 2.125rem; flex: 0 0 auto; border-radius: .5rem; background-image: url('../features/theme/assets/night-shift-industrial-off.webp'); background-position: center; background-repeat: no-repeat; background-size: contain; }
 .timetag-night-lamp--on { background-image: url('../features/theme/assets/night-shift-light.svg'), url('../features/theme/assets/night-shift-industrial-off.webp'); }
 .timetag-shell[data-density='compact'] { --tt-row-block-padding: .5rem; }
 .timetag-theme-picker,
 .timetag-service-picker { position: relative; }
 .timetag-theme-trigger,
-.timetag-service-action { display: inline-flex; min-height: 2.25rem; align-items: center; justify-content: center; gap: .5rem; border: 1px solid transparent; border-radius: .625rem; background: transparent; color: var(--tt-muted); }
-.timetag-theme-trigger { width: 2.25rem; min-width: 2.25rem; height: 2.25rem; min-height: 2.25rem; flex: 0 0 2.25rem; padding: 0; color: var(--tt-theme-icon); }
-.timetag-theme-trigger:is(:hover, [aria-expanded='true']) { background: var(--tt-hover); }
+.timetag-service-action,
+.timetag-night-lamp { color: var(--tt-header-ink); }
+.timetag-theme-trigger,
+.timetag-service-action { display: inline-flex; min-height: 2.25rem; align-items: center; justify-content: center; gap: .5rem; border: 1px solid transparent; border-radius: .625rem; background: transparent; }
+.timetag-theme-trigger { width: 2.25rem; min-width: 2.25rem; height: 2.25rem; min-height: 2.25rem; flex: 0 0 2.25rem; padding: 0; }
 .timetag-service-action { width: 2.25rem; gap: .125rem; }
-.timetag-service-action:is(:hover, [aria-expanded='true']) { background: var(--tt-hover); color: var(--tt-text); }
-.timetag-service-action[aria-expanded='true'] { color: var(--tt-accent); }
+.timetag-theme-trigger:is(:hover, [aria-expanded='true']),
+.timetag-service-action:is(:hover, [aria-expanded='true']) { background: color-mix(in srgb, currentColor 18%, transparent); }
+.timetag-night-lamp:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 1px currentColor; }
+.timetag-header-inner :is(.timetag-theme-trigger, .timetag-service-action, .timetag-night-lamp):focus-visible { outline-color: currentColor; }
 .timetag-theme-menu { position: absolute; z-index: 60; top: calc(100% + .375rem); right: 0; display: grid; width: min(17.5rem, calc(100vw - 4.5rem)); max-height: calc(var(--tt-usable-viewport-height, 100dvh) - 4rem); overflow-y: auto; padding: .3125rem; border: 1px solid var(--tt-line); border-radius: .625rem; background: var(--tt-surface); box-shadow: 0 12px 28px color-mix(in srgb, var(--tt-text) 18%, transparent); }
 .timetag-theme-option { display: grid; min-height: 3.125rem; grid-template-columns: 1.3125rem minmax(0, 1fr) 1rem; align-items: center; gap: .5rem; padding: .4375rem .5rem; border-radius: .375rem; color: var(--tt-text); font-size: .8125rem; text-align: left; }
 .timetag-theme-option:is(:hover, [aria-checked='true']) { background: var(--tt-hover); }
@@ -274,8 +283,6 @@ body {
 .timetag-status-filter[aria-pressed='true']:not(:disabled):not([aria-disabled='true']):active { background: color-mix(in srgb, var(--tt-accent) 14%, var(--tt-surface)); }
 
 .timetag-workspace { display: flex; min-height: max-content; flex: 0 0 auto; margin: 0 auto; padding: 22px 28px calc(26px + var(--tt-compact-anchor-reserve, 0px)); overflow: visible; border-radius: 1.375rem; background: var(--tt-surface); }
-.timetag-workspace-heading { cursor: default; display: flex; min-width: 0; min-height: 2rem; align-items: center; justify-content: space-between; gap: .75rem; margin-top: 1rem; border-bottom: 1px solid var(--tt-line); color: var(--tt-text); }
-.timetag-workspace-heading h2 { margin: 0; font-size: .75rem; font-weight: 600; line-height: 1.4; }
 .timetag-pinned-toggle-wrap { position: relative; flex: 0 0 auto; }
 .timetag-pinned-toggle { cursor: pointer; position: relative; z-index: 1; isolation: isolate; display: inline-flex; min-height: 2rem; align-items: center; gap: .3125rem; border: 1px solid transparent; padding: .375rem .5rem; background: transparent; color: var(--tt-muted); font-size: .6875rem; line-height: 1.2; }
 /* The rounded paint must not clip the button's rectangular hit area. */
@@ -293,6 +300,7 @@ body {
 @media (pointer: coarse) { .timetag-pinned-toggle { min-height: 2.75rem; } }
 .timetag-list-slot { display: flex; min-width: 0; min-height: 0; flex: 1 1 auto; flex-direction: column; }
 .timetag-workspace > .timetag-list-slot { overflow: visible; padding-bottom: 0; }
+.timetag-task-work-area { display: flex; min-width: 0; flex-direction: column; }
 .timetag-task-results { min-width: 0; flex: 0 0 auto; }
 .timetag-task-results > * { flex: 0 0 auto; overflow: visible; }
 .timetag-pinned-slot { align-self: stretch; min-width: 0; flex: 0 0 auto; margin-top: .75rem; padding: 18px; border: 1px solid var(--tt-line); border-radius: 17px; background: var(--tt-surface); color: var(--tt-text); }
@@ -300,6 +308,17 @@ body {
 .timetag-shell .timetag-list-controls { background: transparent; }
 .timetag-pinned-slot h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .timetag-task-metadata > span + span::before { content: '·'; margin: 0 .375rem; color: var(--tt-muted); }
+
+@media (min-width: 1024px) {
+  .timetag-list-slot { --timetag-list-track: minmax(0, 2fr); --timetag-pinned-track: minmax(20rem, 1fr); --timetag-track-gap: 1rem; }
+  .timetag-list-controls--list-track,
+  .timetag-task-work-area--rail { display: grid; grid-template-columns: var(--timetag-list-track) var(--timetag-pinned-track); column-gap: var(--timetag-track-gap); }
+  .timetag-list-controls--list-track > :not(.timetag-composer-slot) { grid-column: 1 / -1; }
+  .timetag-list-controls--list-track > .timetag-composer-slot { grid-column: 1; }
+  .timetag-task-work-area--rail { align-items: start; }
+  .timetag-task-work-area--rail > .timetag-pinned-slot { grid-column: 2; grid-row: 1; align-self: start; margin-top: 0; }
+  .timetag-task-work-area--rail > .timetag-task-results { grid-column: 1; grid-row: 1; }
+}
 
 /* The feedback rail remains outside the scrollable task workspace. */
 .timetag-toast-rail { align-self: stretch; display: flex; width: min(calc(100vw - 2rem), 40rem); max-height: var(--tt-feedback-reserve-effective); justify-self: center; overflow: auto; padding: 2px; }
@@ -316,11 +335,10 @@ body {
 
 /* Keep the header, navigation, and work-area anchor in one layout mode through the 600px fit boundary. */
 @media (max-width: 640px) {
-  .timetag-header-inner,
   .timetag-navigation-shell,
   .timetag-workspace { width: min(100% - 1.5rem, 1180px); }
   .timetag-workspace { padding: 2rem 0 calc(20px + var(--tt-compact-anchor-reserve, 0px)); }
-  .timetag-header-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 3.75rem; column-gap: .5rem; }
+  .timetag-header-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 3.75rem; column-gap: .5rem; padding-inline: .75rem; }
   .timetag-header-identity { gap: .375rem; min-width: 0; }
   .timetag-header-logo { width: 2.25rem; height: 2.25rem; flex-basis: 2.25rem; }
   .timetag-header-identity h1 { font-size: 1.1875rem; }

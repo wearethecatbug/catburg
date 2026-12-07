@@ -84,6 +84,38 @@
   min-width: 0;
 }
 
+.pomodoroSettings {
+  min-width: 0;
+}
+
+.pomodoroSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: calc(100% + 14px);
+  min-height: 35px;
+  margin: 0 -7px;
+  padding: 0.5rem 14px;
+  border: 0;
+  border-top: 1px solid var(--tt-line);
+  background: transparent;
+  color: var(--tt-text);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  text-align: left;
+}
+
+.pomodoroSummary:hover {
+  background: var(--tt-soft);
+}
+
+.pomodoroSummary:focus-visible {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: -2px;
+}
+
 .pomodoroConfig legend {
   position: absolute;
   width: 1px;
@@ -245,6 +277,11 @@
     font-size: 1rem;
   }
 
+  .pomodoroSummary {
+    min-height: 44px;
+    font-size: 1rem;
+  }
+
   .addLabel {
     display: none;
   }
@@ -295,5 +332,9 @@
   .pomodoroConfig input {
     min-height: 44px;
     font-size: 1rem;
+  }
+
+  .pomodoroSummary {
+    min-height: 44px;
   }
 }

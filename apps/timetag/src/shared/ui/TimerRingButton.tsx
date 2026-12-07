@@ -27,7 +27,7 @@ export function TimerRingButton({
             className={[
                 'inline-grid shrink-0 place-items-center rounded-[10px] border transition-colors',
                 isRunning
-                    ? 'border-[var(--tt-accent)] bg-[var(--tt-accent)] text-[var(--tt-on-accent)]'
+                    ? 'border-[var(--tt-button-accent)] bg-[var(--tt-button-accent)] text-[var(--tt-on-accent)]'
                     : isOverdue
                         ? 'border-[var(--tt-line)] bg-[var(--tt-surface)] text-[var(--tt-danger)]'
                         : 'border-[var(--tt-line)] bg-[var(--tt-surface)] text-[var(--tt-accent)]',

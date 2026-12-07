@@ -71,6 +71,7 @@ export function TaskListWidget() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
   const selectModeButtonRef = useRef<HTMLButtonElement>(null);
+  const pinnedToggleRef = useRef<HTMLButtonElement>(null);
   const listResultRef = useRef<HTMLDivElement>(null);
   const pinnedControllerRef = useRef<PinnedTaskController | null>(null);
   const pendingDoneCancellerRef = useRef<(ids: string[]) => void>(() => {});
@@ -89,7 +90,7 @@ export function TaskListWidget() {
   }, []);
   const contentRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
-  const lifecycleAnchorRef = useRef<{ scrollTop: number; pinnedHeight: number } | null>(null);
+  const lifecycleAnchorRef = useRef<{ scrollTop: number; resultsContentTop: number } | null>(null);
   const reserveRef = useRef(0);
   const expectedScrollTopRef = useRef<number | null>(null);
 
@@ -130,10 +131,22 @@ export function TaskListWidget() {
     }
   }, [getCompactNaturalMaximum, setCompactAnchorReserve]);
 
+  const getStackedResultsContentTop = useCallback(() => {
+    const content = contentRef.current;
+    const results = workspaceRef.current?.querySelector<HTMLElement>('.timetag-task-results');
+    const workArea = results?.parentElement;
+    if (!content || !results || !workArea || getComputedStyle(workArea).display === 'grid')
+      return null;
+
+    return results.getBoundingClientRect().top
+      - content.getBoundingClientRect().top
+      + content.scrollTop;
+  }, []);
+
   const captureCompactAnchor = useCallback(() => {
     const content = contentRef.current;
-    const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
-    if (!content || !pinned) {
+    const resultsContentTop = getStackedResultsContentTop();
+    if (!content || resultsContentTop === null) {
       clearCompactAnchor();
       return;
     }
@@ -145,26 +158,30 @@ export function TaskListWidget() {
     }
     lifecycleAnchorRef.current = {
       scrollTop: content.scrollTop,
-      pinnedHeight: pinned.getBoundingClientRect().height,
+      resultsContentTop,
     };
-  }, [clearCompactAnchor]);
+  }, [clearCompactAnchor, getStackedResultsContentTop]);
 
   useLayoutEffect(() => {
     const anchor = lifecycleAnchorRef.current;
     const content = contentRef.current;
-    const pinned = workspaceRef.current?.querySelector<HTMLElement>('.timetag-pinned-slot');
-    if (!content || !pinned) return;
+    if (!content) return;
     if (!anchor) {
       releaseCompactReserveIfNatural();
       return;
     }
+    const resultsContentTop = getStackedResultsContentTop();
+    if (resultsContentTop === null) {
+      clearCompactAnchor();
+      return;
+    }
 
-    const pinnedHeightDelta = pinned.getBoundingClientRect().height - anchor.pinnedHeight;
-    if (Math.abs(pinnedHeightDelta) <= 0.01 && reserveRef.current <= 0.01) {
+    const resultsContentDelta = resultsContentTop - anchor.resultsContentTop;
+    if (Math.abs(resultsContentDelta) <= 0.01 && reserveRef.current <= 0.01) {
       lifecycleAnchorRef.current = null;
       return;
     }
-    const targetScrollTop = Math.max(0, anchor.scrollTop + pinnedHeightDelta);
+    const targetScrollTop = Math.max(0, anchor.scrollTop + resultsContentDelta);
     const requiredReserve = targetScrollTop <= 0.01
       ? 0
       : Math.max(0, targetScrollTop - getCompactNaturalMaximum());
@@ -180,7 +197,7 @@ export function TaskListWidget() {
     }
 
     lifecycleAnchorRef.current = null;
-  }, [getCompactNaturalMaximum, releaseCompactReserveIfNatural, state, setCompactAnchorReserve]);
+  }, [clearCompactAnchor, getCompactNaturalMaximum, getStackedResultsContentTop, releaseCompactReserveIfNatural, state, setCompactAnchorReserve]);
 
   useEffect(() => {
     const content = contentRef.current;
@@ -323,6 +340,7 @@ export function TaskListWidget() {
   }, [showToast]);
   const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, getTaskById, handlePinChange);
   pinnedControllerRef.current = pinnedTasks;
+  const hasExpandedPinnedTasks = !pinnedTasks.collapsed && pinnedTasks.pinnedTasks.length > 0;
   const togglePinnedPanel = useCallback(() => {
     clearCompactAnchor();
     pinnedTasks.toggleCollapsed();
@@ -465,10 +483,13 @@ export function TaskListWidget() {
 
         <main ref={workspaceRef} className="timetag-workspace bg-white">
         <section className="timetag-list-slot" aria-label="Task list" tabIndex={-1}>
+          <h2 className="sr-only">Your tasks</h2>
           {/* List Controls + Composer area */}
-          <div className="timetag-list-controls p-4 space-y-3 bg-white border-b border-gray-200">
+          <div className={`timetag-list-controls py-4 space-y-3 bg-white border-b border-gray-200${hasExpandedPinnedTasks ? ' timetag-list-controls--list-track' : ''}`}>
             {/* Add Task Input (Composer) */}
-            <AddTaskInput ref={addInputRef} defaultDurationMin={defaultDurationMin} />
+            <div className="timetag-composer-slot">
+              <AddTaskInput ref={addInputRef} defaultDurationMin={defaultDurationMin} />
+            </div>
 
             {/* Search + Tools Row */}
             <div className="timetag-task-toolbar">
@@ -493,6 +514,23 @@ export function TaskListWidget() {
                   <ListChecksIcon size="sm" aria-hidden />
                   Select
                 </button>
+                <div className="timetag-pinned-toggle-wrap">
+                  <button
+                    ref={pinnedToggleRef}
+                    type="button"
+                    className="timetag-pinned-toggle"
+                    aria-expanded={!pinnedTasks.collapsed}
+                    aria-controls="timetag-pinned-panel"
+                    aria-describedby="timetag-pinned-toggle-tip"
+                    onClick={togglePinnedPanel}
+                  >
+                    <PanelTopIcon size="xs" aria-hidden />
+                    <span>Pinned · {pinnedTasks.pinnedTasks.length}</span>
+                  </button>
+                  <span id="timetag-pinned-toggle-tip" className="timetag-pinned-toggle-tip" role="tooltip" lang="en">
+                    Show or hide pinned tasks
+                  </span>
+                </div>
 
                 {/* AR Chip */}
                 {state.filter.approachingRed.enabled && (
@@ -529,44 +567,28 @@ export function TaskListWidget() {
             )}
           </div>
 
-          <div className="timetag-workspace-heading">
-            <h2>Your tasks</h2>
-            <div className="timetag-pinned-toggle-wrap">
-              <button
-                type="button"
-                className="timetag-pinned-toggle"
-                aria-expanded={!pinnedTasks.collapsed}
-                aria-controls="timetag-pinned-panel"
-                aria-describedby="timetag-pinned-toggle-tip"
-                onClick={togglePinnedPanel}
-              >
-                <PanelTopIcon size="xs" aria-hidden />
-                <span>Pinned · {pinnedTasks.pinnedTasks.length}</span>
-              </button>
-              <span id="timetag-pinned-toggle-tip" className="timetag-pinned-toggle-tip" role="tooltip" lang="en">
-                Show or hide pinned tasks
-              </span>
-            </div>
-          </div>
-          <PinnedTasks
-            controller={pinnedTasks}
-            onBeforeLayoutChange={clearCompactAnchor}
-            onToggleTimer={toggleTimer}
-            onToggleStatus={handlePinnedStatus}
-            onResetTimer={resetTimer}
-          />
-
-          {/* Task List */}
-          <div className="timetag-task-results">
-            <TaskList
-              resultRef={listResultRef}
-              onDeleteTask={handleDeleteTask}
-              onTogglePin={pinnedTasks.togglePin}
-              onTransition={reportLifecycle}
-              onMarkDone={completeRow}
-              onRegisterPendingDoneCancellation={registerPendingDoneCancellation}
-              isSelecting={isSelecting}
+          <div className={`timetag-task-work-area${hasExpandedPinnedTasks ? ' timetag-task-work-area--rail' : ''}`}>
+            <PinnedTasks
+              controller={pinnedTasks}
+              onBeforeLayoutChange={clearCompactAnchor}
+              onToggleTimer={toggleTimer}
+              onToggleStatus={handlePinnedStatus}
+              onResetTimer={resetTimer}
+              pinnedToggleRef={pinnedToggleRef}
             />
+
+            {/* Task List */}
+            <div className="timetag-task-results">
+              <TaskList
+                resultRef={listResultRef}
+                onDeleteTask={handleDeleteTask}
+                onTogglePin={pinnedTasks.togglePin}
+                onTransition={reportLifecycle}
+                onMarkDone={completeRow}
+                onRegisterPendingDoneCancellation={registerPendingDoneCancellation}
+                isSelecting={isSelecting}
+              />
+            </div>
           </div>
         </section>
         </main>

@@ -1,0 +1,79 @@
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const test = require('node:test');
+const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-module.cjs');
+
+const taskTimePath = path.join(appRoot, 'src', 'entities', 'task', 'taskTime.ts');
+const { getTaskClock, getTaskTimeDescription } = loadTypeScriptModule(taskTimePath);
+
+function task(overrides = {}) {
+  return {
+    id: 'time-display',
+    title: 'Time display',
+    workspace: 'work',
+    status: 'active',
+    timerMode: 'deadline',
+    remainingSec: 0,
+    originalDurationSec: 0,
+    timerStatus: 'idle',
+    timerControls: { autoStart: false, autoPlay: false, autoReset: false, allowOverdue: false },
+    reminders: [],
+    createdAt: '2026-12-07T05:00:00.000Z',
+    updatedAt: '2026-12-07T05:00:00.000Z',
+    ...overrides,
+  };
+}
+
+test('long Deadline clocks have deliberate row and Pinned precisions', () => {
+  const longDeadline = task({ remainingSec: 1 * 86_400 + 23 * 3_600 + 54 * 60 + 37 });
+  assert.equal(
+    getTaskClock(longDeadline),
+    '1d 23h',
+  );
+  assert.equal(getTaskClock(longDeadline, 'pinned'), '1d 23h 54m');
+
+  const oneDay = task({ remainingSec: 86_400 });
+  assert.equal(getTaskClock(oneDay), '1d 0h');
+  assert.equal(getTaskClock(oneDay, 'pinned'), '1d 0h 0m');
+});
+
+test('long Deadline accessible description retains minutes and seconds', () => {
+  const deadline = task({ remainingSec: 1 * 86_400 + 23 * 3_600 + 54 * 60 + 37 });
+  assert.equal(getTaskTimeDescription(deadline), '1d 23h 54m 37s');
+});
+
+test('under-day, zero, and negative clocks preserve their existing signed forms on both surfaces', () => {
+  const underDay = task({ remainingSec: 86_399.99 });
+  const zero = task({ remainingSec: 0 });
+  const overdue = task({ remainingSec: -47 * 3_600 - 54 * 60 });
+
+  for (const surface of [undefined, 'pinned']) {
+    assert.equal(getTaskClock(underDay, surface), '23:59:59');
+    assert.equal(getTaskClock(zero, surface), '0:00');
+    assert.equal(getTaskClock(overdue, surface), '-47:54:00');
+  }
+});
+
+test('Duration and Pomodoro clock contracts remain unchanged on both surfaces', () => {
+  const longDuration = task({ timerMode: 'duration', remainingSec: 47 * 3_600 + 54 * 60 + 37 });
+  for (const surface of [undefined, 'pinned']) {
+    assert.equal(getTaskClock(longDuration, surface), '47:54:37');
+  }
+
+  assert.equal(getTaskClock(task({ timerMode: 'duration', remainingSec: 65 })), '1:05');
+  assert.equal(
+    getTaskClock(task({
+      timerMode: 'pomodoro',
+      remainingSec: 1_500,
+      pomodoro: {
+        cycles: 4,
+        workDurationMin: 25,
+        shortBreakMin: 5,
+        longBreakMin: 15,
+        currentCycle: 0,
+        isBreak: false,
+      },
+    })),
+    '25:00',
+  );
+});

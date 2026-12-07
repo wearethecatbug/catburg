@@ -87,7 +87,7 @@
 }
 .summary {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 7.25rem;
+  grid-template-columns: minmax(0, 1fr) minmax(7.25rem, max-content);
   align-items: start;
   gap: 0.75rem;
 }
@@ -153,8 +153,7 @@
   font-variant-numeric: tabular-nums;
   width: 100%;
   max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 .clock strong[data-long-time="true"] {
   font-size: 1.625rem;
@@ -226,6 +225,10 @@
   background: var(--tt-accent);
   color: var(--tt-on-accent);
 }
+.primary:not(:disabled) {
+  border-color: var(--tt-button-accent);
+  background: var(--tt-button-accent);
+}
 .secondary {
   border: 1px solid var(--tt-line);
   color: var(--tt-text);
@@ -264,7 +267,7 @@
 @container timetag-pinned-panel (max-width: 300px) {
   .navigation { width: 7rem; }
   .summary {
-    grid-template-columns: minmax(0, 1fr) minmax(5.5rem, auto);
+    grid-template-columns: minmax(0, 1fr) minmax(5.5rem, max-content);
   }
 }
 
@@ -344,7 +347,7 @@
   }
 
   .summary {
-    grid-template-columns: minmax(0, 1fr) 180px;
+    grid-template-columns: minmax(0, 1fr) minmax(180px, max-content);
   }
 
   .clock strong {
