@@ -5,6 +5,8 @@ import { CheckIcon, CloseIcon, MonitorIcon, MoonIcon, SettingsIcon, SunIcon } fr
 import { APPEARANCE_OPTIONS, THEME_OPTIONS, type Appearance, type Density, type ThemeId } from '@/features/theme';
 import { AppearanceSettings } from '@/features/theme/AppearanceSettings';
 import { TimerModeSettings } from '@/features/settings/TimerModeSettings';
+import { TimerPresetsSettings } from '@/features/settings/TimerPresetsSettings';
+import { DURATION_PRESETS, type TimerPresetSettings } from '@/domain/timer.presets';
 import type { TimerModePreferences } from '@/features/theme/useThemePreference';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
 
@@ -13,6 +15,7 @@ interface HeaderProps {
   defaultDurationMin: number;
   autoStartNewTasks: boolean;
   timerModePreferences: TimerModePreferences;
+  timerPresetSettings: TimerPresetSettings;
   density: Density;
   nightShiftLampOn: boolean;
   theme: ThemeId;
@@ -20,6 +23,7 @@ interface HeaderProps {
   onDefaultDurationChange: (minutes: number) => void;
   onAutoStartNewTasksChange: (enabled: boolean) => void;
   onTimerModePreferencesChange: (preferences: TimerModePreferences) => void;
+  onTimerPresetSettingsChange: (settings: TimerPresetSettings) => void;
   onDensityChange: (density: Density) => void;
   onNightShiftLampChange: (enabled: boolean) => void;
   children?: React.ReactNode;
@@ -58,6 +62,7 @@ export function Header({
   defaultDurationMin,
   autoStartNewTasks,
   timerModePreferences,
+  timerPresetSettings,
   density,
   nightShiftLampOn,
   theme,
@@ -65,6 +70,7 @@ export function Header({
   onDefaultDurationChange,
   onAutoStartNewTasksChange,
   onTimerModePreferencesChange,
+  onTimerPresetSettingsChange,
   onDensityChange,
   onNightShiftLampChange,
   children,
@@ -303,8 +309,9 @@ export function Header({
           </section>
           <section className="timetag-settings-section" aria-labelledby="timetag-settings-timer">
             <h3 id="timetag-settings-timer">Timer</h3>
-            <label className="timetag-settings-row"><span>Default duration</span><select aria-label="Default duration" value={defaultDurationMin} onChange={(event) => onDefaultDurationChange(Number(event.target.value))}><option value={5}>5 min</option><option value={10}>10 min</option><option value={15}>15 min</option><option value={25}>25 min</option><option value={30}>30 min</option><option value={45}>45 min</option><option value={60}>1 hour</option><option value={1440}>1 day</option><option value={7200}>5 days</option></select></label>
+            <label className="timetag-settings-row"><span>Default duration</span><select aria-label="Default duration" value={defaultDurationMin} onChange={(event) => onDefaultDurationChange(Number(event.target.value))}>{DURATION_PRESETS.map((preset) => <option key={preset.minutes} value={preset.minutes}>{preset.label}</option>)}</select></label>
             <TimerModeSettings preferences={timerModePreferences} onChange={onTimerModePreferencesChange} />
+            <TimerPresetsSettings defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} />
           </section>
           <WorkspaceSettings />
       </dialog>

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { DEFAULT_TIMER_PRESET_SETTINGS, DURATION_PRESETS, normalizeTimerPresetSettings, type TimerPresetSettings } from '@/domain/timer.presets';
 
 export const THEME_OPTIONS = [
   { id: 'classic-light', label: 'Classic Light' },
@@ -37,12 +38,13 @@ export const NIGHT_SHIFT_LAMP_STORAGE_KEY = 'timetag-night-shift-lamp';
 export const DEFAULT_DURATION_STORAGE_KEY = 'timetag-default-duration-minutes';
 export const AUTO_START_NEW_TASKS_STORAGE_KEY = 'timetag-auto-start-new-tasks';
 export const TIMER_MODE_PREFERENCES_STORAGE_KEY = 'timetag-timer-mode-preferences';
+export const TIMER_PRESET_SETTINGS_STORAGE_KEY = 'timetag-timer-preset-settings';
 
 const DEFAULT_APPEARANCE: Appearance = 'classic-light';
 const DEFAULT_DENSITY: Density = 'comfortable';
 const DEFAULT_DURATION_MIN = 25;
 const DEFAULT_AUTO_START_NEW_TASKS = true;
-const SAVED_DURATION_MINUTES = [5, 10, 15, 25, 30, 45, 60, 24 * 60, 5 * 24 * 60] as const;
+const SAVED_DURATION_MINUTES = DURATION_PRESETS.map((preset) => preset.minutes);
 const DEFAULT_TIMER_MODE_PREFERENCES: TimerModePreferences = {
   durationAllowOverdue: false,
   deadlineAllowOverdue: true,
@@ -122,6 +124,11 @@ function parseTimerModePreferences(value: string | null): TimerModePreferences {
   }
 }
 
+function parseTimerPresetSettings(value: string | null, durationMinutes: number): TimerPresetSettings {
+  if (value === null) return normalizeTimerPresetSettings(DEFAULT_TIMER_PRESET_SETTINGS, durationMinutes);
+  try { return normalizeTimerPresetSettings(JSON.parse(value) as unknown, durationMinutes); } catch { return normalizeTimerPresetSettings(DEFAULT_TIMER_PRESET_SETTINGS, durationMinutes); }
+}
+
 function resolveTheme(appearance: Appearance, isSystemDark: boolean): ThemeId {
   if (appearance !== 'system') return appearance;
   return isSystemDark ? 'classic-dark' : 'classic-light';
@@ -143,6 +150,7 @@ export function useThemePreference() {
   const [defaultDurationMin, setDefaultDurationMin] = useState(DEFAULT_DURATION_MIN);
   const [autoStartNewTasks, setAutoStartNewTasks] = useState(DEFAULT_AUTO_START_NEW_TASKS);
   const [timerModePreferences, setTimerModePreferences] = useState<TimerModePreferences>(DEFAULT_TIMER_MODE_PREFERENCES);
+  const [timerPresetSettings, setTimerPresetSettings] = useState<TimerPresetSettings>(DEFAULT_TIMER_PRESET_SETTINGS);
   const [isSystemDark, setSystemDark] = useState(false);
 
   useEffect(() => {
@@ -168,6 +176,9 @@ export function useThemePreference() {
     const applyStoredTimerModePreferences = (storage: Storage) => {
       setTimerModePreferences(parseTimerModePreferences(storage.getItem(TIMER_MODE_PREFERENCES_STORAGE_KEY)));
     };
+    const applyStoredTimerPresetSettings = (storage: Storage, durationMinutes = parseDefaultDuration(storage.getItem(DEFAULT_DURATION_STORAGE_KEY))) => {
+      setTimerPresetSettings(parseTimerPresetSettings(storage.getItem(TIMER_PRESET_SETTINGS_STORAGE_KEY), durationMinutes));
+    };
     const applyStoredPreferences = (storage: Storage) => {
       const storedAppearance = storage.getItem(APPEARANCE_STORAGE_KEY);
       const storedDensity = storage.getItem(DENSITY_STORAGE_KEY);
@@ -181,6 +192,7 @@ export function useThemePreference() {
       setDefaultDurationMin(parseDefaultDuration(storedDuration));
       setAutoStartNewTasks(parseAutoStartNewTasks(storedAutoStartNewTasks));
       setTimerModePreferences(parseTimerModePreferences(storedTimerModePreferences));
+      setTimerPresetSettings(parseTimerPresetSettings(storage.getItem(TIMER_PRESET_SETTINGS_STORAGE_KEY), parseDefaultDuration(storedDuration)));
     };
 
     try {
@@ -209,6 +221,7 @@ export function useThemePreference() {
         }
         if (event.key === DEFAULT_DURATION_STORAGE_KEY) {
           applyStoredDuration(storage);
+          applyStoredTimerPresetSettings(storage);
         }
         if (event.key === AUTO_START_NEW_TASKS_STORAGE_KEY) {
           applyStoredAutoStartNewTasks(storage);
@@ -216,6 +229,7 @@ export function useThemePreference() {
         if (event.key === TIMER_MODE_PREFERENCES_STORAGE_KEY) {
           applyStoredTimerModePreferences(storage);
         }
+        if (event.key === TIMER_PRESET_SETTINGS_STORAGE_KEY) applyStoredTimerPresetSettings(storage);
       } catch {
         // The current in-memory preferences remain usable when storage reads fail.
         return;
@@ -243,10 +257,13 @@ export function useThemePreference() {
     writePreference(NIGHT_SHIFT_LAMP_STORAGE_KEY, enabled ? 'on' : 'off');
   }, []);
   const selectDefaultDuration = useCallback((minutes: number) => {
-    if (!SAVED_DURATION_MINUTES.includes(minutes as (typeof SAVED_DURATION_MINUTES)[number])) return;
+    if (!SAVED_DURATION_MINUTES.includes(minutes)) return;
+    const normalizedPresetSettings = normalizeTimerPresetSettings(timerPresetSettings, minutes);
     setDefaultDurationMin(minutes);
     writePreference(DEFAULT_DURATION_STORAGE_KEY, String(minutes));
-  }, []);
+    setTimerPresetSettings(normalizedPresetSettings);
+    writePreference(TIMER_PRESET_SETTINGS_STORAGE_KEY, JSON.stringify(normalizedPresetSettings));
+  }, [timerPresetSettings]);
   const selectAutoStartNewTasks = useCallback((enabled: boolean) => {
     setAutoStartNewTasks(enabled);
     writePreference(AUTO_START_NEW_TASKS_STORAGE_KEY, enabled ? 'on' : 'off');
@@ -255,6 +272,11 @@ export function useThemePreference() {
     setTimerModePreferences(nextPreferences);
     writePreference(TIMER_MODE_PREFERENCES_STORAGE_KEY, JSON.stringify(nextPreferences));
   }, []);
+  const selectTimerPresetSettings = useCallback((nextSettings: TimerPresetSettings) => {
+    const normalized = normalizeTimerPresetSettings(nextSettings, defaultDurationMin);
+    setTimerPresetSettings(normalized);
+    writePreference(TIMER_PRESET_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+  }, [defaultDurationMin]);
 
   return {
     appearance,
@@ -262,6 +284,7 @@ export function useThemePreference() {
     defaultDurationMin,
     autoStartNewTasks,
     timerModePreferences,
+    timerPresetSettings,
     nightShiftLampOn,
     theme: resolveTheme(appearance, isSystemDark),
     selectAppearance,
@@ -269,6 +292,7 @@ export function useThemePreference() {
     selectDefaultDuration,
     selectAutoStartNewTasks,
     selectTimerModePreferences,
+    selectTimerPresetSettings,
     selectNightShiftLamp,
   };
 }

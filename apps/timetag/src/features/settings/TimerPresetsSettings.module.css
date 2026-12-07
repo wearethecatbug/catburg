@@ -1,0 +1,5 @@
+.group { display: grid; gap: .375rem; margin: 0; padding: .625rem; border: 1px solid var(--tt-line); border-radius: .5rem; }
+.group legend { color: var(--tt-muted); font-size: .75rem; }
+.option { display: flex; min-height: 1.75rem; align-items: center; gap: .5rem; color: var(--tt-text); font-size: .75rem; }
+.option input { accent-color: var(--tt-accent); }
+.option small { margin-left: auto; color: var(--tt-muted); }

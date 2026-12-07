@@ -248,11 +248,6 @@
     padding-left: 0.375rem;
   }
 
-  .settings :global([data-dropdown='task-preset-btn']) :global(button) > :global(svg):first-child,
-  .settings :global([data-dropdown='task-deadline-preset-btn']) :global(button) > :global(svg):first-child {
-    display: none;
-  }
-
   .controlLabel {
     min-width: 0;
     white-space: nowrap;
