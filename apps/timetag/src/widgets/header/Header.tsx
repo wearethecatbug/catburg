@@ -6,7 +6,9 @@ import { APPEARANCE_OPTIONS, THEME_OPTIONS, type Appearance, type Density, type 
 import { AppearanceSettings } from '@/features/theme/AppearanceSettings';
 import { TimerModeSettings } from '@/features/settings/TimerModeSettings';
 import { TimerPresetsSettings } from '@/features/settings/TimerPresetsSettings';
+import { TimerRuntimeSettings } from '@/features/settings/TimerRuntimeSettings';
 import { DURATION_PRESETS, type TimerPresetSettings } from '@/domain/timer.presets';
+import type { TimerRuntime } from '@/domain/timer.runtime';
 import type { TimerModePreferences } from '@/features/theme/useThemePreference';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
 
@@ -16,6 +18,7 @@ interface HeaderProps {
   autoStartNewTasks: boolean;
   timerModePreferences: TimerModePreferences;
   timerPresetSettings: TimerPresetSettings;
+  timerRuntime: TimerRuntime;
   density: Density;
   nightShiftLampOn: boolean;
   theme: ThemeId;
@@ -24,6 +27,7 @@ interface HeaderProps {
   onAutoStartNewTasksChange: (enabled: boolean) => void;
   onTimerModePreferencesChange: (preferences: TimerModePreferences) => void;
   onTimerPresetSettingsChange: (settings: TimerPresetSettings) => void;
+  onTimerRuntimeChange: (value: TimerRuntime) => void;
   onDensityChange: (density: Density) => void;
   onNightShiftLampChange: (enabled: boolean) => void;
   children?: React.ReactNode;
@@ -63,6 +67,7 @@ export function Header({
   autoStartNewTasks,
   timerModePreferences,
   timerPresetSettings,
+  timerRuntime,
   density,
   nightShiftLampOn,
   theme,
@@ -71,6 +76,7 @@ export function Header({
   onAutoStartNewTasksChange,
   onTimerModePreferencesChange,
   onTimerPresetSettingsChange,
+  onTimerRuntimeChange,
   onDensityChange,
   onNightShiftLampChange,
   children,
@@ -173,7 +179,13 @@ export function Header({
 
   const getSettingsTabbables = () => Array.from(
     settingsRef.current?.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? [],
-  ).filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0);
+  ).filter((element) => {
+    const uncheckedRuntimeRadio = element instanceof HTMLInputElement &&
+      element.type === 'radio' &&
+      element.name === 'timetag-timer-runtime' &&
+      !element.checked;
+    return element.tabIndex >= 0 && element.getClientRects().length > 0 && !uncheckedRuntimeRadio;
+  });
 
   const trapSettingsTab = (event: React.KeyboardEvent<HTMLDialogElement>) => {
     if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -312,6 +324,7 @@ export function Header({
             <label className="timetag-settings-row"><span>Default duration</span><select aria-label="Default duration" value={defaultDurationMin} onChange={(event) => onDefaultDurationChange(Number(event.target.value))}>{DURATION_PRESETS.map((preset) => <option key={preset.minutes} value={preset.minutes}>{preset.label}</option>)}</select></label>
             <TimerModeSettings preferences={timerModePreferences} onChange={onTimerModePreferencesChange} />
             <TimerPresetsSettings defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} />
+            <TimerRuntimeSettings timerRuntime={timerRuntime} onChange={onTimerRuntimeChange} />
           </section>
           <WorkspaceSettings />
       </dialog>

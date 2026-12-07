@@ -148,7 +148,16 @@ export function applyPipeline(tasks: Task[], query: PipelineQuery): Task[] {
     });
   }
 
-  if (query.filter.runningOnly) result = result.filter((t) => t.status === 'active' && t.timerStatus === 'running');
+  if (query.filter.runningOnly) result = result.filter((t) => {
+    if (t.status !== 'active') return false;
+    // Deadline is an absolute clock, not a runtime slot. Retain its historical
+    // query meaning while it is still upcoming, independent of stored status.
+    if (t.timerMode === 'deadline') {
+      const targetMs = validInstantMs(t.targetAt);
+      return targetMs !== null && (nowMs === undefined ? t.remainingSec > 0 : targetMs > nowMs);
+    }
+    return t.timerStatus === 'running';
+  });
   if (query.filter.hasDueDate) result = result.filter(hasEffectiveDueDate);
   const timeBand = query.filter.timeBand ?? 'any';
   if (timeBand !== 'any') result = result.filter((t) => matchesTimeBand(t, queryTiming(t, nowMs), timeBand));

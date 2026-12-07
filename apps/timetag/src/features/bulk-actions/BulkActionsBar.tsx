@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { CloseIcon } from '@/shared/icons';
+import type { SelectedTimerActions } from '@/domain/timer.runtime';
 import styles from './BulkActionsBar.module.css';
 
 type SelectedStatus = 'active' | 'done' | 'archived' | 'all';
@@ -16,6 +17,7 @@ interface BulkActionsBarProps {
   onPauseSelected: () => void;
   onPlaySelected: () => void;
   onResetSelected: () => void;
+  selectedTimerActions: SelectedTimerActions;
   onMarkDone: () => void;
   onArchive: () => void;
   onReopenSelected: () => void;
@@ -35,6 +37,7 @@ export function BulkActionsBar({
   onPauseSelected,
   onPlaySelected,
   onResetSelected,
+  selectedTimerActions,
   onMarkDone,
   onArchive,
   onReopenSelected,
@@ -53,6 +56,12 @@ export function BulkActionsBar({
   };
   const selectVisibleLabel = allVisibleSelected ? 'Clear selection' : 'Select visible';
   const selectVisibleAction = allVisibleSelected ? onClearSelection : onSelectVisible;
+  const startHintId = 'timetag-bulk-start-selection-hint';
+  const startIsBlockedBySelection = hasSelection && selectedTimerActions.playBlockedBySelection;
+  const startIsDisabled = !hasSelection || (!startIsBlockedBySelection && !selectedTimerActions.canPlay);
+  const handleStart = () => {
+    if (!startIsBlockedBySelection) onPlaySelected();
+  };
 
   return (
     <div className={styles.bar} role="group" aria-label="Selection actions">
@@ -62,9 +71,12 @@ export function BulkActionsBar({
         <button type="button" className={styles.action} onClick={restoreFocusAfter(onClearSelection)} aria-label="Clear selection" title="Clear selection">Clear</button>
       )}
       {isActive && <>
-        <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={onPlaySelected} disabled={!hasSelection}>Start</button>
-        <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={onPauseSelected} disabled={!hasSelection}>Pause</button>
-        <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={onResetSelected} disabled={!hasSelection}>Reset</button>
+        <span className={styles.startControl}>
+          <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={handleStart} disabled={startIsDisabled} aria-disabled={startIsBlockedBySelection || undefined} aria-describedby={startIsBlockedBySelection ? startHintId : undefined}>Start</button>
+          {startIsBlockedBySelection && <span id={startHintId} className={styles.startHint} role="tooltip" lang="ru">Чтобы запустить таймер, оставьте выбранной одну задачу</span>}
+        </span>
+        <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={onPauseSelected} disabled={!hasSelection || !selectedTimerActions.canPause}>Pause</button>
+        <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={onResetSelected} disabled={!hasSelection || !selectedTimerActions.canReset}>Reset</button>
         <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={restoreFocusAfter(onMarkDone)} disabled={!hasSelection}>Complete</button>
         <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={restoreFocusAfter(onArchive)} disabled={!hasSelection}>Archive</button>
       </>}

@@ -1,4 +1,5 @@
 function pad(value: number) { return String(value).padStart(2, '0'); }
+function padYear(value: number) { return String(value).padStart(4, '0'); }
 
 /** Returns true only for a lossless UTC ISO timestamp accepted by persistence. */
 export function isCanonicalIsoTimestamp(value: unknown): value is string {
@@ -23,6 +24,13 @@ export function parseLocalDateTime(value: string): string | null {
     local.getSeconds() !== Number(second)
   ) return null;
   return local.toISOString();
+}
+
+/** Formats a canonical instant for a datetime-local control in the viewer's local time. */
+export function formatLocalDateTime(instant: string | undefined): string {
+  if (!isCanonicalIsoTimestamp(instant)) return '';
+  const date = new Date(instant);
+  return `${padYear(date.getFullYear())}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 /** Formats a canonical instant in the current viewer's local calendar. */

@@ -22,24 +22,26 @@ export function TimerControlsSection({
     onPlayEnabledChange,
     onOverdueEnabledChange,
 }: TimerControlsSectionProps) {
+    const usesWorkingTimer = timerMode !== 'deadline';
+
     return (
         <div className="pt-3 border-t border-gray-200">
             <label className="text-xs font-medium text-gray-700 mb-2 block">Timer Controls</label>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {/* Auto Start toggle - ALL MODES */}
-                <TimerControlToggle
-                    checked={autoEnabled}
-                    onChange={onAutoEnabledChange}
-                    label="Auto Start"
-                    description="Start timer immediately"
-                    ariaLabel="Auto start timer when task is created"
-                />
+                {usesWorkingTimer && (
+                    <TimerControlToggle
+                        checked={autoEnabled}
+                        onChange={onAutoEnabledChange}
+                        label="Auto Start"
+                        description="Start timer immediately"
+                        ariaLabel="Auto start timer when task is created"
+                    />
+                )}
 
-                {/* Notifications toggle - ALL MODES (depends on Auto Start) */}
                 <TimerControlToggle
                     checked={playEnabled}
                     onChange={onPlayEnabledChange}
-                    disabled={!autoEnabled}
+                    disabled={usesWorkingTimer && !autoEnabled}
                     label="Notifications"
                     description="Sound alerts for events"
                     ariaLabel="Sound alerts when timer events occur"

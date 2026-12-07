@@ -34,6 +34,8 @@ export function TaskListWidget() {
     pauseSelected,
     playSelected,
     resetSelected,
+    setTimerRuntime,
+    selectedTimerActions,
     filteredTasks,
     state,
     setFilter,
@@ -451,6 +453,7 @@ export function TaskListWidget() {
         autoStartNewTasks={autoStartNewTasks}
         timerModePreferences={timerModePreferences}
         timerPresetSettings={timerPresetSettings}
+        timerRuntime={state.timerRuntime}
         density={density}
         nightShiftLampOn={nightShiftLampOn}
         theme={theme}
@@ -459,6 +462,7 @@ export function TaskListWidget() {
         onAutoStartNewTasksChange={selectAutoStartNewTasks}
         onTimerModePreferencesChange={selectTimerModePreferences}
         onTimerPresetSettingsChange={selectTimerPresetSettings}
+        onTimerRuntimeChange={setTimerRuntime}
         onDensityChange={selectDensity}
         onNightShiftLampChange={selectNightShiftLamp}
       >
@@ -568,6 +572,7 @@ export function TaskListWidget() {
                 onPauseSelected={pauseSelected}
                 onPlaySelected={playSelected}
                 onResetSelected={resetSelected}
+                selectedTimerActions={selectedTimerActions}
                 onMarkDone={handleBulkDone}
                 onArchive={handleBulkArchive}
                 onReopenSelected={handleBulkReopen}

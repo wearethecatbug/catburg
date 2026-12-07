@@ -221,14 +221,22 @@ test('deadline Restore Undo survives only its automatic active clock tick, not a
   const undoneAfterTick = taskReducer(afterTick, { type: 'UNDO_LIFECYCLE', payload: { records: [restoreReceipt], generation: 0 } });
   const explicitPin = taskReducer(afterTick, { type: 'SET_PINNED', payload: { id: archivedDeadline.id, pinned: true } });
   const staleAfterPin = taskReducer(explicitPin, { type: 'UNDO_LIFECYCLE', payload: { records: [restoreReceipt], generation: 0 } });
-  const explicitTimer = taskReducer(afterTick, { type: 'TOGGLE_TIMER', payload: { id: archivedDeadline.id, nowIso: at(12) } });
-  const staleAfterTimer = taskReducer(explicitTimer, { type: 'UNDO_LIFECYCLE', payload: { records: [restoreReceipt], generation: 0 } });
+  const prohibitedTimerCommand = taskReducer(afterTick, { type: 'TOGGLE_TIMER', payload: { id: archivedDeadline.id, nowIso: at(12) } });
+  const undoAfterProhibitedTimerCommand = taskReducer(prohibitedTimerCommand, { type: 'UNDO_LIFECYCLE', payload: { records: [restoreReceipt], generation: 0 } });
+  const explicitDeadlineEdit = taskReducer(afterTick, {
+    type: 'UPDATE_TASK',
+    payload: { id: archivedDeadline.id, updates: { targetAt: at(180) }, nowIso: at(12) },
+  });
+  const staleAfterDeadlineEdit = taskReducer(explicitDeadlineEdit, { type: 'UNDO_LIFECYCLE', payload: { records: [restoreReceipt], generation: 0 } });
 
   assert.notEqual(afterTick.tasks[0].remainingSec, restored.tasks[0].remainingSec, 'the active deadline clock changes remaining time even while it is paused');
   assert.deepEqual(undoneAfterTick.tasks[0], archivedDeadline, 'Undo remains available across the automatic tick and restores the exact archived snapshot');
   assert.deepEqual(undoneAfterTick.tasks[1], unaffected, 'Undo leaves unrelated tasks byte-for-byte intact');
   assert.strictEqual(staleAfterPin, explicitPin, 'a later explicit Pin decision invalidates the advertised Restore Undo');
-  assert.strictEqual(staleAfterTimer, explicitTimer, 'a later explicit timer decision invalidates the advertised Restore Undo');
+  assert.strictEqual(prohibitedTimerCommand, afterTick, 'Deadline cannot receive a timer command');
+  assert.deepEqual(undoAfterProhibitedTimerCommand.tasks[0], archivedDeadline, 'a prohibited Deadline timer command cannot consume Restore Undo');
+  assert.equal(explicitDeadlineEdit.tasks[0].targetAt, at(180), 'a valid explicit Deadline edit changes only its canonical absolute target');
+  assert.strictEqual(staleAfterDeadlineEdit, explicitDeadlineEdit, 'a later explicit Deadline edit invalidates the advertised Restore Undo');
 });
 
 test('explicit View target bypasses retained query constraints without rewriting the shared pipeline boundary', () => {

@@ -26,6 +26,17 @@ import {
   shouldTickTimer,
   tickTimer,
 } from '@/domain/timer.logic';
+import {
+  DEFAULT_TIMER_RUNTIME,
+  getSelectedTimerActions,
+  isStartableWorkingTimer,
+  isTimerRuntime,
+  isWorkingTimer,
+  readTimerRuntime,
+  TIMER_RUNTIME_STORAGE_KEY,
+  type SelectedTimerActions,
+  type TimerRuntime,
+} from '@/domain/timer.runtime';
 import { generateId } from '@/domain/helpers';
 import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { useTaskPersistence, type TaskPersistenceStatus } from './task.persistence';
@@ -48,6 +59,7 @@ interface TaskState {
   nextLifecycleToken: number;
   viewTarget: TransientTaskView | null;
   workspaceEntries: readonly WorkspaceEntry[];
+  timerRuntime: TimerRuntime;
   /** Nonpersistent sample for all query consumers; never changes task data. */
   queryNowMs?: number;
 }
@@ -95,7 +107,7 @@ interface DeletedRecord {
 type TaskAction =
   | { type: 'SET_TASKS'; payload: Task[] }
   | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; clearSelection: boolean }
-  | { type: 'ADD_TASK'; payload: CreateTaskInput }
+  | { type: 'ADD_TASK'; payload: CreateTaskInput; nowIso?: string }
   | { type: 'UPDATE_TASK'; payload: { id: string; updates: Partial<Task>; nowIso: string } }
   | { type: 'SET_PINNED'; payload: { id: string; pinned: boolean } }
   | { type: 'DELETE_TASK'; payload: string }
@@ -103,6 +115,7 @@ type TaskAction =
   | { type: 'TOGGLE_TIMER'; payload: { id: string; nowIso: string } }
   | { type: 'RESET_TIMER'; payload: { id: string; nowIso: string } }
   | { type: 'TICK_TIMERS'; payload: { nowIso: string } }
+  | { type: 'SET_TIMER_RUNTIME'; payload: TimerRuntime }
   | { type: 'SET_WORKSPACE'; payload: WorkspaceType }
   | { type: 'SET_WORKSPACE_ENTRIES'; payload: readonly WorkspaceEntry[] }
   | { type: 'REFRESH_QUERY_CLOCK'; payload: number }
@@ -121,7 +134,7 @@ type TaskAction =
   | { type: 'MARK_DONE_SELECTED'; payload: { nowIso: string } }
   | { type: 'ARCHIVE_SELECTED'; payload: { nowIso: string } }
   | { type: 'TRANSITION_TASKS'; payload: { ids: string[]; status: TaskStatus; nowIso: string } }
-  | { type: 'UNDO_LIFECYCLE'; payload: { records: LifecycleRecord[]; generation: number } }
+  | { type: 'UNDO_LIFECYCLE'; payload: { records: LifecycleRecord[]; generation: number; nowIso?: string } }
   | { type: 'SHOW_TARGET'; payload: { id: string; status: TaskStatus } }
   | { type: 'SHOW_TARGETS'; payload: { ids: string[]; status: TaskStatus } }
   | { type: 'RETURN_TO_SAVED_VIEW' }
@@ -158,11 +171,13 @@ const initialState: TaskState = {
   nextLifecycleToken: 0,
   viewTarget: null,
   workspaceEntries: DEFAULT_WORKSPACES,
+  timerRuntime: DEFAULT_TIMER_RUNTIME,
 };
 
 const nonPersistentActionTypes = new Set<TaskAction['type']>([
   'REPLACE_PERSISTED_TASKS',
   'TICK_TIMERS',
+  'SET_TIMER_RUNTIME',
   'SET_WORKSPACE',
   'SET_WORKSPACE_ENTRIES',
   'REFRESH_QUERY_CLOCK',
@@ -184,8 +199,7 @@ const nonPersistentActionTypes = new Set<TaskAction['type']>([
 // Task Factory
 // ============================================================================
 
-function createTask(input: CreateTaskInput): Task | null {
-  const now = new Date().toISOString();
+function createTask(input: CreateTaskInput, now = new Date().toISOString()): Task | null {
 
   // For deadline mode: calculate remainingSec from targetAt
   // For other modes: use durationSec with default fallback
@@ -197,22 +211,22 @@ function createTask(input: CreateTaskInput): Task | null {
     ? getActivePomodoroConfig(input.pomodoro)
     : null;
 
-  let durationSec: number;
-  if (isDeadlineMode) {
-    // Calculate remaining seconds from targetAt to now
-    durationSec = getDeadlineRemainingSec(input.targetAt, now, false) ?? 0;
-  } else if (pomodoro) {
-    durationSec = pomodoro.workDurationMin * 60;
-  } else {
-    durationSec = input.durationSec ?? 25 * 60;
-  }
-
   const timerControls = input.timerControls ?? {
     autoStart: pomodoro?.autoStart ?? false,
     autoPlay: false,
     autoReset: false,
     allowOverdue: false,
   };
+  let durationSec: number;
+  if (isDeadlineMode) {
+    // Seed from the same instant used for creation, so a past target is never
+    // briefly presented as idle/zero before the next clock reconciliation.
+    durationSec = getDeadlineRemainingSec(input.targetAt, now, timerControls.allowOverdue) ?? 0;
+  } else if (pomodoro) {
+    durationSec = pomodoro.workDurationMin * 60;
+  } else {
+    durationSec = input.durationSec ?? 25 * 60;
+  }
   const shouldAutoStart = input.timerControls?.autoStart ?? pomodoro?.autoStart ?? false;
 
   return {
@@ -224,9 +238,11 @@ function createTask(input: CreateTaskInput): Task | null {
     targetAt: input.targetAt,
     dueAt: isDeadlineMode ? undefined : input.dueAt,
     remainingSec: durationSec,
-    originalDurationSec: durationSec,
-    timerStatus: shouldAutoStart ? 'running' : 'idle',
-    lastTimerUpdateAt: shouldAutoStart && !isDeadlineMode ? now : undefined,
+    originalDurationSec: isDeadlineMode ? Math.max(0, durationSec) : durationSec,
+    // A Deadline is an absolute date/time and never occupies a working timer
+    // slot, including when the General Auto Start preference is enabled.
+    timerStatus: isDeadlineMode ? (durationSec <= 0 ? 'expired' : 'idle') : shouldAutoStart ? 'running' : 'idle',
+    lastTimerUpdateAt: !isDeadlineMode && shouldAutoStart ? now : undefined,
     timerControls,
     pomodoro: pomodoro
       ? { ...pomodoro, currentCycle: 0, isBreak: false }
@@ -260,19 +276,22 @@ function freezeTask(task: Task, status: TaskStatus, nowIso: string): Task {
   const deadlineAt = task.targetAt ? new Date(task.targetAt).getTime() : Number.NaN;
   const shouldReconcileDeadline =
     task.timerMode === 'deadline' && task.status === 'active' && Number.isFinite(deadlineAt);
-  const timerPatch =
-    task.timerStatus === 'running'
+  // Deadline derives from its actual target even for legacy `running` and
+  // `expired` snapshots; never let that stored status suppress the freeze.
+  const timerPatch = shouldReconcileDeadline
+    ? tickTimer(task, nowIso) ?? {}
+    : task.timerStatus === 'running'
       ? toggleTimerState(task, nowIso)
-      : shouldReconcileDeadline
-        ? tickTimer(task, nowIso) ?? {}
-        : {};
+      : {};
 
   return {
     ...task,
     ...timerPatch,
     status,
     timerStatus:
-      task.timerStatus === 'expired' || timerPatch.timerStatus === 'expired' ? 'expired' : 'paused',
+      task.timerMode === 'deadline'
+        ? timerPatch.timerStatus ?? task.timerStatus
+        : task.timerStatus === 'expired' || timerPatch.timerStatus === 'expired' ? 'expired' : 'paused',
     lastTimerUpdateAt: undefined,
     ...(task.pinned ? { pinned: false } : {}),
     updatedAt: nowIso,
@@ -281,6 +300,27 @@ function freezeTask(task: Task, status: TaskStatus, nowIso: string): Task {
 
 function isRunnableTask(task: Task): boolean {
   return task.status === 'active';
+}
+
+function pauseWorkingTimer(task: Task, nowIso: string): Task {
+  return task.status === 'active' && isWorkingTimer(task) && task.timerStatus === 'running'
+    ? { ...task, ...toggleTimerState(task, nowIso) }
+    : task;
+}
+
+function startWorkingTimers(
+  tasks: Task[],
+  ids: ReadonlySet<string>,
+  timerRuntime: TimerRuntime,
+  nowIso: string,
+): Task[] {
+  const starters = new Set(tasks.filter((task) => ids.has(task.id) && isStartableWorkingTimer(task)).map((task) => task.id));
+  if (starters.size === 0) return tasks;
+  const shouldPauseOthers = timerRuntime === 'one';
+  return tasks.map((task) => {
+    if (starters.has(task.id)) return { ...task, ...toggleTimerState(task, nowIso) };
+    return shouldPauseOthers ? pauseWorkingTimer(task, nowIso) : task;
+  });
 }
 
 function isGroupView(viewTarget: TransientTaskView | null): viewTarget is TaskGroupView {
@@ -414,8 +454,14 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
     }
 
     case 'ADD_TASK': {
-      const task = createTask(action.payload);
-      return task ? { ...state, tasks: [task, ...state.tasks] } : state;
+      const task = createTask(action.payload, action.nowIso);
+      if (!task) return state;
+      const shouldStart = task.timerStatus === 'running';
+      const created = shouldStart ? { ...task, timerStatus: 'idle' as const, lastTimerUpdateAt: undefined } : task;
+      const tasks = [created, ...state.tasks];
+      return shouldStart
+        ? { ...state, tasks: startWorkingTimers(tasks, new Set([created.id]), state.timerRuntime, created.createdAt) }
+        : { ...state, tasks };
     }
 
     case 'UPDATE_TASK': {
@@ -428,6 +474,16 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
           const safeUpdates = withoutDeadlineDueAt(t, updates);
           if (!safeUpdates.status || safeUpdates.status === 'active') {
             const updatedTask = { ...t, ...safeUpdates, updatedAt: nowIso };
+            if (updatedTask.timerMode === 'deadline' && updatedTask.status === 'active') {
+              const deadlinePatch = tickTimer(updatedTask, nowIso) ?? {};
+              const targetWasExplicitlyChanged = Object.hasOwn(safeUpdates, 'targetAt');
+              const remainingSec = deadlinePatch.remainingSec ?? updatedTask.remainingSec;
+              return {
+                ...updatedTask,
+                ...deadlinePatch,
+                ...(targetWasExplicitlyChanged ? { originalDurationSec: Math.max(0, remainingSec) } : {}),
+              };
+            }
             if (
               safeUpdates.status === 'active' &&
               !isRunnableTask(t) &&
@@ -466,7 +522,10 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
           if (!ids.has(task.id) || task.status === action.payload.status) return task;
           if (action.payload.status === 'active') {
             const reopened: Task = { ...task, status: 'active', updatedAt: action.payload.nowIso };
-            return reopened.timerStatus === 'running' && reopened.timerMode !== 'deadline'
+            if (reopened.timerMode === 'deadline') {
+              return { ...reopened, ...(tickTimer(reopened, action.payload.nowIso) ?? {}) };
+            }
+            return reopened.timerStatus === 'running'
               ? { ...reopened, lastTimerUpdateAt: action.payload.nowIso }
               : reopened;
           }
@@ -492,7 +551,10 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         restored = true;
         if (record.previousToken === null) lifecyclePointers.delete(task.id);
         else lifecyclePointers.set(task.id, record.previousToken);
-        return record.before;
+        const restoredTask = record.before;
+        return restoredTask.timerMode === 'deadline' && restoredTask.status === 'active' && action.payload.nowIso
+          ? { ...restoredTask, ...(tickTimer(restoredTask, action.payload.nowIso) ?? {}) }
+          : restoredTask;
       });
       if (!restored) return state;
       return { ...state, tasks, lifecyclePointers };
@@ -575,22 +637,25 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       };
     }
 
-    // Timer actions вЂ” delegated to domain/timer.logic
-    case 'TOGGLE_TIMER':
+    // Timer actions are reducer-guarded so Deadline never receives a timer command.
+    case 'TOGGLE_TIMER': {
+      const target = state.tasks.find((task) => task.id === action.payload.id);
+      if (!target || !isWorkingTimer(target) || !isRunnableTask(target)) return state;
+      if (target.timerStatus === 'running') {
+        return { ...state, tasks: state.tasks.map((task) => task.id === target.id ? pauseWorkingTimer(task, action.payload.nowIso) : task) };
+      }
+      if (!isStartableWorkingTimer(target)) return state;
       return {
         ...state,
-        tasks: state.tasks.map((t) =>
-            t.id === action.payload.id && isRunnableTask(t)
-              ? { ...t, ...toggleTimerState(t, action.payload.nowIso) }
-              : t,
-        ),
+        tasks: startWorkingTimers(state.tasks, new Set([target.id]), state.timerRuntime, action.payload.nowIso),
       };
+    }
 
     case 'RESET_TIMER':
       return {
         ...state,
         tasks: state.tasks.map((t) =>
-            t.id === action.payload.id ? { ...t, ...resetTimerState(t, action.payload.nowIso) } : t,
+            t.id === action.payload.id && isWorkingTimer(t) ? { ...t, ...resetTimerState(t, action.payload.nowIso) } : t,
         ),
       };
 
@@ -604,6 +669,9 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
           return patch ? { ...t, ...patch } : t;
         }),
       };
+
+    case 'SET_TIMER_RUNTIME':
+      return state.timerRuntime === action.payload ? state : { ...state, timerRuntime: action.payload };
 
     // Query actions
     case 'SET_WORKSPACE':
@@ -663,8 +731,8 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       return {
         ...state,
         tasks: state.tasks.map((t) =>
-          selectedIds.has(t.id) && isRunnableTask(t) && t.timerStatus === 'running'
-            ? { ...t, ...toggleTimerState(t, action.payload.nowIso) }
+          selectedIds.has(t.id)
+            ? pauseWorkingTimer(t, action.payload.nowIso)
             : t,
         ),
       };
@@ -672,14 +740,8 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
 
     case 'PLAY_SELECTED': {
       const selectedIds = new Set(selectSelectedVisibleTasks(state).map((task) => task.id));
-      return {
-        ...state,
-        tasks: state.tasks.map((t) =>
-          selectedIds.has(t.id) && isRunnableTask(t) && (t.timerStatus === 'paused' || t.timerStatus === 'idle')
-            ? { ...t, ...toggleTimerState(t, action.payload.nowIso) }
-            : t,
-        ),
-      };
+      if (state.timerRuntime === 'one' && state.selectedIds.size > 1) return state;
+      return { ...state, tasks: startWorkingTimers(state.tasks, selectedIds, state.timerRuntime, action.payload.nowIso) };
     }
 
     case 'RESET_SELECTED': {
@@ -687,7 +749,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       return {
         ...state,
         tasks: state.tasks.map((t) =>
-          selectedIds.has(t.id)
+          selectedIds.has(t.id) && isWorkingTimer(t)
             ? { ...t, ...resetTimerState(t, action.payload.nowIso) }
             : t,
         ),
@@ -767,6 +829,8 @@ interface TaskContextValue {
   deleteTask: (id: string) => UndoHandle | null;
   toggleTimer: (id: string) => void;
   resetTimer: (id: string) => void;
+  setTimerRuntime: (value: TimerRuntime) => void;
+  selectedTimerActions: SelectedTimerActions;
   setWorkspace: (workspace: WorkspaceType) => void;
   setFilter: (filter: Partial<FilterState>) => void;
   clearFilters: () => void;
@@ -889,13 +953,30 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('storage', onStorage);
   }, [applyAction, parseWorkspaceEntries]);
 
+  useEffect(() => {
+    const applyRuntimeStorage = () => {
+      try {
+        applyAction({ type: 'SET_TIMER_RUNTIME', payload: readTimerRuntime(window.localStorage.getItem(TIMER_RUNTIME_STORAGE_KEY)) }, false);
+      } catch (error) { console.error(`Error reading localStorage key "${TIMER_RUNTIME_STORAGE_KEY}":`, error); }
+    };
+    applyRuntimeStorage();
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== window.localStorage || (event.key !== TIMER_RUNTIME_STORAGE_KEY && event.key !== null)) return;
+      applyRuntimeStorage();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [applyAction]);
+
   // Accept an external snapshot through the same synchronous owner before the
   // persistence layer advances its confirmed raw baseline.
   applyExternalRef.current = (tasks, clearSelection) => {
     const now = new Date();
     const nowIso = now.toISOString();
     const reconciledTasks = tasks.map((task) => (
-      isRunnableTask(task) && shouldTickTimer(task)
+      isRunnableTask(task) && (
+        shouldTickTimer(task) || (task.timerMode === 'deadline' && isCanonicalIsoTimestamp(task.targetAt))
+      )
         ? { ...task, ...(tickTimer(task, nowIso) ?? {}) }
         : task
     ));
@@ -955,11 +1036,15 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       (state.filter.status === 'all' || task.status === state.filter.status)
     ));
   }, [state]);
+  const selectedTimerActions = useMemo(
+    () => getSelectedTimerActions(selectSelectedVisibleTasks(state), state.selectedIds.size, state.timerRuntime),
+    [state],
+  );
 
   // Convenience dispatchers
   const addTask = useCallback((input: CreateTaskInput) => {
     const beforeIds = new Set(stateRef.current.tasks.map((task) => task.id));
-    const next = dispatchWithIntent({ type: 'ADD_TASK', payload: input });
+    const next = dispatchWithIntent({ type: 'ADD_TASK', payload: input, nowIso: new Date().toISOString() });
     const added = next.tasks.find((task) => !beforeIds.has(task.id));
     if (added) taskOrdersRef.current.set(added.id, nextTaskOrderRef.current--);
   }, [dispatchWithIntent]);
@@ -1009,6 +1094,12 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   }, [createUndoHandle, dispatchWithIntent]);
   const toggleTimer = useCallback((id: string) => dispatchWithIntent({ type: 'TOGGLE_TIMER', payload: { id, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const resetTimer = useCallback((id: string) => dispatchWithIntent({ type: 'RESET_TIMER', payload: { id, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
+  const setTimerRuntime = useCallback((value: TimerRuntime) => {
+    if (!isTimerRuntime(value)) return;
+    try { window.localStorage.setItem(TIMER_RUNTIME_STORAGE_KEY, value); }
+    catch (error) { console.error(`Error setting localStorage key "${TIMER_RUNTIME_STORAGE_KEY}":`, error); }
+    dispatchWithIntent({ type: 'SET_TIMER_RUNTIME', payload: value });
+  }, [dispatchWithIntent]);
   const dispatchQueryAction = useCallback((action: TaskAction) => (
     dispatchWithIntent({ ...action, queryNowMs: Date.now() })
   ), [dispatchWithIntent]);
@@ -1085,7 +1176,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         if (!isAvailable()) return [];
         consumed = true;
         const eligibleIds = matchingRecordIds();
-        const next = dispatchWithIntent({ type: 'UNDO_LIFECYCLE', payload: { records, generation } });
+        const next = dispatchWithIntent({ type: 'UNDO_LIFECYCLE', payload: { records, generation, nowIso: new Date().toISOString() } });
         return eligibleIds.filter((id) => next.tasks.some((task) => task.id === id));
       },
     };
@@ -1105,6 +1196,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     deleteTask,
     toggleTimer,
     resetTimer,
+    setTimerRuntime,
+    selectedTimerActions,
     setWorkspace,
     setFilter,
     clearFilters,

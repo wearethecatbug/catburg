@@ -13,6 +13,7 @@ function task(overrides = {}) {
     workspace: 'work',
     status: 'active',
     timerMode: 'deadline',
+    targetAt: '2026-12-08T12:00:00.000Z',
     remainingSec: 0,
     originalDurationSec: 0,
     timerStatus: 'idle',
@@ -40,6 +41,16 @@ test('long Deadline clocks have deliberate row and Pinned precisions', () => {
 test('long Deadline accessible description retains minutes and seconds', () => {
   const deadline = task({ remainingSec: 1 * 86_400 + 23 * 3_600 + 54 * 60 + 37 });
   assert.equal(getTaskTimeDescription(deadline), '1d 23h 54m 37s');
+});
+
+test('legacy Deadline without a target keeps stale remaining time from becoming a countdown', () => {
+  const targetlessDeadline = task({
+    targetAt: undefined,
+    remainingSec: 1 * 86_400 + 23 * 3_600 + 54 * 60 + 37,
+  });
+
+  assert.equal(getTaskClock(targetlessDeadline), '—');
+  assert.equal(getTaskTimeDescription(targetlessDeadline), 'Deadline date and time are not set');
 });
 
 test('under-day, zero, and negative clocks preserve their existing signed forms on both surfaces', () => {

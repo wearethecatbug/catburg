@@ -130,6 +130,7 @@ export function shouldTickTimer(task: Task): boolean {
  * running → paused, paused/idle → running, expired → expired (no-op)
  */
 export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
+  if (task.timerMode === 'deadline') return {};
   if (task.timerStatus === 'expired') return {};
 
   if (task.timerStatus === 'running') {
@@ -142,9 +143,10 @@ export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
       return { ...elapsedPatch, updatedAt: nowIso };
     }
 
-    const pausedTimerRemainderMs = task.timerMode === 'deadline'
-      ? undefined
-      : getPausedRemainderMs(nowIso, elapsedPatch?.lastTimerUpdateAt ?? task.lastTimerUpdateAt);
+    const pausedTimerRemainderMs = getPausedRemainderMs(
+      nowIso,
+      elapsedPatch?.lastTimerUpdateAt ?? task.lastTimerUpdateAt,
+    );
 
     return {
       ...elapsedPatch,
@@ -159,9 +161,7 @@ export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
 
   return {
     timerStatus: 'running',
-    lastTimerUpdateAt: task.timerMode !== 'deadline'
-      ? getResumeAnchor(nowIso, pausedTimerRemainderMs)
-      : undefined,
+    lastTimerUpdateAt: getResumeAnchor(nowIso, pausedTimerRemainderMs),
     pausedTimerRemainderMs: undefined,
     updatedAt: nowIso,
   };
@@ -171,6 +171,7 @@ export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
  * Reset timer to original duration.
  */
 export function resetTimerState(task: Task, nowIso: string): Partial<Task> {
+  if (task.timerMode === 'deadline') return {};
   const pomodoro = task.timerMode === 'pomodoro'
     ? getActivePomodoroConfig(task.pomodoro)
     : null;
@@ -204,18 +205,19 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
   const now = new Date(nowIso).getTime();
   if (!Number.isFinite(now)) return null;
 
-  if (!shouldTickTimer(task)) return null;
-
   if (task.timerMode === 'deadline') {
+    if (task.status !== 'active') return null;
     const allowOverdue = task.timerControls?.allowOverdue ?? false;
     const remainingSec = getDeadlineRemainingSec(task.targetAt, nowIso, allowOverdue);
     if (remainingSec === null) return null;
-    const timerStatus = remainingSec <= 0 ? 'expired' : task.timerStatus;
+    const timerStatus = remainingSec <= 0 ? 'expired' : 'idle';
 
     if (remainingSec === task.remainingSec && timerStatus === task.timerStatus) return null;
 
     return { remainingSec, timerStatus };
   }
+
+  if (!shouldTickTimer(task)) return null;
 
   if (task.timerStatus !== 'running') return null;
 

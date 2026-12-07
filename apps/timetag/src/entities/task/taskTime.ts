@@ -2,6 +2,7 @@ import type { Task, WorkspaceType } from "@/domain/task.types";
 import { formatTimeFull } from "@/shared/utils/formatTime";
 import { formatMmSs, getActivePomodoroConfig } from "@/domain/timer.logic";
 import { DEFAULT_WORKSPACES, getWorkspaceLabel, type WorkspaceEntry } from "@/domain/workspaces";
+import { isCanonicalIsoTimestamp } from "@/domain/task.date";
 
 /** Keeps unknown stored IDs intelligible without altering workspace identity. */
 export function getReadableWorkspaceLabel(
@@ -18,6 +19,7 @@ export function getTaskClock(
   task: Task,
   surface: "row" | "pinned" = "row",
 ): string {
+  if (task.timerMode === "deadline" && !isCanonicalIsoTimestamp(task.targetAt)) return "—";
   if (task.timerMode === "pomodoro") return formatMmSs(task.remainingSec);
   if (
     task.remainingSec === 0 &&
@@ -65,5 +67,7 @@ export function getTaskTimeDescription(task: Task): string {
   }
   if (task.timerMode === "duration" && task.remainingSec < 0)
     return `Overtime: ${formatTimeFull(-task.remainingSec)}`;
+  if (task.timerMode === "deadline" && !isCanonicalIsoTimestamp(task.targetAt))
+    return "Deadline date and time are not set";
   return formatTimeFull(task.remainingSec);
 }

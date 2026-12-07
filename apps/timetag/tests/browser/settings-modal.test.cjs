@@ -77,6 +77,13 @@ function generalAutoStartControl(dialog) {
   return dialog.getByLabel('Auto Start', { exact: true });
 }
 
+function runtimeControls(dialog) {
+  return {
+    one: dialog.getByRole('radio', { name: 'One timer', exact: true }),
+    multiple: dialog.getByRole('radio', { name: 'Multiple timers', exact: true }),
+  };
+}
+
 function presetControls(dialog) {
   const durationGroup = dialog.getByRole('group', { name: /^Visible duration presets$/i });
   const pomodoroGroup = dialog.getByRole('group', { name: /^Visible pomodoro presets$/i });
@@ -122,6 +129,28 @@ async function waitForTextChange(locator, initialText) {
     };
     check();
   }), initialText);
+}
+
+async function selectComposerMode(page, mode) {
+  await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
+  await page.getByRole('menuitem', { name: mode, exact: true }).click();
+}
+
+function visibleTaskRow(page, title) {
+  return page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+}
+
+async function createDeadlineTask(page, title) {
+  await selectComposerMode(page, 'Deadline');
+  if (await page.getByLabel('Deadline date and time', { exact: true }).count() === 0) {
+    await page.getByLabel('Show calendar, workspace, and optional date', { exact: true }).click();
+  }
+  await assert.equal(await composerAutoStartControl(page).count(), 0, 'Deadline has no inapplicable Auto Start control');
+  await page.getByLabel('Add a new task', { exact: true }).fill(title);
+  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  const row = visibleTaskRow(page, title);
+  await assert.doesNotReject(row.waitFor());
+  return row;
 }
 
 test('Settings is a centered native modal with retained controls', async () => {
@@ -366,6 +395,7 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const autoStartFocus = dialog.getByLabel('Automatically start next focus after break');
     const showOverdue = dialog.getByLabel('Show overdue time');
     const presets = presetControls(dialog);
+    const runtime = runtimeControls(dialog);
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
 
@@ -399,6 +429,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
       assert.equal(await preset.evaluate((element) => document.activeElement === element), true);
     }
     await page.keyboard.press('Tab');
+    assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
@@ -409,6 +441,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
     for (const preset of [...presets].reverse()) {
       await page.keyboard.press('Shift+Tab');
       assert.equal(await preset.evaluate((element) => document.activeElement === element), true);
@@ -459,11 +493,14 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     const close = dialog.getByRole('button', { name: 'Close settings' });
     const showOverdue = dialog.getByLabel('Show overdue time');
     const presets = presetControls(dialog);
+    const runtime = runtimeControls(dialog);
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
 
     // The heading uses tabIndex=-1 so removal can announce its result. It is
     // not part of the normal reverse Tab sequence, whose last control is Timer Mode.
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
     for (const preset of [...presets].reverse()) {
       await page.keyboard.press('Shift+Tab');
       assert.equal(await preset.evaluate((element) => document.activeElement === element), true);
@@ -474,6 +511,8 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
       await page.keyboard.press('Tab');
       assert.equal(await preset.evaluate((element) => document.activeElement === element), true);
     }
+    await page.keyboard.press('Tab');
+    assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
   });
@@ -797,5 +836,105 @@ test('Pomodoro Mode number fields retain invalid drafts without replacing the sa
         `${setting.label} restores the latest valid value after reload`,
       );
     }
+  });
+});
+
+test('Timer Runtime defaults to Multiple timers and persists an explicit One timer choice', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page);
+    let runtime = runtimeControls(dialog);
+    assert.equal(await runtime.multiple.isChecked(), true, 'an empty profile defaults to Multiple timers');
+    assert.equal(await runtime.one.isChecked(), false);
+
+    await runtime.one.check();
+    assert.equal(await runtime.one.isChecked(), true);
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    runtime = runtimeControls(dialog);
+    assert.equal(await runtime.one.isChecked(), true, 'Runtime is one preference across a reload');
+    assert.equal(await runtime.multiple.isChecked(), false);
+  });
+});
+
+test('One timer blocks mixed selected Start accessibly until only one working task remains', async () => {
+  await withPage(async (page) => {
+    await openComposerTimerControls(page);
+    await composerAutoStartControl(page).uncheck();
+    await page.getByLabel('Add a new task', { exact: true }).fill('One timer working candidate');
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    const working = visibleTaskRow(page, 'One timer working candidate');
+    await assert.doesNotReject(working.waitFor());
+    await createDeadlineTask(page, 'One timer absolute deadline');
+
+    const { dialog } = await openSettings(page);
+    await runtimeControls(dialog).one.check();
+    await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    await page.getByLabel('Select One timer working candidate', { exact: true }).check();
+    await page.getByLabel('Select One timer absolute deadline', { exact: true }).check();
+
+    const selection = page.getByRole('group', { name: 'Selection actions', exact: true });
+    const start = selection.getByRole('button', { name: 'Start', exact: true });
+    const hint = 'Чтобы запустить таймер, оставьте выбранной одну задачу';
+    assert.equal(await start.getAttribute('aria-disabled'), 'true');
+    const tooltip = selection.locator('[role="tooltip"]');
+    assert.equal(await tooltip.textContent(), hint, 'hint is exposed before pointer-only presentation');
+    await start.hover();
+    assert.equal(await tooltip.isVisible(), true, 'hint is visible on the guarded Start hover target');
+    await start.focus();
+    assert.equal(await start.evaluate((element) => document.activeElement === element), true, 'blocked Start remains keyboard reachable');
+    await start.press('Enter');
+    assert.equal(await working.getByRole('button', { name: 'Start timer', exact: true }).count(), 1, 'guarded Enter cannot start from mixed selection');
+
+    await page.getByLabel('Select One timer absolute deadline', { exact: true }).uncheck();
+    assert.equal(await start.getAttribute('aria-disabled'), null);
+    assert.equal(await start.isDisabled(), false, 'one selected working task re-enables shared Start');
+    await start.click();
+    await assert.doesNotReject(working.getByRole('button', { name: 'Pause timer', exact: true }).waitFor());
+  });
+});
+
+test('Deadline has wall-clock-only controls and persists only an explicit valid row edit', async () => {
+  await withPage(async (page) => {
+    const row = await createDeadlineTask(page, 'Editable absolute deadline');
+    assert.equal(await row.getByRole('button', { name: /Start timer|Pause timer|Reset timer/ }).count(), 0, 'Deadline row has no direct timer control');
+
+    await row.getByRole('button', { name: 'Pin Editable absolute deadline', exact: true }).click();
+    const pinnedToggle = page.getByRole('button', { name: /^Pinned · 1$/ });
+    if (await pinnedToggle.getAttribute('aria-expanded') === 'false') await pinnedToggle.click();
+    const pinned = page.locator('#timetag-pinned-panel');
+    await assert.doesNotReject(pinned.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(pinned.getByRole('heading', { name: 'Editable absolute deadline', exact: true }).waitFor());
+    await assert.doesNotReject(pinned.getByRole('button', { name: 'Done', exact: true }).waitFor());
+    await assert.doesNotReject(pinned.getByRole('button', { name: /^Details/ }).waitFor());
+    assert.equal(await pinned.getByRole('button', { name: /Start|Pause|Restart|Reset/ }).count(), 0, 'Deadline pinned card has no direct timer control');
+
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+    const deadline = editor.getByLabel('Deadline date and time', { exact: true });
+    const original = await deadline.inputValue();
+    await deadline.fill('');
+    await afterAnimationFrames(page);
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    const invalidAlert = editor.getByRole('alert');
+    await assert.doesNotReject(invalidAlert.waitFor());
+    assert.equal(await invalidAlert.innerText(), 'Enter a valid deadline date and time.');
+    assert.equal(await deadline.inputValue(), '', 'invalid draft stays visible and is not silently saved');
+    await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    const reopened = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+    assert.equal(await reopened.getByLabel('Deadline date and time', { exact: true }).inputValue(), original, 'Cancel preserves the stored target');
+    const future = '2035-06-07T08:09';
+    await reopened.getByLabel('Deadline date and time', { exact: true }).fill(future);
+    await reopened.getByRole('button', { name: 'Save', exact: true }).click();
+    await assert.doesNotReject(reopened.waitFor({ state: 'hidden' }));
+    await page.reload({ waitUntil: 'networkidle' });
+    const restored = visibleTaskRow(page, 'Editable absolute deadline');
+    await restored.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), future, 'explicit valid edit survives reload');
   });
 });
