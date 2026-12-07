@@ -263,14 +263,7 @@ function detail(task: Task): string {
   return `Duration · ${Math.round(task.originalDurationSec / 60)} min`;
 }
 function displayClock(task: Task): string {
-  if (task.timerMode === "deadline" && task.remainingSec >= 86400) {
-    const seconds = Math.trunc(task.remainingSec);
-    const days = Math.floor(seconds / 86400);
-    const hours = Math.floor((seconds % 86400) / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    return `${days}d ${hours}h ${minutes}m`;
-  }
-  const clock = getTaskClock(task);
+  const clock = getTaskClock(task, "pinned");
   return clock === '00:00' ? '0:00' : clock;
 }
 export function PinnedTasks({
