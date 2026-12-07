@@ -19,6 +19,12 @@ export function getTaskClock(
   surface: "row" | "pinned" = "row",
 ): string {
   if (task.timerMode === "pomodoro") return formatMmSs(task.remainingSec);
+  if (
+    task.remainingSec === 0 &&
+    task.timerStatus === "expired" &&
+    (task.timerMode === "duration" || task.timerMode === "deadline")
+  ) return "00:00";
+  const durationOvertime = task.timerMode === "duration" && task.remainingSec < 0;
   if (task.timerMode === "deadline" && task.remainingSec >= 86400) {
     const seconds = Math.trunc(task.remainingSec);
     const days = Math.floor(seconds / 86400);
@@ -37,6 +43,12 @@ export function getTaskClock(
     hours > 0
       ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`
       : `${minutes}:${String(remainder).padStart(2, "0")}`;
+  if (durationOvertime) {
+    const overtimeClock = hours > 0
+      ? clock
+      : `${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
+    return `+${overtimeClock}`;
+  }
   return task.remainingSec < 0 ? `-${clock}` : clock;
 }
 
@@ -51,5 +63,7 @@ export function getTaskTimeDescription(task: Task): string {
       : `Work ${pomodoro.currentCycle + 1}/${pomodoro.cycles}`;
     return `${phase}: ${formatMmSs(task.remainingSec)}. ${pomodoro.cycles} cycles: ${pomodoro.workDurationMin}m work, ${pomodoro.shortBreakMin}m break, ${pomodoro.longBreakMin}m long break`;
   }
+  if (task.timerMode === "duration" && task.remainingSec < 0)
+    return `Overtime: ${formatTimeFull(-task.remainingSec)}`;
   return formatTimeFull(task.remainingSec);
 }

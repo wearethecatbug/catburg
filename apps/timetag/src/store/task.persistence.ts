@@ -34,7 +34,9 @@ function isPomodoro(value: unknown): value is PomodoroConfig {
   return (value.currentCycle === undefined || isIntegerIn(value.currentCycle, 0, value.cycles)) &&
     (value.isBreak === undefined || typeof value.isBreak === 'boolean') &&
     (value.autoStart === undefined || typeof value.autoStart === 'boolean') &&
-    (value.autoPlay === undefined || typeof value.autoPlay === 'boolean');
+    (value.autoPlay === undefined || typeof value.autoPlay === 'boolean') &&
+    (value.autoStartBreakAfterFocus === undefined || typeof value.autoStartBreakAfterFocus === 'boolean') &&
+    (value.autoStartFocusAfterBreak === undefined || typeof value.autoStartFocusAfterBreak === 'boolean');
 }
 function isTask(value: unknown): value is Task {
   if (!isRecord(value) || !isString(value.id) || !isString(value.title) || !isString(value.workspace) ||

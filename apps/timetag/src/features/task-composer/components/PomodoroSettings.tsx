@@ -107,7 +107,7 @@ export function PomodoroSettings({
                         max={10}
                         ariaLabel="Work sessions per timer"
                     />
-                    <p>Phases continue automatically. Pause stops the current phase. Reset returns to Work 1.</p>
+                    <p>Phase transitions follow Timer Mode settings. Pause stops the current phase. Reset returns to Work 1.</p>
                 </fieldset>
             </div>
         </section>

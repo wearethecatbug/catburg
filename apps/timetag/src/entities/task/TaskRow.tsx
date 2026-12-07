@@ -58,7 +58,9 @@ export function TaskRow({
   const { workspaceEntries } = useTasks();
   const taskDate = formatTaskDate(task.timerMode === 'deadline' ? task.targetAt : task.dueAt);
   const rawTaskClock = getTaskClock(task);
-  const taskClock = rawTaskClock === '00:00' ? '0:00' : rawTaskClock;
+  // Keep the established Pomodoro compact zero while Mode expiry states use
+  // their explicit 00:00 display contract.
+  const taskClock = task.timerMode === 'pomodoro' && rawTaskClock === '00:00' ? '0:00' : rawTaskClock;
   const isTimerDisabled = task.status !== 'active';
   const isRestartable = task.status === 'active' && task.timerStatus === 'expired' && task.timerMode !== 'deadline';
   const isOverdueDeadline = task.status === 'active'

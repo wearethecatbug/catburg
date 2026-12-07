@@ -15,7 +15,6 @@ interface DetailsPanelProps {
     workspaces: readonly WorkspaceEntry[];
     autoEnabled: boolean;
     playEnabled: boolean;
-    autoResetEnabled: boolean;
     overdueEnabled: boolean;
     onTimerModeChange: (mode: TimerMode) => void;
     onDeadlineDateChange: (value: string) => void;
@@ -23,7 +22,6 @@ interface DetailsPanelProps {
     onWorkspaceChange: (value: WorkspaceType) => void;
     onAutoEnabledChange: (value: boolean) => void;
     onPlayEnabledChange: (value: boolean) => void;
-    onAutoResetEnabledChange: (value: boolean) => void;
     onOverdueEnabledChange: (value: boolean) => void;
     dateInputRef: React.RefObject<HTMLInputElement | null>;
     invalidField?: DateField;
@@ -38,7 +36,6 @@ export function DetailsPanel({
     workspaces,
     autoEnabled,
     playEnabled,
-    autoResetEnabled,
     overdueEnabled,
     onTimerModeChange,
     onDeadlineDateChange,
@@ -46,7 +43,6 @@ export function DetailsPanel({
     onWorkspaceChange,
     onAutoEnabledChange,
     onPlayEnabledChange,
-    onAutoResetEnabledChange,
     onOverdueEnabledChange,
     dateInputRef,
     invalidField,
@@ -101,11 +97,9 @@ export function DetailsPanel({
                 timerMode={timerMode}
                 autoEnabled={autoEnabled}
                 playEnabled={playEnabled}
-                autoResetEnabled={autoResetEnabled}
                 overdueEnabled={overdueEnabled}
                 onAutoEnabledChange={onAutoEnabledChange}
                 onPlayEnabledChange={onPlayEnabledChange}
-                onAutoResetEnabledChange={onAutoResetEnabledChange}
                 onOverdueEnabledChange={onOverdueEnabledChange}
             />
         </div>

@@ -54,6 +54,40 @@ test('under-day, zero, and negative clocks preserve their existing signed forms 
   }
 });
 
+test('stopped Mode clocks use a distinct zero display while idle zero remains unchanged', () => {
+  const stoppedDuration = task({
+    timerMode: 'duration',
+    remainingSec: 0,
+    timerStatus: 'expired',
+    timerControls: { autoStart: false, autoPlay: false, autoReset: false, allowOverdue: false },
+  });
+  const clampedDeadline = task({
+    timerMode: 'deadline',
+    remainingSec: 0,
+    timerStatus: 'expired',
+    timerControls: { autoStart: false, autoPlay: false, autoReset: false, allowOverdue: false },
+  });
+
+  for (const surface of [undefined, 'pinned']) {
+    assert.equal(getTaskClock(stoppedDuration, surface), '00:00');
+    assert.equal(getTaskClock(clampedDeadline, surface), '00:00');
+  }
+});
+
+test('Duration overtime has a positive elapsed prefix on both surfaces', () => {
+  const overtime = task({
+    timerMode: 'duration',
+    remainingSec: -3 * 60,
+    timerStatus: 'running',
+    timerControls: { autoStart: false, autoPlay: false, autoReset: false, allowOverdue: true },
+  });
+
+  for (const surface of [undefined, 'pinned']) {
+    assert.equal(getTaskClock(overtime, surface), '+03:00');
+  }
+  assert.equal(getTaskTimeDescription(overtime), 'Overtime: 3m');
+});
+
 test('Duration and Pomodoro clock contracts remain unchanged on both surfaces', () => {
   const longDuration = task({ timerMode: 'duration', remainingSec: 47 * 3_600 + 54 * 60 + 37 });
   for (const surface of [undefined, 'pinned']) {

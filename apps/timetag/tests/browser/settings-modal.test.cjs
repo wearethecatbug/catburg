@@ -342,6 +342,14 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const spacing = taskSpacingControl(dialog);
     const autoStart = generalAutoStartControl(dialog);
     const duration = dialog.getByLabel('Default duration');
+    const continuePastZero = dialog.getByLabel('Continue counting past zero');
+    const focusDuration = dialog.getByLabel('Focus duration in minutes');
+    const shortBreakDuration = dialog.getByLabel('Short break duration in minutes');
+    const longBreakDuration = dialog.getByLabel('Long break duration in minutes');
+    const workSessions = dialog.getByLabel('Work sessions per timer');
+    const autoStartBreak = dialog.getByLabel('Automatically start break after focus');
+    const autoStartFocus = dialog.getByLabel('Automatically start next focus after break');
+    const showOverdue = dialog.getByLabel('Show overdue time');
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
 
@@ -355,6 +363,22 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     await page.keyboard.press('Tab');
     assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
+    assert.equal(await continuePastZero.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await focusDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await shortBreakDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await longBreakDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await workSessions.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await autoStartBreak.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await autoStartFocus.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await showOverdue.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
@@ -365,6 +389,22 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await showOverdue.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await autoStartFocus.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await autoStartBreak.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await workSessions.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await longBreakDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await shortBreakDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await focusDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await continuePastZero.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
@@ -393,14 +433,14 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     assert.equal(await workspaces.evaluate((element) => document.activeElement === element), true);
 
     const close = dialog.getByRole('button', { name: 'Close settings' });
-    const duration = dialog.getByLabel('Default duration');
+    const showOverdue = dialog.getByLabel('Show overdue time');
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
 
     // The heading uses tabIndex=-1 so removal can announce its result. It is
-    // not part of the normal reverse Tab sequence, whose last control is Timer.
+    // not part of the normal reverse Tab sequence, whose last control is Timer Mode.
     await page.keyboard.press('Shift+Tab');
-    assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
+    assert.equal(await showOverdue.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
   });
@@ -492,5 +532,54 @@ test('General Auto Start is a per-task default and changing it does not stop an 
     await waitForTextChange(timer, before);
     assert.notEqual(await timer.innerText(), before, 'changing the default leaves the already-running timer progressing');
     await assert.doesNotReject(runningTask.getByRole('button', { name: 'Pause timer' }).waitFor());
+  });
+});
+
+test('Pomodoro Mode number fields retain invalid drafts without replacing the saved integer', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page);
+    const cases = [
+      { label: 'Focus duration in minutes', key: 'workDurationMin', valid: 18, outOfRange: 61 },
+      { label: 'Short break duration in minutes', key: 'shortBreakMin', valid: 7, outOfRange: 31 },
+      { label: 'Long break duration in minutes', key: 'longBreakMin', valid: 22, outOfRange: 61 },
+      { label: 'Work sessions per timer', key: 'cycles', valid: 3, outOfRange: 11 },
+    ];
+    const savedPomodoro = async () => {
+      const raw = await page.evaluate(() => window.localStorage.getItem('timetag-timer-mode-preferences'));
+      assert.ok(raw, 'a valid Pomodoro change must create persisted preferences');
+      return JSON.parse(raw).pomodoro;
+    };
+
+    for (const setting of cases) {
+      const field = dialog.getByLabel(setting.label, { exact: true });
+
+      await field.fill(String(setting.valid));
+      assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} saves a valid integer immediately`);
+
+      await field.focus();
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Backspace');
+      assert.equal(await field.inputValue(), '', `${setting.label} remains blank while the user replaces its value`);
+      assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} keeps its saved value while blank`);
+
+      for (const raw of ['1.5', String(setting.outOfRange)]) {
+        await field.fill(raw);
+        assert.equal(await field.inputValue(), raw, `${setting.label} retains the invalid draft ${raw}`);
+        assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} does not persist invalid ${raw}`);
+      }
+
+      await dialog.getByRole('button', { name: 'Close settings' }).focus();
+      assert.equal(await field.inputValue(), String(setting.valid), `${setting.label} restores its last valid value on blur`);
+    }
+
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    for (const setting of cases) {
+      assert.equal(
+        await dialog.getByLabel(setting.label, { exact: true }).inputValue(),
+        String(setting.valid),
+        `${setting.label} restores the latest valid value after reload`,
+      );
+    }
   });
 });

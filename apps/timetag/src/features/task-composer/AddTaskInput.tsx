@@ -16,6 +16,7 @@ import { DurationPicker } from './components/DurationPicker';
 import styles from './AddTaskInput.module.css';
 import { parseLocalDateTime } from '@/domain/task.date';
 import { DEFAULT_WORKSPACES, getWorkspaceLabel } from '@/domain/workspaces';
+import type { TimerModePreferences } from '@/features/theme/useThemePreference';
 
 /**
  * Composer keeps title, mode/preset, a compact calendar toggle, and submit
@@ -27,6 +28,7 @@ interface AddTaskInputProps {
     defaultWorkspace?: WorkspaceType;
     defaultDurationMin?: number;
     autoStartNewTasks: boolean;
+    timerModePreferences: TimerModePreferences;
 }
 
 const DEFAULT_DURATION_MIN = 25;
@@ -52,6 +54,7 @@ function getDeadlinePresetLocalDateTime(preset: { days: number }) {
 
 type TimerMode = 'duration' | 'deadline' | 'pomodoro';
 type DateField = 'deadline' | 'due';
+type PomodoroDraftField = 'cycles' | 'workDurationMin' | 'shortBreakMin' | 'longBreakMin';
 
 interface FormError {
     field: DateField;
@@ -59,7 +62,7 @@ interface FormError {
 }
 
 export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(function AddTaskInput(
-    { defaultWorkspace, defaultDurationMin = DEFAULT_DURATION_MIN, autoStartNewTasks },
+    { defaultWorkspace, defaultDurationMin = DEFAULT_DURATION_MIN, autoStartNewTasks, timerModePreferences },
     ref,
 ) {
     const [value, setValue] = useState('');
@@ -73,19 +76,23 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const [formError, setFormError] = useState<FormError | null>(null);
 
     // Pomodoro-specific settings
-    const [pomoCycles, setPomoCycles] = useState('4');
-    const [pomoWorkMin, setPomoWorkMin] = useState('25');
-    const [pomoShortBreakMin, setPomoShortBreakMin] = useState('5');
-    const [pomoLongBreakMin, setPomoLongBreakMin] = useState('15');
+    const [pomodoroOverrides, setPomodoroOverrides] = useState<Partial<Record<PomodoroDraftField, string>>>({});
 
     // Control toggles
     const [autoStartOverride, setAutoStartOverride] = useState<boolean | undefined>(undefined);
     const [playEnabled, setPlayEnabled] = useState(true);
-    const [autoResetEnabled, setAutoResetEnabled] = useState(false);
-    const [overdueEnabled, setOverdueEnabled] = useState(false);
+    const [durationOverdueOverride, setDurationOverdueOverride] = useState<boolean | undefined>(undefined);
+    const [deadlineOverdueOverride, setDeadlineOverdueOverride] = useState<boolean | undefined>(undefined);
 
     const { addTask, state, workspaceEntries } = useTasks();
     const autoEnabled = autoStartOverride ?? autoStartNewTasks;
+    const pomoCycles = pomodoroOverrides.cycles ?? String(timerModePreferences.pomodoro.cycles);
+    const pomoWorkMin = pomodoroOverrides.workDurationMin ?? String(timerModePreferences.pomodoro.workDurationMin);
+    const pomoShortBreakMin = pomodoroOverrides.shortBreakMin ?? String(timerModePreferences.pomodoro.shortBreakMin);
+    const pomoLongBreakMin = pomodoroOverrides.longBreakMin ?? String(timerModePreferences.pomodoro.longBreakMin);
+    const overdueEnabled = timerMode === 'deadline'
+        ? deadlineOverdueOverride ?? timerModePreferences.deadlineAllowOverdue
+        : durationOverdueOverride ?? timerModePreferences.durationAllowOverdue;
     const composerWorkspaces = [
         ...DEFAULT_WORKSPACES.map((entry) => ({ ...entry, label: getWorkspaceLabel(entry.id, workspaceEntries) })),
         ...workspaceEntries.filter((entry) => !DEFAULT_WORKSPACES.some((base) => base.id === entry.id)),
@@ -181,7 +188,9 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
             timerControls: {
                 autoStart: autoEnabled,
                 autoPlay: playEnabled,
-                autoReset: autoResetEnabled,
+                // New tasks never use the retired automatic reset behavior.
+                // Existing persisted records retain their explicit setting.
+                autoReset: false,
                 allowOverdue: overdueEnabled,
             },
         };
@@ -195,6 +204,8 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                 longBreakMin: Math.floor(Number(pomoLongBreakMin)),
                 autoStart: autoEnabled,
                 autoPlay: playEnabled,
+                autoStartBreakAfterFocus: timerModePreferences.pomodoro.autoStartBreakAfterFocus,
+                autoStartFocusAfterBreak: timerModePreferences.pomodoro.autoStartFocusAfterBreak,
             };
         }
 
@@ -213,8 +224,9 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         // reset timer control toggles to default values
         setAutoStartOverride(undefined);
         setPlayEnabled(true);
-        setAutoResetEnabled(false);
-        setOverdueEnabled(false);
+        setDurationOverdueOverride(undefined);
+        setDeadlineOverdueOverride(undefined);
+        setPomodoroOverrides({});
 
         // focus input again
         try {
@@ -261,22 +273,16 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         requestAnimationFrame(() => localInputRef.current?.focus());
     };
 
-    // Handle Auto Reset toggle - disable Allow Overdue when enabled
-    const handleAutoResetChange = (enabled: boolean) => {
-        setAutoResetEnabled(enabled);
-        // If enabling Auto Reset, disable Allow Overdue
-        if (enabled && overdueEnabled) {
-            setOverdueEnabled(false);
+    const handleOverdueChange = (enabled: boolean) => {
+        if (timerMode === 'deadline') {
+            setDeadlineOverdueOverride(enabled);
+            return;
         }
+        setDurationOverdueOverride(enabled);
     };
 
-    // Handle Allow Overdue toggle - disable Auto Reset when enabled
-    const handleOverdueChange = (enabled: boolean) => {
-        setOverdueEnabled(enabled);
-        // If enabling Allow Overdue, disable Auto Reset
-        if (enabled && autoResetEnabled) {
-            setAutoResetEnabled(false);
-        }
+    const setPomodoroOverride = (field: PomodoroDraftField, value: string) => {
+        setPomodoroOverrides((current) => ({ ...current, [field]: value }));
     };
 
     return (
@@ -398,10 +404,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     workMin={pomoWorkMin}
                     shortBreakMin={pomoShortBreakMin}
                     longBreakMin={pomoLongBreakMin}
-                    onCyclesChange={setPomoCycles}
-                    onWorkMinChange={setPomoWorkMin}
-                    onShortBreakMinChange={setPomoShortBreakMin}
-                    onLongBreakMinChange={setPomoLongBreakMin}
+                    onCyclesChange={(value) => setPomodoroOverride('cycles', value)}
+                    onWorkMinChange={(value) => setPomodoroOverride('workDurationMin', value)}
+                    onShortBreakMinChange={(value) => setPomodoroOverride('shortBreakMin', value)}
+                    onLongBreakMinChange={(value) => setPomodoroOverride('longBreakMin', value)}
                 />
             )}
 
@@ -415,7 +421,6 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     workspaces={composerWorkspaces}
                     autoEnabled={autoEnabled}
                     playEnabled={playEnabled}
-                    autoResetEnabled={autoResetEnabled}
                     overdueEnabled={overdueEnabled}
                     onTimerModeChange={handleDetailsTimerModeChange}
                     onDeadlineDateChange={(date) => {
@@ -429,7 +434,6 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     onWorkspaceChange={setWorkspace}
                     onAutoEnabledChange={setAutoStartOverride}
                     onPlayEnabledChange={setPlayEnabled}
-                    onAutoResetEnabledChange={handleAutoResetChange}
                     onOverdueEnabledChange={handleOverdueChange}
                     dateInputRef={dateInputRef}
                     invalidField={formError?.field}

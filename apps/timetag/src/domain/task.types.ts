@@ -47,6 +47,10 @@ export interface PomodoroConfig {
   isBreak?: boolean;
   autoStart?: boolean;
   autoPlay?: boolean;
+  /** Starts the break immediately after a completed focus interval. */
+  autoStartBreakAfterFocus?: boolean;
+  /** Starts the next focus interval immediately after a completed break. */
+  autoStartFocusAfterBreak?: boolean;
 }
 
 // ============================================================================
