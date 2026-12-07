@@ -15,6 +15,7 @@ interface DurationDraft {
 interface DurationPickerProps {
     valueSec: number;
     onChange: (valueSec: number) => void;
+    presets?: readonly { label: string; minutes: number }[];
 }
 
 const PRESETS = [
@@ -74,7 +75,7 @@ function parseDraft(draft: DurationDraft): number | null {
     return seconds;
 }
 
-export function DurationPicker({ valueSec, onChange }: DurationPickerProps) {
+export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }: DurationPickerProps) {
     const [isOpen, setIsOpen] = useState(false);
     const [isCompact, setIsCompact] = useState(false);
     const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
@@ -90,6 +91,9 @@ export function DurationPicker({ valueSec, onChange }: DurationPickerProps) {
     };
     const label = formatDuration(valueSec);
     const compactLabel = formatDuration(valueSec, true);
+    const resolvedPresets = suppliedPresets?.map((preset) => ({ label: preset.label, valueSec: preset.minutes * 60 })) ?? PRESETS;
+    const minutePresets = resolvedPresets.filter((preset) => preset.valueSec < 3600);
+    const longPresets = resolvedPresets.filter((preset) => preset.valueSec >= 3600);
 
     useEffect(() => {
         const media = window.matchMedia('(max-width: 520px)');
@@ -158,10 +162,10 @@ export function DurationPicker({ valueSec, onChange }: DurationPickerProps) {
                 </button>
             </header>
 
-            <section className={styles.section} aria-labelledby="duration-minutes-heading">
+            {minutePresets.length > 0 && <section className={styles.section} aria-labelledby="duration-minutes-heading">
                 <h3 id="duration-minutes-heading">Minutes</h3>
                 <div className={styles.presets}>
-                    {PRESETS.slice(0, 3).map((preset) => (
+                    {minutePresets.map((preset) => (
                         <button
                             key={preset.valueSec}
                             type="button"
@@ -173,12 +177,12 @@ export function DurationPicker({ valueSec, onChange }: DurationPickerProps) {
                         </button>
                     ))}
                 </div>
-            </section>
+            </section>}
 
-            <section className={styles.section} aria-labelledby="duration-hours-heading">
+            {longPresets.length > 0 && <section className={styles.section} aria-labelledby="duration-hours-heading">
                 <h3 id="duration-hours-heading">Hours &amp; days</h3>
                 <div className={styles.presets}>
-                    {PRESETS.slice(3).map((preset) => (
+                    {longPresets.map((preset) => (
                         <button
                             key={preset.valueSec}
                             type="button"
@@ -190,7 +194,7 @@ export function DurationPicker({ valueSec, onChange }: DurationPickerProps) {
                         </button>
                     ))}
                 </div>
-            </section>
+            </section>}
 
             <section className={styles.custom} aria-labelledby="duration-custom-heading">
                 <h3 id="duration-custom-heading">Custom duration</h3>

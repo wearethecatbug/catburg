@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useId, useState, forwardRef, useRef } from 'react';
+import React, { useCallback, useEffect, useId, useState, forwardRef, useRef } from 'react';
 import { useTasks } from '@/store';
 import type { WorkspaceType, CreateTaskInput } from '@/domain/task.types';
 import {
@@ -17,6 +17,7 @@ import styles from './AddTaskInput.module.css';
 import { parseLocalDateTime } from '@/domain/task.date';
 import { DEFAULT_WORKSPACES, getWorkspaceLabel } from '@/domain/workspaces';
 import type { TimerModePreferences } from '@/features/theme/useThemePreference';
+import { DEADLINE_PRESETS, formatDeadlineLocalDateTime, getVisibleDeadlinePresets, getVisibleDurationPresets, getVisiblePomodoroPresets, POMODORO_PRESETS, type DeadlinePresetId, type TimerPresetSettings } from '@/domain/timer.presets';
 
 /**
  * Composer keeps title, mode/preset, a compact calendar toggle, and submit
@@ -29,32 +30,21 @@ interface AddTaskInputProps {
     defaultDurationMin?: number;
     autoStartNewTasks: boolean;
     timerModePreferences: TimerModePreferences;
+    timerPresetSettings: TimerPresetSettings;
 }
 
 const DEFAULT_DURATION_MIN = 25;
 
-// Deadline presets: quick dates from now
-const DEADLINE_PRESETS = [
-    { id: '1d', label: '1 day', days: 1 },
-    { id: '2d', label: '2 days', days: 2 },
-    { id: '5d', label: '5 days', days: 5 },
-    { id: '10d', label: '10 days', days: 10 },
-];
-
-function getDeadlinePresetLocalDateTime(preset: { days: number }) {
-    const date = new Date();
-    date.setDate(date.getDate() + preset.days);
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    const hours = String(date.getHours()).padStart(2, '0');
-    const minutes = String(date.getMinutes()).padStart(2, '0');
-    return `${year}-${month}-${day}T${hours}:${minutes}`;
-}
-
 type TimerMode = 'duration' | 'deadline' | 'pomodoro';
 type DateField = 'deadline' | 'due';
 type PomodoroDraftField = 'cycles' | 'workDurationMin' | 'shortBreakMin' | 'longBreakMin';
+type DeadlineDraft = { kind: 'untouched' } | { kind: 'explicit'; presetId?: DeadlinePresetId };
+
+interface TimerDraftContext {
+    defaultDurationMin: number;
+    timerModePreferences: TimerModePreferences;
+    timerPresetSettings: TimerPresetSettings;
+}
 
 interface FormError {
     field: DateField;
@@ -62,15 +52,17 @@ interface FormError {
 }
 
 export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(function AddTaskInput(
-    { defaultWorkspace, defaultDurationMin = DEFAULT_DURATION_MIN, autoStartNewTasks, timerModePreferences },
+    { defaultWorkspace, defaultDurationMin = DEFAULT_DURATION_MIN, autoStartNewTasks, timerModePreferences, timerPresetSettings },
     ref,
 ) {
     const [value, setValue] = useState('');
-    const [deadlinePresetId, setDeadlinePresetId] = useState(DEADLINE_PRESETS[0].id);
+    const [timerDraftContext, setTimerDraftContext] = useState<TimerDraftContext | null>(null);
+    const [deadlinePresetId, setDeadlinePresetId] = useState(timerPresetSettings.deadline.defaultId);
     const [showDetails, setShowDetails] = useState(false);
     const [durationOverrideSec, setDurationOverrideSec] = useState<number | null>(null);
     const [timerMode, setTimerMode] = useState<TimerMode>('duration');
     const [deadlineDate, setDeadlineDate] = useState('');
+    const [deadlineDraft, setDeadlineDraft] = useState<DeadlineDraft>({ kind: 'untouched' });
     const [dueDate, setDueDate] = useState('');
     const [workspace, setWorkspace] = useState<WorkspaceType | undefined>(undefined);
     const [formError, setFormError] = useState<FormError | null>(null);
@@ -85,14 +77,25 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const [deadlineOverdueOverride, setDeadlineOverdueOverride] = useState<boolean | undefined>(undefined);
 
     const { addTask, state, workspaceEntries } = useTasks();
+    const preserveTimerDraftContext = useCallback(() => {
+        // Settings publish immutable replacements, so a first-interaction reference is stable for this draft.
+        setTimerDraftContext((current) => current ?? {
+            defaultDurationMin,
+            timerModePreferences,
+            timerPresetSettings,
+        });
+    }, [defaultDurationMin, timerModePreferences, timerPresetSettings]);
+    const draftDefaultDurationMin = timerDraftContext?.defaultDurationMin ?? defaultDurationMin;
+    const draftTimerModePreferences = timerDraftContext?.timerModePreferences ?? timerModePreferences;
+    const draftTimerPresetSettings = timerDraftContext?.timerPresetSettings ?? timerPresetSettings;
     const autoEnabled = autoStartOverride ?? autoStartNewTasks;
-    const pomoCycles = pomodoroOverrides.cycles ?? String(timerModePreferences.pomodoro.cycles);
-    const pomoWorkMin = pomodoroOverrides.workDurationMin ?? String(timerModePreferences.pomodoro.workDurationMin);
-    const pomoShortBreakMin = pomodoroOverrides.shortBreakMin ?? String(timerModePreferences.pomodoro.shortBreakMin);
-    const pomoLongBreakMin = pomodoroOverrides.longBreakMin ?? String(timerModePreferences.pomodoro.longBreakMin);
+    const pomoCycles = pomodoroOverrides.cycles ?? String(draftTimerModePreferences.pomodoro.cycles);
+    const pomoWorkMin = pomodoroOverrides.workDurationMin ?? String(draftTimerModePreferences.pomodoro.workDurationMin);
+    const pomoShortBreakMin = pomodoroOverrides.shortBreakMin ?? String(draftTimerModePreferences.pomodoro.shortBreakMin);
+    const pomoLongBreakMin = pomodoroOverrides.longBreakMin ?? String(draftTimerModePreferences.pomodoro.longBreakMin);
     const overdueEnabled = timerMode === 'deadline'
-        ? deadlineOverdueOverride ?? timerModePreferences.deadlineAllowOverdue
-        : durationOverdueOverride ?? timerModePreferences.durationAllowOverdue;
+        ? deadlineOverdueOverride ?? draftTimerModePreferences.deadlineAllowOverdue
+        : durationOverdueOverride ?? draftTimerModePreferences.durationAllowOverdue;
     const composerWorkspaces = [
         ...DEFAULT_WORKSPACES.map((entry) => ({ ...entry, label: getWorkspaceLabel(entry.id, workspaceEntries) })),
         ...workspaceEntries.filter((entry) => !DEFAULT_WORKSPACES.some((base) => base.id === entry.id)),
@@ -126,7 +129,26 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         dateInputRef.current?.focus();
     }, [formError]);
 
-    const chosenDurationSec = durationOverrideSec ?? defaultDurationMin * 60;
+    const chosenDurationSec = durationOverrideSec ?? draftDefaultDurationMin * 60;
+    const visibleDurationPresets = getVisibleDurationPresets(draftTimerPresetSettings, draftDefaultDurationMin);
+    const visiblePomodoroPresets = getVisiblePomodoroPresets(draftTimerPresetSettings);
+    const visibleDeadlinePresets = getVisibleDeadlinePresets(draftTimerPresetSettings);
+    const selectedPomodoroPreset = POMODORO_PRESETS.find((preset) => preset.cycles === Number(pomoCycles) && preset.workDurationMin === Number(pomoWorkMin) && preset.shortBreakMin === Number(pomoShortBreakMin) && preset.longBreakMin === Number(pomoLongBreakMin));
+
+    const getDefaultDeadlinePreset = useCallback(() => (
+        DEADLINE_PRESETS.find((preset) => preset.id === draftTimerPresetSettings.deadline.defaultId) ?? DEADLINE_PRESETS[0]
+    ), [draftTimerPresetSettings.deadline.defaultId]);
+
+    const seedDeadlineDraft = useCallback(() => {
+        const preset = getDefaultDeadlinePreset();
+        setDeadlinePresetId(preset.id);
+        setDeadlineDate(formatDeadlineLocalDateTime(preset.days));
+    }, [getDefaultDeadlinePreset]);
+
+    useEffect(() => {
+        if (timerMode !== 'deadline' || deadlineDraft.kind !== 'untouched') return;
+        seedDeadlineDraft();
+    }, [timerMode, deadlineDraft.kind, seedDeadlineDraft]);
 
     const showDateFieldError = (field: DateField, message: string) => {
         setShowDetails(true);
@@ -138,16 +160,13 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     };
 
     const handleTimerModeChange = (mode: TimerMode) => {
+        preserveTimerDraftContext();
         setTimerMode(mode);
         setFormError(null);
     };
 
     const handleDetailsTimerModeChange = (mode: TimerMode) => {
         handleTimerModeChange(mode);
-        if (mode === 'deadline' && !deadlineDate) {
-            const preset = DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId) ?? DEADLINE_PRESETS[0];
-            setDeadlineDate(getDeadlinePresetLocalDateTime(preset));
-        }
     };
 
     const handleSubmit = (e?: React.FormEvent) => {
@@ -166,7 +185,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                   : chosenDurationSec;
 
         // Convert local datetime-local to UTC ISO string for correct server parsing
-        const targetAt = timerMode === 'deadline' ? parseLocalDateTime(deadlineDate) : undefined;
+        const seededDeadlineDate = deadlineDraft.kind === 'untouched' && !deadlineDate
+            ? formatDeadlineLocalDateTime(getDefaultDeadlinePreset().days)
+            : deadlineDate;
+        const targetAt = timerMode === 'deadline' ? parseLocalDateTime(seededDeadlineDate) : undefined;
         const dueAt = timerMode === 'deadline' ? undefined : (dueDate ? parseLocalDateTime(dueDate) : undefined);
         if (timerMode === 'deadline' && !targetAt) {
             showDateFieldError('deadline', 'A valid deadline date and time is required.');
@@ -204,8 +226,8 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                 longBreakMin: Math.floor(Number(pomoLongBreakMin)),
                 autoStart: autoEnabled,
                 autoPlay: playEnabled,
-                autoStartBreakAfterFocus: timerModePreferences.pomodoro.autoStartBreakAfterFocus,
-                autoStartFocusAfterBreak: timerModePreferences.pomodoro.autoStartFocusAfterBreak,
+                autoStartBreakAfterFocus: draftTimerModePreferences.pomodoro.autoStartBreakAfterFocus,
+                autoStartFocusAfterBreak: draftTimerModePreferences.pomodoro.autoStartFocusAfterBreak,
             };
         }
 
@@ -216,8 +238,9 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         // reset duration input to the configured default value
         setDurationOverrideSec(null);
         // A deadline reset keeps its selected preset but starts the next task from a fresh local target.
-        const selectedDeadlinePreset = DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId) ?? DEADLINE_PRESETS[0];
-        setDeadlineDate(timerMode === 'deadline' ? getDeadlinePresetLocalDateTime(selectedDeadlinePreset) : '');
+        setDeadlinePresetId(timerPresetSettings.deadline.defaultId);
+        setDeadlineDate('');
+        setDeadlineDraft({ kind: 'untouched' });
         setDueDate('');
         setWorkspace(undefined);
         
@@ -227,6 +250,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         setDurationOverdueOverride(undefined);
         setDeadlineOverdueOverride(undefined);
         setPomodoroOverrides({});
+        setTimerDraftContext(null);
 
         // focus input again
         try {
@@ -239,11 +263,6 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         handleTimerModeChange(mode);
         setModeOpen(false);
 
-        if (mode === 'deadline') {
-            const dlPreset = DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId) ?? DEADLINE_PRESETS[0];
-            setDeadlineDate(getDeadlinePresetLocalDateTime(dlPreset));
-        }
-
         requestAnimationFrame(() => localInputRef.current?.focus());
     };
 
@@ -254,26 +273,34 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         { id: 'deadline', label: 'Deadline', icon: <CalendarIcon size="sm" /> },
     ];
 
-    const deadlinePresetOptions: DropdownOption[] = DEADLINE_PRESETS.map((p) => ({ id: p.id, label: p.label }));
+    const deadlinePresetOptions: DropdownOption[] = visibleDeadlinePresets.map((p) => ({ id: p.id, label: p.label }));
+    const pomodoroPresetOptions: DropdownOption[] = visiblePomodoroPresets.map((p) => ({ id: p.id, label: p.label }));
 
 
     const modeLabel = timerMode === 'duration' ? 'Duration' : timerMode === 'deadline' ? 'Deadline' : 'Pomodoro';
 
-    const currentDeadlinePreset = DEADLINE_PRESETS.find((p) => p.id === deadlinePresetId);
-    const currentDeadlinePresetLabel = currentDeadlinePreset?.label ?? 'Preset';
-    const compactDeadlinePresetLabel = currentDeadlinePreset?.id ?? 'Preset';
+    const currentDeadlinePreset = DEADLINE_PRESETS.find((preset) => preset.id === deadlinePresetId);
+    const currentDeadlinePresetLabel = deadlineDraft.kind === 'explicit' && !deadlineDraft.presetId
+        ? deadlineDate || 'Custom'
+        : currentDeadlinePreset?.label ?? 'Preset';
+    const compactDeadlinePresetLabel = deadlineDraft.kind === 'explicit' && !deadlineDraft.presetId
+        ? 'Custom'
+        : currentDeadlinePreset?.id ?? 'Preset';
 
     const handleDeadlinePresetSelect = (id: string) => {
-        setDeadlinePresetId(id);
+        preserveTimerDraftContext();
+        setDeadlinePresetId(id as typeof deadlinePresetId);
         const p = DEADLINE_PRESETS.find((x) => x.id === id);
         if (p) {
-            setDeadlineDate(getDeadlinePresetLocalDateTime(p));
+            setDeadlineDate(formatDeadlineLocalDateTime(p.days));
+            setDeadlineDraft({ kind: 'explicit', presetId: p.id });
             clearDateFieldError('deadline');
         }
         requestAnimationFrame(() => localInputRef.current?.focus());
     };
 
     const handleOverdueChange = (enabled: boolean) => {
+        preserveTimerDraftContext();
         if (timerMode === 'deadline') {
             setDeadlineOverdueOverride(enabled);
             return;
@@ -282,6 +309,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     };
 
     const setPomodoroOverride = (field: PomodoroDraftField, value: string) => {
+        preserveTimerDraftContext();
         setPomodoroOverrides((current) => ({ ...current, [field]: value }));
     };
 
@@ -298,7 +326,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         ref={setRef}
                         type="text"
                         value={value}
-                        onChange={(e) => setValue(e.target.value)}
+                        onChange={(e) => {
+                            if (e.target.value) preserveTimerDraftContext();
+                            setValue(e.target.value);
+                        }}
                         placeholder="Add something to your list..."
                         className="w-full rounded-lg border-0 !bg-transparent px-3 py-2.5 text-sm text-gray-700"
                         aria-label="Add a new task"
@@ -330,8 +361,33 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
 
                         {timerMode === 'duration' && (
                             <div className={styles.duration}>
-                                <DurationPicker valueSec={chosenDurationSec} onChange={setDurationOverrideSec} />
+                                <DurationPicker valueSec={chosenDurationSec} presets={visibleDurationPresets} onChange={(value) => {
+                                    preserveTimerDraftContext();
+                                    setDurationOverrideSec(value);
+                                }} />
                             </div>
+                        )}
+
+                        {timerMode === 'pomodoro' && (
+                            <Dropdown
+                                id="task-preset-btn"
+                                label={`Pomodoro preset: ${selectedPomodoroPreset?.label ?? 'Custom'}`}
+                                icon={<ClockIcon size="sm" />}
+                                buttonContent={<><span className={styles.controlLabel}>{selectedPomodoroPreset?.label ?? 'Custom'}</span><ChevronDownIcon size="sm" /></>}
+                                options={pomodoroPresetOptions}
+                                selectedId={selectedPomodoroPreset?.id ?? ''}
+                                isOpen={presetOpen}
+                                onToggle={() => setPresetOpen((open) => !open)}
+                                onSelect={(id) => {
+                                    const preset = POMODORO_PRESETS.find((item) => item.id === id);
+                                    if (!preset) return;
+                                    preserveTimerDraftContext();
+                                    setPomodoroOverrides({ cycles: String(preset.cycles), workDurationMin: String(preset.workDurationMin), shortBreakMin: String(preset.shortBreakMin), longBreakMin: String(preset.longBreakMin) });
+                                }}
+                                onClose={() => setPresetOpen(false)}
+                                title="Pomodoro preset"
+                                ariaLabel="Pomodoro preset options"
+                            />
                         )}
 
                         {/* Deadline Preset Button - shows ONLY in deadline mode */}
@@ -365,7 +421,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         <div className={`${styles.calendar} flex-shrink-0`}>
                             <button
                                 type="button"
-                                onClick={() => setShowDetails((s) => !s)}
+                                onClick={() => {
+                                    preserveTimerDraftContext();
+                                    setShowDetails((s) => !s);
+                                }}
                                 onKeyDown={(event) => {
                                     if (event.key !== 'Escape' || !showDetails) return;
                                     event.preventDefault();
@@ -424,16 +483,28 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     overdueEnabled={overdueEnabled}
                     onTimerModeChange={handleDetailsTimerModeChange}
                     onDeadlineDateChange={(date) => {
+                        preserveTimerDraftContext();
                         setDeadlineDate(date);
+                        setDeadlineDraft({ kind: 'explicit' });
                         clearDateFieldError('deadline');
                     }}
                     onDueDateChange={(date) => {
+                        preserveTimerDraftContext();
                         setDueDate(date);
                         clearDateFieldError('due');
                     }}
-                    onWorkspaceChange={setWorkspace}
-                    onAutoEnabledChange={setAutoStartOverride}
-                    onPlayEnabledChange={setPlayEnabled}
+                    onWorkspaceChange={(value) => {
+                        preserveTimerDraftContext();
+                        setWorkspace(value);
+                    }}
+                    onAutoEnabledChange={(value) => {
+                        preserveTimerDraftContext();
+                        setAutoStartOverride(value);
+                    }}
+                    onPlayEnabledChange={(value) => {
+                        preserveTimerDraftContext();
+                        setPlayEnabled(value);
+                    }}
                     onOverdueEnabledChange={handleOverdueChange}
                     dateInputRef={dateInputRef}
                     invalidField={formError?.field}
