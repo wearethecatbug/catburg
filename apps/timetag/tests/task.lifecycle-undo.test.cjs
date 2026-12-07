@@ -11,6 +11,7 @@ const { taskReducer } = loadTypeScriptModule(storePath, {
 });
 
 const at = (second) => new Date(Date.UTC(2026, 11, 3, 12, 0, second)).toISOString();
+const atMs = (millisecond) => new Date(Date.UTC(2026, 11, 3, 12, 0, 0, millisecond)).toISOString();
 
 function task(id, overrides = {}) {
   return {
@@ -308,4 +309,138 @@ test('an older same-ID lifecycle receipt cannot undo a newer branch or an extern
   assert.strictEqual(directOldUndo, archived, 'Done receipt is unavailable until its Archive successor has been restored');
   assert.strictEqual(staleBranchUndo, newerBranch, 'a later same-ID branch invalidates the older Done receipt token');
   assert.strictEqual(staleExternalUndo, external, 'a persisted replacement invalidates the older same-ID receipt generation');
+});
+
+test('One-timer lifecycle Undo preserves a newer incumbent and restores the completed timer paused at the Undo instant', () => {
+  const a = task('A', {
+    title: 'Restored active task', pinned: true, remainingSec: 100,
+    lastTimerUpdateAt: atMs(250),
+  });
+  const b = task('B', { title: 'Incumbent', timerStatus: 'idle', lastTimerUpdateAt: undefined });
+  const initial = { ...stateWith([a, b]), timerRuntime: 'one' };
+  const completed = taskReducer(initial, {
+    type: 'TRANSITION_TASKS', payload: { ids: [a.id], status: 'done', nowIso: atMs(5750) },
+  });
+  const [receipt] = records(initial, completed, [a.id]);
+  const withIncumbent = taskReducer(completed, {
+    type: 'TOGGLE_TIMER', payload: { id: b.id, nowIso: atMs(6250) },
+  });
+  const incumbentBeforeUndo = withIncumbent.tasks.find((item) => item.id === b.id);
+  const restored = taskReducer(withIncumbent, {
+    type: 'UNDO_LIFECYCLE', payload: { records: [receipt], generation: 0, nowIso: atMs(8750) },
+  });
+  const restoredA = restored.tasks.find((item) => item.id === a.id);
+  const restoredB = restored.tasks.find((item) => item.id === b.id);
+
+  assert.deepEqual(restoredB, incumbentBeforeUndo, 'Undo does not mutate the independently running incumbent');
+  assert.deepEqual(
+    {
+      id: restoredA.id, title: restoredA.title, status: restoredA.status, pinned: restoredA.pinned,
+      timerStatus: restoredA.timerStatus, remainingSec: restoredA.remainingSec,
+      pausedTimerRemainderMs: restoredA.pausedTimerRemainderMs, lastTimerUpdateAt: restoredA.lastTimerUpdateAt,
+    },
+    {
+      id: a.id, title: a.title, status: 'active', pinned: true,
+      timerStatus: 'paused', remainingSec: 92, pausedTimerRemainderMs: 500, lastTimerUpdateAt: undefined,
+    },
+    'the restored task retains its identity and active pin, but cannot revive a second working clock',
+  );
+  assert.equal(restored.lifecyclePointers.has(a.id), false, 'Undo restores A’s pre-completion lineage without retaining its consumed pointer');
+});
+
+test('One-timer delete Undo applies the same elapsed pause while preserving a running incumbent', () => {
+  const a = task('deleted-A', {
+    title: 'Deleted active task', pinned: true, remainingSec: 100,
+    lastTimerUpdateAt: atMs(250),
+  });
+  const b = task('B', { title: 'Incumbent', timerStatus: 'idle', lastTimerUpdateAt: undefined });
+  const initial = { ...stateWith([a, b]), timerRuntime: 'one' };
+  const deleted = taskReducer(initial, { type: 'DELETE_TASK', payload: a.id });
+  const withIncumbent = taskReducer(deleted, {
+    type: 'TOGGLE_TIMER', payload: { id: b.id, nowIso: atMs(6250) },
+  });
+  const incumbentBeforeUndo = withIncumbent.tasks.find((item) => item.id === b.id);
+  const restored = taskReducer(withIncumbent, {
+    type: 'UNDO_DELETE',
+    payload: {
+      records: [{ task: a, order: 0, lifecyclePointer: null }], currentOrders: { [b.id]: 1 }, generation: 0, nowIso: atMs(8750),
+    },
+  });
+  const restoredA = restored.tasks.find((item) => item.id === a.id);
+
+  assert.deepEqual(restored.tasks.find((item) => item.id === b.id), incumbentBeforeUndo, 'Delete Undo does not mutate the incumbent');
+  assert.deepEqual(
+    {
+      id: restoredA.id, title: restoredA.title, status: restoredA.status, pinned: restoredA.pinned,
+      timerStatus: restoredA.timerStatus, remainingSec: restoredA.remainingSec,
+      pausedTimerRemainderMs: restoredA.pausedTimerRemainderMs, lastTimerUpdateAt: restoredA.lastTimerUpdateAt,
+    },
+    {
+      id: a.id, title: a.title, status: 'active', pinned: true,
+      timerStatus: 'paused', remainingSec: 92, pausedTimerRemainderMs: 500, lastTimerUpdateAt: undefined,
+    },
+  );
+});
+
+test('an unopposed One restore and every Multiple restore retain their exact running snapshots', () => {
+  for (const { name, timerRuntime, peers } of [
+    { name: 'unopposed One', timerRuntime: 'one', peers: [] },
+    { name: 'Multiple with a running peer', timerRuntime: 'multiple', peers: [task('peer', { lastTimerUpdateAt: atMs(6250) })] },
+  ]) {
+    const original = task(`original-${timerRuntime}`, { pinned: true, remainingSec: 100, lastTimerUpdateAt: atMs(250) });
+    const initial = { ...stateWith([original, ...peers]), timerRuntime };
+    const completed = taskReducer(initial, {
+      type: 'TRANSITION_TASKS', payload: { ids: [original.id], status: 'done', nowIso: atMs(5750) },
+    });
+    const restored = taskReducer(completed, {
+      type: 'UNDO_LIFECYCLE', payload: { records: records(initial, completed, [original.id]), generation: 0, nowIso: atMs(8750) },
+    });
+
+    assert.deepEqual(restored.tasks.find((item) => item.id === original.id), original, name);
+    if (peers.length) assert.deepEqual(restored.tasks.find((item) => item.id === peers[0].id), peers[0], `${name} leaves peers untouched`);
+  }
+});
+
+test('One-timer pauses legacy reopen and grouped Undo restorations when no single unopposed running timer exists', () => {
+  const legacy = task('legacy', {
+    status: 'archived', pinned: false, remainingSec: 100, lastTimerUpdateAt: atMs(250),
+  });
+  const incumbent = task('incumbent', { timerStatus: 'running', lastTimerUpdateAt: atMs(6250) });
+  const reopened = taskReducer({ ...stateWith([legacy, incumbent]), timerRuntime: 'one' }, {
+    type: 'TRANSITION_TASKS', payload: { ids: [legacy.id], status: 'active', nowIso: atMs(8750) },
+  });
+  const reopenedLegacy = reopened.tasks.find((item) => item.id === legacy.id);
+
+  assert.deepEqual(
+    {
+      status: reopenedLegacy.status, timerStatus: reopenedLegacy.timerStatus, remainingSec: reopenedLegacy.remainingSec,
+      pausedTimerRemainderMs: reopenedLegacy.pausedTimerRemainderMs, lastTimerUpdateAt: reopenedLegacy.lastTimerUpdateAt,
+    },
+    { status: 'active', timerStatus: 'paused', remainingSec: 92, pausedTimerRemainderMs: 500, lastTimerUpdateAt: undefined },
+    'an old archived running snapshot cannot implicitly resume beside current work',
+  );
+  assert.deepEqual(reopened.tasks.find((item) => item.id === incumbent.id), incumbent, 'legacy reopen preserves the incumbent exactly');
+
+  const first = task('first', { remainingSec: 100, lastTimerUpdateAt: atMs(250) });
+  const second = task('second', { remainingSec: 100, lastTimerUpdateAt: atMs(500) });
+  const groupedInitial = { ...stateWith([first, second]), timerRuntime: 'one' };
+  const completed = taskReducer(groupedInitial, {
+    type: 'TRANSITION_TASKS', payload: { ids: [first.id, second.id], status: 'done', nowIso: atMs(5750) },
+  });
+  const restored = taskReducer(completed, {
+    type: 'UNDO_LIFECYCLE', payload: { records: records(groupedInitial, completed, [first.id, second.id]), generation: 0, nowIso: atMs(8750) },
+  });
+
+  for (const [id, pausedTimerRemainderMs] of [[first.id, 500], [second.id, 250]]) {
+    assert.deepEqual(
+      {
+        status: restored.tasks.find((item) => item.id === id).status,
+        timerStatus: restored.tasks.find((item) => item.id === id).timerStatus,
+        remainingSec: restored.tasks.find((item) => item.id === id).remainingSec,
+        pausedTimerRemainderMs: restored.tasks.find((item) => item.id === id).pausedTimerRemainderMs,
+      },
+      { status: 'active', timerStatus: 'paused', remainingSec: 92, pausedTimerRemainderMs },
+      `${id} returns paused rather than becoming an arbitrary grouped winner`,
+    );
+  }
 });

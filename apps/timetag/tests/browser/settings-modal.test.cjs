@@ -153,6 +153,12 @@ async function createDeadlineTask(page, title) {
   return row;
 }
 
+function localDateTimeValue(instant) {
+  const date = new Date(instant);
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 test('Settings is a centered native modal with retained controls', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page);
@@ -937,4 +943,79 @@ test('Deadline has wall-clock-only controls and persists only an explicit valid 
     await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
     assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), future, 'explicit valid edit survives reload');
   });
+});
+
+test('Deadline editor Escape closes its native dialog without clearing an existing task search', async () => {
+  await withPage(async (page) => {
+    const title = 'Deadline editor keeps search on Escape';
+    const row = await createDeadlineTask(page, title);
+    const search = page.getByLabel('Search tasks', { exact: true });
+    await search.fill(title);
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor());
+
+    const options = row.getByRole('button', { name: 'Task options', exact: true });
+    await options.click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+    const deadline = editor.getByLabel('Deadline date and time', { exact: true });
+    await deadline.focus();
+    await page.keyboard.press('Escape');
+
+    await assert.doesNotReject(editor.waitFor({ state: 'hidden' }));
+    assert.equal(await search.inputValue(), title, 'Escape in the editor must not clear an existing task search');
+    assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'editor dismissal restores the opening task-options trigger');
+  });
+});
+
+test('Deadline editor keeps a future draft while Running timers filters an expired target, then saves it', async () => {
+  const baseTime = Date.parse('2035-06-07T08:00:00');
+  const expiringTarget = localDateTimeValue(baseTime + (2 * 60 * 1000));
+  const replacementTarget = localDateTimeValue(baseTime + (2 * 60 * 60 * 1000));
+
+  await withPage(async (page) => {
+    const title = 'Deadline editor survives running filter expiry';
+    let row = await createDeadlineTask(page, title);
+    let options = row.getByRole('button', { name: 'Task options', exact: true });
+    await options.click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    let editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+    await editor.getByLabel('Deadline date and time', { exact: true }).fill(expiringTarget);
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await assert.doesNotReject(editor.waitFor({ state: 'hidden' }));
+
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await page.getByLabel('Running timers', { exact: true }).check();
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor());
+
+    row = visibleTaskRow(page, title);
+    options = row.getByRole('button', { name: 'Task options', exact: true });
+    await options.click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+    const deadline = editor.getByLabel('Deadline date and time', { exact: true });
+    await deadline.fill(replacementTarget);
+    assert.equal(await deadline.inputValue(), replacementTarget, 'the replacement deadline draft is present before the old target expires');
+
+    await page.clock.setFixedTime(new Date(baseTime + (3 * 60 * 1000)));
+    await assert.doesNotReject(row.waitFor({ state: 'hidden', timeout: 5000 }));
+    await assert.doesNotReject(editor.waitFor({ state: 'visible' }));
+    assert.equal(await deadline.inputValue(), replacementTarget, 'filtering the expired old target retains the entered replacement draft');
+
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await assert.doesNotReject(editor.waitFor({ state: 'hidden' }));
+    const restored = visibleTaskRow(page, title);
+    await assert.doesNotReject(restored.waitFor());
+    const restoredOptions = restored.getByRole('button', { name: 'Task options', exact: true });
+    const taskList = page.getByLabel('Task list results', { exact: true });
+    const focusRestored = await restoredOptions.evaluate((element) => document.activeElement === element)
+      || await taskList.evaluate((element) => document.activeElement === element);
+    assert.equal(
+      focusRestored,
+      true,
+      'Save restores focus to the available task-options trigger or the task-list fallback',
+    );
+    await restoredOptions.click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), replacementTarget, 'Save commits the replacement target after the old target was filtered out');
+  }, { fixedTime: baseTime });
 });

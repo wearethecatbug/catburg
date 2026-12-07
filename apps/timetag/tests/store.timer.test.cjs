@@ -4,9 +4,9 @@ const test = require('node:test');
 const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-module.cjs');
 
 const storePath = path.join(appRoot, 'src', 'store', 'task.store.tsx');
-const { taskReducer } = loadTypeScriptModule(storePath, {
+const { taskReducer, selectRenderedTasks } = loadTypeScriptModule(storePath, {
   transformSource(source, filePath) {
-    return filePath === storePath ? `${source}\nexport { taskReducer };\n` : source;
+    return filePath === storePath ? `${source}\nexport { taskReducer, selectRenderedTasks };\n` : source;
   },
 });
 
@@ -270,6 +270,57 @@ test('ADD_TASK renders a valid already-elapsed Deadline from its absolute target
     );
     assert.notEqual(created.timerStatus, 'running', 'a Deadline never occupies a working timer slot');
   }
+});
+
+test('an ADD_TASK refreshes the running-query clock so an already elapsed Deadline is not rendered as running', () => {
+  const futureLegacy = {
+    ...deadline('future-legacy', 'expired'),
+    targetAt: at(20),
+    remainingSec: 0,
+  };
+  const before = {
+    ...stateWith(futureLegacy),
+    queryNowMs: new Date(at(0)).getTime(),
+    filter: { ...stateWith(futureLegacy).filter, runningOnly: true },
+  };
+  const after = taskReducer(before, {
+    type: 'ADD_TASK',
+    payload: {
+      title: 'Created after its absolute Deadline',
+      timerMode: 'deadline',
+      targetAt: at(5),
+      timerControls: { autoStart: false, autoPlay: false, autoReset: false, allowOverdue: false },
+    },
+    nowIso: at(10),
+  });
+
+  assert.equal(after.queryNowMs, new Date(at(10)).getTime());
+  assert.deepEqual(
+    selectRenderedTasks(after).map((task) => task.id),
+    [futureLegacy.id],
+    'a future legacy Deadline remains a running result, while the newly elapsed absolute target is excluded',
+  );
+});
+
+test('a Deadline target UPDATE refreshes the running-query clock and excludes the newly elapsed target', () => {
+  const edited = { ...deadline('edited', 'idle'), targetAt: at(20), remainingSec: 20 };
+  const futureLegacy = { ...deadline('future-legacy-update', 'paused'), targetAt: at(30), remainingSec: 0 };
+  const before = {
+    ...stateWith([edited, futureLegacy]),
+    queryNowMs: new Date(at(0)).getTime(),
+    filter: { ...stateWith([edited, futureLegacy]).filter, runningOnly: true },
+  };
+  const after = taskReducer(before, {
+    type: 'UPDATE_TASK',
+    payload: { id: edited.id, updates: { targetAt: at(5) }, nowIso: at(10) },
+  });
+
+  assert.deepEqual(
+    { targetAt: byId(after, edited.id).targetAt, remainingSec: byId(after, edited.id).remainingSec },
+    { targetAt: at(5), remainingSec: 0 },
+  );
+  assert.equal(after.queryNowMs, new Date(at(10)).getTime());
+  assert.deepEqual(selectRenderedTasks(after).map((task) => task.id), [futureLegacy.id]);
 });
 
 test('an expired legacy Deadline resumes its absolute future target through a validated update without dueAt', () => {

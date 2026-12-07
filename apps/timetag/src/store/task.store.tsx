@@ -138,7 +138,7 @@ type TaskAction =
   | { type: 'SHOW_TARGET'; payload: { id: string; status: TaskStatus } }
   | { type: 'SHOW_TARGETS'; payload: { ids: string[]; status: TaskStatus } }
   | { type: 'RETURN_TO_SAVED_VIEW' }
-  | { type: 'UNDO_DELETE'; payload: { records: DeletedRecord[]; currentOrders: Record<string, number>; generation: number } };
+  | { type: 'UNDO_DELETE'; payload: { records: DeletedRecord[]; currentOrders: Record<string, number>; generation: number; nowIso?: string } };
 
 /** A user query change and its wall-clock sample must publish atomically. */
 type QueryStampedAction = TaskAction & { queryNowMs?: number };
@@ -323,6 +323,42 @@ function startWorkingTimers(
   });
 }
 
+/**
+ * Restores retain their exact snapshots unless One timer would revive a second
+ * working clock. Existing running work is never changed by an indirect restore.
+ */
+function reconcileRestoredWorkingTimers(
+  tasks: Task[],
+  restoredIds: ReadonlySet<string>,
+  timerRuntime: TimerRuntime,
+  nowIso: string | undefined,
+  rebaseUnopposed = false,
+): Task[] {
+  if (!nowIso) return tasks;
+  const restoredRunning = tasks.filter((task) => (
+    restoredIds.has(task.id) && task.status === 'active' && isWorkingTimer(task) && task.timerStatus === 'running'
+  ));
+  if (restoredRunning.length === 0) return tasks;
+  if (timerRuntime !== 'one') {
+    return rebaseUnopposed
+      ? tasks.map((task) => restoredIds.has(task.id) && isWorkingTimer(task) && task.timerStatus === 'running'
+        ? { ...task, lastTimerUpdateAt: nowIso }
+        : task)
+      : tasks;
+  }
+  const hasIncumbent = tasks.some((task) => (
+    !restoredIds.has(task.id) && task.status === 'active' && isWorkingTimer(task) && task.timerStatus === 'running'
+  ));
+  if (!hasIncumbent && restoredRunning.length === 1) {
+    return rebaseUnopposed
+      ? tasks.map((task) => restoredIds.has(task.id) && isWorkingTimer(task) && task.timerStatus === 'running'
+        ? { ...task, lastTimerUpdateAt: nowIso }
+        : task)
+      : tasks;
+  }
+  return tasks.map((task) => restoredIds.has(task.id) ? pauseWorkingTimer(task, nowIso) : task);
+}
+
 function isGroupView(viewTarget: TransientTaskView | null): viewTarget is TaskGroupView {
   return viewTarget != null && 'ids' in viewTarget;
 }
@@ -460,14 +496,19 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       const created = shouldStart ? { ...task, timerStatus: 'idle' as const, lastTimerUpdateAt: undefined } : task;
       const tasks = [created, ...state.tasks];
       return shouldStart
-        ? { ...state, tasks: startWorkingTimers(tasks, new Set([created.id]), state.timerRuntime, created.createdAt) }
-        : { ...state, tasks };
+        ? {
+            ...state,
+            queryNowMs: Date.parse(created.createdAt),
+            tasks: startWorkingTimers(tasks, new Set([created.id]), state.timerRuntime, created.createdAt),
+          }
+        : { ...state, queryNowMs: Date.parse(created.createdAt), tasks };
     }
 
     case 'UPDATE_TASK': {
       const { id, updates, nowIso } = action.payload;
       return {
         ...state,
+        queryNowMs: Date.parse(nowIso),
         tasks: state.tasks.map((t) => {
           if (t.id !== id) return t;
           if (!taskUpdatesPreserveDateInvariants(t, updates)) return t;
@@ -510,27 +551,29 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
     case 'TRANSITION_TASKS': {
       const ids = new Set(action.payload.ids);
       if (ids.size === 0) return state;
+      const restoredIds = action.payload.status === 'active'
+        ? new Set(state.tasks.filter((task) => ids.has(task.id) && task.status !== 'active').map((task) => task.id))
+        : new Set<string>();
       const lifecyclePointers = new Map(state.lifecyclePointers ?? []);
       let nextLifecycleToken = state.nextLifecycleToken ?? 0;
       state.tasks.forEach((task) => {
         if (ids.has(task.id) && task.status !== action.payload.status)
           lifecyclePointers.set(task.id, ++nextLifecycleToken);
       });
+      const tasks = state.tasks.map((task) => {
+        if (!ids.has(task.id) || task.status === action.payload.status) return task;
+        if (action.payload.status === 'active') {
+          const reopened: Task = { ...task, status: 'active', updatedAt: action.payload.nowIso };
+          if (reopened.timerMode === 'deadline') {
+            return { ...reopened, ...(tickTimer(reopened, action.payload.nowIso) ?? {}) };
+          }
+          return reopened;
+        }
+        return freezeTask(task, action.payload.status, action.payload.nowIso);
+      });
       return {
         ...state,
-        tasks: state.tasks.map((task) => {
-          if (!ids.has(task.id) || task.status === action.payload.status) return task;
-          if (action.payload.status === 'active') {
-            const reopened: Task = { ...task, status: 'active', updatedAt: action.payload.nowIso };
-            if (reopened.timerMode === 'deadline') {
-              return { ...reopened, ...(tickTimer(reopened, action.payload.nowIso) ?? {}) };
-            }
-            return reopened.timerStatus === 'running'
-              ? { ...reopened, lastTimerUpdateAt: action.payload.nowIso }
-              : reopened;
-          }
-          return freezeTask(task, action.payload.status, action.payload.nowIso);
-        }),
+        tasks: reconcileRestoredWorkingTimers(tasks, restoredIds, state.timerRuntime, action.payload.nowIso, true),
         selectedIds: new Set([...state.selectedIds].filter((id) => !ids.has(id))),
         lifecyclePointers,
         nextLifecycleToken,
@@ -545,10 +588,12 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       const byId = new Map(action.payload.records.map((record) => [record.before.id, record]));
       const lifecyclePointers = new Map(state.lifecyclePointers ?? []);
       let restored = false;
+      const restoredIds = new Set<string>();
       const tasks = state.tasks.map((task) => {
         const record = byId.get(task.id);
         if (!record || !matchesLifecycleRecord(task, lifecyclePointers.get(task.id), record)) return task;
         restored = true;
+        restoredIds.add(task.id);
         if (record.previousToken === null) lifecyclePointers.delete(task.id);
         else lifecyclePointers.set(task.id, record.previousToken);
         const restoredTask = record.before;
@@ -557,7 +602,11 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
           : restoredTask;
       });
       if (!restored) return state;
-      return { ...state, tasks, lifecyclePointers };
+      return {
+        ...state,
+        tasks: reconcileRestoredWorkingTimers(tasks, restoredIds, state.timerRuntime, action.payload.nowIso),
+        lifecyclePointers,
+      };
     }
 
     case 'SHOW_TARGET':
@@ -797,7 +846,14 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         if (lifecyclePointer === null) lifecyclePointers.delete(task.id);
         else lifecyclePointers.set(task.id, lifecyclePointer);
       });
-      const tasks = [...state.tasks, ...records.map(({ task }) => task)]
+      const restoredIds = new Set(records.map(({ task }) => task.id));
+      const restored = reconcileRestoredWorkingTimers(
+        [...state.tasks, ...records.map(({ task }) => task)],
+        restoredIds,
+        state.timerRuntime,
+        action.payload.nowIso,
+      );
+      const tasks = restored
         .sort((left, right) => (orders.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (orders.get(right.id) ?? Number.MAX_SAFE_INTEGER));
       return { ...state, tasks, lifecyclePointers };
     }
@@ -995,6 +1051,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const queryNeedsTime = state.filter.timeBand !== undefined && state.filter.timeBand !== 'any'
     || state.filter.approachingRed.enabled
     || !Object.values(state.filter.urgency).every(Boolean)
+    || state.filter.runningOnly
     || state.sort.field === 'remainingSec';
   const needsQueryClock = !needsClock && queryNeedsTime && state.tasks.some((task) => (
     task.status === 'active' && task.timerMode === 'deadline' && isCanonicalIsoTimestamp(task.targetAt)
@@ -1078,7 +1135,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         consumed = true;
         const before = stateRef.current;
         const currentOrders = Object.fromEntries(taskOrdersRef.current);
-        const next = dispatchWithIntent({ type: 'UNDO_DELETE', payload: { records, currentOrders, generation } });
+        const next = dispatchWithIntent({ type: 'UNDO_DELETE', payload: { records, currentOrders, generation, nowIso: new Date().toISOString() } });
         if (next !== before) records.forEach(({ task, order }) => taskOrdersRef.current.set(task.id, order));
         return next !== before;
       },
