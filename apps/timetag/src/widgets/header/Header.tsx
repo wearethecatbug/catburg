@@ -2,7 +2,8 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { CheckIcon, CloseIcon, MonitorIcon, MoonIcon, SettingsIcon, SunIcon } from '@/shared';
-import { THEME_OPTIONS, type Appearance, type Density, type ThemeId } from '@/features/theme';
+import { APPEARANCE_OPTIONS, THEME_OPTIONS, type Appearance, type Density, type ThemeId } from '@/features/theme';
+import { AppearanceSettings } from '@/features/theme/AppearanceSettings';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
 
 interface HeaderProps {
@@ -242,7 +243,7 @@ export function Header({
                 if (event.key === 'Home') { event.preventDefault(); themeMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]')?.focus(); }
                 if (event.key === 'End') { event.preventDefault(); const options = Array.from(themeMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []); options[options.length - 1]?.focus(); }
               }}>
-                {[{ id: 'system' as const, label: 'System · Classic' }, ...THEME_OPTIONS].map((option) => {
+                {APPEARANCE_OPTIONS.map((option) => {
                   const labelId = `timetag-theme-option-${option.id}-label`;
                   const descriptionId = `timetag-theme-option-${option.id}-description`;
                   return (
@@ -271,11 +272,15 @@ export function Header({
             <h2 id="timetag-settings-title">Settings</h2>
             <button type="button" className="timetag-settings-close" onClick={closeSettings} aria-label="Close settings"><CloseIcon size="sm" /></button>
           </div>
-          <section className="timetag-settings-section" aria-labelledby="timetag-settings-appearance">
-            <h3 id="timetag-settings-appearance">Appearance</h3>
-            <label className="timetag-settings-row"><span>Task spacing</span><select aria-label="Task spacing" value={density} onChange={(event) => onDensityChange(event.target.value as Density)}><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label>
-            {theme === 'night-shift' && <label className="timetag-settings-row timetag-settings-toggle"><span>Desk lamp</span><input type="checkbox" checked={nightShiftLampOn} onChange={(event) => onNightShiftLampChange(event.target.checked)} aria-label="Night Shift lamp" /></label>}
-          </section>
+          <AppearanceSettings
+            appearance={appearance}
+            density={density}
+            nightShiftLampOn={nightShiftLampOn}
+            theme={theme}
+            onAppearanceChange={onAppearanceChange}
+            onDensityChange={onDensityChange}
+            onNightShiftLampChange={onNightShiftLampChange}
+          />
           <section className="timetag-settings-section" aria-labelledby="timetag-settings-timer">
             <h3 id="timetag-settings-timer">Timer</h3>
             <label className="timetag-settings-row"><span>Default duration</span><select aria-label="Default duration" value={defaultDurationMin} onChange={(event) => onDefaultDurationChange(Number(event.target.value))}>{defaultDurationMin === 25 && <option value={25}>25 min</option>}<option value={15}>15 min</option><option value={30}>30 min</option><option value={60}>1 hour</option></select></label>

@@ -13,6 +13,11 @@ export type ThemeId = (typeof THEME_OPTIONS)[number]['id'];
 export type Appearance = ThemeId | 'system';
 export type Density = 'comfortable' | 'compact';
 
+export const APPEARANCE_OPTIONS: ReadonlyArray<{ id: Appearance; label: string }> = [
+  { id: 'system', label: 'System · Classic' },
+  ...THEME_OPTIONS,
+];
+
 export const APPEARANCE_STORAGE_KEY = 'timetag-theme';
 export const DENSITY_STORAGE_KEY = 'timetag-density';
 export const NIGHT_SHIFT_LAMP_STORAGE_KEY = 'timetag-night-shift-lamp';

@@ -238,9 +238,20 @@ body {
 @media (hover: hover) { .timetag-settings-close:hover { border-color: var(--tt-line); background: var(--tt-hover); color: var(--tt-text); } }
 .timetag-settings-section { display: grid; gap: .625rem; margin: 0; padding-top: .875rem; border-top: 1px solid var(--tt-line); }
 .timetag-settings-section h3 { color: var(--tt-muted); font-size: .6875rem; font-weight: 500; letter-spacing: .06em; }
+.timetag-appearance-settings { gap: .875rem; }
+.timetag-appearance-group { display: grid; gap: .5rem; }
+.timetag-appearance-group h4 { margin: 0; color: var(--tt-text); font-size: .8125rem; font-weight: 600; }
 .timetag-settings-row { display: grid; min-height: 2.75rem; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .75rem; font-size: .75rem; }
 .timetag-settings-row select { min-height: 2.75rem; max-width: 11.5625rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); font: inherit; padding: .4375rem .5625rem; }
 .timetag-settings-toggle input { width: 1rem; height: 1rem; accent-color: var(--tt-accent); }
+.timetag-appearance-preview { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: .5rem; min-height: 3rem; padding: .5rem .625rem; border: 1px solid var(--tt-line); border-radius: .625rem; background: var(--tt-running-bg); color: var(--tt-text); font-size: .75rem; }
+.timetag-appearance-preview-task { min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.timetag-appearance-preview-timer { border-radius: .375rem; padding: .25rem .375rem; background: var(--tt-soft); color: var(--tt-accent-active); font-variant-numeric: tabular-nums; }
+.timetag-appearance-preview-action { border: 0; border-radius: .375rem; padding: .25rem .4375rem; background: var(--tt-button-accent); color: var(--tt-on-accent); font: inherit; font-weight: 600; opacity: 1; }
+.timetag-density-sample { display: grid; border: 1px solid var(--tt-line); border-radius: .625rem; background: var(--tt-surface); color: var(--tt-text); overflow: hidden; }
+.timetag-density-sample > div { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: var(--tt-row-block-padding) .625rem; font-size: .75rem; }
+.timetag-density-sample > div + div { border-top: 1px solid var(--tt-line); }
+.timetag-density-sample time { flex: 0 0 auto; color: var(--tt-muted); font-variant-numeric: tabular-nums; }
 .timetag-settings-panel :focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
 .timetag-workspace-settings { min-width: 0; }
 .timetag-workspace-settings-list { display: grid; gap: .375rem; margin: 0; padding: 0; list-style: none; }
