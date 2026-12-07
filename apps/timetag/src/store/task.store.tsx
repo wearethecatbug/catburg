@@ -332,30 +332,17 @@ function reconcileRestoredWorkingTimers(
   restoredIds: ReadonlySet<string>,
   timerRuntime: TimerRuntime,
   nowIso: string | undefined,
-  rebaseUnopposed = false,
 ): Task[] {
   if (!nowIso) return tasks;
   const restoredRunning = tasks.filter((task) => (
     restoredIds.has(task.id) && task.status === 'active' && isWorkingTimer(task) && task.timerStatus === 'running'
   ));
   if (restoredRunning.length === 0) return tasks;
-  if (timerRuntime !== 'one') {
-    return rebaseUnopposed
-      ? tasks.map((task) => restoredIds.has(task.id) && isWorkingTimer(task) && task.timerStatus === 'running'
-        ? { ...task, lastTimerUpdateAt: nowIso }
-        : task)
-      : tasks;
-  }
+  if (timerRuntime !== 'one') return tasks;
   const hasIncumbent = tasks.some((task) => (
     !restoredIds.has(task.id) && task.status === 'active' && isWorkingTimer(task) && task.timerStatus === 'running'
   ));
-  if (!hasIncumbent && restoredRunning.length === 1) {
-    return rebaseUnopposed
-      ? tasks.map((task) => restoredIds.has(task.id) && isWorkingTimer(task) && task.timerStatus === 'running'
-        ? { ...task, lastTimerUpdateAt: nowIso }
-        : task)
-      : tasks;
-  }
+  if (!hasIncumbent && restoredRunning.length === 1) return tasks;
   return tasks.map((task) => restoredIds.has(task.id) ? pauseWorkingTimer(task, nowIso) : task);
 }
 
@@ -567,13 +554,15 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
           if (reopened.timerMode === 'deadline') {
             return { ...reopened, ...(tickTimer(reopened, action.payload.nowIso) ?? {}) };
           }
-          return reopened;
+          return reopened.timerStatus === 'running'
+            ? { ...reopened, lastTimerUpdateAt: action.payload.nowIso }
+            : reopened;
         }
         return freezeTask(task, action.payload.status, action.payload.nowIso);
       });
       return {
         ...state,
-        tasks: reconcileRestoredWorkingTimers(tasks, restoredIds, state.timerRuntime, action.payload.nowIso, true),
+        tasks: reconcileRestoredWorkingTimers(tasks, restoredIds, state.timerRuntime, action.payload.nowIso),
         selectedIds: new Set([...state.selectedIds].filter((id) => !ids.has(id))),
         lifecyclePointers,
         nextLifecycleToken,

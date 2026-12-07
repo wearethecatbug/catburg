@@ -401,7 +401,7 @@ test('an unopposed One restore and every Multiple restore retain their exact run
   }
 });
 
-test('One-timer pauses legacy reopen and grouped Undo restorations when no single unopposed running timer exists', () => {
+test('One-timer pauses a legacy reopen without spending time while it was inactive', () => {
   const legacy = task('legacy', {
     status: 'archived', pinned: false, remainingSec: 100, lastTimerUpdateAt: atMs(250),
   });
@@ -416,10 +416,39 @@ test('One-timer pauses legacy reopen and grouped Undo restorations when no singl
       status: reopenedLegacy.status, timerStatus: reopenedLegacy.timerStatus, remainingSec: reopenedLegacy.remainingSec,
       pausedTimerRemainderMs: reopenedLegacy.pausedTimerRemainderMs, lastTimerUpdateAt: reopenedLegacy.lastTimerUpdateAt,
     },
-    { status: 'active', timerStatus: 'paused', remainingSec: 92, pausedTimerRemainderMs: 500, lastTimerUpdateAt: undefined },
-    'an old archived running snapshot cannot implicitly resume beside current work',
+    { status: 'active', timerStatus: 'paused', remainingSec: 100, pausedTimerRemainderMs: 0, lastTimerUpdateAt: undefined },
+    'an archived timer keeps its saved duration when One timer pauses it beside current work',
   );
   assert.deepEqual(reopened.tasks.find((item) => item.id === incumbent.id), incumbent, 'legacy reopen preserves the incumbent exactly');
+});
+
+test('explicit legacy reopens rebase their running anchor before resuming', () => {
+  for (const { name, timerRuntime, peers } of [
+    { name: 'unopposed One', timerRuntime: 'one', peers: [] },
+    { name: 'Multiple with a running peer', timerRuntime: 'multiple', peers: [task('peer', { lastTimerUpdateAt: atMs(6250) })] },
+  ]) {
+    const legacy = task(`legacy-${timerRuntime}`, {
+      status: 'archived', pinned: false, remainingSec: 100, lastTimerUpdateAt: atMs(250),
+    });
+    const nowIso = atMs(8750);
+    const reopened = taskReducer({ ...stateWith([legacy, ...peers]), timerRuntime }, {
+      type: 'TRANSITION_TASKS', payload: { ids: [legacy.id], status: 'active', nowIso },
+    });
+    const reopenedLegacy = reopened.tasks.find((item) => item.id === legacy.id);
+
+    assert.deepEqual(
+      {
+        status: reopenedLegacy.status, timerStatus: reopenedLegacy.timerStatus, remainingSec: reopenedLegacy.remainingSec,
+        lastTimerUpdateAt: reopenedLegacy.lastTimerUpdateAt,
+      },
+      { status: 'active', timerStatus: 'running', remainingSec: 100, lastTimerUpdateAt: nowIso },
+      `${name} restarts wall-clock accounting at explicit reopen`,
+    );
+    if (peers.length) assert.deepEqual(reopened.tasks.find((item) => item.id === peers[0].id), peers[0], `${name} leaves the existing timer untouched`);
+  }
+});
+
+test('grouped Undo restorations pause when no single unopposed running timer exists', () => {
 
   const first = task('first', { remainingSec: 100, lastTimerUpdateAt: atMs(250) });
   const second = task('second', { remainingSec: 100, lastTimerUpdateAt: atMs(500) });
