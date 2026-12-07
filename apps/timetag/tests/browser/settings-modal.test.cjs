@@ -534,3 +534,52 @@ test('General Auto Start is a per-task default and changing it does not stop an 
     await assert.doesNotReject(runningTask.getByRole('button', { name: 'Pause timer' }).waitFor());
   });
 });
+
+test('Pomodoro Mode number fields retain invalid drafts without replacing the saved integer', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page);
+    const cases = [
+      { label: 'Focus duration in minutes', key: 'workDurationMin', valid: 18, outOfRange: 61 },
+      { label: 'Short break duration in minutes', key: 'shortBreakMin', valid: 7, outOfRange: 31 },
+      { label: 'Long break duration in minutes', key: 'longBreakMin', valid: 22, outOfRange: 61 },
+      { label: 'Work sessions per timer', key: 'cycles', valid: 3, outOfRange: 11 },
+    ];
+    const savedPomodoro = async () => {
+      const raw = await page.evaluate(() => window.localStorage.getItem('timetag-timer-mode-preferences'));
+      assert.ok(raw, 'a valid Pomodoro change must create persisted preferences');
+      return JSON.parse(raw).pomodoro;
+    };
+
+    for (const setting of cases) {
+      const field = dialog.getByLabel(setting.label, { exact: true });
+
+      await field.fill(String(setting.valid));
+      assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} saves a valid integer immediately`);
+
+      await field.focus();
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Backspace');
+      assert.equal(await field.inputValue(), '', `${setting.label} remains blank while the user replaces its value`);
+      assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} keeps its saved value while blank`);
+
+      for (const raw of ['1.5', String(setting.outOfRange)]) {
+        await field.fill(raw);
+        assert.equal(await field.inputValue(), raw, `${setting.label} retains the invalid draft ${raw}`);
+        assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} does not persist invalid ${raw}`);
+      }
+
+      await dialog.getByRole('button', { name: 'Close settings' }).focus();
+      assert.equal(await field.inputValue(), String(setting.valid), `${setting.label} restores its last valid value on blur`);
+    }
+
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    for (const setting of cases) {
+      assert.equal(
+        await dialog.getByLabel(setting.label, { exact: true }).inputValue(),
+        String(setting.valid),
+        `${setting.label} restores the latest valid value after reload`,
+      );
+    }
+  });
+});

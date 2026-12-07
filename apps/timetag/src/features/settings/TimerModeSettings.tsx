@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { TimerModePreferences } from '@/features/theme/useThemePreference';
 import styles from './TimerModeSettings.module.css';
 
@@ -13,13 +14,35 @@ const POMODORO_LIMITS = {
   longBreakMin: 60,
 } as const;
 
+type PomodoroNumberKey = keyof typeof POMODORO_LIMITS;
+
+interface PomodoroNumberDraft {
+  key: PomodoroNumberKey;
+  value: string;
+}
+
 export function TimerModeSettings({ preferences, onChange }: TimerModeSettingsProps) {
-  const updatePomodoroNumber = (key: keyof typeof POMODORO_LIMITS, value: number) => {
+  const [pomodoroNumberDraft, setPomodoroNumberDraft] = useState<PomodoroNumberDraft | null>(null);
+
+  const getPomodoroNumberValue = (key: PomodoroNumberKey) => (
+    pomodoroNumberDraft?.key === key ? pomodoroNumberDraft.value : String(preferences.pomodoro[key])
+  );
+
+  const startPomodoroNumberEdit = (key: PomodoroNumberKey) => {
+    setPomodoroNumberDraft({ key, value: String(preferences.pomodoro[key]) });
+  };
+
+  const updatePomodoroNumber = (key: PomodoroNumberKey, rawValue: string, value: number) => {
+    setPomodoroNumberDraft({ key, value: rawValue });
     if (!Number.isInteger(value) || value < 1 || value > POMODORO_LIMITS[key]) return;
     onChange({
       ...preferences,
       pomodoro: { ...preferences.pomodoro, [key]: value },
     });
+  };
+
+  const finishPomodoroNumberEdit = () => {
+    setPomodoroNumberDraft(null);
   };
 
   const updatePomodoroBoolean = (
@@ -53,19 +76,19 @@ export function TimerModeSettings({ preferences, onChange }: TimerModeSettingsPr
         <h5 className={styles.subheading} id="timetag-settings-pomodoro-mode">Pomodoro</h5>
         <label className="timetag-settings-row">
           <span>Focus duration</span>
-          <input className={styles.numberInput} type="number" min={1} max={60} step={1} value={preferences.pomodoro.workDurationMin} aria-label="Focus duration in minutes" onChange={(event) => updatePomodoroNumber('workDurationMin', event.currentTarget.valueAsNumber)} />
+          <input className={styles.numberInput} type="number" min={1} max={60} step={1} value={getPomodoroNumberValue('workDurationMin')} aria-label="Focus duration in minutes" onFocus={() => startPomodoroNumberEdit('workDurationMin')} onChange={(event) => updatePomodoroNumber('workDurationMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
         </label>
         <label className="timetag-settings-row">
           <span>Short break duration</span>
-          <input className={styles.numberInput} type="number" min={1} max={30} step={1} value={preferences.pomodoro.shortBreakMin} aria-label="Short break duration in minutes" onChange={(event) => updatePomodoroNumber('shortBreakMin', event.currentTarget.valueAsNumber)} />
+          <input className={styles.numberInput} type="number" min={1} max={30} step={1} value={getPomodoroNumberValue('shortBreakMin')} aria-label="Short break duration in minutes" onFocus={() => startPomodoroNumberEdit('shortBreakMin')} onChange={(event) => updatePomodoroNumber('shortBreakMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
         </label>
         <label className="timetag-settings-row">
           <span>Long break duration</span>
-          <input className={styles.numberInput} type="number" min={1} max={60} step={1} value={preferences.pomodoro.longBreakMin} aria-label="Long break duration in minutes" onChange={(event) => updatePomodoroNumber('longBreakMin', event.currentTarget.valueAsNumber)} />
+          <input className={styles.numberInput} type="number" min={1} max={60} step={1} value={getPomodoroNumberValue('longBreakMin')} aria-label="Long break duration in minutes" onFocus={() => startPomodoroNumberEdit('longBreakMin')} onChange={(event) => updatePomodoroNumber('longBreakMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
         </label>
         <label className="timetag-settings-row">
           <span>Work sessions</span>
-          <input className={styles.numberInput} type="number" min={1} max={10} step={1} value={preferences.pomodoro.cycles} aria-label="Work sessions per timer" onChange={(event) => updatePomodoroNumber('cycles', event.currentTarget.valueAsNumber)} />
+          <input className={styles.numberInput} type="number" min={1} max={10} step={1} value={getPomodoroNumberValue('cycles')} aria-label="Work sessions per timer" onFocus={() => startPomodoroNumberEdit('cycles')} onChange={(event) => updatePomodoroNumber('cycles', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
         </label>
         <label className="timetag-settings-row timetag-settings-toggle">
           <span>Automatically start break after focus</span>
