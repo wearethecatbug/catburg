@@ -26,6 +26,7 @@ import { DEFAULT_WORKSPACES, getWorkspaceLabel } from '@/domain/workspaces';
 interface AddTaskInputProps {
     defaultWorkspace?: WorkspaceType;
     defaultDurationMin?: number;
+    autoStartNewTasks: boolean;
 }
 
 const DEFAULT_DURATION_MIN = 25;
@@ -58,7 +59,7 @@ interface FormError {
 }
 
 export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(function AddTaskInput(
-    { defaultWorkspace, defaultDurationMin = DEFAULT_DURATION_MIN },
+    { defaultWorkspace, defaultDurationMin = DEFAULT_DURATION_MIN, autoStartNewTasks },
     ref,
 ) {
     const [value, setValue] = useState('');
@@ -78,12 +79,13 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const [pomoLongBreakMin, setPomoLongBreakMin] = useState('15');
 
     // Control toggles
-    const [autoEnabled, setAutoEnabled] = useState(false);
+    const [autoStartOverride, setAutoStartOverride] = useState<boolean | undefined>(undefined);
     const [playEnabled, setPlayEnabled] = useState(true);
     const [autoResetEnabled, setAutoResetEnabled] = useState(false);
     const [overdueEnabled, setOverdueEnabled] = useState(false);
 
     const { addTask, state, workspaceEntries } = useTasks();
+    const autoEnabled = autoStartOverride ?? autoStartNewTasks;
     const composerWorkspaces = [
         ...DEFAULT_WORKSPACES.map((entry) => ({ ...entry, label: getWorkspaceLabel(entry.id, workspaceEntries) })),
         ...workspaceEntries.filter((entry) => !DEFAULT_WORKSPACES.some((base) => base.id === entry.id)),
@@ -209,7 +211,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         setWorkspace(undefined);
         
         // reset timer control toggles to default values
-        setAutoEnabled(false);
+        setAutoStartOverride(undefined);
         setPlayEnabled(true);
         setAutoResetEnabled(false);
         setOverdueEnabled(false);
@@ -425,7 +427,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         clearDateFieldError('due');
                     }}
                     onWorkspaceChange={setWorkspace}
-                    onAutoEnabledChange={setAutoEnabled}
+                    onAutoEnabledChange={setAutoStartOverride}
                     onPlayEnabledChange={setPlayEnabled}
                     onAutoResetEnabledChange={handleAutoResetChange}
                     onOverdueEnabledChange={handleOverdueChange}

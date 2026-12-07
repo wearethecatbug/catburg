@@ -9,11 +9,13 @@ import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings
 interface HeaderProps {
   appearance: Appearance;
   defaultDurationMin: number;
+  autoStartNewTasks: boolean;
   density: Density;
   nightShiftLampOn: boolean;
   theme: ThemeId;
   onAppearanceChange: (appearance: Appearance) => void;
   onDefaultDurationChange: (minutes: number) => void;
+  onAutoStartNewTasksChange: (enabled: boolean) => void;
   onDensityChange: (density: Density) => void;
   onNightShiftLampChange: (enabled: boolean) => void;
   children?: React.ReactNode;
@@ -50,11 +52,13 @@ function getLocalDay() {
 export function Header({
   appearance,
   defaultDurationMin,
+  autoStartNewTasks,
   density,
   nightShiftLampOn,
   theme,
   onAppearanceChange,
   onDefaultDurationChange,
+  onAutoStartNewTasksChange,
   onDensityChange,
   onNightShiftLampChange,
   children,
@@ -281,6 +285,16 @@ export function Header({
             onDensityChange={onDensityChange}
             onNightShiftLampChange={onNightShiftLampChange}
           />
+          <section className="timetag-settings-section" aria-labelledby="timetag-settings-general">
+            <h3 id="timetag-settings-general">General</h3>
+            <section className="timetag-settings-group" aria-labelledby="timetag-settings-general-behavior">
+              <h4 id="timetag-settings-general-behavior">Behavior</h4>
+              <label className="timetag-settings-row timetag-settings-toggle">
+                <span>Auto Start</span>
+                <input type="checkbox" checked={autoStartNewTasks} onChange={(event) => onAutoStartNewTasksChange(event.target.checked)} />
+              </label>
+            </section>
+          </section>
           <section className="timetag-settings-section" aria-labelledby="timetag-settings-timer">
             <h3 id="timetag-settings-timer">Timer</h3>
             <label className="timetag-settings-row"><span>Default duration</span><select aria-label="Default duration" value={defaultDurationMin} onChange={(event) => onDefaultDurationChange(Number(event.target.value))}>{defaultDurationMin === 25 && <option value={25}>25 min</option>}<option value={15}>15 min</option><option value={30}>30 min</option><option value={60}>1 hour</option></select></label>
