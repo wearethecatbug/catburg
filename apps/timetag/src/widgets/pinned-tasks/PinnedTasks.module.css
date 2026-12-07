@@ -225,6 +225,10 @@
   background: var(--tt-accent);
   color: var(--tt-on-accent);
 }
+.primary:not(:disabled) {
+  border-color: var(--tt-button-accent);
+  background: var(--tt-button-accent);
+}
 .secondary {
   border: 1px solid var(--tt-line);
   color: var(--tt-text);

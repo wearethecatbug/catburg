@@ -154,14 +154,14 @@
 
 .apply {
   width: 100%;
-  border-color: var(--tt-accent);
+  border-color: var(--tt-button-accent);
   color: var(--tt-on-accent);
-  background: var(--tt-accent);
+  background: var(--tt-button-accent);
   font-weight: 600;
 }
 
 .apply:hover {
-  background: var(--tt-accent-active);
+  background: var(--tt-button-accent-hover);
 }
 
 .error {
