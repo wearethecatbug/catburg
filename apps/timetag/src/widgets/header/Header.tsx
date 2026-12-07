@@ -65,6 +65,7 @@ export function Header({
   const themeMenuRef = useRef<HTMLDivElement>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
   const settingsRef = useRef<HTMLDialogElement>(null);
+  const backdropPointerIdRef = useRef<number | null>(null);
   const currentTheme = THEME_OPTIONS.find((option) => option.id === theme) ?? THEME_OPTIONS[0];
   const currentAppearanceLabel = appearance === 'system' ? 'System · Classic' : currentTheme.label;
   const triggerLabel = appearance === 'system'
@@ -95,26 +96,6 @@ export function Header({
     return () => document.removeEventListener('pointerdown', closeOnOutsidePointer);
   }, [isThemeMenuOpen]);
 
-  useEffect(() => {
-    if (!isSettingsOpen) return;
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const dialog = settingsRef.current;
-      const target = event.target;
-      if (!dialog?.open || !(target instanceof Node)) return;
-      if (dialog.contains(target) || settingsTriggerRef.current?.contains(target)) return;
-      dialog.close();
-    };
-    document.addEventListener('pointerdown', closeOnOutsidePointer);
-    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer);
-  }, [isSettingsOpen]);
-
-  const focusSettingsControl = () => {
-    requestAnimationFrame(() => {
-      const dialog = settingsRef.current;
-      if (dialog?.open) dialog.querySelector<HTMLElement>('select, input, button')?.focus();
-    });
-  };
-
   const toggleSettings = () => {
     const dialog = settingsRef.current;
     if (!dialog) return;
@@ -123,24 +104,88 @@ export function Header({
       return;
     }
     setThemeMenuOpen(false);
-    dialog.show();
+    dialog.showModal();
     setSettingsOpen(true);
-    focusSettingsControl();
   };
 
   const closeSettings = () => {
     const dialog = settingsRef.current;
-    if (dialog?.open) dialog.close();
+    if (!dialog?.open) {
+      backdropPointerIdRef.current = null;
+      setSettingsOpen(false);
+      return;
+    }
+    dialog.close();
+    if (!dialog.open && (document.activeElement === document.body || dialog.contains(document.activeElement))) {
+      settingsTriggerRef.current?.focus();
+    }
     setSettingsOpen(false);
-    requestAnimationFrame(() => {
-      if (!settingsRef.current?.open) settingsTriggerRef.current?.focus();
-    });
   };
 
   const reconcileNativeSettingsClose = () => {
     // A close event can arrive after the dialog has already reopened.
-    if (!settingsRef.current?.open) setSettingsOpen(false);
+    if (!settingsRef.current?.open) {
+      backdropPointerIdRef.current = null;
+      setSettingsOpen(false);
+    }
   };
+
+  const isBackdropPointer = (event: React.PointerEvent<HTMLDialogElement>) => {
+    const dialog = settingsRef.current;
+    if (!dialog || event.target !== event.currentTarget) return false;
+    const bounds = dialog.getBoundingClientRect();
+    return event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom;
+  };
+
+  const startBackdropDismissal = (event: React.PointerEvent<HTMLDialogElement>) => {
+    backdropPointerIdRef.current = null;
+    if (event.isPrimary && event.button === 0 && isBackdropPointer(event)) {
+      backdropPointerIdRef.current = event.pointerId;
+      event.preventDefault();
+    }
+  };
+
+  const finishBackdropDismissal = (event: React.PointerEvent<HTMLDialogElement>) => {
+    const matchingPointer = backdropPointerIdRef.current === event.pointerId;
+    backdropPointerIdRef.current = null;
+    if (matchingPointer && event.isPrimary && isBackdropPointer(event)) {
+      event.preventDefault();
+      closeSettings();
+    }
+  };
+
+  const getSettingsTabbables = () => Array.from(
+    settingsRef.current?.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? [],
+  ).filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0);
+
+  const trapSettingsTab = (event: React.KeyboardEvent<HTMLDialogElement>) => {
+    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    const dialog = settingsRef.current;
+    const tabbables = getSettingsTabbables();
+    if (!dialog || tabbables.length === 0) return;
+
+    const first = tabbables[0];
+    const last = tabbables[tabbables.length - 1];
+    const activeElement = document.activeElement;
+    const activeAfterLast = activeElement === last || (
+      activeElement instanceof Node
+      && (last.compareDocumentPosition(activeElement) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    );
+    const activeBeforeFirst = activeElement === first || (
+      activeElement instanceof Node
+      && (activeElement.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    );
+
+    // Chromium can leave a native dialog after its final control or a programmatically focused heading.
+    if (event.shiftKey && (activeElement === dialog || activeBeforeFirst)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (activeElement === dialog || activeAfterLast)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   const focusThemeOption = (offset: number) => {
     const options = Array.from(themeMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
     const index = Math.max(0, options.indexOf(document.activeElement as HTMLButtonElement));
@@ -217,7 +262,11 @@ export function Header({
         </div>
       </div>
       {children}
-      <dialog ref={settingsRef} id="timetag-settings-panel" className="timetag-settings-panel" aria-label="Planner settings" onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSettings(); } }} onCancel={(event) => { event.preventDefault(); event.stopPropagation(); closeSettings(); }} onClose={reconcileNativeSettingsClose}>
+      <dialog ref={settingsRef} id="timetag-settings-panel" className="timetag-settings-panel" aria-label="Planner settings" onKeyDownCapture={(event) => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSettings(); }
+        if ((event.ctrlKey || event.metaKey) && ['k', 'n'].includes(event.key.toLowerCase())) { event.preventDefault(); event.stopPropagation(); }
+        trapSettingsTab(event);
+      }} onPointerDown={startBackdropDismissal} onPointerUp={finishBackdropDismissal} onPointerCancel={() => { backdropPointerIdRef.current = null; }} onCancel={(event) => { event.preventDefault(); event.stopPropagation(); closeSettings(); }} onClose={reconcileNativeSettingsClose}>
           <div className="timetag-settings-heading">
             <h2 id="timetag-settings-title">Settings</h2>
             <button type="button" className="timetag-settings-close" onClick={closeSettings} aria-label="Close settings"><CloseIcon size="sm" /></button>
