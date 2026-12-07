@@ -7,11 +7,9 @@ interface TimerControlsSectionProps {
     timerMode: TimerMode;
     autoEnabled: boolean;
     playEnabled: boolean;
-    autoResetEnabled: boolean;
     overdueEnabled: boolean;
     onAutoEnabledChange: (value: boolean) => void;
     onPlayEnabledChange: (value: boolean) => void;
-    onAutoResetEnabledChange: (value: boolean) => void;
     onOverdueEnabledChange: (value: boolean) => void;
 }
 
@@ -19,11 +17,9 @@ export function TimerControlsSection({
     timerMode,
     autoEnabled,
     playEnabled,
-    autoResetEnabled,
     overdueEnabled,
     onAutoEnabledChange,
     onPlayEnabledChange,
-    onAutoResetEnabledChange,
     onOverdueEnabledChange,
 }: TimerControlsSectionProps) {
     return (
@@ -49,27 +45,15 @@ export function TimerControlsSection({
                     ariaLabel="Sound alerts when timer events occur"
                 />
 
-                {/* Auto Reset toggle - ONLY FOR DURATION MODE */}
-                {timerMode === 'duration' && (
-                    <TimerControlToggle
-                        checked={autoResetEnabled}
-                        onChange={onAutoResetEnabledChange}
-                        disabled={overdueEnabled}  // Disable if Allow Overdue is enabled
-                        label="Auto Reset"
-                        description="Reset when timer ends"
-                        ariaLabel="Auto reset timer when it reaches zero"
-                    />
-                )}
-
-                {/* Allow Overdue toggle - DURATION & DEADLINE MODES (NOT POMODORO) */}
+                {/* Each new task starts from the selected Mode default; this
+                    optional per-task override affects only this task. */}
                 {timerMode !== 'pomodoro' && (
                     <TimerControlToggle
                         checked={overdueEnabled}
                         onChange={onOverdueEnabledChange}
-                        disabled={autoResetEnabled}  // Disable if Auto Reset is enabled
-                        label="Allow Overdue"
-                        description="Continue counting past zero"
-                        ariaLabel="Allow timer to go negative when overdue"
+                        label={timerMode === 'deadline' ? 'Show Overdue Time' : 'Continue Overtime'}
+                        description={timerMode === 'deadline' ? 'Show time past the deadline' : 'Continue counting past zero'}
+                        ariaLabel={timerMode === 'deadline' ? 'Show time past the deadline' : 'Continue counting past zero'}
                     />
                 )}
             </div>

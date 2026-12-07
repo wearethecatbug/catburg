@@ -76,17 +76,15 @@ Grid of number inputs for Pomodoro timer configuration.
 - `onLongBreakMinChange` - Callback for long break change
 
 #### `TimerControlsSection.tsx`
-Grid of timer control toggles (Auto Start, Notifications, Auto Reset, Allow Overdue).
+Grid of timer control toggles (Auto Start, Notifications, Allow Overdue). Auto Reset is no longer a control.
 
 **Props:**
 - `timerMode` - Current timer mode (affects which controls are shown)
 - `autoEnabled` - Auto start toggle state
 - `playEnabled` - Notifications toggle state
-- `autoResetEnabled` - Auto reset toggle state
 - `overdueEnabled` - Allow overdue toggle state
 - `onAutoEnabledChange` - Callback for auto start change
 - `onPlayEnabledChange` - Callback for notifications change
-- `onAutoResetEnabledChange` - Callback for auto reset change
 - `onOverdueEnabledChange` - Callback for allow overdue change
 
 #### `DetailsPanel.tsx`

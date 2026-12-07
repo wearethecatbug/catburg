@@ -1,0 +1,22 @@
+.numberInput {
+  width: 5.5rem;
+  min-height: 2.75rem;
+  border: 1px solid var(--tt-line);
+  border-radius: .5rem;
+  background: var(--tt-surface);
+  color: var(--tt-text);
+  font: inherit;
+  padding: .4375rem .5625rem;
+}
+
+.subheading {
+  margin: 0;
+  color: var(--tt-text);
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.numberInput:focus-visible {
+  outline: 2px solid var(--tt-accent);
+  outline-offset: 2px;
+}

@@ -342,6 +342,14 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const spacing = taskSpacingControl(dialog);
     const autoStart = generalAutoStartControl(dialog);
     const duration = dialog.getByLabel('Default duration');
+    const continuePastZero = dialog.getByLabel('Continue counting past zero');
+    const focusDuration = dialog.getByLabel('Focus duration in minutes');
+    const shortBreakDuration = dialog.getByLabel('Short break duration in minutes');
+    const longBreakDuration = dialog.getByLabel('Long break duration in minutes');
+    const workSessions = dialog.getByLabel('Work sessions per timer');
+    const autoStartBreak = dialog.getByLabel('Automatically start break after focus');
+    const autoStartFocus = dialog.getByLabel('Automatically start next focus after break');
+    const showOverdue = dialog.getByLabel('Show overdue time');
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
 
@@ -355,6 +363,22 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     await page.keyboard.press('Tab');
     assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
+    assert.equal(await continuePastZero.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await focusDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await shortBreakDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await longBreakDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await workSessions.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await autoStartBreak.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await autoStartFocus.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await showOverdue.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
@@ -365,6 +389,22 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await showOverdue.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await autoStartFocus.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await autoStartBreak.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await workSessions.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await longBreakDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await shortBreakDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await focusDuration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await continuePastZero.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
@@ -393,14 +433,14 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     assert.equal(await workspaces.evaluate((element) => document.activeElement === element), true);
 
     const close = dialog.getByRole('button', { name: 'Close settings' });
-    const duration = dialog.getByLabel('Default duration');
+    const showOverdue = dialog.getByLabel('Show overdue time');
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
 
     // The heading uses tabIndex=-1 so removal can announce its result. It is
-    // not part of the normal reverse Tab sequence, whose last control is Timer.
+    // not part of the normal reverse Tab sequence, whose last control is Timer Mode.
     await page.keyboard.press('Shift+Tab');
-    assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
+    assert.equal(await showOverdue.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
   });

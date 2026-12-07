@@ -51,7 +51,15 @@ export function getActivePomodoroConfig(
     return null;
   }
 
-  return { ...config, currentCycle, isBreak };
+  return {
+    ...config,
+    currentCycle,
+    isBreak,
+    // Before Timer Mode existed every phase advanced automatically. Retain
+    // that behavior for task records which do not have the new snapshots.
+    autoStartBreakAfterFocus: config.autoStartBreakAfterFocus ?? true,
+    autoStartFocusAfterBreak: config.autoStartFocusAfterBreak ?? true,
+  };
 }
 
 function getPomodoroPhaseDurationSec(config: ActivePomodoroConfig): number {
@@ -127,6 +135,12 @@ export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
   if (task.timerStatus === 'running') {
     const elapsedPatch = tickTimer(task, nowIso);
     if (elapsedPatch?.timerStatus === 'expired') return elapsedPatch;
+    // A manual phase boundary may already have paused the new full phase.
+    // Do not calculate a fractional remainder from the completed phase's
+    // stale anchor when the user happened to toggle at that instant.
+    if (elapsedPatch?.timerStatus === 'paused') {
+      return { ...elapsedPatch, updatedAt: nowIso };
+    }
 
     const pausedTimerRemainderMs = task.timerMode === 'deadline'
       ? undefined
@@ -231,6 +245,17 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
         currentPomodoro = { ...currentPomodoro, currentCycle: completedWork, isBreak: true };
         remainingSec = getPomodoroPhaseDurationSec(currentPomodoro);
         originalDurationSec = remainingSec;
+        if (!currentPomodoro.autoStartBreakAfterFocus) {
+          return {
+            remainingSec,
+            originalDurationSec,
+            pomodoro: currentPomodoro,
+            timerStatus: 'paused',
+            lastTimerUpdateAt: undefined,
+            pausedTimerRemainderMs: undefined,
+            updatedAt: nowIso,
+          };
+        }
         continue;
       }
 
@@ -247,6 +272,17 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
       currentPomodoro = { ...currentPomodoro, isBreak: false };
       remainingSec = getPomodoroPhaseDurationSec(currentPomodoro);
       originalDurationSec = remainingSec;
+      if (!currentPomodoro.autoStartFocusAfterBreak) {
+        return {
+          remainingSec,
+          originalDurationSec,
+          pomodoro: currentPomodoro,
+          timerStatus: 'paused',
+          lastTimerUpdateAt: undefined,
+          pausedTimerRemainderMs: undefined,
+          updatedAt: nowIso,
+        };
+      }
     }
 
     return {

@@ -264,7 +264,7 @@ function detail(task: Task): string {
 }
 function displayClock(task: Task): string {
   const clock = getTaskClock(task, "pinned");
-  return clock === '00:00' ? '0:00' : clock;
+  return task.timerMode === 'pomodoro' && clock === '00:00' ? '0:00' : clock;
 }
 export function PinnedTasks({
   controller,
