@@ -72,6 +72,43 @@ function taskSpacingControl(dialog) {
   return dialog.getByRole('combobox', { name: 'Task spacing', exact: true });
 }
 
+function generalAutoStartControl(dialog) {
+  return dialog.getByLabel('Auto Start', { exact: true });
+}
+
+function composerAutoStartControl(page) {
+  return page.getByLabel('Auto start timer when task is created', { exact: true });
+}
+
+async function openComposerTimerControls(page) {
+  const trigger = page.getByLabel('Show calendar, workspace, and optional date');
+  if (await trigger.count()) await trigger.click();
+  await assert.doesNotReject(composerAutoStartControl(page).waitFor());
+}
+
+async function closeSettingsByBackdrop(page, dialog) {
+  const box = await dialog.boundingBox();
+  assert.ok(box, 'settings dialog needs a rendered box');
+  await page.mouse.click(Math.max(2, box.x - 4), Math.max(2, box.y - 4));
+  await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
+}
+
+function taskRow(page, title) {
+  return page.getByText(title, { exact: true }).locator('xpath=ancestor::div[.//button[@aria-label="Start timer" or @aria-label="Pause timer"]][1]');
+}
+
+async function waitForTextChange(locator, initialText) {
+  await locator.evaluate((element, initial) => new Promise((resolve, reject) => {
+    const deadline = Date.now() + 5000;
+    const check = () => {
+      if (element.textContent !== initial) return resolve();
+      if (Date.now() >= deadline) return reject(new Error(`text did not change from ${initial}`));
+      window.setTimeout(check, 50);
+    };
+    check();
+  }), initialText);
+}
+
 test('Settings is a centered native modal with retained controls', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page);
@@ -303,6 +340,7 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const close = dialog.getByRole('button', { name: 'Close settings' });
     const theme = appearanceThemeControl(dialog);
     const spacing = taskSpacingControl(dialog);
+    const autoStart = generalAutoStartControl(dialog);
     const duration = dialog.getByLabel('Default duration');
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
@@ -312,6 +350,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await theme.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await spacing.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await autoStart.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
@@ -327,6 +367,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await autoStart.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await spacing.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
@@ -381,5 +423,74 @@ test('Settings ignores inside clicks and only accepts a completed backdrop gestu
 
     await page.mouse.click(2, 2);
     await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
+  });
+});
+
+test('General Behavior Auto Start persists immediately through reload and every Settings dismissal', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page);
+    await assert.doesNotReject(dialog.getByRole('heading', { name: 'General', exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByRole('heading', { name: 'Behavior', exact: true }).waitFor());
+    const setting = generalAutoStartControl(dialog);
+    assert.equal(await setting.isChecked(), true, 'a clean profile defaults General Auto Start to On');
+
+    await setting.uncheck();
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    assert.equal(await generalAutoStartControl(dialog).isChecked(), false, 'Off is saved before Settings closes');
+
+    await generalAutoStartControl(dialog).check();
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    assert.equal(await generalAutoStartControl(dialog).isChecked(), true, 'On is saved before Settings closes');
+
+    await generalAutoStartControl(dialog).uncheck();
+    await dialog.getByRole('button', { name: 'Close settings' }).click();
+    await openComposerTimerControls(page);
+    assert.equal(await composerAutoStartControl(page).isChecked(), false, 'X dismissal retains Off for the current new-task form');
+
+    dialog = (await openSettings(page)).dialog;
+    await generalAutoStartControl(dialog).check();
+    await page.keyboard.press('Escape');
+    await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
+    assert.equal(await composerAutoStartControl(page).isChecked(), true, 'Escape dismissal retains On for the current new-task form');
+
+    dialog = (await openSettings(page)).dialog;
+    await generalAutoStartControl(dialog).uncheck();
+    await closeSettingsByBackdrop(page, dialog);
+    assert.equal(await composerAutoStartControl(page).isChecked(), false, 'backdrop dismissal retains Off for the current new-task form');
+
+    await page.evaluate(() => localStorage.setItem('timetag-auto-start-new-tasks', 'malformed'));
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    assert.equal(await generalAutoStartControl(dialog).isChecked(), true, 'an unknown persisted Auto Start value falls back to the approved On default');
+  });
+});
+
+test('General Auto Start is a per-task default and changing it does not stop an existing timer', async () => {
+  await withPage(async (page) => {
+    await openComposerTimerControls(page);
+    assert.equal(await composerAutoStartControl(page).isChecked(), true, 'the first form receives the default On setting');
+    await composerAutoStartControl(page).uncheck();
+    await page.getByLabel('Add a new task').fill('One-time Auto Start override');
+    await page.getByLabel('Add task').click();
+    const overriddenTask = taskRow(page, 'One-time Auto Start override');
+    await assert.doesNotReject(overriddenTask.getByRole('button', { name: 'Start timer' }).waitFor());
+
+    assert.equal(await composerAutoStartControl(page).isChecked(), true, 'the next form restores General rather than reusing the one-task override');
+    await page.getByLabel('Add a new task').fill('Default Auto Start task');
+    await page.getByLabel('Add task').click();
+    const runningTask = taskRow(page, 'Default Auto Start task');
+    await assert.doesNotReject(runningTask.getByRole('button', { name: 'Pause timer' }).waitFor());
+
+    const timer = runningTask.getByText(/^\d+:\d\d$/);
+    const before = await timer.innerText();
+    const { dialog } = await openSettings(page);
+    await generalAutoStartControl(dialog).uncheck();
+    await page.keyboard.press('Escape');
+    await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
+    await waitForTextChange(timer, before);
+    assert.notEqual(await timer.innerText(), before, 'changing the default leaves the already-running timer progressing');
+    await assert.doesNotReject(runningTask.getByRole('button', { name: 'Pause timer' }).waitFor());
   });
 });

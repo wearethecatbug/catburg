@@ -241,6 +241,8 @@ body {
 .timetag-appearance-settings { gap: .875rem; }
 .timetag-appearance-group { display: grid; gap: .5rem; }
 .timetag-appearance-group h4 { margin: 0; color: var(--tt-text); font-size: .8125rem; font-weight: 600; }
+.timetag-settings-group { display: grid; gap: .5rem; }
+.timetag-settings-group h4 { margin: 0; color: var(--tt-text); font-size: .8125rem; font-weight: 600; }
 .timetag-settings-row { display: grid; min-height: 2.75rem; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .75rem; font-size: .75rem; }
 .timetag-settings-row select { min-height: 2.75rem; max-width: 11.5625rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); font: inherit; padding: .4375rem .5625rem; }
 .timetag-settings-toggle input { width: 1rem; height: 1rem; accent-color: var(--tt-accent); }

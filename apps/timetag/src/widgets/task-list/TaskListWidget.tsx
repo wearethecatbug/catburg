@@ -58,11 +58,13 @@ export function TaskListWidget() {
   const {
     appearance,
     defaultDurationMin,
+    autoStartNewTasks,
     density,
     nightShiftLampOn,
     theme,
     selectAppearance,
     selectDefaultDuration,
+    selectAutoStartNewTasks,
     selectDensity,
     selectNightShiftLamp,
   } = useThemePreference();
@@ -442,11 +444,13 @@ export function TaskListWidget() {
       <Header
         appearance={appearance}
         defaultDurationMin={defaultDurationMin}
+        autoStartNewTasks={autoStartNewTasks}
         density={density}
         nightShiftLampOn={nightShiftLampOn}
         theme={theme}
         onAppearanceChange={selectAppearance}
         onDefaultDurationChange={selectDefaultDuration}
+        onAutoStartNewTasksChange={selectAutoStartNewTasks}
         onDensityChange={selectDensity}
         onNightShiftLampChange={selectNightShiftLamp}
       >
@@ -488,7 +492,7 @@ export function TaskListWidget() {
           <div className={`timetag-list-controls py-4 space-y-3 bg-white border-b border-gray-200${hasExpandedPinnedTasks ? ' timetag-list-controls--list-track' : ''}`}>
             {/* Add Task Input (Composer) */}
             <div className="timetag-composer-slot">
-              <AddTaskInput ref={addInputRef} defaultDurationMin={defaultDurationMin} />
+              <AddTaskInput ref={addInputRef} defaultDurationMin={defaultDurationMin} autoStartNewTasks={autoStartNewTasks} />
             </div>
 
             {/* Search + Tools Row */}

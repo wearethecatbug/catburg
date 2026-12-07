@@ -22,10 +22,12 @@ export const APPEARANCE_STORAGE_KEY = 'timetag-theme';
 export const DENSITY_STORAGE_KEY = 'timetag-density';
 export const NIGHT_SHIFT_LAMP_STORAGE_KEY = 'timetag-night-shift-lamp';
 export const DEFAULT_DURATION_STORAGE_KEY = 'timetag-default-duration-minutes';
+export const AUTO_START_NEW_TASKS_STORAGE_KEY = 'timetag-auto-start-new-tasks';
 
 const DEFAULT_APPEARANCE: Appearance = 'classic-light';
 const DEFAULT_DENSITY: Density = 'comfortable';
 const DEFAULT_DURATION_MIN = 25;
+const DEFAULT_AUTO_START_NEW_TASKS = true;
 const SAVED_DURATION_MINUTES = [15, 30, 60] as const;
 
 function isThemeId(value: string | null): value is ThemeId {
@@ -51,6 +53,11 @@ function parseDefaultDuration(value: string | null): number {
   return DEFAULT_DURATION_MIN;
 }
 
+function parseAutoStartNewTasks(value: string | null): boolean {
+  if (value === 'off') return false;
+  return DEFAULT_AUTO_START_NEW_TASKS;
+}
+
 function resolveTheme(appearance: Appearance, isSystemDark: boolean): ThemeId {
   if (appearance !== 'system') return appearance;
   return isSystemDark ? 'classic-dark' : 'classic-light';
@@ -70,6 +77,7 @@ export function useThemePreference() {
   const [density, setDensity] = useState<Density>(DEFAULT_DENSITY);
   const [nightShiftLampOn, setNightShiftLampOn] = useState(true);
   const [defaultDurationMin, setDefaultDurationMin] = useState(DEFAULT_DURATION_MIN);
+  const [autoStartNewTasks, setAutoStartNewTasks] = useState(DEFAULT_AUTO_START_NEW_TASKS);
   const [isSystemDark, setSystemDark] = useState(false);
 
   useEffect(() => {
@@ -89,15 +97,20 @@ export function useThemePreference() {
     const applyStoredDuration = (storage: Storage) => {
       setDefaultDurationMin(parseDefaultDuration(storage.getItem(DEFAULT_DURATION_STORAGE_KEY)));
     };
+    const applyStoredAutoStartNewTasks = (storage: Storage) => {
+      setAutoStartNewTasks(parseAutoStartNewTasks(storage.getItem(AUTO_START_NEW_TASKS_STORAGE_KEY)));
+    };
     const applyStoredPreferences = (storage: Storage) => {
       const storedAppearance = storage.getItem(APPEARANCE_STORAGE_KEY);
       const storedDensity = storage.getItem(DENSITY_STORAGE_KEY);
       const storedLamp = storage.getItem(NIGHT_SHIFT_LAMP_STORAGE_KEY);
       const storedDuration = storage.getItem(DEFAULT_DURATION_STORAGE_KEY);
+      const storedAutoStartNewTasks = storage.getItem(AUTO_START_NEW_TASKS_STORAGE_KEY);
       setAppearance(isAppearance(storedAppearance) ? storedAppearance : DEFAULT_APPEARANCE);
       setDensity(isDensity(storedDensity) ? storedDensity : DEFAULT_DENSITY);
       setNightShiftLampOn(parseLamp(storedLamp));
       setDefaultDurationMin(parseDefaultDuration(storedDuration));
+      setAutoStartNewTasks(parseAutoStartNewTasks(storedAutoStartNewTasks));
     };
 
     try {
@@ -126,6 +139,9 @@ export function useThemePreference() {
         }
         if (event.key === DEFAULT_DURATION_STORAGE_KEY) {
           applyStoredDuration(storage);
+        }
+        if (event.key === AUTO_START_NEW_TASKS_STORAGE_KEY) {
+          applyStoredAutoStartNewTasks(storage);
         }
       } catch {
         // The current in-memory preferences remain usable when storage reads fail.
@@ -158,16 +174,22 @@ export function useThemePreference() {
     setDefaultDurationMin(minutes);
     writePreference(DEFAULT_DURATION_STORAGE_KEY, String(minutes));
   }, []);
+  const selectAutoStartNewTasks = useCallback((enabled: boolean) => {
+    setAutoStartNewTasks(enabled);
+    writePreference(AUTO_START_NEW_TASKS_STORAGE_KEY, enabled ? 'on' : 'off');
+  }, []);
 
   return {
     appearance,
     density,
     defaultDurationMin,
+    autoStartNewTasks,
     nightShiftLampOn,
     theme: resolveTheme(appearance, isSystemDark),
     selectAppearance,
     selectDensity,
     selectDefaultDuration,
+    selectAutoStartNewTasks,
     selectNightShiftLamp,
   };
 }
