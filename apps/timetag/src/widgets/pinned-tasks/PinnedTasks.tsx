@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import type { Task } from "@/domain/task.types";
 import { getActivePomodoroConfig } from "@/domain/timer.logic";
 import { getReadableWorkspaceLabel, getTaskClock } from "@/entities/task/taskTime";
@@ -254,6 +254,7 @@ interface PinnedTasksProps {
   onToggleTimer: (id: string) => void;
   onToggleStatus: (id: string) => void;
   onResetTimer: (id: string) => void;
+  pinnedToggleRef: RefObject<HTMLButtonElement | null>;
 }
 function detail(task: Task): string {
   if (task.timerMode === "deadline") return "Until deadline";
@@ -278,6 +279,7 @@ export function PinnedTasks({
   onToggleTimer,
   onToggleStatus,
   onResetTimer,
+  pinnedToggleRef,
 }: PinnedTasksProps) {
   const { workspaceEntries } = useTasks();
   const { pinnedTasks, selectedTask, selectedIndex, collapsed, showDetails } =
@@ -310,6 +312,17 @@ export function PinnedTasks({
       )
     : 0;
   const selectedClock = selectedTask ? displayClock(selectedTask) : '';
+  const handleUnpin = (event: MouseEvent<HTMLButtonElement>) => {
+    if (!selectedTask) return;
+
+    const shouldRestoreToggleFocus = pinnedTasks.length === 1
+      && document.activeElement === event.currentTarget;
+
+    controller.togglePin(selectedTask.id);
+
+    if (shouldRestoreToggleFocus)
+      requestAnimationFrame(() => pinnedToggleRef.current?.focus());
+  };
   return (
     <section
       id="timetag-pinned-panel"
@@ -348,7 +361,7 @@ export function PinnedTasks({
               type="button"
               className={styles.unpin}
               aria-label={`Unpin ${selectedTask.title}`}
-              onClick={() => controller.togglePin(selectedTask.id)}
+              onClick={handleUnpin}
             >
               <PinIcon size="sm" filled aria-hidden />
               <span className={styles.unpinLabel}>Unpin</span>
