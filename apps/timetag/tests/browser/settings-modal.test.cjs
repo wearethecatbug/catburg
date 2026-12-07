@@ -10,6 +10,8 @@ if (!baseUrl) {
   throw new Error('TIMETAG_E2E_URL must name the disposable local TimeTag server to test.');
 }
 
+const faviconUrl = new URL('/favicon.ico', baseUrl).href;
+
 async function withPage(run) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -21,13 +23,13 @@ async function withPage(run) {
   const allowedFavicon404s = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   page.on('console', (message) => {
-    const isExpectedFavicon404 = message.location().url === `${baseUrl}/favicon.ico`
+    const isExpectedFavicon404 = message.location().url === faviconUrl
       && message.text().includes('404');
     if (message.type() === 'error' && !isExpectedFavicon404) consoleErrors.push(message.text());
   });
   page.on('requestfailed', (request) => failedRequests.push(`${request.method()} ${request.url()}`));
   page.on('response', (response) => {
-    if (response.url() === `${baseUrl}/favicon.ico` && response.status() === 404) {
+    if (response.request().method() === 'GET' && response.url() === faviconUrl && response.status() === 404) {
       allowedFavicon404s.push(response.url());
     } else if (response.status() >= 400) {
       errorResponses.push(`${response.status()} ${response.url()}`);
