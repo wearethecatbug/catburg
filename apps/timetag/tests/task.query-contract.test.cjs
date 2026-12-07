@@ -118,14 +118,22 @@ test('due-date and running toggles intersect all selected predicates instead of 
     task('running-due', { timerStatus: 'running', dueAt: iso(7_200), remainingSec: 7_201 }),
     task('paused-due', { timerStatus: 'paused', dueAt: iso(7_200) }),
     task('running-undated', { timerStatus: 'running' }),
-    task('deadline-target', { timerMode: 'deadline', timerStatus: 'running', targetAt: iso(7_200) }),
+    task('deadline-idle', { timerMode: 'deadline', timerStatus: 'idle', targetAt: iso(7_200) }),
+    task('deadline-paused', { timerMode: 'deadline', timerStatus: 'paused', targetAt: iso(7_200) }),
+    task('deadline-expired-legacy', { timerMode: 'deadline', timerStatus: 'expired', targetAt: iso(7_200) }),
+    task('deadline-overdue', { timerMode: 'deadline', timerStatus: 'idle', targetAt: iso(-1) }),
+    task('deadline-legacy-missing', { timerMode: 'deadline', timerStatus: 'idle' }),
   ];
 
-  assert.deepEqual(ids(tasks, query({ filter: { runningOnly: true, hasDueDate: true } })), ['running-due', 'deadline-target']);
+  assert.deepEqual(ids(tasks, query({ filter: { runningOnly: true, hasDueDate: true } })), [
+    'running-due', 'deadline-idle', 'deadline-paused', 'deadline-expired-legacy',
+  ]);
   assert.deepEqual(ids(tasks, query({ filter: { runningOnly: true, hasDueDate: true, timeBand: 'withinHour' } })), []);
   assert.deepEqual(ids(tasks, query({ filter: {
     mode: { duration: true, pomodoro: false, deadline: true }, runningOnly: true,
-  } })), ['running-due', 'running-undated', 'deadline-target']);
+  } })), [
+    'running-due', 'running-undated', 'deadline-idle', 'deadline-paused', 'deadline-expired-legacy',
+  ]);
 });
 
 test('My order preserves canonical stored order while explicit sort retains stable ties and live Deadline ordering', () => {

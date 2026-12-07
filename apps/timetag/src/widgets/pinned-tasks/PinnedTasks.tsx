@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import type { Task } from "@/domain/task.types";
-import { getActivePomodoroConfig } from "@/domain/timer.logic";
+import { getActivePomodoroConfig, getDeadlineRemainingSec } from "@/domain/timer.logic";
 import { getReadableWorkspaceLabel, getTaskClock } from "@/entities/task/taskTime";
-import { formatTaskDate } from "@/domain/task.date";
+import { formatTaskDate, isCanonicalIsoTimestamp } from "@/domain/task.date";
 import { useTasks } from "@/store";
 import {
   CheckIcon,
@@ -280,10 +280,17 @@ export function PinnedTasks({
   const isRestartable = selectedTask?.status === 'active'
     && selectedTask.timerStatus === 'expired'
     && selectedTask.timerMode !== 'deadline';
+  const hasDeadlineTarget = selectedTask?.timerMode === 'deadline'
+    && isCanonicalIsoTimestamp(selectedTask.targetAt);
+  const deadlineRemainingSec = selectedTask?.timerMode === 'deadline' && selectedTask.status === 'active'
+    ? getDeadlineRemainingSec(selectedTask.targetAt, new Date().toISOString(), Boolean(selectedTask.timerControls?.allowOverdue))
+    : null;
+  const displayedSelectedTask = selectedTask && deadlineRemainingSec !== null
+    ? { ...selectedTask, remainingSec: deadlineRemainingSec }
+    : selectedTask;
   const isOverdueDeadline = selectedTask?.status === 'active'
     && selectedTask.timerMode === 'deadline'
-    && selectedTask.remainingSec <= 0
-    && selectedTask.timerStatus !== 'paused';
+    && (deadlineRemainingSec ?? selectedTask.remainingSec) < 0;
   const handleTimerAction = () => {
     if (!selectedTask) return;
     if (isRestartable) {
@@ -304,7 +311,7 @@ export function PinnedTasks({
         ),
       )
     : 0;
-  const selectedClock = selectedTask ? displayClock(selectedTask) : '';
+  const selectedClock = displayedSelectedTask ? displayClock(displayedSelectedTask) : '';
   const handleUnpin = (event: MouseEvent<HTMLButtonElement>) => {
     if (!selectedTask) return;
 
@@ -393,7 +400,12 @@ export function PinnedTasks({
                     {selectedClock}
                   </strong>
                   <span>
-                    {isOverdueDeadline
+                    {selectedTask.timerMode === 'deadline'
+                      ? !hasDeadlineTarget ? "Set a deadline"
+                        : isOverdueDeadline ? "Overdue"
+                          : selectedTask.timerStatus === "expired" ? "Time is up"
+                            : "Counting to deadline"
+                      : isOverdueDeadline
                       ? "Overdue"
                       : selectedTask.timerStatus === "running"
                         ? "Running"
@@ -420,14 +432,14 @@ export function PinnedTasks({
               )}
               <div className={styles.actions}>
                 <div className={styles.primaryActions}>
-                  <button
+                  {selectedTask.timerMode !== "deadline" && <button
                     type="button"
                     className={styles.primary}
                     onClick={handleTimerAction}
-                    disabled={isOverdueDeadline || selectedTask.status !== 'active'}
+                    disabled={selectedTask.status !== 'active'}
                   >
-                    {isOverdueDeadline ? "Overdue" : selectedTask.timerStatus === "running" ? <><PauseIcon size="xs" aria-hidden />Pause</> : isRestartable ? <><RestartIcon size="xs" aria-hidden />Restart</> : <><PlayIcon size="xs" aria-hidden />Start</>}
-                  </button>
+                    {selectedTask.timerStatus === "running" ? <><PauseIcon size="xs" aria-hidden />Pause</> : isRestartable ? <><RestartIcon size="xs" aria-hidden />Restart</> : <><PlayIcon size="xs" aria-hidden />Start</>}
+                  </button>}
                   <button
                     type="button"
                     className={styles.secondary}
@@ -437,12 +449,12 @@ export function PinnedTasks({
                   </button>
                 </div>
                 <div className={styles.quietActions}>
-                  <button
+                  {selectedTask.timerMode !== "deadline" && <button
                     type="button"
                     onClick={() => onResetTimer(selectedTask.id)}
                   >
                     Reset
-                  </button>
+                  </button>}
                   <button
                     type="button"
                     aria-expanded={showDetails}
@@ -459,7 +471,9 @@ export function PinnedTasks({
               {showDetails && (
                 <p id="pinned-task-details" className={styles.details}>
                   Workspace: {getReadableWorkspaceLabel(selectedTask.workspace, workspaceEntries)}.{" "}
-                  {detail(selectedTask)}. Timer is {selectedTask.timerStatus}.
+                  {detail(selectedTask)}. {selectedTask.timerMode === "deadline"
+                    ? "Deadline follows the current time."
+                    : `Timer is ${selectedTask.timerStatus}.`}
                 </p>
               )}
             </>

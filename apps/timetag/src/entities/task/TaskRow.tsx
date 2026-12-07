@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useRef } from 'react';
 import type { Task } from '@/domain/task.types';
 import {
   Dropdown,
@@ -16,9 +16,9 @@ import {
   TimerRingButton,
 } from '@/shared';
 import { getUrgencyLevel, isApproachingRed } from '@/domain/task.urgency';
-import { getActivePomodoroConfig } from '@/domain/timer.logic';
+import { getActivePomodoroConfig, getDeadlineRemainingSec } from '@/domain/timer.logic';
 import { getReadableWorkspaceLabel, getTaskClock, getTaskTimeDescription } from './taskTime';
-import { formatTaskDate } from '@/domain/task.date';
+import { formatTaskDate, isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { useTasks } from '@/store';
 import styles from './TaskRow.module.css';
 
@@ -36,6 +36,7 @@ interface TaskRowProps {
   onRestore: (id: string) => void;
   onDelete: (id: string) => void;
   onTogglePin: (id: string) => void;
+  onEditDeadline: (id: string, trigger: HTMLButtonElement | null) => void;
   approachingRedWindowMinutes: number;
 }
 
@@ -53,23 +54,32 @@ export function TaskRow({
                           onRestore,
                           onDelete,
                           onTogglePin,
+                          onEditDeadline,
                           approachingRedWindowMinutes,
                         }: TaskRowProps) {
   const { workspaceEntries } = useTasks();
+  const rowRef = useRef<HTMLDivElement>(null);
+  const isDeadline = task.timerMode === 'deadline';
+  const hasDeadlineTarget = isDeadline && isCanonicalIsoTimestamp(task.targetAt);
+  const deadlineRemainingSec = isDeadline && task.status === 'active'
+    ? getDeadlineRemainingSec(task.targetAt, new Date().toISOString(), Boolean(task.timerControls?.allowOverdue))
+    : null;
+  const displayedTask = deadlineRemainingSec === null ? task : { ...task, remainingSec: deadlineRemainingSec };
+
   const taskDate = formatTaskDate(task.timerMode === 'deadline' ? task.targetAt : task.dueAt);
-  const rawTaskClock = getTaskClock(task);
+  const rawTaskClock = getTaskClock(displayedTask);
   // Keep the established Pomodoro compact zero while Mode expiry states use
   // their explicit 00:00 display contract.
   const taskClock = task.timerMode === 'pomodoro' && rawTaskClock === '00:00' ? '0:00' : rawTaskClock;
   const isTimerDisabled = task.status !== 'active';
   const isRestartable = task.status === 'active' && task.timerStatus === 'expired' && task.timerMode !== 'deadline';
   const isOverdueDeadline = task.status === 'active'
-    && task.timerMode === 'deadline'
-    && task.remainingSec <= 0
-    && task.timerStatus !== 'paused';
+    && isDeadline
+    && hasDeadlineTarget
+    && (deadlineRemainingSec ?? task.remainingSec) < 0;
   const isVisuallyRunning = task.status === 'active'
     && task.timerStatus === 'running'
-    && !isOverdueDeadline;
+    && !isDeadline;
 
   const urgency = getUrgencyLevel(task);
   const pomodoro = task.timerMode === 'pomodoro'
@@ -80,7 +90,13 @@ export function TaskRow({
       ? `Break ${pomodoro.currentCycle}/${pomodoro.cycles}`
       : `Work ${pomodoro.currentCycle + 1}/${pomodoro.cycles}`
     : null;
-  const timeStatus = isOverdueDeadline ? 'Overdue'
+  const timeStatus = isDeadline && task.status !== 'active'
+    ? task.status === 'done' ? 'Done' : 'Archived'
+    : isDeadline
+    ? !hasDeadlineTarget ? 'Set a deadline'
+      : isOverdueDeadline ? 'Overdue'
+        : task.timerStatus === 'expired' ? 'Time is up'
+          : 'Counting to deadline'
     : task.timerStatus === 'running' ? 'Running'
     : task.timerStatus === 'paused' ? 'Paused'
     : task.timerStatus === 'expired' ? 'Time is up'
@@ -94,8 +110,10 @@ export function TaskRow({
 
   return (
       <div
+          ref={rowRef}
           className={`${styles.row} grid gap-x-3 gap-y-2 px-4 transition-colors ${isSelecting ? styles.selecting : ''}`}
           data-running={isVisuallyRunning}
+          data-timer-mode={task.timerMode}
       >
         {(isSelecting || task.status !== 'active') && (
           <div className={`${styles.primaryAction} ${isSelecting ? styles.selectionAction : ''}`}>
@@ -149,12 +167,12 @@ export function TaskRow({
           </span>
       </div>
 
-        <div className={styles.time} title={getTaskTimeDescription(task)}>
+        <div className={styles.time} title={getTaskTimeDescription(displayedTask)}>
           <span className={`${styles.clock} ${urgencyClass}`}>{taskClock}</span>
           <span className={styles.status}>{timeStatus}</span>
         </div>
 
-        <div className={styles.play}>
+        {!isDeadline && <div className={styles.play}>
         <TimerRingButton
             isRunning={isVisuallyRunning}
             onClick={() => {
@@ -169,7 +187,7 @@ export function TaskRow({
             isOverdue={isOverdueDeadline}
             disabled={isCompleting || isTimerDisabled || isOverdueDeadline}
         />
-        </div>
+        </div>}
 
         {!isSelecting && task.status === 'active' && (
           <div className={styles.complete}>
@@ -211,10 +229,15 @@ export function TaskRow({
             menuClassName={styles.taskMenu}
             focusFallback={() => document.querySelector<HTMLElement>('[aria-label="Task list"]')}
         >
-          <DropdownItem onClick={() => onResetTimer(task.id)}>
-            <RestartIcon size="xs" aria-hidden />
-            Reset timer
-          </DropdownItem>
+          {!isDeadline && <DropdownItem onClick={() => onResetTimer(task.id)}>
+              <RestartIcon size="xs" aria-hidden />
+              Reset timer
+            </DropdownItem>}
+          {isDeadline && task.status === 'active' && (
+            <DropdownItem onClick={() => onEditDeadline(task.id, rowRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]') ?? null)}>
+              Edit deadline
+            </DropdownItem>
+          )}
           <DropdownItem
             onClick={() => onTogglePin(task.id)}
             disabled={task.status !== 'active'}

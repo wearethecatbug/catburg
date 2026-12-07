@@ -2,6 +2,7 @@
 
 import React, { type RefObject } from 'react';
 import { TaskRow } from '@/entities';
+import { DeadlineEditor } from './DeadlineEditor';
 import type { Task } from '@/domain/task.types';
 import { useTasks } from '@/store';
 import { ClipboardIcon } from '@/shared/icons';
@@ -22,12 +23,19 @@ interface RenderedTask {
   isCompleting: boolean;
 }
 
+interface DeadlineEditingSession {
+  id: string;
+  openedTargetAt: string | undefined;
+  returnFocusTarget: HTMLButtonElement | null;
+}
+
 export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, isSelecting }: TaskListProps) {
   const {
     filteredTasks,
     toggleTimer,
     resetTimer,
     toggleSelect,
+    updateTask,
     showMore,
     state,
     isViewingTaskGroup,
@@ -36,6 +44,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     clearSearchAndFilters,
   } = useTasks();
   const pendingDoneTimeoutsRef = React.useRef(new Map<string, number>());
+  const [deadlineEditingSession, setDeadlineEditingSession] = React.useState<DeadlineEditingSession | null>(null);
   const [pendingDoneTasks, setPendingDoneTasks] = React.useState<Map<string, { task: Task; followingTaskIds: string[]; viewKey: string }>>(() => new Map());
   const visibleCount = state.visibleTaskCount ?? 10;
   const viewKey = JSON.stringify({
@@ -63,6 +72,32 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     clearSearchAndFilters();
     requestAnimationFrame(() => resultRef.current?.focus());
   };
+
+  const closeDeadlineEditor = React.useCallback(() => {
+    const returnFocusTarget = deadlineEditingSession?.returnFocusTarget;
+    setDeadlineEditingSession(null);
+    requestAnimationFrame(() => {
+      if (returnFocusTarget?.isConnected && !returnFocusTarget.disabled) {
+        returnFocusTarget.focus({ preventScroll: true });
+      } else {
+        resultRef.current?.focus({ preventScroll: true });
+      }
+    });
+  }, [deadlineEditingSession, resultRef]);
+
+  const openDeadlineEditor = React.useCallback((id: string, returnFocusTarget: HTMLButtonElement | null) => {
+    const task = state.tasks.find((candidate) => candidate.id === id);
+    if (!task || task.status !== 'active' || task.timerMode !== 'deadline') return;
+    setDeadlineEditingSession({ id, openedTargetAt: task.targetAt, returnFocusTarget });
+  }, [state.tasks]);
+
+  const editingDeadlineTask = deadlineEditingSession
+    ? state.tasks.find((task) => task.id === deadlineEditingSession.id && task.status === 'active' && task.timerMode === 'deadline')
+    : undefined;
+
+  React.useEffect(() => {
+    if (deadlineEditingSession && !editingDeadlineTask) closeDeadlineEditor();
+  }, [closeDeadlineEditor, deadlineEditingSession, editingDeadlineTask]);
 
   const clearPendingDone = React.useCallback((ids: string[]) => {
     const scheduledIds = ids.filter((id) => pendingDoneTimeoutsRef.current.has(id));
@@ -133,8 +168,29 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     renderedTasks.splice(insertionIndex < 0 ? renderedTasks.length : insertionIndex, 0, { task, isCompleting: true });
   });
 
-  if (renderedTasks.length === 0) {
-    return (
+  const handleToggleStatus = (id: string) => {
+    const task = state.tasks.find((t) => t.id === id);
+    if (!task) return;
+    clearPendingDone([id]);
+    if (task.status === 'active') {
+      onTransition([id], 'done');
+    } else if (task.status === 'done') {
+      onTransition([id], 'active');
+    }
+  };
+
+  const handleArchive = (id: string) => {
+    clearPendingDone([id]);
+    onTransition([id], 'archived');
+  };
+
+  const handleRestore = (id: string) => {
+    clearPendingDone([id]);
+    onTransition([id], 'active');
+  };
+
+  const content = renderedTasks.length === 0
+    ? (
       <div ref={resultRef} tabIndex={-1} aria-label="Task list results" className="flex flex-col items-center justify-center py-12 px-4">
         <ClipboardIcon size="lg" color="text-gray-300" className="mb-4" />
         <p className="text-gray-500 text-center">
@@ -160,31 +216,8 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
           </button>
         )}
       </div>
-    );
-  }
-
-  const handleToggleStatus = (id: string) => {
-    const task = state.tasks.find((t) => t.id === id);
-    if (!task) return;
-    clearPendingDone([id]);
-    if (task.status === 'active') {
-      onTransition([id], 'done');
-    } else if (task.status === 'done') {
-      onTransition([id], 'active');
-    }
-  };
-
-  const handleArchive = (id: string) => {
-    clearPendingDone([id]);
-    onTransition([id], 'archived');
-  };
-
-  const handleRestore = (id: string) => {
-    clearPendingDone([id]);
-    onTransition([id], 'active');
-  };
-
-  return (
+    )
+    : (
     <div ref={resultRef} tabIndex={-1} aria-label="Task list results" className={`${styles.list} flex-1 overflow-auto`}>
       {isViewingTaskGroup && (
         <div className="border-b border-gray-100 px-4 py-2">
@@ -210,6 +243,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
             onRestore={handleRestore}
             onDelete={onDeleteTask}
             onTogglePin={onTogglePin}
+            onEditDeadline={openDeadlineEditor}
             approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
           />
         ))}
@@ -229,5 +263,18 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
       )}
     </div>
   );
+
+  return <>
+    {content}
+    {deadlineEditingSession && editingDeadlineTask && (
+      <DeadlineEditor
+        key={editingDeadlineTask.id}
+        task={editingDeadlineTask}
+        openedTargetAt={deadlineEditingSession.openedTargetAt}
+        onClose={closeDeadlineEditor}
+        onSave={(id, targetAt) => updateTask(id, { targetAt })}
+      />
+    )}
+  </>;
 }
 
