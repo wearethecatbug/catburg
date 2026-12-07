@@ -10,14 +10,40 @@ if (!baseUrl) {
   throw new Error('TIMETAG_E2E_URL must name the disposable local TimeTag server to test.');
 }
 
+const faviconUrl = new URL('/favicon.ico', baseUrl).href;
+
 async function withPage(run) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedRequests = [];
+  const errorResponses = [];
+  const allowedFavicon404s = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('console', (message) => {
+    const isExpectedFavicon404 = message.location().url === faviconUrl
+      && message.text().includes('404');
+    if (message.type() === 'error' && !isExpectedFavicon404) consoleErrors.push(message.text());
+  });
+  page.on('requestfailed', (request) => failedRequests.push(`${request.method()} ${request.url()}`));
+  page.on('response', (response) => {
+    if (response.request().method() === 'GET' && response.url() === faviconUrl && response.status() === 404) {
+      allowedFavicon404s.push(response.url());
+    } else if (response.status() >= 400) {
+      errorResponses.push(`${response.status()} ${response.url()}`);
+    }
+  });
 
   try {
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await run(page);
+    assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('\n')}`);
+    assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join('\n')}`);
+    assert.deepEqual(failedRequests, [], `unexpected failed requests: ${failedRequests.join('\n')}`);
+    assert.deepEqual(errorResponses, [], `unexpected HTTP errors: ${errorResponses.join('\n')}`);
+    assert.ok(allowedFavicon404s.length <= 1, `favicon 404 must occur at most once: ${allowedFavicon404s.join('\n')}`);
   } finally {
     await context.close();
     await browser.close();
@@ -38,6 +64,14 @@ async function afterAnimationFrames(page) {
   }));
 }
 
+function appearanceThemeControl(dialog) {
+  return dialog.getByRole('combobox', { name: 'Theme', exact: true });
+}
+
+function taskSpacingControl(dialog) {
+  return dialog.getByRole('combobox', { name: 'Task spacing', exact: true });
+}
+
 test('Settings is a centered native modal with retained controls', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page);
@@ -55,7 +89,10 @@ test('Settings is a centered native modal with retained controls', async () => {
 
     await assert.doesNotReject(dialog.getByRole('heading', { name: 'Settings' }).waitFor());
     await assert.doesNotReject(dialog.getByRole('button', { name: 'Close settings' }).waitFor());
-    await assert.doesNotReject(dialog.getByLabel('Task spacing').waitFor());
+    await assert.doesNotReject(dialog.getByRole('heading', { name: 'Appearance' }).waitFor());
+    await assert.doesNotReject(dialog.getByRole('heading', { name: 'Theme' }).waitFor());
+    await assert.doesNotReject(dialog.getByRole('heading', { name: 'List view' }).waitFor());
+    await assert.doesNotReject(taskSpacingControl(dialog).waitFor());
     await assert.doesNotReject(dialog.getByLabel('Default duration').waitFor());
     await assert.doesNotReject(dialog.getByRole('heading', { name: 'Workspaces' }).waitFor());
 
@@ -70,6 +107,127 @@ test('Settings is a centered native modal with retained controls', async () => {
     assert.ok(geometry.centerDeltaX < 4, 'dialog must be horizontally centered, delta ' + geometry.centerDeltaX);
     assert.ok(geometry.centerDeltaY < 4, 'dialog must be vertically centered, delta ' + geometry.centerDeltaY);
     assert.equal(geometry.fitsViewport, true);
+  });
+});
+
+test('Appearance shares theme choice with the Header and follows the system color scheme', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page);
+    const shell = page.locator('.timetag-shell');
+    const theme = appearanceThemeControl(dialog);
+
+    for (const value of ['classic-light', 'classic-dark', 'airy-pink', 'night-shift']) {
+      await theme.selectOption(value);
+      assert.equal(await shell.getAttribute('data-theme'), value);
+      assert.equal(await theme.inputValue(), value);
+    }
+
+    await theme.selectOption('system');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.querySelector('.timetag-shell')?.getAttribute('data-theme') === 'classic-dark');
+    assert.equal(await theme.inputValue(), 'system');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => document.querySelector('.timetag-shell')?.getAttribute('data-theme') === 'classic-light');
+
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: /Change theme/ }).click();
+    await page.getByRole('menuitemradio', { name: /Airy Pink/ }).click();
+    assert.equal(await shell.getAttribute('data-theme'), 'airy-pink');
+    const restoredDialog = (await openSettings(page)).dialog;
+    assert.equal(await appearanceThemeControl(restoredDialog).inputValue(), 'airy-pink');
+  });
+});
+
+test('Appearance keeps local theme, spacing, and the two Night Shift lamp entry points synchronized', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page);
+    const shell = page.locator('.timetag-shell');
+    const theme = appearanceThemeControl(dialog);
+    const spacing = taskSpacingControl(dialog);
+
+    await theme.selectOption('night-shift');
+    const settingsLamp = dialog.getByLabel('Night Shift lamp');
+    const headerLamp = page.getByRole('button', { name: /Night Shift lamp/ });
+    await settingsLamp.check();
+    await page.keyboard.press('Escape');
+    assert.equal(await headerLamp.getAttribute('aria-pressed'), 'true');
+    await headerLamp.click();
+    const afterHeaderDialog = (await openSettings(page)).dialog;
+    assert.equal(await afterHeaderDialog.getByLabel('Night Shift lamp').isChecked(), false);
+
+    await taskSpacingControl(afterHeaderDialog).selectOption('compact');
+    assert.equal(await shell.getAttribute('data-density'), 'compact');
+    await page.reload({ waitUntil: 'networkidle' });
+    const restoredDialog = (await openSettings(page)).dialog;
+    assert.equal(await appearanceThemeControl(restoredDialog).inputValue(), 'night-shift');
+    assert.equal(await taskSpacingControl(restoredDialog).inputValue(), 'compact');
+    assert.equal(await restoredDialog.getByLabel('Night Shift lamp').isChecked(), false);
+
+    await page.evaluate(() => {
+      localStorage.setItem('timetag-theme', 'unknown-theme');
+      localStorage.setItem('timetag-density', 'oversized');
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    const fallbackDialog = (await openSettings(page)).dialog;
+    assert.equal(await appearanceThemeControl(fallbackDialog).inputValue(), 'classic-light');
+    assert.equal(await taskSpacingControl(fallbackDialog).inputValue(), 'comfortable');
+  });
+});
+
+test('Appearance previews real theme tokens and makes compact spacing visibly smaller', async () => {
+  await withPage(async (page) => {
+    const title = 'Density evidence task';
+    const composer = page.getByLabel('Add a new task');
+    await composer.fill(title);
+    await composer.press('Enter');
+    const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[contains(@class, "TaskRow_row")]');
+    await assert.doesNotReject(row.waitFor());
+
+    const { dialog } = await openSettings(page);
+    const shell = page.locator('.timetag-shell');
+    const theme = appearanceThemeControl(dialog);
+    const spacing = taskSpacingControl(dialog);
+    const themePreview = dialog.getByRole('group', { name: 'Theme preview' });
+    const densityPreview = dialog.getByRole('group', { name: /^List density preview:/ });
+
+    await theme.selectOption('classic-dark');
+    await assert.doesNotReject(themePreview.getByText('Plan weekly review').waitFor());
+    await assert.doesNotReject(themePreview.getByText('25m').waitFor());
+    const previewAction = themePreview.getByRole('button', { name: 'Start' });
+    await assert.doesNotReject(previewAction.waitFor());
+    assert.equal(await previewAction.isDisabled(), true);
+    assert.equal(await themePreview.evaluate((element) => getComputedStyle(element).color), await shell.evaluate((element) => getComputedStyle(element).color));
+
+    assert.equal(await densityPreview.count(), 1);
+    await assert.doesNotReject(dialog.getByText('Prepare sprint update').waitFor());
+    await assert.doesNotReject(dialog.getByText('Review design notes').waitFor());
+    const comfortableSampleHeight = await densityPreview.evaluate((element) => element.getBoundingClientRect().height);
+
+    const comfortableHeight = await row.evaluate((element) => element.getBoundingClientRect().height);
+    await spacing.selectOption('compact');
+    const compactSampleHeight = await densityPreview.evaluate((element) => element.getBoundingClientRect().height);
+    const compactHeight = await row.evaluate((element) => element.getBoundingClientRect().height);
+    assert.ok(compactSampleHeight < comfortableSampleHeight, `compact sample ${compactSampleHeight}px must be shorter than comfortable ${comfortableSampleHeight}px`);
+    assert.ok(compactHeight < comfortableHeight, `compact row ${compactHeight}px must be shorter than comfortable ${comfortableHeight}px`);
+  });
+});
+
+test('Appearance stays reachable at narrow and desktop widths without duplicate settings controls', async () => {
+  await withPage(async (page) => {
+    for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1468, height: 900 }]) {
+      await page.setViewportSize(viewport);
+      const { dialog, trigger } = await openSettings(page);
+      assert.equal(await appearanceThemeControl(dialog).count(), 1);
+      assert.equal(await taskSpacingControl(dialog).count(), 1);
+      await dialog.getByRole('button', { name: 'Close settings' }).focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await appearanceThemeControl(dialog).evaluate((element) => document.activeElement === element), true);
+      await page.keyboard.press('Tab');
+      assert.equal(await taskSpacingControl(dialog).evaluate((element) => document.activeElement === element), true);
+      await page.keyboard.press('Escape');
+      await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
+      assert.equal(await trigger.evaluate((element) => document.activeElement === element), true);
+    }
   });
 });
 
@@ -119,7 +277,7 @@ test('Settings does not let queued focus restore overwrite a newer caller focus'
     assert.equal(focusedSettingsControl, true);
 
     const dialog = page.locator('#timetag-settings-panel');
-    const spacing = dialog.getByLabel('Task spacing');
+    const spacing = taskSpacingControl(dialog);
     await afterAnimationFrames(page);
     assert.equal(await spacing.evaluate((element) => document.activeElement === element), true);
 
@@ -143,12 +301,15 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
   await withPage(async (page) => {
     const { dialog } = await openSettings(page);
     const close = dialog.getByRole('button', { name: 'Close settings' });
-    const spacing = dialog.getByLabel('Task spacing');
+    const theme = appearanceThemeControl(dialog);
+    const spacing = taskSpacingControl(dialog);
     const duration = dialog.getByLabel('Default duration');
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
 
     await close.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await theme.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await spacing.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
@@ -168,6 +329,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await spacing.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await theme.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
   });
@@ -204,7 +367,7 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
 test('Settings ignores inside clicks and only accepts a completed backdrop gesture', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page);
-    const spacing = dialog.getByLabel('Task spacing');
+    const spacing = taskSpacingControl(dialog);
     await spacing.click();
     assert.equal(await dialog.isVisible(), true);
 
