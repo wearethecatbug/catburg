@@ -12,7 +12,7 @@ if (!baseUrl) {
 
 const faviconUrl = new URL('/favicon.ico', baseUrl).href;
 
-async function withPage(run) {
+async function withPage(run, { fixedTime } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
@@ -37,6 +37,7 @@ async function withPage(run) {
   });
 
   try {
+    if (fixedTime !== undefined) await page.clock.setFixedTime(fixedTime);
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await run(page);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('\n')}`);
@@ -524,6 +525,7 @@ test('Timer Presets protects defaults, keeps mode visibility independent, and sh
 });
 
 test('Timer Presets snapshots a titled composer until submission, then seeds the next draft', async () => {
+  const fixedTime = new Date('2031-04-05T09:30:00.000Z');
   await withPage(async (page) => {
     const title = page.getByLabel('Add a new task', { exact: true });
     const selectMode = async (mode) => {
@@ -557,6 +559,12 @@ test('Timer Presets snapshots a titled composer until submission, then seeds the
     const calendar = page.getByLabel('Show calendar, workspace, and optional date', { exact: true });
     await calendar.click();
     const originalDeadline = await page.getByLabel('Deadline date and time', { exact: true }).inputValue();
+    const expectedDeadline = async (days) => page.evaluate((count) => {
+      const date = new Date();
+      date.setDate(date.getDate() + count);
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}T${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    }, days);
+    assert.equal(originalDeadline, await expectedDeadline(1));
     assert.match(await page.getByRole('button', { name: /^Deadline preset:/ }).innerText(), /1 day/);
     await expectMenuItem(page.getByRole('button', { name: /^Deadline preset:/ }), '2 days', true);
 
@@ -592,8 +600,65 @@ test('Timer Presets snapshots a titled composer until submission, then seeds the
     await expectMenuItem(page.getByRole('button', { name: /^Pomodoro preset:/ }), 'Focus (2×25)', false);
     await selectMode('Deadline');
     assert.match(await page.getByRole('button', { name: /^Deadline preset:/ }).innerText(), /10 days/);
-    assert.notEqual(await page.getByLabel('Deadline date and time', { exact: true }).inputValue(), originalDeadline);
+    assert.equal(await page.getByLabel('Deadline date and time', { exact: true }).inputValue(), await expectedDeadline(10));
     await expectMenuItem(page.getByRole('button', { name: /^Deadline preset:/ }), '2 days', false);
+  }, { fixedTime });
+});
+
+test('Timer Presets exposes a custom Pomodoro default and restores a selected preset', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page);
+    const focusDuration = dialog.getByLabel('Focus duration in minutes', { exact: true });
+    const pomodoroDefault = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
+
+    await focusDuration.fill('30');
+    await focusDuration.blur();
+    assert.equal(await pomodoroDefault.locator('option:checked').innerText(), 'Custom', 'manually changing Mode presents Custom as the Pomodoro default');
+    const extendedVisible = dialog.getByRole('group', { name: /^Visible pomodoro presets$/i }).getByLabel('Extended (4×25) visible', { exact: true });
+    assert.equal(await extendedVisible.isChecked(), true, 'the last explicitly named Pomodoro default stays visible while Custom is selected');
+    assert.equal(await extendedVisible.isDisabled(), true, 'the last explicitly named Pomodoro default stays protected while Custom is selected');
+
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Pomodoro', exact: true }).click();
+    assert.match(await page.getByRole('button', { name: /^Pomodoro preset:/ }).innerText(), /Custom/);
+    await page.getByRole('button', { name: /Pomodoro · 30 min work/ }).click();
+    assert.equal(await page.getByLabel('Work duration in minutes', { exact: true }).inputValue(), '30', 'a fresh Pomodoro composer adopts the custom Mode default');
+
+    dialog = (await openSettings(page)).dialog;
+    await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).selectOption('extended');
+    assert.equal(await dialog.getByLabel('Focus duration in minutes', { exact: true }).inputValue(), '25');
+    assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '5');
+    assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '15');
+    assert.equal(await dialog.getByLabel('Work sessions per timer', { exact: true }).inputValue(), '4');
+    const extendedVisibleAfterRestore = dialog.getByRole('group', { name: /^Visible pomodoro presets$/i }).getByLabel('Extended (4×25) visible', { exact: true });
+    assert.equal(await extendedVisibleAfterRestore.isChecked(), true, 'the selected Pomodoro default remains visible');
+    assert.equal(await extendedVisibleAfterRestore.isDisabled(), true, 'the selected Pomodoro default cannot be hidden');
+  });
+});
+
+test('Timer Presets restores an untouched Deadline default after submission', async () => {
+  await withPage(async (page) => {
+    const title = page.getByLabel('Add a new task', { exact: true });
+    const selectDeadline = async () => {
+      await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Deadline', exact: true }).click();
+    };
+
+    await selectDeadline();
+    await page.getByLabel('Show calendar, workspace, and optional date', { exact: true }).click();
+    const deadline = page.getByLabel('Deadline date and time', { exact: true });
+    const preset = page.getByRole('button', { name: /^Deadline preset:/ });
+    assert.match(await deadline.inputValue(), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'a new Deadline draft receives a local calendar date');
+    assert.match(await preset.innerText(), /1 day/, 'the initial Deadline default is selected');
+
+    await title.fill('Deadline default survives submission');
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await assert.doesNotReject(page.getByText('Deadline default survives submission', { exact: true }).waitFor());
+    assert.equal(await title.inputValue(), '', 'successful submission resets the composer draft');
+
+    assert.match(await deadline.inputValue(), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'the next untouched Deadline draft restores its default date');
+    assert.match(await preset.innerText(), /1 day/, 'submission does not change the selected Deadline preset');
   });
 });
 

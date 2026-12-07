@@ -233,13 +233,13 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
 
         addTask(taskData);
 
-        // reset input, keep selected preset and mode
+        const nextDeadlinePreset = DEADLINE_PRESETS.find((preset) => preset.id === timerPresetSettings.deadline.defaultId) ?? DEADLINE_PRESETS[0];
+
+        // Reset the next draft from current settings rather than this draft's snapshot.
         setValue('');
-        // reset duration input to the configured default value
         setDurationOverrideSec(null);
-        // A deadline reset keeps its selected preset but starts the next task from a fresh local target.
-        setDeadlinePresetId(timerPresetSettings.deadline.defaultId);
-        setDeadlineDate('');
+        setDeadlinePresetId(nextDeadlinePreset.id);
+        setDeadlineDate(timerMode === 'deadline' ? formatDeadlineLocalDateTime(nextDeadlinePreset.days) : '');
         setDeadlineDraft({ kind: 'untouched' });
         setDueDate('');
         setWorkspace(undefined);
