@@ -471,7 +471,7 @@ export function TaskListWidget() {
     const current = reminders.find((candidate) => candidate.id === record.id);
     if (!current || current.kind !== 'scheduled') return;
     const saved = persistence.kind === 'ready' && saveReminder(buildReminderCancellation(current, new Date().toISOString(), generateId()), current);
-    if (!saved) setReminderActionError('Cancellation could not be saved locally. Resolve storage and try again.');
+    if (!saved) setReminderActionError('Cancellation could not be saved locally. Check the reminder and try again.');
     else setReminderActionError(null);
     requestAnimationFrame(() => {
       if (saved && trigger.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
