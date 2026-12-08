@@ -322,7 +322,7 @@ export function createReminderContractEmulator(
           if (!draft.enabled || !restoredSchedule) return remember(command, { kind: 'rejected', code: 'restore_ineligible' });
           const restored: ScheduledReminderRecord = {
             ...clone(draft),
-            schedule: restoredSchedule,
+            schedule: clone(restoredSchedule),
             remote: {
               ...draft.remote,
               state: 'active',
@@ -371,7 +371,7 @@ export function createReminderContractEmulator(
       }
       const next: ReminderRecord = {
             ...(command.operation === 'update' && command.reminder ? clone(command.reminder) : current),
-            schedule: acknowledgedSchedule ?? current.schedule,
+            schedule: clone(acknowledgedSchedule ?? current.schedule),
             remote: {
               ...current.remote,
               state: cancelling

@@ -724,6 +724,40 @@ test('Undo Delete restores an unacknowledged recurring draft at its first future
   assert.deepEqual(expired, { kind: 'rejected', code: 'restore_ineligible' }, 'Undo never revives an elapsed one-time draft');
 });
 
+test('accepted update and absent-server restore commands retain their own recurring schedule snapshots', async () => {
+  const future = '2026-12-09T12:15:00.000Z';
+  const futureSchedule = { cadence: 'daily', localDate: '2026-12-09', localTime: '12:15', timeZone: 'UTC', nextOccurrenceAt: future };
+  const cases = [
+    {
+      name: 'update',
+      record: scheduled('alias-update', { schedule: futureSchedule, remote: { state: 'pending', scheduleId: 'schedule-alias-update', version: 3, pendingOperation: 'update', idempotencyKey: 'update-alias' } }),
+      operation: 'update',
+      initial: [scheduled('alias-update')],
+    },
+    ...['task-undo-delete', 'task-reopen'].map((operation) => ({
+      name: operation,
+      record: scheduled(`alias-${operation}`, { schedule: futureSchedule, remote: { state: 'pending', pendingOperation: operation, idempotencyKey: `${operation}-alias`, intentSequence: 2, issuedAt: NOW } }),
+      operation,
+      initial: [],
+    })),
+  ];
+
+  for (const scenario of cases) {
+    const emulator = createReminderContractEmulator({ now: () => NOW, initial: scenario.initial });
+    const acceptedCommand = createReminderCommand(scenario.record, scenario.operation, NOW, scenario.record.remote.idempotencyKey);
+    const canonicalReplay = structuredClone(acceptedCommand);
+    const accepted = await emulator.execute(acceptedCommand);
+    assert.equal(accepted.kind, 'success', `${scenario.name} command is accepted before its caller mutates the sent payload`);
+    const originalReceipt = structuredClone(accepted);
+
+    acceptedCommand.reminder.schedule = { ...acceptedCommand.reminder.schedule, localDate: '2026-12-10', nextOccurrenceAt: '2026-12-10T12:15:00.000Z' };
+    assert.equal(byId(emulator, scenario.record.id).schedule.nextOccurrenceAt, future, `${scenario.name} cannot mutate the stored accepted schedule through its command payload`);
+    assert.deepEqual(accepted, originalReceipt, `${scenario.name} cannot mutate the receipt already returned to its caller`);
+    assert.deepEqual(await emulator.execute(canonicalReplay), originalReceipt, `${scenario.name} canonical replay receives its original acknowledgement`);
+    assert.deepEqual(await emulator.execute(acceptedCommand), { kind: 'rejected', code: 'idempotency_key_reused' }, `${scenario.name} changed payload cannot reuse the accepted idempotency key`);
+  }
+});
+
 test('an empty-string task owner remains linked through Done/Delete and command identity serialization', () => {
   const emptyLinked = scheduled('empty-linked', {
     taskId: '',
