@@ -364,7 +364,7 @@ export function useTimeTagAudio(): TimeTagAudio {
       const motif = getBuiltinSound(id),
         gain = audio.createGain(),
         release = audio.createGain(),
-        start = startAt,
+        start = Math.max(audio.currentTime, startAt),
         nodes: OscillatorNode[] = [];
       let remainingNodes = motif.notes.length;
       let voice: Voice | null = null;
@@ -455,6 +455,7 @@ export function useTimeTagAudio(): TimeTagAudio {
       const buffer = await audio.decodeAudioData(await blob.arrayBuffer());
       if (!fresh() || audio.state !== 'running') return false;
       const liveVolume = latest().volume;
+      const actualStartAt = Math.max(audio.currentTime, startAt);
       const source = audio.createBufferSource(),
         gain = audio.createGain(),
         release = audio.createGain();
@@ -466,9 +467,9 @@ export function useTimeTagAudio(): TimeTagAudio {
       release.connect(audio.destination);
       const voice: Voice = {
         gain,
-        startAt,
+        startAt: actualStartAt,
         stop: () => {
-          const cutoff = scheduleRelease(audio, release, startAt);
+          const cutoff = scheduleRelease(audio, release, actualStartAt);
           try {
             source.stop(cutoff);
           } catch {}
@@ -495,7 +496,7 @@ export function useTimeTagAudio(): TimeTagAudio {
       }
       register(voice, preview, request, kind);
       try {
-        source.start(startAt);
+        source.start(actualStartAt);
         return true;
       } catch {
         alerts.current.delete(voice);

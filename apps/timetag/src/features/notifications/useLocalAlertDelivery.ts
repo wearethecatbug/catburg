@@ -84,18 +84,40 @@ async function withDeliveryLock<T>(callback: () => Promise<T> | T): Promise<T | 
   if (!lockManager?.request) return false;
   try { return await lockManager.request(LOCK_NAME, callback); } catch { return false; }
 }
-async function claimVisualAlert(id: string, foregroundOnly: boolean): Promise<boolean> {
-  if (foregroundOnly && document.visibilityState !== 'visible') return false;
+async function claimVisualAlerts(ids: readonly string[], foregroundOnly: boolean): Promise<ReadonlySet<string>> {
+  if (foregroundOnly && document.visibilityState !== 'visible') return new Set();
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return new Set();
   const now = Date.now();
   const claimed = await withReceiptDatabase(async (database) => {
-    const receipt = await updateReceipt(database, id, (existing) => (
-      existing && existing.at + VISUAL_RECEIPT_TTL_MS > now ? null : { id, at: now }
-    ));
+    const receipts = await new Promise<ReadonlySet<string>>((resolve, reject) => {
+      const transaction = database.transaction(RECEIPT_STORE, 'readwrite');
+      const store = transaction.objectStore(RECEIPT_STORE);
+      const committed = new Set<string>();
+      uniqueIds.forEach((id) => {
+        const request = store.get(id);
+        request.onsuccess = () => {
+          const existing = request.result as VisualReceipt | undefined;
+          if (existing && existing.at + VISUAL_RECEIPT_TTL_MS > now) return;
+          store.put({ id, at: now });
+          committed.add(id);
+        };
+      });
+      transaction.oncomplete = () => resolve(committed);
+      transaction.onabort = () => reject(transaction.error);
+    });
     removeExpiredReceipts(database, now);
-    return receipt;
+    return receipts;
   });
-  if (claimed) { try { window.localStorage.setItem(VISUAL_RECEIPT_PULSE_KEY, id); } catch { /* Pulse is an optimization, not receipt authority. */ } }
-  return claimed !== null;
+  const receiptIds = claimed ?? new Set<string>();
+  if (receiptIds.size > 0) {
+    try { receiptIds.forEach((id) => window.localStorage.setItem(VISUAL_RECEIPT_PULSE_KEY, id)); } catch { /* Pulse is an optimization, not receipt authority. */ }
+  }
+  return receiptIds;
+}
+
+async function claimVisualAlert(id: string, foregroundOnly: boolean): Promise<boolean> {
+  return (await claimVisualAlerts([id], foregroundOnly)).has(id);
 }
 
 interface QueuedVisualEvent {
@@ -257,14 +279,37 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     };
     const flushHiddenReminders = () => {
       if (document.visibilityState !== 'visible') return;
-      const pending = [...hiddenReminderEventsRef.current.values(), ...hiddenTimerEventsRef.current.values()]
+      const reminderPending = [...hiddenReminderEventsRef.current.values()]
         .filter(({ event }) => preferences.alerts[event.kind].visual);
-      if (pending.length === 0) return;
-      void Promise.all(pending.map(async (queued) => {
-        return { queued, claimed: await claimQueuedVisual(queued) };
-      })).then((results) => {
+      const timerPending = [...hiddenTimerEventsRef.current.values()]
+        .filter(({ event }) => preferences.alerts[event.kind].visual);
+      if (reminderPending.length === 0 && timerPending.length === 0) return;
+      const claimReminders = async () => {
+        const needingBatch = reminderPending.filter((queued) => !queued.claimed && !queued.claiming);
+        if (needingBatch.length > 0) {
+          const batch = claimVisualAlerts(needingBatch.map(({ event }) => event.id), true);
+          needingBatch.forEach((queued) => {
+            const claim = batch.then((claimedIds) => {
+              const claimed = claimedIds.has(queued.event.id);
+              if (claimed) queued.claimed = true;
+              return claimed;
+            }).finally(() => {
+              if (queued.claiming === claim) queued.claiming = undefined;
+            });
+            queued.claiming = claim;
+          });
+        }
+        return Promise.all(reminderPending.map(async (queued) => ({
+          queued,
+          claimed: queued.claimed || (queued.claiming ? await queued.claiming : false),
+        })));
+      };
+      void Promise.all([
+        claimReminders(),
+        Promise.all(timerPending.map(async (queued) => ({ queued, claimed: await claimQueuedVisual(queued) }))),
+      ]).then(([reminderResults, timerResults]) => {
         if (document.visibilityState !== 'visible') return;
-        const presented = results.filter(({ queued, claimed }) => {
+        const presented = [...reminderResults, ...timerResults].filter(({ queued, claimed }) => {
           const { event } = queued;
           const queue = event.kind === 'reminder-due' ? hiddenReminderEventsRef.current : hiddenTimerEventsRef.current;
           const key = event.kind === 'reminder-due' ? event.id : event.taskId ?? event.id;
