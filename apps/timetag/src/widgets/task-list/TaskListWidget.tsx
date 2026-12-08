@@ -462,26 +462,15 @@ export function TaskListWidget() {
   }, [reminderSession, screen]);
   const saveReminderFromEditor = useCallback((record: ReminderRecord) => {
     const session = reminderSession;
-    const current = session?.reminder ? reminders.find((candidate) => candidate.id === session.reminder?.id) : undefined;
-    // Do not turn a stale editor snapshot into a newer intent after another tab
-    // or lifecycle action has already changed it.
-    if (session?.reminder && (!current || current.kind !== 'scheduled' || session.reminder.kind !== 'scheduled' ||
-      current.enabled !== session.reminder.enabled ||
-      current.remote.state !== session.reminder.remote.state ||
-      current.remote.version !== session.reminder.remote.version ||
-      current.remote.intentSequence !== session.reminder.remote.intentSequence ||
-      current.remote.idempotencyKey !== session.reminder.remote.idempotencyKey ||
-      current.remote.scheduleId !== session.reminder.remote.scheduleId ||
-      current.remote.occurrenceId !== session.reminder.remote.occurrenceId)) return false;
     if (persistence.kind !== 'ready') return false;
     if (record.taskId !== undefined && getTaskById(record.taskId)?.status !== 'active') return false;
-    return saveReminder(record);
-  }, [getTaskById, persistence.kind, reminderSession, reminders, saveReminder]);
+    return saveReminder(record, session?.reminder ?? null);
+  }, [getTaskById, persistence.kind, reminderSession, saveReminder]);
   const cancelReminder = useCallback((record: ReminderRecord, trigger: HTMLButtonElement) => {
     if (record.kind !== 'scheduled') return;
     const current = reminders.find((candidate) => candidate.id === record.id);
     if (!current || current.kind !== 'scheduled') return;
-    const saved = persistence.kind === 'ready' && saveReminder(buildReminderCancellation(current, new Date().toISOString(), generateId()));
+    const saved = persistence.kind === 'ready' && saveReminder(buildReminderCancellation(current, new Date().toISOString(), generateId()), current);
     if (!saved) setReminderActionError('Cancellation could not be saved locally. Resolve storage and try again.');
     else setReminderActionError(null);
     requestAnimationFrame(() => {
