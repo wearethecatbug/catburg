@@ -56,6 +56,7 @@ export interface PomodoroConfig {
 // ============================================================================
 // Reminder
 // ============================================================================
+/** Compatibility projection of a canonical reminder record onto its Task. */
 export interface Reminder {
   id: string;
   enabled: boolean;

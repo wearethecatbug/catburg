@@ -39,7 +39,8 @@ import {
 } from '@/domain/timer.runtime';
 import { generateId } from '@/domain/helpers';
 import { isCanonicalIsoTimestamp } from '@/domain/task.date';
-import { useTaskPersistence, type TaskPersistenceStatus } from './task.persistence';
+import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord } from '@/domain/reminder.contract';
+import { canonicalTaskSnapshot, decodeTaskStorage, projectTaskReminders, useTaskPersistence, type DecodedTasks, type TaskPersistenceStatus } from './task.persistence';
 import { DEFAULT_WORKSPACES, WORKSPACE_STORAGE_KEY, type WorkspaceEntry } from '@/domain/workspaces';
 
 // ============================================================================
@@ -48,6 +49,7 @@ import { DEFAULT_WORKSPACES, WORKSPACE_STORAGE_KEY, type WorkspaceEntry } from '
 
 interface TaskState {
   tasks: Task[];
+  reminders: ReminderRecord[];
   workspace: WorkspaceType;
   filter: FilterState;
   sort: SortState;
@@ -106,12 +108,14 @@ interface DeletedRecord {
 
 type TaskAction =
   | { type: 'SET_TASKS'; payload: Task[] }
-  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; clearSelection: boolean }
+  | { type: 'UPSERT_REMINDER'; payload: ReminderRecord }
+  | { type: 'APPLY_REMINDER_RESULT'; payload: { reminderId: string; idempotencyKey: string; result: ReminderCommandResult } }
+  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; clearSelection: boolean }
   | { type: 'ADD_TASK'; payload: CreateTaskInput; nowIso?: string }
   | { type: 'UPDATE_TASK'; payload: { id: string; updates: Partial<Task>; nowIso: string } }
   | { type: 'SET_PINNED'; payload: { id: string; pinned: boolean } }
-  | { type: 'DELETE_TASK'; payload: string }
-  | { type: 'DELETE_SELECTED' }
+  | { type: 'DELETE_TASK'; payload: string | { id: string; nowIso: string } }
+  | { type: 'DELETE_SELECTED'; payload?: { nowIso: string } }
   | { type: 'TOGGLE_TIMER'; payload: { id: string; nowIso: string } }
   | { type: 'RESET_TIMER'; payload: { id: string; nowIso: string } }
   | { type: 'TICK_TIMERS'; payload: { nowIso: string } }
@@ -160,6 +164,7 @@ const VISIBLE_TASK_INCREMENT = 10;
 
 const initialState: TaskState = {
   tasks: [],
+  reminders: [],
   workspace: 'all',
   filter: initialFilter,
   sort: initialSort,
@@ -251,6 +256,141 @@ function createTask(input: CreateTaskInput, now = new Date().toISOString()): Tas
     createdAt: now,
     updatedAt: now,
   };
+}
+
+function requestLinkedReminderOperation(reminders: ReminderRecord[], taskIds: Set<string>, operation: 'task-done' | 'task-delete' | 'task-undo-delete' | 'task-reopen', nowIso: string): ReminderRecord[] {
+  const now = Date.parse(nowIso);
+  return reminders.map((reminder) => {
+    if (reminder.kind !== 'scheduled' || reminder.taskId === undefined || !taskIds.has(reminder.taskId) || !reminder.enabled) return reminder;
+    const restoring = operation === 'task-undo-delete' || operation === 'task-reopen';
+    const pastOccurrence = Date.parse(reminder.schedule.nextOccurrenceAt) <= now;
+    // A past/delivered single occurrence cannot come back. Recurrences are
+    // deliberately sent to the contract: it advances them to one future
+    // occurrence without replaying anything that was missed.
+    if (restoring && reminder.schedule.cadence === 'once' && (pastOccurrence || reminder.remote.state === 'already-delivered')) return reminder;
+    if (!restoring && reminder.remote.state === 'already-delivered') return reminder;
+    return {
+      ...reminder,
+      remote: {
+        ...reminder.remote,
+        state: 'pending',
+        pendingOperation: operation,
+        intentSequence: (reminder.remote.intentSequence ?? 0) + 1,
+        issuedAt: nowIso,
+        idempotencyKey: `${operation}:${reminder.id}:${reminder.remote.version ?? 0}:${(reminder.remote.intentSequence ?? 0) + 1}`,
+      },
+    };
+  });
+}
+
+function lifecycleNowIso(action: QueryStampedAction): string | null {
+  if (action.type === 'DELETE_TASK') return typeof action.payload === 'string' ? null : action.payload.nowIso;
+  if (action.type === 'DELETE_SELECTED') return action.payload?.nowIso ?? null;
+  if (action.type === 'UNDO_DELETE' || action.type === 'UNDO_LIFECYCLE') return action.payload.nowIso ?? null;
+  if (action.type === 'MARK_DONE_SELECTED' || action.type === 'TRANSITION_TASKS' || action.type === 'UPDATE_TASK') return action.payload.nowIso;
+  return null;
+}
+
+function storedLifecycleTimestamp(previous: TaskState, next: TaskState, ids: ReadonlySet<string>): string | null {
+  for (const id of ids) {
+    const task = next.tasks.find((candidate) => candidate.id === id) ?? previous.tasks.find((candidate) => candidate.id === id);
+    if (task && isCanonicalIsoTimestamp(task.updatedAt)) return task.updatedAt;
+  }
+  return null;
+}
+
+function shouldReconcileReminders(action: QueryStampedAction): boolean {
+  return action.type === 'SET_TASKS' ||
+    (action.type === 'REPLACE_PERSISTED_TASKS' && action.reminders === undefined) ||
+    action.type === 'ADD_TASK' || action.type === 'DELETE_TASK' || action.type === 'DELETE_SELECTED' || action.type === 'UNDO_DELETE' ||
+    action.type === 'MARK_DONE_SELECTED' || action.type === 'TRANSITION_TASKS' || action.type === 'UNDO_LIFECYCLE' || action.type === 'UPDATE_TASK';
+}
+
+function legacyMarkerRecordId(taskId: string, markerId: string, index: number): string {
+  return `legacy:${JSON.stringify([taskId, markerId, index])}`;
+}
+
+function legacyMarkerRecords(task: Task): ReminderRecord[] {
+  return (task.reminders ?? []).map((marker, index) => ({
+    id: legacyMarkerRecordId(task.id, marker.id, index),
+    markerId: marker.id,
+    taskId: task.id,
+    enabled: marker.enabled,
+    kind: 'legacy-marker' as const,
+    remote: { state: 'cancelled' as const },
+  }));
+}
+
+function ensureCanonicalReminderRecords(tasks: Task[], reminders: ReminderRecord[]): ReminderRecord[] {
+  const existing = new Set(reminders.filter((reminder) => reminder.kind === 'legacy-marker').map((reminder) => reminder.id));
+  const additions: ReminderRecord[] = [];
+  tasks.forEach((task) => legacyMarkerRecords(task).forEach((record) => {
+    if (!existing.has(record.id)) additions.push(record);
+  }));
+  return additions.length === 0 ? reminders : [...reminders, ...additions];
+}
+
+function replaceCanonicalLegacyReminderRecords(reminders: ReminderRecord[], task: Task): ReminderRecord[] {
+  const projectionCounts = new Map<string, number>();
+  reminders
+    .filter((reminder) => reminder.kind === 'scheduled' && reminder.taskId === task.id)
+    .forEach((reminder) => {
+      const key = JSON.stringify([reminder.id, reminder.enabled]);
+      projectionCounts.set(key, (projectionCounts.get(key) ?? 0) + 1);
+    });
+  const markers = (task.reminders ?? []).filter((marker) => {
+    const key = JSON.stringify([marker.id, marker.enabled]);
+    const remaining = projectionCounts.get(key) ?? 0;
+    if (remaining === 0) return true;
+    projectionCounts.set(key, remaining - 1);
+    return false;
+  });
+  return [
+    ...reminders.filter((reminder) => reminder.kind !== 'legacy-marker' || reminder.taskId !== task.id),
+    ...legacyMarkerRecords({ ...task, reminders: markers }),
+  ];
+}
+
+function reconcileLegacyReminderRecords(previous: TaskState, next: TaskState, action: QueryStampedAction, reminders: ReminderRecord[]): ReminderRecord[] {
+  if (action.type === 'ADD_TASK') {
+    const previousIds = new Set(previous.tasks.map((task) => task.id));
+    return ensureCanonicalReminderRecords(next.tasks.filter((task) => !previousIds.has(task.id)), reminders);
+  }
+  if (action.type === 'UPDATE_TASK' && Object.hasOwn(action.payload.updates, 'reminders')) {
+    const task = next.tasks.find((candidate) => candidate.id === action.payload.id);
+    return task ? replaceCanonicalLegacyReminderRecords(reminders, task) : reminders;
+  }
+  if (action.type === 'SET_TASKS' || (action.type === 'REPLACE_PERSISTED_TASKS' && action.reminders === undefined)) {
+    return ensureCanonicalReminderRecords(next.tasks, reminders);
+  }
+  return reminders;
+}
+
+function applyReminderLifecycle(previous: TaskState, next: TaskState, action: QueryStampedAction): TaskState {
+  // Existing reducer fixtures and older in-memory callers predate canonical
+  // reminders. Preserve their exact task-only shape until Provider hydration.
+  if (!Array.isArray(previous.reminders) && !Array.isArray(next.reminders)) return next;
+  const before = new Map(previous.tasks.map((task) => [task.id, task]));
+  const after = new Map(next.tasks.map((task) => [task.id, task]));
+  const removed = new Set([...before.keys()].filter((id) => !after.has(id)));
+  const restored = new Set([...after.keys()].filter((id) => !before.has(id)));
+  const done = new Set([...after.entries()].filter(([id, task]) => task.status === 'done' && before.get(id)?.status !== 'done').map(([id]) => id));
+  // Archive → active is not a completed-task Reopen and must not restore an
+  // associated schedule. A newly restored deleted task is handled separately.
+  const reopened = new Set([...after.entries()].filter(([id, task]) => task.status === 'active' && before.get(id)?.status === 'done' && !restored.has(id)).map(([id]) => id));
+  const affectedIds = new Set([...removed, ...done, ...restored, ...reopened]);
+  // Legacy direct reducer callers did not carry an intent clock. Their stored
+  // task revision is deterministic, unlike sampling wall time inside reducer.
+  const nowIso = lifecycleNowIso(action) ?? storedLifecycleTimestamp(previous, next, affectedIds);
+  let reminders = reconcileLegacyReminderRecords(previous, next, action, next.reminders ?? previous.reminders ?? []);
+  if (nowIso) {
+    if (removed.size) reminders = requestLinkedReminderOperation(reminders, removed, 'task-delete', nowIso);
+    if (done.size) reminders = requestLinkedReminderOperation(reminders, done, 'task-done', nowIso);
+    const restoredActive = new Set([...restored].filter((id) => after.get(id)?.status === 'active'));
+    if (restoredActive.size) reminders = requestLinkedReminderOperation(reminders, restoredActive, 'task-undo-delete', nowIso);
+    if (reopened.size) reminders = requestLinkedReminderOperation(reminders, reopened, 'task-reopen', nowIso);
+  }
+  return reminders === next.reminders ? next : { ...next, reminders, tasks: projectTaskReminders(next.tasks, reminders) };
 }
 
 function taskUpdatesPreserveDateInvariants(task: Task, updates: Partial<Task>): boolean {
@@ -461,13 +601,51 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
     case 'SET_TASKS':
       return { ...state, tasks: action.payload };
 
+    case 'UPSERT_REMINDER': {
+      const index = state.reminders.findIndex((reminder) => reminder.id === action.payload.id);
+      const reminders = index < 0 ? [...state.reminders, action.payload] : state.reminders.map((reminder, current) => current === index ? action.payload : reminder);
+      return { ...state, reminders, tasks: projectTaskReminders(state.tasks, reminders) };
+    }
+
+    case 'APPLY_REMINDER_RESULT': {
+      let changed = false;
+      const reminders = state.reminders.map((reminder) => {
+        if (reminder.id !== action.payload.reminderId || reminder.kind !== 'scheduled' || reminder.remote.idempotencyKey !== action.payload.idempotencyKey) return reminder;
+        const { result } = action.payload;
+        if (result.kind === 'success' && result.reminder && (
+          result.reminder.id !== reminder.id || result.reminder.taskId !== reminder.taskId ||
+          result.reminder.kind !== 'scheduled' ||
+          (reminder.remote.scheduleId !== undefined && result.reminder.remote.scheduleId !== reminder.remote.scheduleId)
+        )) return reminder;
+        if (result.kind === 'conflict' && (
+          result.current.id !== reminder.id || result.current.taskId !== reminder.taskId ||
+          result.current.kind !== 'scheduled' ||
+          (reminder.remote.scheduleId !== undefined && result.current.remote.scheduleId !== reminder.remote.scheduleId)
+        )) return reminder;
+        const command = {
+          operation: reminder.remote.pendingOperation ?? 'update', reminderId: reminder.id,
+          ...(reminder.taskId !== undefined ? { taskId: reminder.taskId } : {}),
+          ...(reminder.remote.scheduleId !== undefined ? { scheduleId: reminder.remote.scheduleId } : {}),
+          ...(reminder.remote.version !== undefined ? { expectedVersion: reminder.remote.version } : {}),
+          ...(reminder.remote.occurrenceId !== undefined ? { occurrenceId: reminder.remote.occurrenceId } : {}),
+          idempotencyKey: action.payload.idempotencyKey,
+          issuedAt: reminder.remote.issuedAt ?? new Date(0).toISOString(),
+        } as ReminderCommand;
+        const applied = applyReminderCommandResult(reminder, command, result);
+        changed = applied !== reminder;
+        return applied;
+      });
+      return changed ? { ...state, reminders, tasks: projectTaskReminders(state.tasks, reminders) } : state;
+    }
+
     case 'REPLACE_PERSISTED_TASKS': {
       // A receipt group remains scoped across a peer/reload replacement. A
       // singleton View keeps its existing fallback behavior after replacement.
       const viewTarget = isGroupView(state.viewTarget) ? state.viewTarget : null;
       return {
         ...state,
-        tasks: action.payload,
+        tasks: action.reminders ? projectTaskReminders(action.payload, action.reminders) : action.payload,
+        reminders: action.reminders ?? state.reminders,
         selectedIds: action.clearSelection ? new Set() : state.selectedIds,
         // A confirmed peer/reload snapshot supersedes local deletion history.
         undoGeneration: state.undoGeneration + 1,
@@ -652,12 +830,13 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
     }
 
     case 'DELETE_TASK': {
+      const id = typeof action.payload === 'string' ? action.payload : action.payload.id;
       const lifecyclePointers = new Map(state.lifecyclePointers ?? []);
-      lifecyclePointers.delete(action.payload);
+      lifecyclePointers.delete(id);
       return {
         ...state,
-        tasks: state.tasks.filter((t) => t.id !== action.payload),
-        selectedIds: new Set([...state.selectedIds].filter((id) => id !== action.payload)),
+        tasks: state.tasks.filter((t) => t.id !== id),
+        selectedIds: new Set([...state.selectedIds].filter((selectedId) => selectedId !== id)),
         lifecyclePointers,
       };
     }
@@ -855,7 +1034,8 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
 function taskReducer(state: TaskState, action: QueryStampedAction): TaskState {
   const reduced = reduceTaskAction(state, action);
   const withQueryClock = action.queryNowMs === undefined ? reduced : { ...reduced, queryNowMs: action.queryNowMs };
-  const next = reconcileVisibleSelection(reconcileTransientView(state, withQueryClock));
+  const reconciled = reconcileVisibleSelection(reconcileTransientView(state, withQueryClock));
+  const next = shouldReconcileReminders(action) ? applyReminderLifecycle(state, reconciled, action) : reconciled;
   return lineageManagedActions.has(action.type) ? next : invalidateChangedLifecyclePointers(state, next);
 }
 
@@ -865,6 +1045,11 @@ function taskReducer(state: TaskState, action: QueryStampedAction): TaskState {
 
 interface TaskContextValue {
   state: TaskState;
+  /** Canonical local records for future Reminders UI and explicit transport owner. */
+  reminders: readonly ReminderRecord[];
+  pendingReminderOperations: readonly ReminderRecord[];
+  applyReminderResult: (reminderId: string, idempotencyKey: string, result: ReminderCommandResult) => void;
+  saveReminder: (reminder: ReminderRecord) => boolean;
   filteredTasks: Task[];
   dispatch: React.Dispatch<TaskAction>;
   addTask: (input: CreateTaskInput) => void;
@@ -930,8 +1115,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<TaskState>(initialState);
   const taskOrdersRef = useRef(new Map<string, number>());
   const nextTaskOrderRef = useRef(-1);
-  const applyExternalRef = useRef<(tasks: Task[], clearSelection: boolean) => void>(() => {});
-  const applyExternal = useCallback((tasks: Task[], clearSelection: boolean) => applyExternalRef.current(tasks, clearSelection), []);
+  const applyExternalRef = useRef<(snapshot: DecodedTasks, clearSelection: boolean) => void>(() => {});
+  const applyExternal = useCallback((snapshot: DecodedTasks, clearSelection: boolean) => applyExternalRef.current(snapshot, clearSelection), []);
   const {
     persistence,
     registerLocalSnapshot,
@@ -971,8 +1156,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
     stateRef.current = next;
     setState(next);
-    if (persistTasks && JSON.stringify(next.tasks) !== JSON.stringify(previous.tasks)) {
-      registerLocalSnapshot(next.tasks);
+    if (persistTasks && (JSON.stringify(next.tasks) !== JSON.stringify(previous.tasks) || JSON.stringify(next.reminders) !== JSON.stringify(previous.reminders))) {
+      registerLocalSnapshot(canonicalTaskSnapshot(next.tasks, next.reminders));
       persist();
     }
     return next;
@@ -1015,10 +1200,10 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
   // Accept an external snapshot through the same synchronous owner before the
   // persistence layer advances its confirmed raw baseline.
-  applyExternalRef.current = (tasks, clearSelection) => {
+  applyExternalRef.current = (snapshot, clearSelection) => {
     const now = new Date();
     const nowIso = now.toISOString();
-    const reconciledTasks = tasks.map((task) => (
+    const reconciledTasks = snapshot.tasks.map((task) => (
       isRunnableTask(task) && (
         shouldTickTimer(task) || (task.timerMode === 'deadline' && isCanonicalIsoTimestamp(task.targetAt))
       )
@@ -1027,12 +1212,25 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     ));
     taskOrdersRef.current = new Map(reconciledTasks.map((task, index) => [task.id, index]));
     nextTaskOrderRef.current = -1;
-    applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, clearSelection, queryNowMs: now.getTime() }, false);
+    applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, reminders: snapshot.reminders, clearSelection, queryNowMs: now.getTime() }, false);
   };
 
   const dispatchWithIntent = useCallback((action: QueryStampedAction) => {
     return applyAction(action, !nonPersistentActionTypes.has(action.type));
   }, [applyAction]);
+  const applyReminderResult = useCallback((reminderId: string, idempotencyKey: string, result: ReminderCommandResult) => {
+    dispatchWithIntent({ type: 'APPLY_REMINDER_RESULT', payload: { reminderId, idempotencyKey, result } });
+  }, [dispatchWithIntent]);
+  const saveReminder = useCallback((reminder: ReminderRecord): boolean => {
+    if (reminder.taskId !== undefined && !stateRef.current.tasks.some((task) => task.id === reminder.taskId)) return false;
+    const current = stateRef.current;
+    const candidate = current.reminders.some((item) => item.id === reminder.id)
+      ? current.reminders.map((item) => item.id === reminder.id ? reminder : item)
+      : [...current.reminders, reminder];
+    if (decodeTaskStorage(JSON.stringify(canonicalTaskSnapshot(current.tasks, candidate))) === null) return false;
+    dispatchWithIntent({ type: 'UPSERT_REMINDER', payload: reminder });
+    return true;
+  }, [dispatchWithIntent]);
 
   // Timer tick engine
   const timerRef = useRef<NodeJS.Timeout | null>(null);
@@ -1134,7 +1332,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     const task = stateRef.current.tasks.find((current) => current.id === id);
     if (!task) return null;
     const undo = createUndoHandle([task]);
-    dispatchWithIntent({ type: 'DELETE_TASK', payload: id });
+    dispatchWithIntent({ type: 'DELETE_TASK', payload: { id, nowIso: new Date().toISOString() } });
     taskOrdersRef.current.delete(id);
     return undo;
   }, [createUndoHandle, dispatchWithIntent]);
@@ -1185,7 +1383,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     const selected = stateRef.current.tasks.filter((task) => selectedIds.has(task.id));
     if (selected.length === 0) return null;
     const undo = createUndoHandle(selected);
-    dispatchWithIntent({ type: 'DELETE_SELECTED' });
+    dispatchWithIntent({ type: 'DELETE_SELECTED', payload: { nowIso: new Date().toISOString() } });
     selected.forEach((task) => taskOrdersRef.current.delete(task.id));
     return undo;
   }, [createUndoHandle, dispatchWithIntent, getSelectedVisibleTaskIds]);
@@ -1233,6 +1431,10 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
   const value: TaskContextValue = {
     state,
+    reminders: state.reminders,
+    pendingReminderOperations: state.reminders.filter((reminder) => reminder.kind === 'scheduled' && reminder.remote.state === 'pending'),
+    applyReminderResult,
+    saveReminder,
     filteredTasks,
     dispatch: dispatchWithIntent,
     addTask,
@@ -1288,4 +1490,3 @@ export function useTasks() {
   if (!ctx) throw new Error('useTasks must be used within a TaskProvider');
   return ctx;
 }
-

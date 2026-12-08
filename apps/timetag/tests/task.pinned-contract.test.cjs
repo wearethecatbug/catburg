@@ -30,7 +30,7 @@ test('storage accepts legacy records without pinned, preserves boolean pin membe
   const pinned = makeTask('pinned', { pinned: true });
   const decoded = decodeTaskStorage(JSON.stringify([legacy, pinned]));
   assert.ok(decoded, 'valid legacy and current records decode');
-  assert.equal(decoded.migrated, false);
+  assert.equal(decoded.migrated, true, 'raw Task[] is upgraded to the versioned reminder envelope');
   assert.equal(decoded.tasks[0].pinned, undefined, 'missing legacy field is unpinned');
   assert.equal(decoded.tasks[1].pinned, true, 'boolean field is retained exactly');
   assert.equal(decodeTaskStorage(JSON.stringify([makeTask('bad', { pinned: 'true' })])), null, 'string pin flag is rejected');

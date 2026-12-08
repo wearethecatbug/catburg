@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import type { PomodoroConfig, Task, TaskStatus, TimerControls, TimerMode, TimerStatus } from '@/domain/task.types';
 import { shouldTickTimer } from '@/domain/timer.logic';
+import { reminderMarker, type ReminderRecord } from '@/domain/reminder.contract';
 
 export const TASK_STORAGE_KEY = 'timetag-tasks';
 export const TASK_RECOVERY_KEY = 'timetag-tasks-recovery';
@@ -16,7 +17,8 @@ export type TaskPersistenceStatus =
   | { kind: 'unsupported'; message: string };
 
 type LockManagerLike = { request<T>(name: string, callback: () => Promise<T> | T): Promise<T> };
-interface DecodedTasks { tasks: Task[]; migrated: boolean }
+export interface DecodedTasks { tasks: Task[]; reminders: ReminderRecord[]; migrated: boolean }
+export interface PersistedTaskSnapshot { formatVersion: 1; tasks: Task[]; reminders: ReminderRecord[]; }
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function isString(value: unknown): value is string { return typeof value === 'string'; }
@@ -57,13 +59,71 @@ function isTask(value: unknown): value is Task {
 }
 
 /** Complete compatible records remain opaque except the required all → work migration. */
+const reminderOperations = ['create', 'update', 'cancel', 'task-done', 'task-delete', 'task-undo-delete', 'task-reopen'] as const;
+
+function isReminderRemote(value: unknown, legacy: boolean): boolean {
+  if (!isRecord(value) || !isOneOf(value.state, ['pending', 'active', 'cancelled', 'failed', 'already-delivered'])) return false;
+  if (legacy) {
+    // A historical marker has no dispatchable schedule or remote command.
+    return value.state !== 'pending' && value.state !== 'active' &&
+      value.scheduleId === undefined && value.version === undefined && value.pendingOperation === undefined &&
+      value.idempotencyKey === undefined && value.occurrenceId === undefined && value.intentSequence === undefined && value.issuedAt === undefined;
+  }
+  if ((value.scheduleId !== undefined && !isString(value.scheduleId)) ||
+    (value.version !== undefined && !isIntegerIn(value.version, 1, Number.MAX_SAFE_INTEGER)) ||
+    (value.pendingOperation !== undefined && !isOneOf(value.pendingOperation, reminderOperations)) ||
+    (value.idempotencyKey !== undefined && !isString(value.idempotencyKey)) ||
+    (value.occurrenceId !== undefined && !isString(value.occurrenceId)) ||
+    (value.intentSequence !== undefined && !isIntegerIn(value.intentSequence, 1, Number.MAX_SAFE_INTEGER)) ||
+    (value.issuedAt !== undefined && !isCanonicalIsoTimestamp(value.issuedAt))) return false;
+  // Only a pending record can describe an outstanding operation. Complete
+  // snapshots may retain their issued-at/sequence or a rejected key, because
+  // those are emitted by existing receipt handling and are inert off pending.
+  return value.state !== 'pending' || (
+    value.pendingOperation !== undefined && value.idempotencyKey !== undefined && value.idempotencyKey.length > 0 &&
+    value.intentSequence !== undefined && value.issuedAt !== undefined
+  );
+}
+
+function isReminderRecord(value: unknown): value is ReminderRecord {
+  if (!isRecord(value) || !isString(value.id) || typeof value.enabled !== 'boolean') return false;
+  if (value.kind === 'legacy-marker') return isString(value.markerId) && isString(value.taskId) && isReminderRemote(value.remote, true);
+  if (!isReminderRemote(value.remote, false)) return false;
+  if (value.kind !== 'scheduled' || !isRecord(value.schedule) || (value.taskId !== undefined && !isString(value.taskId))) return false;
+  if (!isOneOf(value.schedule.cadence, ['once', 'daily', 'weekly']) || !isString(value.schedule.localDate) || !isString(value.schedule.localTime) || !isString(value.schedule.timeZone) || !isCanonicalIsoTimestamp(value.schedule.nextOccurrenceAt)) return false;
+  try { new Intl.DateTimeFormat(undefined, { timeZone: value.schedule.timeZone }); } catch { return false; }
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.schedule.localDate); const timeMatch = /^(\d{2}):(\d{2})$/.exec(value.schedule.localTime);
+  if (!dateMatch || !timeMatch) return false;
+  const [year, month, day] = dateMatch.slice(1).map(Number); const [hour, minute] = timeMatch.slice(1).map(Number);
+  const calendar = new Date(Date.UTC(year, month - 1, day)); if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day || hour > 23 || minute > 59) return false;
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: value.schedule.timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(value.schedule.nextOccurrenceAt));
+  const get = (type: string) => parts.find((part) => part.type === type)?.value;
+  return `${get('year')}-${get('month')}-${get('day')}` === value.schedule.localDate && `${get('hour')}:${get('minute')}` === value.schedule.localTime;
+}
+function legacyRecords(tasks: Task[]): ReminderRecord[] {
+  return tasks.flatMap((task) => task.reminders.map((marker, index) => ({ id: `legacy:${JSON.stringify([task.id, marker.id, index])}`, markerId: marker.id, taskId: task.id, enabled: marker.enabled, kind: 'legacy-marker' as const, remote: { state: 'cancelled' as const } })));
+}
+export function projectTaskReminders(tasks: Task[], reminders: ReminderRecord[]): Task[] {
+  const byTask = new Map<string, Task['reminders']>();
+  reminders.forEach((reminder) => { if (reminder.taskId !== undefined) byTask.set(reminder.taskId, [...(byTask.get(reminder.taskId) ?? []), reminderMarker(reminder)]); });
+  return tasks.map((task) => ({ ...task, reminders: byTask.get(task.id) ?? [] }));
+}
+export function canonicalTaskSnapshot(tasks: Task[], reminders: ReminderRecord[]): PersistedTaskSnapshot {
+  return { formatVersion: 1, tasks: tasks.map((task) => ({ ...task, reminders: [] })), reminders: [...reminders].sort((left, right) => left.id.localeCompare(right.id)) };
+}
 export function decodeTaskStorage(raw: string): DecodedTasks | null {
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return null; }
-  if (!Array.isArray(parsed) || !parsed.every(isTask)) return null;
-  if (new Set(parsed.map((task) => task.id)).size !== parsed.length) return null;
-  const migrated = parsed.some((task) => task.workspace === 'all');
-  return { tasks: parsed.map((task) => task.workspace === 'all' ? { ...task, workspace: 'work' } : task), migrated };
+  if (Array.isArray(parsed)) {
+    if (!parsed.every(isTask) || new Set(parsed.map((task) => task.id)).size !== parsed.length) return null;
+    const tasks = parsed.map((task) => task.workspace === 'all' ? { ...task, workspace: 'work' } : task);
+    const reminders = legacyRecords(tasks);
+    return { tasks: projectTaskReminders(tasks, reminders), reminders, migrated: true };
+  }
+  if (!isRecord(parsed) || parsed.formatVersion !== 1 || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.reminders) || !parsed.tasks.every(isTask) || !parsed.reminders.every(isReminderRecord) || new Set(parsed.tasks.map((task) => task.id)).size !== parsed.tasks.length || new Set(parsed.reminders.map((reminder) => reminder.id)).size !== parsed.reminders.length) return null;
+  const migrated = parsed.tasks.some((task) => task.workspace === 'all' || task.reminders.length > 0);
+  const tasks = parsed.tasks.map((task) => task.workspace === 'all' ? { ...task, workspace: 'work' } : task);
+  return { tasks: projectTaskReminders(tasks, parsed.reminders), reminders: parsed.reminders, migrated };
 }
 
 function locks(): LockManagerLike | null {
@@ -71,7 +131,7 @@ function locks(): LockManagerLike | null {
   const candidate = (navigator as Navigator & { locks?: LockManagerLike }).locks;
   return candidate && typeof candidate.request === 'function' ? candidate : null;
 }
-function sameTasks(left: Task[], right: Task[]): boolean { return JSON.stringify(left) === JSON.stringify(right); }
+function sameSnapshots(left: PersistedTaskSnapshot, right: PersistedTaskSnapshot): boolean { return JSON.stringify(left) === JSON.stringify(right); }
 function message(kind: TaskPersistenceStatus['kind']): string {
   if (kind === 'unsupported') return 'Safe local synchronization is unavailable. Your changes remain only in this tab.';
   if (kind === 'conflict') return 'Tasks changed in another tab. Reload to use that version; this tab was not overwritten.';
@@ -97,18 +157,18 @@ function normalizeLegacyRunningTasks(tasks: Task[], nowIso: string): { tasks: Ta
 
 export interface TaskPersistenceController {
   persistence: TaskPersistenceStatus;
-  registerLocalSnapshot: (tasks: Task[]) => void;
+  registerLocalSnapshot: (snapshot: PersistedTaskSnapshot) => void;
   persist: () => void;
   retry: () => void;
   reload: () => void;
   recover: () => void;
 }
 
-export function useTaskPersistence(applyExternal: (tasks: Task[], clearSelection: boolean) => void): TaskPersistenceController {
+export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clearSelection: boolean) => void): TaskPersistenceController {
   const [persistence, setPersistence] = useState<TaskPersistenceStatus>({ kind: 'ready' });
-  const confirmedTasksRef = useRef<Task[]>([]);
+  const confirmedTasksRef = useRef<PersistedTaskSnapshot>({ formatVersion: 1, tasks: [], reminders: [] });
   const rawRef = useRef<string | null>(null);
-  const desiredRef = useRef<Task[]>([]);
+  const desiredRef = useRef<PersistedTaskSnapshot>({ formatVersion: 1, tasks: [], reminders: [] });
   const generationRef = useRef(0);
   const intentRef = useRef(false);
   const migrationRef = useRef(false);
@@ -132,14 +192,15 @@ export function useTaskPersistence(applyExternal: (tasks: Task[], clearSelection
       return true;
     } catch { return false; }
   }, []);
-  const publishExternal = useCallback((tasks: Task[], raw: string | null, clearSelection: boolean) => {
+  const publishExternal = useCallback((tasks: Task[], reminders: ReminderRecord[], raw: string | null, clearSelection: boolean) => {
     // The Provider updates its synchronous state owner before this raw value can
     // become the baseline for a later local compare-and-swap.
-    applyExternal(tasks, clearSelection);
+    const snapshot = canonicalTaskSnapshot(tasks, reminders);
+    applyExternal({ tasks: projectTaskReminders(snapshot.tasks, snapshot.reminders), reminders: snapshot.reminders, migrated: false }, clearSelection);
     generationRef.current += 1;
     rawRef.current = raw;
-    confirmedTasksRef.current = tasks;
-    desiredRef.current = tasks;
+    confirmedTasksRef.current = snapshot;
+    desiredRef.current = snapshot;
     intentRef.current = false;
   }, [applyExternal]);
 
@@ -161,12 +222,12 @@ export function useTaskPersistence(applyExternal: (tasks: Task[], clearSelection
             if (blockedRef.current || queuedGeneration !== generationRef.current) return;
             const currentRaw = window.localStorage.getItem(TASK_STORAGE_KEY);
             if (currentRaw !== rawRef.current) {
-              const decoded = currentRaw === null ? { tasks: [] as Task[], migrated: false } : decodeTaskStorage(currentRaw);
+              const decoded = currentRaw === null ? { tasks: [] as Task[], reminders: [] as ReminderRecord[], migrated: false } : decodeTaskStorage(currentRaw);
               if (decoded && normalizingRef.current && !intentRef.current) {
                 const normalized = normalizeLegacyRunningTasks(decoded.tasks, new Date().toISOString());
                 const requiresWrite = decoded.migrated || normalized.changed;
                 if (requiresWrite && currentRaw !== null && !preserveRaw(currentRaw)) {
-                  publishExternal(normalized.tasks, currentRaw, false);
+                  publishExternal(normalized.tasks, decoded.reminders, currentRaw, false);
                   migrationRef.current = true;
                   normalizingRef.current = normalized.changed;
                   fail({ kind: 'unsaved', reason: 'recovery', message: message('unsaved') });
@@ -176,15 +237,15 @@ export function useTaskPersistence(applyExternal: (tasks: Task[], clearSelection
                 recoveryRawRef.current = null;
                 migrationRef.current = requiresWrite;
                 normalizingRef.current = normalized.changed;
-                publishExternal(normalized.tasks, currentRaw, false);
+                publishExternal(normalized.tasks, decoded.reminders, currentRaw, false);
                 if (!requiresWrite && mountedRef.current) setPersistence({ kind: 'ready' });
                 return;
               }
-              fail({ kind: 'conflict', message: message('conflict'), localTasks: desiredRef.current, externalTasks: decoded?.tasks ?? [] });
+              fail({ kind: 'conflict', message: message('conflict'), localTasks: projectTaskReminders(desiredRef.current.tasks ?? [], desiredRef.current.reminders ?? []), externalTasks: decoded?.tasks ?? [] });
               return;
             }
             const latestDesired = desiredRef.current;
-            if (!migrationRef.current && sameTasks(latestDesired, confirmedTasksRef.current)) {
+            if (!migrationRef.current && sameSnapshots(latestDesired, confirmedTasksRef.current)) {
               intentRef.current = false;
               if (mountedRef.current) setPersistence({ kind: 'ready' });
               return;
@@ -205,7 +266,7 @@ export function useTaskPersistence(applyExternal: (tasks: Task[], clearSelection
         fail({ kind: 'unsaved', reason: 'write', message: message('unsaved') });
       } finally {
         drainingRef.current = false;
-        if (!blockedRef.current && (!sameTasks(desiredRef.current, confirmedTasksRef.current) || migrationRef.current)) drain();
+        if (!blockedRef.current && (!sameSnapshots(desiredRef.current, confirmedTasksRef.current) || migrationRef.current)) drain();
       }
     })();
   }, [fail, preserveRaw, publishExternal]);
@@ -214,18 +275,18 @@ export function useTaskPersistence(applyExternal: (tasks: Task[], clearSelection
     if (typeof window === 'undefined') return;
     try {
       const raw = window.localStorage.getItem(TASK_STORAGE_KEY);
-      const decoded = raw === null ? { tasks: [] as Task[], migrated: false } : decodeTaskStorage(raw);
+        const decoded = raw === null ? { tasks: [] as Task[], reminders: [] as ReminderRecord[], migrated: false } : decodeTaskStorage(raw);
       if (!decoded) {
         const recovered = raw !== null && preserveRaw(raw);
         recoveryRawRef.current = recovered ? raw : null;
         fail({ kind: 'unsaved', reason: recovered ? 'invalid' : 'recovery', message: message('unsaved') });
-        if (reload) publishExternal([], raw, true);
+        if (reload) publishExternal([], [], raw, true);
         return;
       }
-      const hasLocalIntent = intentRef.current || !sameTasks(desiredRef.current, confirmedTasksRef.current);
+      const hasLocalIntent = intentRef.current || !sameSnapshots(desiredRef.current, confirmedTasksRef.current);
       if (!reload && hasLocalIntent) {
         if (raw !== rawRef.current) {
-          fail({ kind: 'conflict', message: message('conflict'), localTasks: desiredRef.current, externalTasks: decoded.tasks });
+          fail({ kind: 'conflict', message: message('conflict'), localTasks: projectTaskReminders(desiredRef.current.tasks, desiredRef.current.reminders), externalTasks: decoded.tasks });
           return;
         }
         if (migrationRef.current && raw !== null && !preserveRaw(raw)) {
@@ -237,11 +298,11 @@ export function useTaskPersistence(applyExternal: (tasks: Task[], clearSelection
         return;
       }
       const normalized = raw === rawRef.current && migrationRef.current
-        ? { tasks: confirmedTasksRef.current, changed: normalizingRef.current }
+        ? { tasks: confirmedTasksRef.current.tasks, changed: normalizingRef.current }
         : normalizeLegacyRunningTasks(decoded.tasks, new Date().toISOString());
       const requiresWrite = migrationRef.current || decoded.migrated || normalized.changed;
       if (requiresWrite && raw !== null && !preserveRaw(raw)) {
-        publishExternal(normalized.tasks, raw, reload);
+        publishExternal(normalized.tasks, decoded.reminders, raw, reload);
         migrationRef.current = true;
         normalizingRef.current = normalized.changed;
         fail({ kind: 'unsaved', reason: 'recovery', message: message('unsaved') });
@@ -251,7 +312,7 @@ export function useTaskPersistence(applyExternal: (tasks: Task[], clearSelection
       recoveryRawRef.current = null;
       migrationRef.current = requiresWrite;
       normalizingRef.current = normalized.changed;
-      publishExternal(normalized.tasks, raw, reload);
+      publishExternal(normalized.tasks, decoded.reminders, raw, reload);
       if (requiresWrite) drain();
       else setPersistence({ kind: 'ready' });
     } catch {
@@ -281,8 +342,8 @@ export function useTaskPersistence(applyExternal: (tasks: Task[], clearSelection
     return () => window.removeEventListener('storage', onStorage);
   }, [readLive]);
 
-  const registerLocalSnapshot = useCallback((tasks: Task[]) => {
-    desiredRef.current = tasks;
+  const registerLocalSnapshot = useCallback((snapshot: PersistedTaskSnapshot) => {
+    desiredRef.current = snapshot;
     generationRef.current += 1;
     intentRef.current = true;
   }, []);
@@ -330,8 +391,8 @@ export function useTaskPersistence(applyExternal: (tasks: Task[], clearSelection
         if (recoveryRawRef.current !== expectedRaw || generationRef.current !== recoveryGeneration) return;
         const currentRaw = window.localStorage.getItem(TASK_STORAGE_KEY);
         if (currentRaw !== expectedRaw || recoveryRawRef.current !== expectedRaw) {
-          const decoded = currentRaw === null ? { tasks: [] as Task[] } : decodeTaskStorage(currentRaw);
-          fail({ kind: 'conflict', message: message('conflict'), localTasks: desiredRef.current, externalTasks: decoded?.tasks ?? [] });
+          const decoded = currentRaw === null ? { tasks: [] as Task[], reminders: [] as ReminderRecord[] } : decodeTaskStorage(currentRaw);
+          fail({ kind: 'conflict', message: message('conflict'), localTasks: projectTaskReminders(desiredRef.current.tasks ?? [], desiredRef.current.reminders ?? []), externalTasks: decoded?.tasks ?? [] });
           return;
         }
         if (!preserveRaw(expectedRaw)) {
