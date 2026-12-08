@@ -27,10 +27,29 @@ export function deriveTimerAlertEvents(
     if (!prior || task.status !== 'active') return [];
     const soundAllowed = task.timerControls?.autoPlay ?? task.pomodoro?.autoPlay ?? false;
     const priorAnchor = Date.parse(prior.lastTimerUpdateAt ?? '');
-    const currentAnchor = Date.parse(task.lastTimerUpdateAt
-      ?? (prior.timerStatus === 'running' && task.timerStatus === 'paused' ? durationPauseAtByTask?.get(task.id) ?? '' : ''));
+    const sameDurationEpoch = (
+      prior.status === 'active' &&
+      prior.timerMode === 'duration' &&
+      prior.timerStatus === 'running' &&
+      task.timerMode === 'duration' &&
+      prior.updatedAt === task.updatedAt
+    );
+    const pauseSample = durationPauseAtByTask?.get(task.id);
+    const hasAuthoritativePauseSample = (
+      prior.status === 'active' &&
+      prior.timerMode === 'duration' &&
+      prior.timerStatus === 'running' &&
+      task.timerMode === 'duration' &&
+      task.timerStatus === 'paused' &&
+      pauseSample === task.updatedAt
+    );
+    const currentAnchor = Date.parse(
+      sameDurationEpoch && (task.timerStatus === 'running' || task.timerStatus === 'expired')
+        ? task.lastTimerUpdateAt ?? ''
+        : hasAuthoritativePauseSample ? pauseSample ?? '' : '',
+    );
     const elapsed = Number.isFinite(priorAnchor) && Number.isFinite(currentAnchor) ? currentAnchor - priorAnchor : 0;
-    if (task.timerMode === 'duration' && prior.remainingSec > 0 && (task.remainingSec <= 0 || (prior.timerControls?.autoReset === true && elapsed >= prior.remainingSec * 1000))) {
+    if ((sameDurationEpoch || hasAuthoritativePauseSample) && prior.remainingSec > 0 && (task.remainingSec <= 0 || (prior.timerControls?.autoReset === true && elapsed >= prior.remainingSec * 1000))) {
       const resetOffsetSec = prior.timerControls?.autoReset && task.originalDurationSec > 0
         ? prior.remainingSec + Math.floor(Math.max(0, elapsed / 1000 - prior.remainingSec) / task.originalDurationSec) * task.originalDurationSec
         : prior.remainingSec;

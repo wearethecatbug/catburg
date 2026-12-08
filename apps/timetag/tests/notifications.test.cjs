@@ -6,7 +6,7 @@ const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-mod
 const subjectPath = path.join(appRoot, 'src', 'features', 'notifications', 'notification-events.ts');
 const { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation } = loadTypeScriptModule(subjectPath);
 const timerPath = path.join(appRoot, 'src', 'domain', 'timer.logic.ts');
-const { tickTimer, tickTimerWithBoundaries, recoverPomodoroBoundariesFromSnapshot } = loadTypeScriptModule(timerPath);
+const { tickTimer, tickTimerWithBoundaries, recoverPomodoroBoundariesFromSnapshot, toggleTimerState } = loadTypeScriptModule(timerPath);
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z');
 const DUE = new Date(NOW).toISOString();
@@ -260,6 +260,33 @@ test('an explicit pause after an auto-reset Duration crossing preserves its one 
   assert.equal(event.kind, 'timer-ended');
   assert.equal(event.occurredAt, new Date(NOW + 10_000).toISOString());
   assert.deepEqual(deriveTimerAlertEvents([pausedAfterReset], [pausedAfterReset], [], pauseAtByTask), [], 'the paused post-reset sample does not replay the end');
+});
+
+test('an auto-reset Duration restart begins a fresh alert epoch after a fractional pause', () => {
+  const running = task('restarted-auto-reset', {
+    remainingSec: 1,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: new Date(NOW).toISOString(),
+    timerControls: { autoStart: true, autoPlay: true, autoReset: true, allowOverdue: false },
+  });
+  const paused = { ...running, ...toggleTimerState(running, new Date(NOW + 500).toISOString()) };
+  const resumed = { ...paused, ...toggleTimerState(paused, new Date(NOW + 2_000).toISOString()) };
+
+  assert.equal(resumed.lastTimerUpdateAt, new Date(NOW + 1_500).toISOString(), 'resume retains the fractional pause remainder as its fresh run anchor');
+  assert.deepEqual(
+    deriveTimerAlertEvents([running], [resumed]),
+    [],
+    'elapsed time spanning a pause is not an auto-reset crossing in the new run epoch',
+  );
+  assert.deepEqual(deriveTimerAlertEvents([resumed], [resumed]), [], 'the resumed snapshot cannot replay an old run');
+
+  const crossed = { ...resumed, ...tickTimer(resumed, new Date(NOW + 2_500).toISOString()) };
+  const [event] = deriveTimerAlertEvents([resumed], [crossed]);
+
+  assert.ok(event, 'the first uninterrupted tick in the new epoch crosses once');
+  assert.equal(event.occurredAt, new Date(NOW + 2_500).toISOString());
+  assert.equal(event.id, `timer:${running.id}:${event.occurredAt}`);
+  assert.deepEqual(deriveTimerAlertEvents([crossed], [crossed]), [], 'the new crossing does not replay from a stable snapshot');
 });
 
 test('a peer paused Duration snapshot cannot infer an auto-reset end from later lifecycle metadata', () => {
