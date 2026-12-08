@@ -14,6 +14,8 @@ import {
   ReminderEditor,
   RemindersScreen,
   buildReminderCancellation,
+  useLocalAlertDelivery,
+  useNotificationPreferences,
 } from '@/features';
 import type { ReminderRecord } from '@/domain/reminder.contract';
 import { generateId } from '@/domain/helpers';
@@ -59,6 +61,7 @@ export function TaskListWidget() {
     getSelectedVisibleTaskIds,
     reminders,
     saveReminder,
+    lastTimerTickAt,
   } = useTasks();
   const [isExplicitlySelecting, setIsExplicitlySelecting] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
@@ -69,6 +72,7 @@ export function TaskListWidget() {
   const newReminderRef = useRef<HTMLButtonElement>(null);
   const isSelecting = isExplicitlySelecting || hasSelection;
   const { toasts, showToast, removeToast } = useToast();
+  const { preferences: notificationPreferences, update: updateNotificationPreferences } = useNotificationPreferences();
   const {
     appearance,
     defaultDurationMin,
@@ -86,6 +90,7 @@ export function TaskListWidget() {
     selectDensity,
     selectNightShiftLamp,
   } = useThemePreference();
+  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickAt: lastTimerTickAt, preferences: notificationPreferences, showToast });
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -503,6 +508,7 @@ export function TaskListWidget() {
         timerRuntime={state.timerRuntime}
         density={density}
         nightShiftLampOn={nightShiftLampOn}
+        notificationPreferences={notificationPreferences}
         theme={theme}
         onAppearanceChange={selectAppearance}
         onDefaultDurationChange={selectDefaultDuration}
@@ -512,6 +518,7 @@ export function TaskListWidget() {
         onTimerRuntimeChange={setTimerRuntime}
         onDensityChange={selectDensity}
         onNightShiftLampChange={selectNightShiftLamp}
+        onNotificationPreferencesChange={updateNotificationPreferences}
       >
         <nav className="timetag-navigation-shell" aria-label="Task navigation">
           <section className="timetag-navigation-reminders" aria-label="Planner sections">

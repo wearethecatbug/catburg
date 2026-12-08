@@ -64,6 +64,8 @@ interface TaskState {
   timerRuntime: TimerRuntime;
   /** Nonpersistent sample for all query consumers; never changes task data. */
   queryNowMs?: number;
+  /** Transient marker emitted only by the authoritative timer tick action. */
+  lastTimerTickAt?: string;
 }
 
 interface SavedListView {
@@ -882,6 +884,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       return {
         ...state,
         queryNowMs: new Date(action.payload.nowIso).getTime(),
+        lastTimerTickAt: action.payload.nowIso,
         tasks: state.tasks.map((t) => {
           if (!isRunnableTask(t)) return t;
           const patch = tickTimer(t, action.payload.nowIso);
@@ -1047,6 +1050,7 @@ function taskReducer(state: TaskState, action: QueryStampedAction): TaskState {
 
 interface TaskContextValue {
   state: TaskState;
+  lastTimerTickAt?: string;
   /** Canonical local records for future Reminders UI and explicit transport owner. */
   reminders: readonly ReminderRecord[];
   pendingReminderOperations: readonly ReminderRecord[];
@@ -1433,6 +1437,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
   const value: TaskContextValue = {
     state,
+    lastTimerTickAt: state.lastTimerTickAt,
     reminders: state.reminders,
     pendingReminderOperations: state.reminders.filter((reminder) => reminder.kind === 'scheduled' && reminder.remote.state === 'pending'),
     applyReminderResult,

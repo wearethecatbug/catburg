@@ -1,0 +1,209 @@
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const test = require('node:test');
+const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-module.cjs');
+
+const subjectPath = path.join(appRoot, 'src', 'features', 'notifications', 'notification-events.ts');
+const { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation } = loadTypeScriptModule(subjectPath);
+
+const NOW = Date.parse('2026-12-08T12:00:00.000Z');
+const DUE = new Date(NOW).toISOString();
+
+function task(id, overrides = {}) {
+  return {
+    id,
+    title: id,
+    workspace: 'work',
+    status: 'active',
+    timerMode: 'duration',
+    remainingSec: 60,
+    originalDurationSec: 60,
+    timerStatus: 'running',
+    timerControls: { autoStart: false, autoPlay: true, autoReset: false, allowOverdue: true },
+    reminders: [],
+    createdAt: new Date(NOW - 60_000).toISOString(),
+    updatedAt: new Date(NOW).toISOString(),
+    ...overrides,
+  };
+}
+
+function reminder(id, overrides = {}) {
+  return {
+    id,
+    enabled: true,
+    kind: 'scheduled',
+    schedule: { cadence: 'once', localDate: '2026-12-08', localTime: '12:00', timeZone: 'UTC', nextOccurrenceAt: DUE },
+    remote: { state: 'active', scheduleId: `schedule-${id}`, version: 1, occurrenceId: `occurrence-${id}` },
+    ...overrides,
+  };
+}
+
+test('Duration produces one timer event at its first zero crossing, including elapsed overdue time', () => {
+  const before = task('duration', { remainingSec: 1, lastTimerUpdateAt: new Date(NOW - 1_000).toISOString() });
+  const atZero = { ...before, remainingSec: 0, updatedAt: new Date(NOW).toISOString() };
+  const overtime = { ...atZero, remainingSec: -12, updatedAt: new Date(NOW + 12_000).toISOString() };
+
+  const first = deriveTimerAlertEvents([before], [atZero]);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].kind, 'timer-ended');
+  assert.equal(first[0].soundAllowed, true);
+  assert.deepEqual(deriveTimerAlertEvents([atZero], [overtime]), [], 'continued overdue time is not a second logical end');
+});
+
+test('Pomodoro phase boundaries classify work and break events once, regardless of auto-start state', () => {
+  const work = task('pomodoro', {
+    timerMode: 'pomodoro',
+    pomodoro: { currentCycle: 0, isBreak: false, autoPlay: true, autoStart: true },
+  });
+  const startedBreak = { ...work, pomodoro: { ...work.pomodoro, isBreak: true }, updatedAt: new Date(NOW + 1_000).toISOString() };
+  const nextWork = { ...startedBreak, pomodoro: { ...startedBreak.pomodoro, isBreak: false, currentCycle: 1 }, updatedAt: new Date(NOW + 2_000).toISOString() };
+
+  assert.deepEqual(deriveTimerAlertEvents([work], [startedBreak]).map((event) => event.kind), ['timer-ended']);
+  assert.deepEqual(deriveTimerAlertEvents([startedBreak], [nextWork]).map((event) => event.kind), ['pomodoro-break-ended']);
+  assert.equal(deriveTimerAlertEvents([work], [work]).length, 0, 'unchanged auto-start state does not duplicate an event');
+});
+
+test('explicit task sound opt-out survives globally enabled alert defaults', () => {
+  const before = task('muted', { remainingSec: 1, timerControls: { autoStart: true, autoPlay: false, autoReset: false, allowOverdue: true } });
+  const after = { ...before, remainingSec: 0 };
+  const [event] = deriveTimerAlertEvents([before], [after]);
+
+  assert.ok(event);
+  assert.equal(event.soundAllowed, false);
+  assert.equal(event.kind, 'timer-ended');
+});
+
+test('Duration auto-reset retains one end event without replaying it after the reset tick', () => {
+  const before = task('auto-reset', {
+    remainingSec: 10,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: new Date(NOW - 10_000).toISOString(),
+    timerControls: { autoStart: true, autoPlay: true, autoReset: true, allowOverdue: false },
+  });
+  const reset = { ...before, remainingSec: 60, lastTimerUpdateAt: new Date(NOW).toISOString() };
+  const later = { ...reset, remainingSec: 59, lastTimerUpdateAt: new Date(NOW + 1_000).toISOString() };
+
+  assert.equal(deriveTimerAlertEvents([before], [reset]).length, 1);
+  assert.deepEqual(deriveTimerAlertEvents([reset], [later]), []);
+});
+
+test('the final Pomodoro break emits once when it expires and has no stale replay', () => {
+  const finalBreak = task('final-break', {
+    timerMode: 'pomodoro',
+    remainingSec: 1,
+    pomodoro: { currentCycle: 1, cycles: 1, isBreak: true, autoPlay: true, autoStart: true },
+    lastTimerUpdateAt: new Date(NOW - 1_000).toISOString(),
+  });
+  const expired = { ...finalBreak, remainingSec: 0, timerStatus: 'expired', lastTimerUpdateAt: undefined };
+
+  assert.deepEqual(deriveTimerAlertEvents([finalBreak], [expired]).map((event) => event.kind), ['pomodoro-break-ended']);
+  assert.deepEqual(deriveTimerAlertEvents([expired], [expired]), [], 'an already expired final break is not replayed');
+});
+
+test('due reminders retain the approved local pending intent cases and reject cancellation or terminal states', () => {
+  const activeTask = task('linked');
+  const deliverable = [
+    reminder('active'),
+    reminder('create', { remote: { state: 'pending', pendingOperation: 'create' } }),
+    reminder('update', { remote: { state: 'pending', pendingOperation: 'update' } }),
+    reminder('undo', { remote: { state: 'pending', pendingOperation: 'task-undo-delete', issuedAt: new Date(NOW - 1_000).toISOString() } }),
+    reminder('reopen', { remote: { state: 'pending', pendingOperation: 'task-reopen', issuedAt: new Date(NOW - 1_000).toISOString() } }),
+  ];
+  const blocked = [
+    reminder('cancel', { remote: { state: 'pending', pendingOperation: 'cancel' } }),
+    reminder('done', { remote: { state: 'pending', pendingOperation: 'task-done' } }),
+    reminder('delete', { remote: { state: 'pending', pendingOperation: 'task-delete' } }),
+    reminder('failed', { remote: { state: 'failed' } }),
+    reminder('delivered', { remote: { state: 'already-delivered' } }),
+    { id: 'legacy', markerId: 'legacy', taskId: 'linked', enabled: true, kind: 'legacy-marker', remote: { state: 'cancelled' } },
+  ];
+
+  assert.equal(deriveDueReminderAlertEvents(deliverable, [activeTask], NOW).length, deliverable.length);
+  assert.deepEqual(deriveDueReminderAlertEvents(blocked, [activeTask], NOW), []);
+});
+
+test('any active running Pomodoro work phase marks ordinary reminders quiet while visual delivery remains eligible', () => {
+  const workingTask = task('focus-task', {
+    timerMode: 'pomodoro',
+    pomodoro: { currentCycle: 0, isBreak: false, autoPlay: true, autoStart: true },
+  });
+  const [event] = deriveDueReminderAlertEvents([reminder('focus')], [workingTask], NOW);
+
+  assert.ok(event);
+  assert.equal(event.kind, 'reminder-due');
+  assert.equal(event.focusQuiet, true);
+  assert.equal(event.soundAllowed, true, 'Focus policy, rather than the task setting, decides quiet delivery');
+});
+
+test('a paused Pomodoro task does not quiet an ordinary reminder', () => {
+  const pausedWork = task('paused-focus', {
+    timerMode: 'pomodoro',
+    timerStatus: 'paused',
+    pomodoro: { currentCycle: 0, isBreak: false, autoPlay: true, autoStart: true },
+  });
+  const [event] = deriveDueReminderAlertEvents([reminder('paused-focus')], [pausedWork], NOW);
+
+  assert.ok(event);
+  assert.equal(event.focusQuiet, false);
+});
+
+test('restored daily and weekly linked reminders observe only their next future occurrence without rewriting the canonical schedule', () => {
+  const linkedTask = task('restored-task');
+  const restoreAt = '2026-12-08T11:30:00.000Z';
+  const cases = [
+    { cadence: 'daily', originalDate: '2026-12-01', expected: '2026-12-09T10:00:00.000Z', operation: 'task-undo-delete' },
+    { cadence: 'weekly', originalDate: '2026-12-01', expected: '2026-12-15T10:00:00.000Z', operation: 'task-reopen' },
+  ];
+
+  for (const fixture of cases) {
+    const canonical = reminder(`restored-${fixture.cadence}`, {
+      taskId: linkedTask.id,
+      schedule: {
+        cadence: fixture.cadence,
+        localDate: fixture.originalDate,
+        localTime: '10:00',
+        timeZone: 'UTC',
+        nextOccurrenceAt: `${fixture.originalDate}T10:00:00.000Z`,
+      },
+      remote: { state: 'pending', pendingOperation: fixture.operation, issuedAt: restoreAt },
+    });
+    const before = structuredClone(canonical);
+    const observation = getReminderObservation(canonical, [linkedTask], new Date(NOW).toISOString());
+
+    assert.ok(observation, fixture.cadence);
+    assert.equal(observation.schedule.nextOccurrenceAt, fixture.expected);
+    assert.deepEqual(canonical, before, 'open-tab observation never mutates the server schedule or pending receipt');
+    assert.deepEqual(deriveDueReminderAlertEvents([{ ...canonical, schedule: observation.schedule }], [linkedTask], NOW), [], 'the missed canonical occurrence is never replayed');
+    assert.equal(
+      deriveDueReminderAlertEvents([{ ...canonical, schedule: observation.schedule }], [linkedTask], Date.parse(fixture.expected)).length,
+      1,
+      'the first genuinely future occurrence remains locally observable',
+    );
+  }
+});
+
+test('a changed restore intent selects a fresh future recurrence and disabled or consumed once records have no observation fallback', () => {
+  const linkedTask = task('intent-task');
+  const base = reminder('intent-daily', {
+    taskId: linkedTask.id,
+    schedule: { cadence: 'daily', localDate: '2026-12-01', localTime: '10:00', timeZone: 'UTC', nextOccurrenceAt: '2026-12-01T10:00:00.000Z' },
+    remote: { state: 'pending', pendingOperation: 'task-reopen', issuedAt: '2026-12-08T09:00:00.000Z' },
+  });
+  const changedIntent = { ...base, remote: { ...base.remote, issuedAt: '2026-12-09T11:00:00.000Z' } };
+  const openedAt = '2026-12-08T00:00:00.000Z';
+
+  assert.equal(getReminderObservation(base, [linkedTask], openedAt)?.schedule.nextOccurrenceAt, '2026-12-08T10:00:00.000Z');
+  assert.equal(getReminderObservation(changedIntent, [linkedTask], openedAt)?.schedule.nextOccurrenceAt, '2026-12-10T10:00:00.000Z', 'a newer restore intent cannot reuse an older cached occurrence');
+
+  const consumedOnce = reminder('consumed-once', {
+    taskId: linkedTask.id,
+    schedule: { cadence: 'once', localDate: '2026-12-01', localTime: '10:00', timeZone: 'UTC', nextOccurrenceAt: '2026-12-01T10:00:00.000Z' },
+    remote: { state: 'already-delivered' },
+  });
+  const disabledFuture = reminder('disabled-future', { enabled: false, taskId: linkedTask.id, schedule: { cadence: 'once', localDate: '2026-12-12', localTime: '10:00', timeZone: 'UTC', nextOccurrenceAt: '2026-12-12T10:00:00.000Z' } });
+  const normalFuture = reminder('normal-future', { taskId: linkedTask.id, schedule: { cadence: 'once', localDate: '2026-12-12', localTime: '10:00', timeZone: 'UTC', nextOccurrenceAt: '2026-12-12T10:00:00.000Z' } });
+
+  assert.equal(getReminderObservation(consumedOnce, [linkedTask], openedAt), null);
+  assert.equal(getReminderObservation(disabledFuture, [linkedTask], openedAt), null);
+  assert.equal(getReminderObservation(normalFuture, [linkedTask], openedAt)?.schedule.nextOccurrenceAt, normalFuture.schedule.nextOccurrenceAt);
+});

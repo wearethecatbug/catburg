@@ -347,6 +347,13 @@ body {
 .timetag-toast-close { display: grid; width: 2.25rem; place-items: center; border-radius: .5rem; color: var(--tt-muted); }
 .timetag-toast-close:hover { background: var(--tt-soft); color: var(--tt-text); }
 
+.timetag-settings-hint { margin: .4rem 0 .65rem; color: var(--tt-muted); font-size: .8125rem; line-height: 1.4; }
+.timetag-alert-event { display: grid; gap: .45rem; margin: .75rem 0; border: 1px solid var(--tt-line); border-radius: .625rem; padding: .625rem .75rem; }
+.timetag-alert-event legend { padding-inline: .25rem; color: var(--tt-text); font-size: .875rem; font-weight: 600; }
+.timetag-alert-event label { display: flex; align-items: center; gap: .5rem; color: var(--tt-text); font-size: .8125rem; }
+.timetag-settings-inline-button { min-height: 2.25rem; border: 1px solid var(--tt-line); border-radius: .5rem; padding: .4rem .65rem; background: var(--tt-soft); color: var(--tt-accent); font-size: .8125rem; font-weight: 600; }
+.timetag-settings-inline-button:hover { background: var(--tt-hover); }
+
 /* Keep the header, navigation, and work-area anchor in one layout mode through the 600px fit boundary. */
 @media (max-width: 640px) {
   .timetag-navigation-shell,

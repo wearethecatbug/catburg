@@ -6,4 +6,6 @@ export { FilterDropdown, InlineFilterPanel } from './list-filter';
 export { BulkActionsBar } from './bulk-actions';
 export { AddTaskInput } from './task-composer';
 export { ReminderEditor, RemindersScreen, buildReminderCancellation } from './reminders';
+export { NotificationSettings, useLocalAlertDelivery, useNotificationPreferences } from './notifications';
+export type { NotificationPreferences } from './notifications';
 

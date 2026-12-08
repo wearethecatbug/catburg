@@ -11,6 +11,7 @@ import { DURATION_PRESETS, type TimerPresetSettings } from '@/domain/timer.prese
 import type { TimerRuntime } from '@/domain/timer.runtime';
 import type { TimerModePreferences } from '@/features/theme/useThemePreference';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
+import { NotificationSettings, type NotificationPreferences } from '@/features/notifications';
 
 interface HeaderProps {
   appearance: Appearance;
@@ -21,6 +22,7 @@ interface HeaderProps {
   timerRuntime: TimerRuntime;
   density: Density;
   nightShiftLampOn: boolean;
+  notificationPreferences: NotificationPreferences;
   theme: ThemeId;
   onAppearanceChange: (appearance: Appearance) => void;
   onDefaultDurationChange: (minutes: number) => void;
@@ -30,6 +32,7 @@ interface HeaderProps {
   onTimerRuntimeChange: (value: TimerRuntime) => void;
   onDensityChange: (density: Density) => void;
   onNightShiftLampChange: (enabled: boolean) => void;
+  onNotificationPreferencesChange: (value: NotificationPreferences) => void;
   children?: React.ReactNode;
 }
 
@@ -70,6 +73,7 @@ export function Header({
   timerRuntime,
   density,
   nightShiftLampOn,
+  notificationPreferences,
   theme,
   onAppearanceChange,
   onDefaultDurationChange,
@@ -79,6 +83,7 @@ export function Header({
   onTimerRuntimeChange,
   onDensityChange,
   onNightShiftLampChange,
+  onNotificationPreferencesChange,
   children,
 }: HeaderProps) {
   const [localDay, setLocalDay] = useState<{ dateTime: string; label: string } | null>(null);
@@ -326,6 +331,7 @@ export function Header({
             <TimerPresetsSettings defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} />
             <TimerRuntimeSettings timerRuntime={timerRuntime} onChange={onTimerRuntimeChange} />
           </section>
+          <NotificationSettings preferences={notificationPreferences} onChange={onNotificationPreferencesChange} />
           <WorkspaceSettings />
       </dialog>
     </header>
