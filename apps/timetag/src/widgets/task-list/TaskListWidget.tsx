@@ -298,6 +298,7 @@ export function TaskListWidget() {
         label: 'View Done',
         emphasis: 'quiet' as const,
         onClick: () => {
+          setScreen('tasks');
           if (viewCompletedGroup) viewTaskGroup(receipt.targets.map((target) => target.id), 'done');
           else viewTaskById(receipt.targets[0].id, 'done');
           requestAnimationFrame(() => {
