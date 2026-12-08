@@ -3,6 +3,7 @@
 import { useEffect, useCallback, useRef } from 'react';
 
 interface KeyboardShortcuts {
+  enabled?: boolean;
   onAddFocus?: () => void;
   onSearchFocus?: () => void;
   onSearchClear?: () => void;
@@ -16,6 +17,7 @@ interface KeyboardShortcuts {
  * - Esc: Clear search / close modals
  */
 export function useKeyboardShortcuts({
+  enabled = true,
   onAddFocus,
   onSearchFocus,
   onSearchClear,
@@ -23,7 +25,7 @@ export function useKeyboardShortcuts({
 }: KeyboardShortcuts) {
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (!enabled || event.defaultPrevented) return;
 
       if ((event.ctrlKey || event.metaKey) && event.key === 'k') {
         event.preventDefault();
@@ -42,7 +44,7 @@ export function useKeyboardShortcuts({
         return;
       }
     },
-    [onAddFocus, onSearchFocus, onSearchClear, onEscape],
+    [enabled, onAddFocus, onSearchFocus, onSearchClear, onEscape],
   );
 
   useEffect(() => {

@@ -369,6 +369,7 @@ export function TaskListWidget() {
 
   // Keyboard shortcuts
   useKeyboardShortcuts({
+    enabled: screen === 'tasks',
     onAddFocus: () => addInputRef.current?.focus(),
     onSearchFocus: () => searchInputRef.current?.focus(),
     onSearchClear: () => {
@@ -482,6 +483,7 @@ export function TaskListWidget() {
     if (!current || current.kind !== 'scheduled') return;
     const saved = persistence.kind === 'ready' && saveReminder(buildReminderCancellation(current, new Date().toISOString(), generateId()));
     if (!saved) setReminderActionError('Cancellation could not be saved locally. Resolve storage and try again.');
+    else setReminderActionError(null);
     requestAnimationFrame(() => {
       if (saved && trigger.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
       else newReminderRef.current?.focus({ preventScroll: true });
