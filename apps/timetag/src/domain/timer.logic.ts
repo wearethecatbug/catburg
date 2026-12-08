@@ -337,6 +337,64 @@ export function tickTimerWithBoundaries(task: Task, nowIso: string): { patch: Pa
   return { patch: tickTimerInternal(task, nowIso, boundaries), boundaries };
 }
 
+function samePomodoroState(left: Task, right: Task): boolean {
+  const leftPomodoro = getActivePomodoroConfig(left.pomodoro);
+  const rightPomodoro = getActivePomodoroConfig(right.pomodoro);
+  if (!leftPomodoro || !rightPomodoro) return false;
+  return leftPomodoro.cycles === rightPomodoro.cycles
+    && leftPomodoro.workDurationMin === rightPomodoro.workDurationMin
+    && leftPomodoro.shortBreakMin === rightPomodoro.shortBreakMin
+    && leftPomodoro.longBreakMin === rightPomodoro.longBreakMin
+    && leftPomodoro.currentCycle === rightPomodoro.currentCycle
+    && leftPomodoro.isBreak === rightPomodoro.isBreak
+    && leftPomodoro.autoStartBreakAfterFocus === rightPomodoro.autoStartBreakAfterFocus
+    && leftPomodoro.autoStartFocusAfterBreak === rightPomodoro.autoStartFocusAfterBreak;
+}
+
+/**
+ * Recover Pomodoro phase boundaries from an accepted live peer snapshot only
+ * when replaying the local running timer reaches that exact peer timer state.
+ * This keeps snapshot reconciliation from treating a reset or edited timer as
+ * an elapsed phase transition.
+ */
+export function recoverPomodoroBoundariesFromSnapshot(previous: Task, snapshot: Task, liveNowIso: string): TimerPhaseBoundary[] {
+  if (
+    previous.id !== snapshot.id ||
+    previous.status !== 'active' ||
+    snapshot.status !== 'active' ||
+    previous.timerMode !== 'pomodoro' ||
+    snapshot.timerMode !== 'pomodoro' ||
+    previous.timerStatus !== 'running'
+  ) return [];
+
+  const liveNow = Date.parse(liveNowIso);
+  // Running snapshots retain their authoritative timer anchor. A phase that
+  // intentionally stops after its boundary records the same instant in
+  // updatedAt instead. An expired snapshot can use the receiving live clock
+  // only when its unchanged update timestamp proves the same timer lineage.
+  const endpoint = snapshot.lastTimerUpdateAt
+    ?? (snapshot.timerStatus === 'paused'
+      ? snapshot.updatedAt
+      : snapshot.timerStatus === 'expired' && snapshot.updatedAt === previous.updatedAt
+        ? liveNowIso
+        : undefined);
+  if (!endpoint || !Number.isFinite(Date.parse(endpoint)) || !Number.isFinite(liveNow) || Date.parse(endpoint) > liveNow) return [];
+
+  const result = tickTimerWithBoundaries(previous, endpoint);
+  if (!result.patch || result.boundaries.length === 0) return [];
+  const derived = { ...previous, ...result.patch };
+  if (
+    derived.remainingSec !== snapshot.remainingSec ||
+    derived.originalDurationSec !== snapshot.originalDurationSec ||
+    derived.timerStatus !== snapshot.timerStatus ||
+    derived.lastTimerUpdateAt !== snapshot.lastTimerUpdateAt ||
+    derived.pausedTimerRemainderMs !== snapshot.pausedTimerRemainderMs ||
+    !samePomodoroState(derived, snapshot)
+  ) return [];
+
+  return result.boundaries;
+}
+
 export function formatMmSs(totalSec: number): string {
   const isNegative = totalSec < 0;
   const sec = Math.abs(Math.floor(totalSec));

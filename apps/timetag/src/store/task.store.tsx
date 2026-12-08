@@ -26,6 +26,7 @@ import {
   shouldTickTimer,
   tickTimer,
   tickTimerWithBoundaries,
+  recoverPomodoroBoundariesFromSnapshot,
 } from '@/domain/timer.logic';
 import {
   DEFAULT_TIMER_RUNTIME,
@@ -1222,17 +1223,24 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     const now = new Date();
     const nowIso = now.toISOString();
     const timerPhaseBoundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> = [];
-    const reconciledTasks = snapshot.tasks.map((task) => (
-      isRunnableTask(task) && (
+    const previousTasks = live ? new Map(stateRef.current.tasks.map((task) => [task.id, task])) : undefined;
+    const reconciledTasks = snapshot.tasks.map((task) => {
+      const recoveredBoundaries = live
+        ? recoverPomodoroBoundariesFromSnapshot(previousTasks?.get(task.id) ?? task, task, nowIso)
+        : [];
+      const result = isRunnableTask(task) && (
         shouldTickTimer(task) || (task.timerMode === 'deadline' && isCanonicalIsoTimestamp(task.targetAt))
       )
-        ? (() => {
-          const result = live ? tickTimerWithBoundaries(task, nowIso) : { patch: tickTimer(task, nowIso), boundaries: [] };
-          if (live) result.boundaries.forEach((boundary) => timerPhaseBoundaries.push({ taskId: task.id, ...boundary }));
-          return { ...task, ...(result.patch ?? {}) };
-        })()
-        : task
-    ));
+        ? (live ? tickTimerWithBoundaries(task, nowIso) : { patch: tickTimer(task, nowIso), boundaries: [] })
+        : { patch: null, boundaries: [] };
+      if (live) {
+        // Recovered boundaries end at the accepted snapshot's timer state.
+        // The ordinary tick begins from that state and can only add later ones.
+        recoveredBoundaries.forEach((boundary) => timerPhaseBoundaries.push({ taskId: task.id, ...boundary }));
+        result.boundaries.forEach((boundary) => timerPhaseBoundaries.push({ taskId: task.id, ...boundary }));
+      }
+      return result.patch ? { ...task, ...result.patch } : task;
+    });
     taskOrdersRef.current = new Map(reconciledTasks.map((task, index) => [task.id, index]));
     nextTaskOrderRef.current = -1;
     applyAction({

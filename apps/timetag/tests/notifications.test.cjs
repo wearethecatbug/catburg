@@ -6,7 +6,7 @@ const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-mod
 const subjectPath = path.join(appRoot, 'src', 'features', 'notifications', 'notification-events.ts');
 const { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation } = loadTypeScriptModule(subjectPath);
 const timerPath = path.join(appRoot, 'src', 'domain', 'timer.logic.ts');
-const { tickTimer, tickTimerWithBoundaries } = loadTypeScriptModule(timerPath);
+const { tickTimer, tickTimerWithBoundaries, recoverPomodoroBoundariesFromSnapshot } = loadTypeScriptModule(timerPath);
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z');
 const DUE = new Date(NOW).toISOString();
@@ -103,6 +103,114 @@ test('a delayed Pomodoro tick publishes the recent break boundary after crossing
     'the event mapper preserves the work boundary for a channel policy that does not use the later break boundary',
   );
   assert.deepEqual(tickTimerWithBoundaries(after, new Date(NOW + 63_000).toISOString()).boundaries, [], 'the next tick does not replay either crossed boundary');
+});
+
+test('a live peer snapshot recovers the canonical work boundary that its silent hydration already crossed', () => {
+  const anchor = new Date(NOW).toISOString();
+  const previous = task('peer-work-boundary', {
+    timerMode: 'pomodoro',
+    remainingSec: 1,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: anchor,
+    pomodoro: {
+      cycles: 2,
+      workDurationMin: 1,
+      shortBreakMin: 1,
+      longBreakMin: 1,
+      currentCycle: 0,
+      isBreak: false,
+      autoStartBreakAfterFocus: true,
+      autoStartFocusAfterBreak: true,
+      autoPlay: true,
+    },
+  });
+  const peerSnapshot = {
+    ...previous,
+    remainingSec: 59,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: new Date(NOW + 2_000).toISOString(),
+    updatedAt: new Date(NOW + 2_000).toISOString(),
+    pomodoro: { ...previous.pomodoro, currentCycle: 1, isBreak: true },
+  };
+
+  assert.deepEqual(
+    recoverPomodoroBoundariesFromSnapshot(previous, peerSnapshot, new Date(NOW + 2_000).toISOString()),
+    [{ kind: 'work-ended', at: new Date(NOW + 1_000).toISOString() }],
+    'the recovered event keeps the canonical boundary identity used by a normal tick',
+  );
+});
+
+test('a reset or changed Pomodoro lineage cannot manufacture a live peer boundary', () => {
+  const anchor = new Date(NOW).toISOString();
+  const previous = task('peer-reset', {
+    timerMode: 'pomodoro',
+    remainingSec: 1,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: anchor,
+    pomodoro: {
+      cycles: 2,
+      workDurationMin: 1,
+      shortBreakMin: 1,
+      longBreakMin: 1,
+      currentCycle: 0,
+      isBreak: false,
+      autoStartBreakAfterFocus: true,
+      autoStartFocusAfterBreak: true,
+      autoPlay: true,
+    },
+  });
+  const resetSnapshot = {
+    ...previous,
+    remainingSec: 120,
+    originalDurationSec: 120,
+    lastTimerUpdateAt: new Date(NOW + 2_000).toISOString(),
+    pomodoro: { ...previous.pomodoro, workDurationMin: 2, isBreak: false },
+  };
+
+  assert.deepEqual(
+    recoverPomodoroBoundariesFromSnapshot(previous, resetSnapshot, new Date(NOW + 2_000).toISOString()),
+    [],
+    'a changed configuration is a new lineage, not a delayed completion',
+  );
+});
+
+test('a live peer terminal final-break snapshot preserves its prior-anchor boundary without crossing into a new epoch', () => {
+  const anchor = new Date(NOW).toISOString();
+  const previous = task('peer-final-break', {
+    timerMode: 'pomodoro',
+    remainingSec: 2,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: anchor,
+    pomodoro: {
+      cycles: 1,
+      workDurationMin: 1,
+      shortBreakMin: 1,
+      longBreakMin: 1,
+      currentCycle: 1,
+      isBreak: true,
+      autoStartBreakAfterFocus: true,
+      autoStartFocusAfterBreak: true,
+      autoPlay: true,
+    },
+  });
+  const terminalSnapshot = {
+    ...previous,
+    remainingSec: 0,
+    timerStatus: 'expired',
+    lastTimerUpdateAt: undefined,
+  };
+  const liveAt = new Date(NOW + 7_000).toISOString();
+
+  assert.deepEqual(
+    recoverPomodoroBoundariesFromSnapshot(previous, terminalSnapshot, liveAt),
+    [{ kind: 'break-ended', at: new Date(NOW + 2_000).toISOString() }],
+    'a terminal peer state has the same boundary identity as the running timer that reached it',
+  );
+  assert.deepEqual(
+    recoverPomodoroBoundariesFromSnapshot(previous, { ...terminalSnapshot, updatedAt: liveAt }, liveAt),
+    [],
+    'a new epoch cannot be inferred as a late final-break completion',
+  );
 });
 
 test('explicit task sound opt-out survives globally enabled alert defaults', () => {

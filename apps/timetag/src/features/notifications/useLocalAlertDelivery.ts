@@ -81,12 +81,19 @@ function playShortTone(context: AudioContext | null): boolean {
     gain.gain.setValueAtTime(0.045, context.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.12);
     oscillator.connect(gain).connect(context.destination);
-    oscillator.start(); oscillator.stop(context.currentTime + 0.12);
+    oscillator.start();
+    try { oscillator.stop(context.currentTime + 0.12); } catch { /* A started tone remains an accepted audible delivery. */ }
     return true;
   } catch {
     // Browser autoplay or audio policy can reject a non-essential alert.
     return false;
   }
+}
+
+interface QueuedVisualEvent {
+  event: LocalAlertEvent;
+  claimed: boolean;
+  claiming?: Promise<boolean>;
 }
 
 export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, preferences, showToast }: {
@@ -103,8 +110,8 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   const audioContextRef = useRef<AudioContext | null>(null);
   const localSchedulesRef = useRef(new Map<string, { source: string; schedule: ReminderSchedule }>());
   const consumedOnceRef = useRef(new Set<string>());
-  const hiddenReminderEventsRef = useRef(new Map<string, LocalAlertEvent>());
-  const hiddenTimerEventsRef = useRef(new Map<string, LocalAlertEvent>());
+  const hiddenReminderEventsRef = useRef(new Map<string, QueuedVisualEvent>());
+  const hiddenTimerEventsRef = useRef(new Map<string, QueuedVisualEvent>());
   const flushDeferredRemindersRef = useRef<() => void>(() => {});
   const focusWorking = tasks.some((task) => task.status === 'active' && task.timerMode === 'pomodoro' && task.timerStatus === 'running' && task.pomodoro?.isBreak === false);
   const reminderVisual = preferences.alerts['reminder-due'].visual;
@@ -133,38 +140,59 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     const quietReminder = preferences.focusMode && event.kind === 'reminder-due' && focusWorking;
     const soundAllowed = setting.sound && event.soundAllowed && !quietReminder;
     if (setting.visual) {
-      void claimVisualAlert(event.id, true).then((claimed) => { if (claimed) showToast(event.title); });
+      void claimVisualAlert(event.id, true).then((claimed) => {
+        if (!claimed) return;
+        if (document.visibilityState === 'visible') {
+          showToast(event.title);
+          return;
+        }
+        const queue = event.kind === 'reminder-due' ? hiddenReminderEventsRef.current : hiddenTimerEventsRef.current;
+        queue.set(event.kind === 'reminder-due' ? event.id : event.taskId ?? event.id, { event, claimed: true });
+      });
     }
-    // Sound and system delivery share one cross-tab transaction. Receipts are
-    // written only after the browser accepted the actual channel action.
+    // Sound and system delivery share one cross-tab transaction. Reserve their
+    // receipts before output, so storage failures cannot turn into peer replays.
     await withDeliveryLock(() => {
       const now = Date.now();
       const receipts = readReceipts(RECEIPT_KEY, RECEIPT_TTL_MS, now);
       const soundReceipt = `sound:${event.id}`;
       const systemReceipt = `system:${event.id}`;
       const audibleReceipt = `audible:${event.id}`;
-      let nextReceipts = receipts;
-      let appTonePlayed = false;
-      const setReceipt = (id: string) => {
-        nextReceipts = { ...nextReceipts, [id]: now };
+      const pendingSoundReceipt = `pending:${soundReceipt}`;
+      const pendingSystemReceipt = `pending:${systemReceipt}`;
+      const pendingAudibleReceipt = `pending:${audibleReceipt}`;
+      if (receipts[pendingSoundReceipt] !== undefined || receipts[pendingSystemReceipt] !== undefined || receipts[pendingAudibleReceipt] !== undefined) return;
+      const shouldPlayTone = soundAllowed && receipts[soundReceipt] === undefined && receipts[audibleReceipt] === undefined;
+      const shouldSendSystem = !quietReminder && setting.system && 'Notification' in window && Notification.permission === 'granted' && receipts[systemReceipt] === undefined;
+      if (!shouldPlayTone && !shouldSendSystem) return;
+      const nextReceipts = {
+        ...receipts,
+        ...(shouldPlayTone ? { [pendingSoundReceipt]: now } : {}),
+        ...(shouldSendSystem ? { [pendingSystemReceipt]: now } : {}),
+        [pendingAudibleReceipt]: now,
       };
-      if (soundAllowed && receipts[soundReceipt] === undefined && receipts[audibleReceipt] === undefined) {
-        appTonePlayed = playShortTone(audioContextRef.current);
-        if (appTonePlayed) {
-          setReceipt(soundReceipt);
-          setReceipt(audibleReceipt);
-        }
+      try {
+        window.localStorage.setItem(RECEIPT_KEY, JSON.stringify(nextReceipts));
+      } catch {
+        // A durable receipt is required before a non-visual channel may begin.
+        return;
       }
-      if (!quietReminder && setting.system && 'Notification' in window && Notification.permission === 'granted' && receipts[systemReceipt] === undefined) {
+      const appTonePlayed = shouldPlayTone && playShortTone(audioContextRef.current);
+      let systemDelivered = false;
+      if (shouldSendSystem) {
         try {
-          const silent = appTonePlayed || receipts[soundReceipt] !== undefined;
+          const silent = appTonePlayed || receipts[audibleReceipt] !== undefined;
           new Notification('TimeTag', { body: event.title, tag: event.id, silent });
-          setReceipt(systemReceipt);
-          if (!silent) setReceipt(audibleReceipt);
+          systemDelivered = true;
         } catch { /* A browser may reject this channel despite a prior grant. */ }
       }
-      if (nextReceipts === receipts) return;
-      try { window.localStorage.setItem(RECEIPT_KEY, JSON.stringify(nextReceipts)); } catch { /* A failed receipt write must not claim delivery in another tab. */ }
+      if (shouldPlayTone) delete nextReceipts[pendingSoundReceipt];
+      if (shouldSendSystem) delete nextReceipts[pendingSystemReceipt];
+      delete nextReceipts[pendingAudibleReceipt];
+      if (appTonePlayed) nextReceipts[soundReceipt] = now;
+      if (systemDelivered) nextReceipts[systemReceipt] = now;
+      if (appTonePlayed || systemDelivered) nextReceipts[audibleReceipt] = now;
+      try { window.localStorage.setItem(RECEIPT_KEY, JSON.stringify(nextReceipts)); } catch { /* Keep the reservation until its normal TTL when cleanup fails. */ }
     });
   }, [focusWorking, preferences, showToast]);
 
@@ -188,7 +216,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         return !Number.isFinite(boundary) || Date.now() - boundary <= RECEIPT_TTL_MS;
       }).forEach((event) => {
         if (document.visibilityState !== 'visible') {
-          if (preferences.alerts[event.kind].visual) hiddenTimerEventsRef.current.set(event.taskId ?? event.id, event);
+          if (preferences.alerts[event.kind].visual) hiddenTimerEventsRef.current.set(event.taskId ?? event.id, { event, claimed: false });
         }
         void deliver(event);
       });
@@ -196,24 +224,45 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   }, [deliver, preferences.alerts, tasks, timerTickRevision, timerPhaseBoundaries]);
 
   useEffect(() => {
+    const claimQueuedVisual = (queued: QueuedVisualEvent): Promise<boolean> => {
+      if (queued.claimed) return Promise.resolve(true);
+      if (queued.claiming) return queued.claiming;
+      const claim = claimVisualAlert(queued.event.id, true).then((claimed) => {
+        if (claimed) queued.claimed = true;
+        return queued.claimed;
+      }).finally(() => {
+        queued.claiming = undefined;
+      });
+      queued.claiming = claim;
+      return claim;
+    };
     const flushHiddenReminders = () => {
       if (document.visibilityState !== 'visible') return;
       const pending = [...hiddenReminderEventsRef.current.values(), ...hiddenTimerEventsRef.current.values()]
-        .filter((event) => preferences.alerts[event.kind].visual);
-      hiddenReminderEventsRef.current.clear();
-      hiddenTimerEventsRef.current.clear();
+        .filter(({ event }) => preferences.alerts[event.kind].visual);
       if (pending.length === 0) return;
-      void Promise.all(pending.map(async (event) => ({ event, claimed: await claimVisualAlert(event.id, true) }))).then((results) => {
-        const claimedTimers = results.filter(({ event, claimed }) => claimed && event.kind !== 'reminder-due');
-        const missedReminders = results.filter(({ event, claimed }) => claimed && event.kind === 'reminder-due').length;
-        claimedTimers.forEach(({ event }) => showToast(event.title));
+      void Promise.all(pending.map(async (queued) => {
+        return { queued, claimed: await claimQueuedVisual(queued) };
+      })).then((results) => {
+        if (document.visibilityState !== 'visible') return;
+        const presented = results.filter(({ queued, claimed }) => {
+          const { event } = queued;
+          const queue = event.kind === 'reminder-due' ? hiddenReminderEventsRef.current : hiddenTimerEventsRef.current;
+          const key = event.kind === 'reminder-due' ? event.id : event.taskId ?? event.id;
+          if (queue.get(key) !== queued) return false;
+          queue.delete(key);
+          return claimed;
+        });
+        const claimedTimers = presented.filter(({ queued }) => queued.event.kind !== 'reminder-due');
+        const missedReminders = presented.filter(({ queued }) => queued.event.kind === 'reminder-due').length;
+        claimedTimers.forEach(({ queued }) => showToast(queued.event.title));
         if (missedReminders > 0) showToast(`Missed ${missedReminders} reminder${missedReminders === 1 ? '' : 's'}`);
       });
     };
     const discardPeerVisualReceipt = (event: StorageEvent) => {
       if (event.storageArea !== window.localStorage || event.key !== VISUAL_RECEIPT_PULSE_KEY || typeof event.newValue !== 'string') return;
       hiddenReminderEventsRef.current.delete(event.newValue);
-      hiddenTimerEventsRef.current.forEach((queued, key) => { if (queued.id === event.newValue) hiddenTimerEventsRef.current.delete(key); });
+      hiddenTimerEventsRef.current.forEach((queued, key) => { if (queued.event.id === event.newValue) hiddenTimerEventsRef.current.delete(key); });
     };
     flushDeferredRemindersRef.current = flushHiddenReminders;
     document.addEventListener('visibilitychange', flushHiddenReminders);
@@ -254,12 +303,12 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       };
       freshEvents.forEach((event) => {
         advance(event);
-        if (reminderVisual && document.visibilityState !== 'visible') hiddenReminderEventsRef.current.set(event.id, event);
+        if (reminderVisual && document.visibilityState !== 'visible') hiddenReminderEventsRef.current.set(event.id, { event, claimed: false });
         void deliver(event);
       });
       staleEvents.forEach((event) => {
         advance(event);
-        if (reminderVisual) hiddenReminderEventsRef.current.set(event.id, event);
+        if (reminderVisual) hiddenReminderEventsRef.current.set(event.id, { event, claimed: false });
       });
       if (staleEvents.length > 0 && reminderVisual && document.visibilityState === 'visible') {
         flushDeferredRemindersRef.current();
