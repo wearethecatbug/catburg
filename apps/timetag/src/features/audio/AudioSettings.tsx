@@ -1,0 +1,181 @@
+'use client';
+
+import { useEffect, useId, useRef, useState } from 'react';
+import type { AlertEventKind } from '@/features/notifications/notification-events';
+import { BUILTIN_SOUNDS, isBuiltinSoundId } from './audio-catalog';
+import type { AudioSelection } from './audio-preferences';
+import type { TimeTagAudio } from './useTimeTagAudio';
+import styles from './AudioSettings.module.css';
+
+const EVENT_ROWS: ReadonlyArray<{ kind: AlertEventKind; label: string; help: string }> = [
+  { kind: 'timer-ended', label: 'Timer ends', help: 'Used when a Duration timer ends or a Pomodoro work session finishes.' },
+  { kind: 'pomodoro-break-ended', label: 'Pomodoro break ends', help: 'Used when a short or long Pomodoro break finishes.' },
+  { kind: 'reminder-due', label: 'Reminder due', help: 'Used for one-time, repeating, task-linked, and deadline reminder alerts.' },
+];
+
+type StagedImport = { kind: AlertEventKind; file: File };
+
+function selectionValue(selection: AudioSelection): string {
+  if (selection.kind === 'builtin') return `builtin:${selection.id}`;
+  if (selection.kind === 'local') return `local:${selection.id}`;
+  return 'none';
+}
+
+function selectionFromValue(value: string): AudioSelection {
+  if (value === 'none') return { kind: 'none' };
+  const separator = value.indexOf(':');
+  if (separator < 1) return { kind: 'none' };
+  const kind = value.slice(0, separator);
+  const id = value.slice(separator + 1);
+  if (kind === 'builtin' && isBuiltinSoundId(id)) return { kind: 'builtin', id };
+  return kind === 'local' && id ? { kind: 'local', id } : { kind: 'none' };
+}
+
+export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
+  audio: TimeTagAudio;
+  arrivedFromAlerts: boolean;
+  onReturnToAlerts: () => void;
+}) {
+  const { preferences, ready, previewing, update, selectSound, validateImport, saveImportedSound, preview, stopPreview } = audio;
+  const [stagedImport, setStagedImport] = useState<StagedImport | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isSaving, setSaving] = useState(false);
+  const sequenceRef = useRef(0);
+  const previewSequenceRef = useRef(0);
+  const feedbackId = useId();
+
+  const clearTransientState = () => {
+    sequenceRef.current += 1;
+    previewSequenceRef.current += 1;
+    setStagedImport(null);
+    setError(null);
+    setFeedback(null);
+    stopPreview();
+  };
+
+  useEffect(() => {
+    if (!preferences.muted) return;
+    stopPreview();
+  }, [preferences.muted, stopPreview]);
+
+  useEffect(() => () => {
+    sequenceRef.current += 1;
+    previewSequenceRef.current += 1;
+    stopPreview();
+  }, [stopPreview]);
+
+  const updatePreference = (action: () => void, failure: string) => {
+    setError(null);
+    setFeedback(null);
+    try { action(); }
+    catch { setError(failure); }
+  };
+
+  const handleImport = async (kind: AlertEventKind, file: File | undefined) => {
+    if (!file) return;
+    const token = ++sequenceRef.current;
+    setStagedImport(null);
+    setError(null);
+    setFeedback(null);
+    try {
+      await validateImport(file);
+      if (token !== sequenceRef.current) return;
+      setStagedImport({ kind, file });
+      setFeedback(`${file.name} is ready to preview. Choose Use this sound to assign it.`);
+    } catch {
+      if (token !== sequenceRef.current) return;
+      setError('This file could not be imported. Your current sound selection was kept. Choose an MP3 file and try again.');
+    }
+  };
+
+  const handlePreview = async (kind: AlertEventKind) => {
+    const token = ++previewSequenceRef.current;
+    setError(null);
+    setFeedback(null);
+    const file = stagedImport?.kind === kind ? stagedImport.file : undefined;
+    try {
+      const played = await preview(kind, file);
+      if (token !== previewSequenceRef.current) return;
+      if (!played && !preferences.muted) setFeedback('This sound could not start in this browser.');
+    } catch {
+      if (token === previewSequenceRef.current) setError('This sound could not be previewed. Your current sound selection was kept.');
+    }
+  };
+
+  const handleStopPreview = () => {
+    previewSequenceRef.current += 1;
+    stopPreview();
+  };
+
+  const handleMuteChange = (muted: boolean) => {
+    if (muted) previewSequenceRef.current += 1;
+    updatePreference(() => update({ muted }), 'Sound preference could not be saved.');
+  };
+
+  const handleUseStagedSound = async () => {
+    if (!stagedImport || isSaving) return;
+    const { kind, file } = stagedImport;
+    const token = ++sequenceRef.current;
+    previewSequenceRef.current += 1;
+    setError(null);
+    setSaving(true);
+    try {
+      await saveImportedSound(kind, file);
+      if (token !== sequenceRef.current) return;
+      setStagedImport(null);
+      setFeedback(`${file.name} is now used for ${EVENT_ROWS.find((row) => row.kind === kind)?.label.toLowerCase() ?? 'this alert'}.`);
+    } catch {
+      if (token !== sequenceRef.current) return;
+      setError('The sound could not be saved on this device. Your current sound selection was kept.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReturn = () => {
+    clearTransientState();
+    onReturnToAlerts();
+  };
+
+  return <section className={`timetag-settings-section ${styles.audioSection}`} aria-labelledby="timetag-settings-audio">
+    <h3 id="timetag-settings-audio" tabIndex={-1}>Audio</h3>
+    <section className="timetag-settings-group" aria-labelledby="timetag-audio-controls">
+      <h4 id="timetag-audio-controls">TimeTag sounds</h4>
+      <label className="timetag-settings-row timetag-settings-toggle"><span>Mute all TimeTag sounds</span><input type="checkbox" checked={preferences.muted} disabled={!ready} onChange={(event) => handleMuteChange(event.target.checked)} /></label>
+      <label className="timetag-settings-row"><span>Volume <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} disabled={!ready} onChange={(event) => updatePreference(() => update({ volume: Number(event.target.value) }), 'Sound preference could not be saved.')} aria-label="TimeTag sound volume" /></label>
+      <p className="timetag-settings-hint">This controls sounds played inside TimeTag. System notifications use your device settings and may be silent.</p>
+    </section>
+    <section className="timetag-settings-group" aria-label="Choose sounds for alert events">
+      {EVENT_ROWS.map(({ kind, label, help }) => {
+        const selection = preferences.selections[kind];
+        const isPreviewing = previewing === kind;
+        const staged = stagedImport?.kind === kind ? stagedImport : null;
+        const missingLocalId = selection.kind === 'local' && !preferences.localSounds.some((sound) => sound.id === selection.id) ? selection.id : null;
+        return <fieldset key={kind} className={styles.eventRow}>
+          <legend>{label}</legend>
+          <p className={styles.fileNote}>{help}</p>
+          <div className={styles.controlRow}>
+            <select aria-label={`${label} sound`} value={selectionValue(selection)} disabled={!ready || isSaving} onChange={(event) => updatePreference(() => selectSound(kind, selectionFromValue(event.target.value)), 'Sound preference could not be saved.')}>
+              <option value="none">No sound</option>
+              {BUILTIN_SOUNDS.map((sound) => <option key={sound.id} value={`builtin:${sound.id}`}>{sound.label}</option>)}
+              {preferences.localSounds.map((sound) => <option key={sound.id} value={`local:${sound.id}`}>{sound.name}</option>)}
+              {missingLocalId && <option value={`local:${missingLocalId}`}>Unavailable local sound</option>}
+            </select>
+            <button type="button" className={styles.previewButton} disabled={!ready || (!staged && selection.kind === 'none') || (preferences.muted && !isPreviewing)} onClick={() => { if (isPreviewing) handleStopPreview(); else void handlePreview(kind); }} aria-label={`${isPreviewing ? 'Stop preview' : 'Preview'} ${label} sound`} aria-describedby={feedbackId}>
+              {isPreviewing ? 'Stop' : '▶ Preview'}
+            </button>
+          </div>
+          <label className={styles.fileNote}>Add your sound… <input className={styles.fileInput} type="file" accept="audio/mpeg,.mp3" disabled={!ready || isSaving} aria-label={`Add an MP3 sound for ${label}`} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void handleImport(kind, file); }} /></label>
+          <p className={styles.fileNote}>Sound is saved on this device.</p>
+          {staged && <div className={styles.importActions}>
+            <button type="button" className={styles.primaryButton} disabled={isSaving} onClick={() => void handleUseStagedSound()}>{isSaving ? 'Saving…' : 'Use this sound'}</button>
+            <button type="button" className={styles.secondaryButton} disabled={isSaving} onClick={clearTransientState}>Cancel</button>
+          </div>}
+        </fieldset>;
+      })}
+    </section>
+    <p id={feedbackId} className={error ? styles.error : styles.status} role="status" aria-live="polite">{error ?? feedback}</p>
+    {arrivedFromAlerts && <div className={styles.returnRow}><button type="button" className={styles.secondaryButton} onClick={handleReturn}>Back to Alerts</button></div>}
+  </section>;
+}

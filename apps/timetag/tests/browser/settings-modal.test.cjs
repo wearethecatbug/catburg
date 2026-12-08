@@ -106,8 +106,45 @@ function runtimeControls(dialog) {
   };
 }
 
-function notificationTabStops(dialog) {
-  return dialog.locator('section[aria-labelledby="timetag-settings-notifications"] input:not(:disabled), section[aria-labelledby="timetag-settings-notifications"] button:not(:disabled)');
+async function enabledTabStops(...controls) {
+  const result = [];
+  for (const control of controls) {
+    const count = await control.count();
+    assert.ok(count <= 1, `expected at most one semantic control, found ${count}`);
+    if (count === 1 && !await control.isDisabled()) result.push(control);
+  }
+  return result;
+}
+
+async function notificationAndAudioTabStops(dialog) {
+  const notifications = dialog.locator('section[aria-labelledby="timetag-settings-notifications"]');
+  const eventControls = (label) => {
+    const event = notifications.getByText(label, { exact: true }).locator('xpath=ancestor::fieldset[1]');
+    return [
+      event.getByRole('checkbox', { name: 'In-app message', exact: true }),
+      event.getByRole('checkbox', { name: 'In-app sound', exact: true }),
+      event.getByRole('checkbox', { name: 'System notification', exact: true }),
+    ];
+  };
+  const audioControls = (label) => [
+    dialog.getByLabel(`${label} sound`, { exact: true }),
+    dialog.getByRole('button', { name: `Preview ${label} sound`, exact: true }),
+    dialog.getByLabel(`Add an MP3 sound for ${label}`, { exact: true }),
+  ];
+
+  return enabledTabStops(
+    ...eventControls('Timer ends'),
+    ...eventControls('Pomodoro break ends'),
+    ...eventControls('Reminder due'),
+    notifications.getByRole('button', { name: 'Enable system notifications', exact: true }),
+    notifications.getByRole('link', { name: 'Configure sounds', exact: true }),
+    notifications.getByLabel('Quiet ordinary reminders during Pomodoro work', { exact: true }),
+    dialog.getByLabel('Mute all TimeTag sounds', { exact: true }),
+    dialog.getByLabel('TimeTag sound volume', { exact: true }),
+    ...audioControls('Timer ends'),
+    ...audioControls('Pomodoro break ends'),
+    ...audioControls('Reminder due'),
+  );
 }
 
 function presetControls(dialog) {
@@ -431,7 +468,7 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const showOverdue = dialog.getByLabel('Show overdue time');
     const presets = presetControls(dialog);
     const runtime = runtimeControls(dialog);
-    const notificationStops = notificationTabStops(dialog);
+    const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
 
@@ -468,9 +505,9 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     }
     await page.keyboard.press('Tab');
     assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
-    for (let index = 0; index < await notificationStops.count(); index += 1) {
+    for (const control of notificationAndAudioStops) {
       await page.keyboard.press('Tab');
-      assert.equal(await notificationStops.nth(index).evaluate((element) => document.activeElement === element), true);
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
     }
     await page.keyboard.press('Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
@@ -484,8 +521,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     await page.keyboard.press('Shift+Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
-    for (let index = (await notificationStops.count()) - 1; index >= 0; index -= 1) {
-      assert.equal(await notificationStops.nth(index).evaluate((element) => document.activeElement === element), true);
+    for (const control of [...notificationAndAudioStops].reverse()) {
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
       await page.keyboard.press('Shift+Tab');
     }
     assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
@@ -542,15 +579,15 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     const showOverdue = dialog.getByLabel('Show overdue time');
     const presets = presetControls(dialog);
     const runtime = runtimeControls(dialog);
-    const notificationStops = notificationTabStops(dialog);
+    const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
 
     // The heading uses tabIndex=-1 so removal can announce its result. It is
-    // not part of the normal reverse Tab sequence, whose last controls are Notifications then Timer Mode.
+    // not part of the normal reverse Tab sequence, whose last controls are Audio then Timer Mode.
     await page.keyboard.press('Shift+Tab');
-    for (let index = (await notificationStops.count()) - 1; index >= 0; index -= 1) {
-      assert.equal(await notificationStops.nth(index).evaluate((element) => document.activeElement === element), true);
+    for (const control of [...notificationAndAudioStops].reverse()) {
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
       await page.keyboard.press('Shift+Tab');
     }
     assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
@@ -566,9 +603,9 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     }
     await page.keyboard.press('Tab');
     assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
-    for (let index = 0; index < await notificationStops.count(); index += 1) {
+    for (const control of notificationAndAudioStops) {
       await page.keyboard.press('Tab');
-      assert.equal(await notificationStops.nth(index).evaluate((element) => document.activeElement === element), true);
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
     }
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);

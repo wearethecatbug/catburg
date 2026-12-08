@@ -1,93 +1,144 @@
 'use client';
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { nextFutureOccurrence, type ReminderRecord, type ReminderSchedule } from '@/domain/reminder.contract';
 import type { Task } from '@/domain/task.types';
+import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation, type LocalAlertEvent } from './notification-events';
 import type { NotificationPreferences } from './useNotificationPreferences';
 
-const RECEIPT_KEY = 'timetag-local-alert-receipts';
 const VISUAL_RECEIPT_PULSE_KEY = 'timetag-local-alert-visual-receipt-pulse';
+const LEGACY_RECEIPT_KEY = 'timetag-local-alert-receipts';
+const RECEIPT_STORE = 'visual-receipts';
 const LOCK_NAME = 'timetag-local-alert-delivery';
 const RECEIPT_TTL_MS = 2 * 60 * 1000;
 const VISUAL_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const TIMELY_REMINDER_WINDOW_MS = 75 * 1000;
 type LockManagerLike = { request<T>(name: string, callback: () => Promise<T> | T): Promise<T> };
 
-function readReceipts(key: string, ttl: number, now = Date.now()): Record<string, number> {
+type VisualReceipt = { id: string; at: number };
+type ChannelReceipt = VisualReceipt & { sound: boolean; system: boolean; pending: boolean };
+type LegacyReceipts = Record<string, number>;
+
+function readLegacyReceipts(now: number): LegacyReceipts {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(key) ?? '{}') as Record<string, unknown>;
-    return Object.fromEntries(Object.entries(parsed)
-      .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] + ttl > now));
-  } catch { return {}; }
+    const stored = JSON.parse(window.localStorage.getItem(LEGACY_RECEIPT_KEY) ?? '{}') as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(stored)
+      .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] + RECEIPT_TTL_MS > now));
+  } catch {
+    return {};
+  }
+}
+
+function writeLegacyReceipts(receipts: LegacyReceipts): boolean {
+  try {
+    window.localStorage.setItem(LEGACY_RECEIPT_KEY, JSON.stringify(receipts));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function withReceiptDatabase<T>(action: (database: IDBDatabase) => Promise<T>): Promise<T | null> {
+  if (!('indexedDB' in window)) return null;
+  let database: IDBDatabase | undefined;
+  try {
+    database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = window.indexedDB.open('timetag-local-alerts', 1);
+      let blocked = false;
+      request.onupgradeneeded = () => {
+        const store = request.result.createObjectStore(RECEIPT_STORE, { keyPath: 'id' });
+        store.createIndex('at', 'at');
+      };
+      request.onsuccess = () => {
+        if (blocked) request.result.close();
+        else resolve(request.result);
+      };
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => {
+        blocked = true;
+        reject(new Error('Alert receipt database is blocked'));
+      };
+    });
+    return await action(database);
+  } catch {
+    return null;
+  } finally {
+    database?.close();
+  }
+}
+
+function updateReceipt<T extends VisualReceipt>(
+  database: IDBDatabase,
+  id: string,
+  update: (existing: T | undefined) => T | null,
+): Promise<T | null> {
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(RECEIPT_STORE, 'readwrite');
+    const store = transaction.objectStore(RECEIPT_STORE);
+    const request = store.get(id);
+    let committed: T | null = null;
+    request.onsuccess = () => {
+      committed = update(request.result as T | undefined);
+      if (committed) store.put(committed);
+    };
+    transaction.oncomplete = () => resolve(committed);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+function removeExpiredReceipts(database: IDBDatabase, now: number) {
+  try {
+    const cleanup = database.transaction(RECEIPT_STORE, 'readwrite');
+    const request = cleanup.objectStore(RECEIPT_STORE).index('at').openCursor(IDBKeyRange.upperBound(now - VISUAL_RECEIPT_TTL_MS));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (cursor) {
+        cursor.delete();
+        cursor.continue();
+      }
+    };
+  } catch { /* Age cleanup is best effort; receipt commit remains authoritative. */ }
 }
 async function withDeliveryLock<T>(callback: () => Promise<T> | T): Promise<T | false> {
   const lockManager = (navigator as Navigator & { locks?: LockManagerLike }).locks;
   if (!lockManager?.request) return false;
   try { return await lockManager.request(LOCK_NAME, callback); } catch { return false; }
 }
-async function claimVisualAlert(id: string, foregroundOnly: boolean): Promise<boolean> {
-  if (foregroundOnly && document.visibilityState !== 'visible') return false;
-  if (!('indexedDB' in window)) return false;
-  try {
-    const database = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = window.indexedDB.open('timetag-local-alerts', 1);
-      request.onupgradeneeded = () => {
-        const store = request.result.createObjectStore('visual-receipts', { keyPath: 'id' });
-        store.createIndex('at', 'at');
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-      request.onblocked = () => reject(new Error('visual receipt database is blocked'));
+async function claimVisualAlerts(ids: readonly string[], foregroundOnly: boolean): Promise<ReadonlySet<string>> {
+  if (foregroundOnly && document.visibilityState !== 'visible') return new Set();
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return new Set();
+  const now = Date.now();
+  const claimed = await withReceiptDatabase(async (database) => {
+    const receipts = await new Promise<ReadonlySet<string>>((resolve, reject) => {
+      const transaction = database.transaction(RECEIPT_STORE, 'readwrite');
+      const store = transaction.objectStore(RECEIPT_STORE);
+      const committed = new Set<string>();
+      uniqueIds.forEach((id) => {
+        const request = store.get(id);
+        request.onsuccess = () => {
+          const existing = request.result as VisualReceipt | undefined;
+          if (existing && existing.at + VISUAL_RECEIPT_TTL_MS > now) return;
+          store.put({ id, at: now });
+          committed.add(id);
+        };
+      });
+      transaction.oncomplete = () => resolve(committed);
+      transaction.onabort = () => reject(transaction.error);
     });
-    const claimed = await new Promise<boolean>((resolve) => {
-      const transaction = database.transaction('visual-receipts', 'readwrite');
-      const store = transaction.objectStore('visual-receipts');
-      const now = Date.now();
-      let didClaim = false;
-      const get = store.get(id);
-      get.onsuccess = () => {
-        const existing = get.result as { id: string; at: number } | undefined;
-        if (!existing || existing.at + VISUAL_RECEIPT_TTL_MS <= now) {
-          const put = store.put({ id, at: now });
-          put.onsuccess = () => { didClaim = true; };
-          put.onerror = () => transaction.abort();
-        }
-      };
-      get.onerror = () => transaction.abort();
-      transaction.oncomplete = () => resolve(didClaim);
-      transaction.onabort = () => resolve(false);
-      transaction.onerror = () => resolve(false);
-    });
-    // Cleanup is independent from the claim transaction: cleanup failure never
-    // turns an uncommitted claim into a delivered notification.
-    try {
-      const cleanup = database.transaction('visual-receipts', 'readwrite');
-      const cursorRequest = cleanup.objectStore('visual-receipts').index('at').openCursor(IDBKeyRange.upperBound(Date.now() - VISUAL_RECEIPT_TTL_MS));
-      cursorRequest.onsuccess = () => { const cursor = cursorRequest.result; if (cursor) { cursor.delete(); cursor.continue(); } };
-    } catch { /* Age cleanup is best effort; receipt commit remains authoritative. */ }
-    database.close();
-    if (claimed) { try { window.localStorage.setItem(VISUAL_RECEIPT_PULSE_KEY, id); } catch { /* Pulse is an optimization, not receipt authority. */ } }
-    return claimed;
-  } catch { return false; }
+    removeExpiredReceipts(database, now);
+    return receipts;
+  });
+  const receiptIds = claimed ?? new Set<string>();
+  if (receiptIds.size > 0) {
+    try { receiptIds.forEach((id) => window.localStorage.setItem(VISUAL_RECEIPT_PULSE_KEY, id)); } catch { /* Pulse is an optimization, not receipt authority. */ }
+  }
+  return receiptIds;
 }
 
-function playShortTone(context: AudioContext | null): boolean {
-  if (!context || context.state !== 'running') return false;
-  try {
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    oscillator.frequency.value = 880;
-    gain.gain.setValueAtTime(0.045, context.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.12);
-    oscillator.connect(gain).connect(context.destination);
-    oscillator.start();
-    try { oscillator.stop(context.currentTime + 0.12); } catch { /* A started tone remains an accepted audible delivery. */ }
-    return true;
-  } catch {
-    // Browser autoplay or audio policy can reject a non-essential alert.
-    return false;
-  }
+async function claimVisualAlert(id: string, foregroundOnly: boolean): Promise<boolean> {
+  return (await claimVisualAlerts([id], foregroundOnly)).has(id);
 }
 
 interface QueuedVisualEvent {
@@ -102,26 +153,33 @@ function occursLater(candidate: LocalAlertEvent, current: LocalAlertEvent): bool
   return Number.isFinite(candidateAt) && Number.isFinite(currentAt) && candidateAt > currentAt;
 }
 
-export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, showToast }: {
+export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, audio, showToast }: {
   tasks: readonly Task[];
   reminders: readonly ReminderRecord[];
   timerTickRevision?: number;
   timerPhaseBoundaries: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[];
   durationPauseAtByTask: ReadonlyMap<string, string>;
   preferences: NotificationPreferences;
+  audio: Pick<TimeTagAudio, 'canPlayAlert' | 'prepareAlert'>;
   showToast: (message: string) => void;
 }) {
   const previousTasksRef = useRef<readonly Task[] | null>(null);
   const observedTickRef = useRef<number | undefined>(undefined);
   const openedAtRef = useRef(Date.now());
-  const audioContextRef = useRef<AudioContext | null>(null);
+  const { canPlayAlert, prepareAlert } = audio;
   const localSchedulesRef = useRef(new Map<string, { source: string; schedule: ReminderSchedule }>());
   const consumedOnceRef = useRef(new Set<string>());
   const hiddenReminderEventsRef = useRef(new Map<string, QueuedVisualEvent>());
   const hiddenTimerEventsRef = useRef(new Map<string, QueuedVisualEvent>());
   const flushDeferredRemindersRef = useRef<() => void>(() => {});
+  const storageFailureNotifiedRef = useRef(false);
   const focusWorking = tasks.some((task) => task.status === 'active' && task.timerMode === 'pomodoro' && task.timerStatus === 'running' && task.pomodoro?.isBreak === false);
   const reminderVisual = preferences.alerts['reminder-due'].visual;
+  const deliveryPolicy = useRef<{ preferences: NotificationPreferences; focusWorking: boolean } | null>(null);
+  useLayoutEffect(() => {
+    deliveryPolicy.current = { preferences, focusWorking };
+    return () => { deliveryPolicy.current = null; };
+  }, [preferences, focusWorking]);
   const queueTimerVisual = useCallback((event: LocalAlertEvent, claimed: boolean) => {
     const key = event.taskId ?? event.id;
     const queued = hiddenTimerEventsRef.current.get(key);
@@ -137,30 +195,17 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       hiddenTimerEventsRef.current.set(key, { event, claimed });
     }
   }, []);
-  useEffect(() => {
-    const unlock = () => {
-      const Context = window.AudioContext ?? (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!Context || audioContextRef.current) return;
-      try {
-        const context = new Context();
-        audioContextRef.current = context;
-        void context.resume();
-      } catch { /* Audio remains optional when the browser blocks it. */ }
-    };
-    window.addEventListener('pointerdown', unlock, { once: true, capture: true });
-    window.addEventListener('keydown', unlock, { once: true, capture: true });
-    return () => {
-      window.removeEventListener('pointerdown', unlock, true);
-      window.removeEventListener('keydown', unlock, true);
-      void audioContextRef.current?.close();
-      audioContextRef.current = null;
-    };
-  }, []);
   const deliver = useCallback(async (event: LocalAlertEvent) => {
     const setting = preferences.alerts[event.kind];
     if (!setting || (!setting.visual && !setting.sound && !setting.system)) return false;
-    const quietReminder = preferences.focusMode && event.kind === 'reminder-due' && focusWorking;
-    const soundAllowed = setting.sound && event.soundAllowed && !quietReminder;
+    const occurredAt = Date.parse(event.occurredAt ?? '');
+    const deliveryWindow = event.kind === 'reminder-due' ? TIMELY_REMINDER_WINDOW_MS : RECEIPT_TTL_MS;
+    function channelAllowed(channel: 'sound' | 'system') {
+      const current = deliveryPolicy.current;
+      if (!current?.preferences.alerts[event.kind][channel]) return false;
+      if (current.preferences.focusMode && current.focusWorking && event.kind === 'reminder-due') return false;
+      return !Number.isFinite(occurredAt) || Date.now() - occurredAt <= deliveryWindow;
+    }
     if (setting.visual) {
       void claimVisualAlert(event.id, true).then((claimed) => {
         if (!claimed) return;
@@ -175,51 +220,112 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         }
       });
     }
-    // Sound and system delivery share one cross-tab transaction. Reserve their
-    // receipts before output, so storage failures cannot turn into peer replays.
-    await withDeliveryLock(() => {
+    const mayPrepareSound = setting.sound && event.soundAllowed && channelAllowed('sound') && canPlayAlert(event.kind);
+    let preparedAlert: ((stillAllowed: () => boolean) => boolean) | null = null;
+    if (mayPrepareSound) {
+      try { preparedAlert = await prepareAlert(event.kind); } catch { /* System delivery remains available. */ }
+    }
+    const systemRequested = setting.system
+      && channelAllowed('system')
+      && 'Notification' in window
+      && Notification.permission === 'granted';
+    if (!preparedAlert && !systemRequested) return;
+    // Preparing a local MP3 can await IndexedDB and decoding. Keep that work
+    // outside the global receipt lock so unrelated notices keep their window.
+    await withDeliveryLock(async () => {
       const now = Date.now();
-      const receipts = readReceipts(RECEIPT_KEY, RECEIPT_TTL_MS, now);
       const soundReceipt = `sound:${event.id}`;
       const systemReceipt = `system:${event.id}`;
       const audibleReceipt = `audible:${event.id}`;
       const pendingSoundReceipt = `pending:${soundReceipt}`;
       const pendingSystemReceipt = `pending:${systemReceipt}`;
       const pendingAudibleReceipt = `pending:${audibleReceipt}`;
-      if (receipts[pendingSoundReceipt] !== undefined || receipts[pendingSystemReceipt] !== undefined || receipts[pendingAudibleReceipt] !== undefined) return;
-      const shouldPlayTone = soundAllowed && receipts[soundReceipt] === undefined && receipts[audibleReceipt] === undefined;
-      const shouldSendSystem = !quietReminder && setting.system && 'Notification' in window && Notification.permission === 'granted' && receipts[systemReceipt] === undefined;
-      if (!shouldPlayTone && !shouldSendSystem) return;
-      const nextReceipts = {
-        ...receipts,
-        ...(shouldPlayTone ? { [pendingSoundReceipt]: now } : {}),
-        ...(shouldSendSystem ? { [pendingSystemReceipt]: now } : {}),
-        [pendingAudibleReceipt]: now,
-      };
-      try {
-        window.localStorage.setItem(RECEIPT_KEY, JSON.stringify(nextReceipts));
-      } catch {
-        // A durable receipt is required before a non-visual channel may begin.
+      const outcome = await withReceiptDatabase(async (database) => {
+        // Read the legacy bridge only after the native receipt store is open,
+        // while the shared lock is held, so older renderers have the best
+        // chance to publish their receipt before this renderer decides.
+        const legacy = readLegacyReceipts(now);
+        if (legacy[pendingSoundReceipt] !== undefined || legacy[pendingSystemReceipt] !== undefined || legacy[pendingAudibleReceipt] !== undefined) return 'duplicate';
+        const shouldPlayTone = preparedAlert !== null
+          && channelAllowed('sound')
+          && legacy[soundReceipt] === undefined
+          && legacy[audibleReceipt] === undefined;
+        const shouldSendSystem = systemRequested && legacy[systemReceipt] === undefined;
+        if (!shouldPlayTone && !shouldSendSystem) return 'duplicate';
+        const id = `channels:${event.id}`;
+        let toneReserved = false;
+        let systemReserved = false;
+        const reservation = await updateReceipt<ChannelReceipt>(database, id, (existing) => {
+          const previous = existing && existing.at + RECEIPT_TTL_MS > now ? existing : undefined;
+          if (previous?.pending) return null;
+          toneReserved = shouldPlayTone && !previous?.sound && !previous?.system;
+          systemReserved = shouldSendSystem && !previous?.system;
+          if (!toneReserved && !systemReserved) return null;
+          return { id, at: now, sound: previous?.sound ?? false, system: previous?.system ?? false, pending: true };
+        });
+        if (!reservation) return 'duplicate';
+        const pendingLegacy = {
+          ...legacy,
+          ...(toneReserved ? { [pendingSoundReceipt]: now } : {}),
+          ...(systemReserved ? { [pendingSystemReceipt]: now } : {}),
+          [pendingAudibleReceipt]: now,
+        };
+        if (!writeLegacyReceipts(pendingLegacy)) {
+          try {
+            await updateReceipt(database, id, () => ({ ...reservation, pending: false }));
+          } catch { /* Keep the pending reservation when it cannot be released safely. */ }
+          return 'legacy-write-failed';
+        }
+        let appTonePlayed = false;
+        if (toneReserved && preparedAlert) {
+          try { appTonePlayed = preparedAlert(() => channelAllowed('sound')); } catch { /* System delivery remains available. */ }
+        }
+        let systemDelivered = false;
+        if (systemReserved && channelAllowed('system') && Notification.permission === 'granted') {
+          try {
+            new Notification('TimeTag', {
+              body: event.title,
+              tag: event.id,
+              silent: appTonePlayed
+                || reservation.sound
+                || legacy[audibleReceipt] !== undefined
+                || legacy[soundReceipt] !== undefined,
+            });
+            systemDelivered = true;
+          } catch { /* A browser may reject this channel despite a prior grant. */ }
+        }
+        let finalReceipt: ChannelReceipt | null;
+        try {
+          finalReceipt = await updateReceipt(database, id, () => ({
+            ...reservation,
+            sound: reservation.sound || appTonePlayed,
+            system: reservation.system || systemDelivered,
+            pending: false,
+          }));
+        } catch {
+          return 'finalize-failed';
+        }
+        removeExpiredReceipts(database, now);
+        if (!finalReceipt) return 'finalize-failed';
+        if (toneReserved) delete pendingLegacy[pendingSoundReceipt];
+        if (systemReserved) delete pendingLegacy[pendingSystemReceipt];
+        delete pendingLegacy[pendingAudibleReceipt];
+        if (appTonePlayed) pendingLegacy[soundReceipt] = now;
+        if (systemDelivered) pendingLegacy[systemReceipt] = now;
+        if (appTonePlayed || systemDelivered) pendingLegacy[audibleReceipt] = now;
+        writeLegacyReceipts(pendingLegacy);
+        return 'delivered';
+      });
+      if (outcome === null || outcome === 'legacy-write-failed') {
+        if (systemRequested && !storageFailureNotifiedRef.current) {
+          storageFailureNotifiedRef.current = true;
+          showToast('System notifications are temporarily unavailable because browser storage could not be used.');
+        }
         return;
       }
-      const appTonePlayed = shouldPlayTone && playShortTone(audioContextRef.current);
-      let systemDelivered = false;
-      if (shouldSendSystem) {
-        try {
-          const silent = appTonePlayed || receipts[audibleReceipt] !== undefined;
-          new Notification('TimeTag', { body: event.title, tag: event.id, silent });
-          systemDelivered = true;
-        } catch { /* A browser may reject this channel despite a prior grant. */ }
-      }
-      if (shouldPlayTone) delete nextReceipts[pendingSoundReceipt];
-      if (shouldSendSystem) delete nextReceipts[pendingSystemReceipt];
-      delete nextReceipts[pendingAudibleReceipt];
-      if (appTonePlayed) nextReceipts[soundReceipt] = now;
-      if (systemDelivered) nextReceipts[systemReceipt] = now;
-      if (appTonePlayed || systemDelivered) nextReceipts[audibleReceipt] = now;
-      try { window.localStorage.setItem(RECEIPT_KEY, JSON.stringify(nextReceipts)); } catch { /* Keep the reservation until its normal TTL when cleanup fails. */ }
+      if (outcome === 'delivered' || outcome === 'duplicate') storageFailureNotifiedRef.current = false;
     });
-  }, [focusWorking, preferences, queueTimerVisual, showToast]);
+  }, [canPlayAlert, prepareAlert, preferences, queueTimerVisual, showToast]);
 
   useEffect(() => {
     const previous = previousTasksRef.current;
@@ -232,7 +338,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       [...allEvents].reverse().forEach((event) => {
         if (!event.id.startsWith('pomodoro-') || selectedPhase.has(event.taskId ?? '')) return;
         const channels = preferences.alerts[event.kind];
-        const appSoundAvailable = channels.sound && event.soundAllowed && audioContextRef.current?.state === 'running';
+        const appSoundAvailable = channels.sound && event.soundAllowed && canPlayAlert(event.kind);
         const systemAvailable = channels.system && 'Notification' in window && Notification.permission === 'granted';
         if (channels.visual || appSoundAvailable || systemAvailable) selectedPhase.set(event.taskId ?? '', event);
       });
@@ -246,7 +352,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         void deliver(event);
       });
     }
-  }, [deliver, durationPauseAtByTask, preferences.alerts, queueTimerVisual, tasks, timerTickRevision, timerPhaseBoundaries]);
+  }, [canPlayAlert, deliver, durationPauseAtByTask, preferences.alerts, queueTimerVisual, tasks, timerTickRevision, timerPhaseBoundaries]);
 
   useEffect(() => {
     const claimQueuedVisual = (queued: QueuedVisualEvent): Promise<boolean> => {
@@ -263,14 +369,37 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     };
     const flushHiddenReminders = () => {
       if (document.visibilityState !== 'visible') return;
-      const pending = [...hiddenReminderEventsRef.current.values(), ...hiddenTimerEventsRef.current.values()]
+      const reminderPending = [...hiddenReminderEventsRef.current.values()]
         .filter(({ event }) => preferences.alerts[event.kind].visual);
-      if (pending.length === 0) return;
-      void Promise.all(pending.map(async (queued) => {
-        return { queued, claimed: await claimQueuedVisual(queued) };
-      })).then((results) => {
+      const timerPending = [...hiddenTimerEventsRef.current.values()]
+        .filter(({ event }) => preferences.alerts[event.kind].visual);
+      if (reminderPending.length === 0 && timerPending.length === 0) return;
+      const claimReminders = async () => {
+        const needingBatch = reminderPending.filter((queued) => !queued.claimed && !queued.claiming);
+        if (needingBatch.length > 0) {
+          const batch = claimVisualAlerts(needingBatch.map(({ event }) => event.id), true);
+          needingBatch.forEach((queued) => {
+            const claim = batch.then((claimedIds) => {
+              const claimed = claimedIds.has(queued.event.id);
+              if (claimed) queued.claimed = true;
+              return claimed;
+            }).finally(() => {
+              if (queued.claiming === claim) queued.claiming = undefined;
+            });
+            queued.claiming = claim;
+          });
+        }
+        return Promise.all(reminderPending.map(async (queued) => ({
+          queued,
+          claimed: queued.claimed || (queued.claiming ? await queued.claiming : false),
+        })));
+      };
+      void Promise.all([
+        claimReminders(),
+        Promise.all(timerPending.map(async (queued) => ({ queued, claimed: await claimQueuedVisual(queued) }))),
+      ]).then(([reminderResults, timerResults]) => {
         if (document.visibilityState !== 'visible') return;
-        const presented = results.filter(({ queued, claimed }) => {
+        const presented = [...reminderResults, ...timerResults].filter(({ queued, claimed }) => {
           const { event } = queued;
           const queue = event.kind === 'reminder-due' ? hiddenReminderEventsRef.current : hiddenTimerEventsRef.current;
           const key = event.kind === 'reminder-due' ? event.id : event.taskId ?? event.id;
