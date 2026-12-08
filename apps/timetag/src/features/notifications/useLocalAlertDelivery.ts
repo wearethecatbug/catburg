@@ -96,11 +96,18 @@ interface QueuedVisualEvent {
   claiming?: Promise<boolean>;
 }
 
-export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, preferences, showToast }: {
+function occursLater(candidate: LocalAlertEvent, current: LocalAlertEvent): boolean {
+  const candidateAt = Date.parse(candidate.occurredAt ?? '');
+  const currentAt = Date.parse(current.occurredAt ?? '');
+  return Number.isFinite(candidateAt) && Number.isFinite(currentAt) && candidateAt > currentAt;
+}
+
+export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, showToast }: {
   tasks: readonly Task[];
   reminders: readonly ReminderRecord[];
   timerTickRevision?: number;
   timerPhaseBoundaries: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[];
+  durationPauseAtByTask: ReadonlyMap<string, string>;
   preferences: NotificationPreferences;
   showToast: (message: string) => void;
 }) {
@@ -115,6 +122,21 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   const flushDeferredRemindersRef = useRef<() => void>(() => {});
   const focusWorking = tasks.some((task) => task.status === 'active' && task.timerMode === 'pomodoro' && task.timerStatus === 'running' && task.pomodoro?.isBreak === false);
   const reminderVisual = preferences.alerts['reminder-due'].visual;
+  const queueTimerVisual = useCallback((event: LocalAlertEvent, claimed: boolean) => {
+    const key = event.taskId ?? event.id;
+    const queued = hiddenTimerEventsRef.current.get(key);
+    if (!queued) {
+      hiddenTimerEventsRef.current.set(key, { event, claimed });
+      return;
+    }
+    if (queued.event.id === event.id) {
+      if (claimed) queued.claimed = true;
+      return;
+    }
+    if (occursLater(event, queued.event)) {
+      hiddenTimerEventsRef.current.set(key, { event, claimed });
+    }
+  }, []);
   useEffect(() => {
     const unlock = () => {
       const Context = window.AudioContext ?? (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -146,8 +168,11 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           showToast(event.title);
           return;
         }
-        const queue = event.kind === 'reminder-due' ? hiddenReminderEventsRef.current : hiddenTimerEventsRef.current;
-        queue.set(event.kind === 'reminder-due' ? event.id : event.taskId ?? event.id, { event, claimed: true });
+        if (event.kind === 'reminder-due') {
+          hiddenReminderEventsRef.current.set(event.id, { event, claimed: true });
+        } else {
+          queueTimerVisual(event, true);
+        }
       });
     }
     // Sound and system delivery share one cross-tab transaction. Reserve their
@@ -194,7 +219,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       if (appTonePlayed || systemDelivered) nextReceipts[audibleReceipt] = now;
       try { window.localStorage.setItem(RECEIPT_KEY, JSON.stringify(nextReceipts)); } catch { /* Keep the reservation until its normal TTL when cleanup fails. */ }
     });
-  }, [focusWorking, preferences, showToast]);
+  }, [focusWorking, preferences, queueTimerVisual, showToast]);
 
   useEffect(() => {
     const previous = previousTasksRef.current;
@@ -202,7 +227,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     previousTasksRef.current = tasks;
     observedTickRef.current = timerTickRevision;
     if (previous !== null && timerTickRevision !== undefined && timerTickRevision !== priorTick) {
-      const allEvents = deriveTimerAlertEvents(previous, tasks, timerPhaseBoundaries);
+      const allEvents = deriveTimerAlertEvents(previous, tasks, timerPhaseBoundaries, durationPauseAtByTask);
       const selectedPhase = new Map<string, LocalAlertEvent>();
       [...allEvents].reverse().forEach((event) => {
         if (!event.id.startsWith('pomodoro-') || selectedPhase.has(event.taskId ?? '')) return;
@@ -216,12 +241,12 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         return !Number.isFinite(boundary) || Date.now() - boundary <= RECEIPT_TTL_MS;
       }).forEach((event) => {
         if (document.visibilityState !== 'visible') {
-          if (preferences.alerts[event.kind].visual) hiddenTimerEventsRef.current.set(event.taskId ?? event.id, { event, claimed: false });
+          if (preferences.alerts[event.kind].visual) queueTimerVisual(event, false);
         }
         void deliver(event);
       });
     }
-  }, [deliver, preferences.alerts, tasks, timerTickRevision, timerPhaseBoundaries]);
+  }, [deliver, durationPauseAtByTask, preferences.alerts, queueTimerVisual, tasks, timerTickRevision, timerPhaseBoundaries]);
 
   useEffect(() => {
     const claimQueuedVisual = (queued: QueuedVisualEvent): Promise<boolean> => {

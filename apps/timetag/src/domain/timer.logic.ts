@@ -126,22 +126,29 @@ export function shouldTickTimer(task: Task): boolean {
   return task.timerStatus === 'running';
 }
 
+export interface TimerToggleResult {
+  patch: Partial<Task>;
+  boundaries: TimerPhaseBoundary[];
+  didAdvance: boolean;
+}
+
 /**
- * Compute next timer state after toggle.
- * running → paused, paused/idle → running, expired → expired (no-op)
+ * Compute the next timer state and retain any phase boundaries crossed by an
+ * explicit user pause. The caller decides whether the transition is observable.
  */
-export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
-  if (task.timerMode === 'deadline') return {};
-  if (task.timerStatus === 'expired') return {};
+export function toggleTimerWithBoundaries(task: Task, nowIso: string): TimerToggleResult {
+  if (task.timerMode === 'deadline') return { patch: {}, boundaries: [], didAdvance: false };
+  if (task.timerStatus === 'expired') return { patch: {}, boundaries: [], didAdvance: false };
 
   if (task.timerStatus === 'running') {
-    const elapsedPatch = tickTimer(task, nowIso);
-    if (elapsedPatch?.timerStatus === 'expired') return elapsedPatch;
+    const { patch: elapsedPatch, boundaries } = tickTimerWithBoundaries(task, nowIso);
+    const didAdvance = elapsedPatch !== null;
+    if (elapsedPatch?.timerStatus === 'expired') return { patch: elapsedPatch, boundaries, didAdvance };
     // A manual phase boundary may already have paused the new full phase.
     // Do not calculate a fractional remainder from the completed phase's
     // stale anchor when the user happened to toggle at that instant.
     if (elapsedPatch?.timerStatus === 'paused') {
-      return { ...elapsedPatch, updatedAt: nowIso };
+      return { patch: { ...elapsedPatch, updatedAt: nowIso }, boundaries, didAdvance };
     }
 
     const pausedTimerRemainderMs = getPausedRemainderMs(
@@ -150,22 +157,38 @@ export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
     );
 
     return {
-      ...elapsedPatch,
-      timerStatus: 'paused',
-      lastTimerUpdateAt: undefined,
-      pausedTimerRemainderMs,
-      updatedAt: nowIso,
+      patch: {
+        ...elapsedPatch,
+        timerStatus: 'paused',
+        lastTimerUpdateAt: undefined,
+        pausedTimerRemainderMs,
+        updatedAt: nowIso,
+      },
+      boundaries,
+      didAdvance,
     };
   }
 
   const pausedTimerRemainderMs = getStoredPausedRemainderMs(task.pausedTimerRemainderMs);
 
   return {
-    timerStatus: 'running',
-    lastTimerUpdateAt: getResumeAnchor(nowIso, pausedTimerRemainderMs),
-    pausedTimerRemainderMs: undefined,
-    updatedAt: nowIso,
+    patch: {
+      timerStatus: 'running',
+      lastTimerUpdateAt: getResumeAnchor(nowIso, pausedTimerRemainderMs),
+      pausedTimerRemainderMs: undefined,
+      updatedAt: nowIso,
+    },
+    boundaries: [],
+    didAdvance: false,
   };
+}
+
+/**
+ * Compatibility wrapper for state owners that intentionally keep a toggle
+ * silent, such as lifecycle reconciliation.
+ */
+export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
+  return toggleTimerWithBoundaries(task, nowIso).patch;
 }
 
 /**

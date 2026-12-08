@@ -237,6 +237,91 @@ test('Duration auto-reset retains one end event without replaying it after the r
   assert.deepEqual(deriveTimerAlertEvents([reset], [later]), []);
 });
 
+test('an explicit pause after an auto-reset Duration crossing preserves its one canonical end event', () => {
+  const before = task('paused-auto-reset', {
+    remainingSec: 10,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: new Date(NOW).toISOString(),
+    timerControls: { autoStart: true, autoPlay: true, autoReset: true, allowOverdue: false },
+  });
+  const pausedAfterReset = {
+    ...before,
+    remainingSec: 60,
+    timerStatus: 'paused',
+    lastTimerUpdateAt: undefined,
+    pausedTimerRemainderMs: 0,
+    updatedAt: new Date(NOW + 10_000).toISOString(),
+  };
+
+  const pauseAtByTask = new Map([[before.id, new Date(NOW + 10_000).toISOString()]]);
+  const [event] = deriveTimerAlertEvents([before], [pausedAfterReset], [], pauseAtByTask);
+
+  assert.ok(event);
+  assert.equal(event.kind, 'timer-ended');
+  assert.equal(event.occurredAt, new Date(NOW + 10_000).toISOString());
+  assert.deepEqual(deriveTimerAlertEvents([pausedAfterReset], [pausedAfterReset], [], pauseAtByTask), [], 'the paused post-reset sample does not replay the end');
+});
+
+test('a peer paused Duration snapshot cannot infer an auto-reset end from later lifecycle metadata', () => {
+  const before = task('peer-paused-auto-reset', {
+    remainingSec: 10,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: new Date(NOW).toISOString(),
+    timerControls: { autoStart: true, autoPlay: true, autoReset: true, allowOverdue: false },
+  });
+  const peerPausedAfterLifecycleChange = {
+    ...before,
+    remainingSec: 60,
+    timerStatus: 'paused',
+    lastTimerUpdateAt: undefined,
+    pausedTimerRemainderMs: 0,
+    updatedAt: new Date(NOW + 86_400_000).toISOString(),
+  };
+
+  assert.deepEqual(
+    deriveTimerAlertEvents([before], [peerPausedAfterLifecycleChange], []),
+    [],
+    'a generic peer snapshot has no authoritative local pause sample',
+  );
+});
+
+test('a user pause exposes only crossed Pomodoro boundaries to the alert contract', () => {
+  const runningWork = task('paused-pomodoro-boundary', {
+    timerMode: 'pomodoro',
+    remainingSec: 1,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: new Date(NOW).toISOString(),
+    pomodoro: {
+      cycles: 2,
+      workDurationMin: 1,
+      shortBreakMin: 1,
+      longBreakMin: 1,
+      currentCycle: 0,
+      isBreak: false,
+      autoStartBreakAfterFocus: false,
+      autoStartFocusAfterBreak: true,
+      autoPlay: true,
+    },
+  });
+  const pausedBreak = {
+    ...runningWork,
+    remainingSec: 60,
+    originalDurationSec: 60,
+    timerStatus: 'paused',
+    lastTimerUpdateAt: undefined,
+    pausedTimerRemainderMs: undefined,
+    pomodoro: { ...runningWork.pomodoro, currentCycle: 1, isBreak: true },
+    updatedAt: new Date(NOW + 1_000).toISOString(),
+  };
+  const boundaries = [{ taskId: runningWork.id, kind: 'work-ended', at: new Date(NOW + 1_000).toISOString() }];
+
+  assert.deepEqual(
+    deriveTimerAlertEvents([runningWork], [pausedBreak], boundaries).map((event) => [event.kind, event.occurredAt]),
+    [['timer-ended', new Date(NOW + 1_000).toISOString()]],
+  );
+  assert.deepEqual(deriveTimerAlertEvents([runningWork], [{ ...runningWork, timerStatus: 'paused', lastTimerUpdateAt: undefined }], []), [], 'a pause before the boundary stays silent');
+});
+
 test('a delayed auto-reset Duration reports its latest completed interval boundary', () => {
   const anchor = new Date(NOW).toISOString();
   const before = task('delayed-auto-reset', {

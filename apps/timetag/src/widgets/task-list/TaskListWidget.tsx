@@ -63,6 +63,7 @@ export function TaskListWidget() {
     saveReminder,
     timerTickRevision,
     timerPhaseBoundaries,
+    durationPauseAtByTask,
   } = useTasks();
   const [isExplicitlySelecting, setIsExplicitlySelecting] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
@@ -91,7 +92,7 @@ export function TaskListWidget() {
     selectDensity,
     selectNightShiftLamp,
   } = useThemePreference();
-  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, preferences: notificationPreferences, showToast });
+  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, showToast });
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);

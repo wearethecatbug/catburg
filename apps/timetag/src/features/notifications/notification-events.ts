@@ -15,14 +15,20 @@ export interface LocalAlertEvent {
 }
 
 /** Derives one logical event from an authoritative timer state transition. */
-export function deriveTimerAlertEvents(previous: readonly Task[], current: readonly Task[], boundaries?: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[]): LocalAlertEvent[] {
+export function deriveTimerAlertEvents(
+  previous: readonly Task[],
+  current: readonly Task[],
+  boundaries?: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[],
+  durationPauseAtByTask?: ReadonlyMap<string, string>,
+): LocalAlertEvent[] {
   const before = new Map(previous.map((task) => [task.id, task]));
   return current.flatMap<LocalAlertEvent>((task) => {
     const prior = before.get(task.id);
     if (!prior || task.status !== 'active') return [];
     const soundAllowed = task.timerControls?.autoPlay ?? task.pomodoro?.autoPlay ?? false;
     const priorAnchor = Date.parse(prior.lastTimerUpdateAt ?? '');
-    const currentAnchor = Date.parse(task.lastTimerUpdateAt ?? '');
+    const currentAnchor = Date.parse(task.lastTimerUpdateAt
+      ?? (prior.timerStatus === 'running' && task.timerStatus === 'paused' ? durationPauseAtByTask?.get(task.id) ?? '' : ''));
     const elapsed = Number.isFinite(priorAnchor) && Number.isFinite(currentAnchor) ? currentAnchor - priorAnchor : 0;
     if (task.timerMode === 'duration' && prior.remainingSec > 0 && (task.remainingSec <= 0 || (prior.timerControls?.autoReset === true && elapsed >= prior.remainingSec * 1000))) {
       const resetOffsetSec = prior.timerControls?.autoReset && task.originalDurationSec > 0
