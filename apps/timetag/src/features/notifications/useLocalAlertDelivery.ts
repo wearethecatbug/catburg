@@ -270,7 +270,12 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           ...(systemReserved ? { [pendingSystemReceipt]: now } : {}),
           [pendingAudibleReceipt]: now,
         };
-        if (!writeLegacyReceipts(pendingLegacy)) return 'legacy-write-failed';
+        if (!writeLegacyReceipts(pendingLegacy)) {
+          try {
+            await updateReceipt(database, id, () => ({ ...reservation, pending: false }));
+          } catch { /* Keep the pending reservation when it cannot be released safely. */ }
+          return 'legacy-write-failed';
+        }
         let appTonePlayed = false;
         if (toneReserved && preparedAlert) {
           try { appTonePlayed = preparedAlert(() => channelAllowed('sound')); } catch { /* System delivery remains available. */ }
