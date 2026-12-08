@@ -5,6 +5,12 @@ import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import type { PomodoroConfig, Task, TaskStatus, TimerControls, TimerMode, TimerStatus } from '@/domain/task.types';
 import { shouldTickTimer } from '@/domain/timer.logic';
 import { reminderMarker, type ReminderRecord } from '@/domain/reminder.contract';
+import {
+  onPlannerStorageChange,
+  getActivePlannerGenerationStrict,
+  readPlannerValueStrict,
+  writePlannerValuesUnderLock,
+} from '@/features/data/planner-storage';
 
 export const TASK_STORAGE_KEY = 'timetag-tasks';
 export const TASK_RECOVERY_KEY = 'timetag-tasks-recovery';
@@ -19,6 +25,29 @@ export type TaskPersistenceStatus =
 type LockManagerLike = { request<T>(name: string, callback: () => Promise<T> | T): Promise<T> };
 export interface DecodedTasks { tasks: Task[]; reminders: ReminderRecord[]; migrated: boolean }
 export interface PersistedTaskSnapshot { formatVersion: 1; tasks: Task[]; reminders: ReminderRecord[]; }
+export interface PortableReminderRecord {
+  id: string;
+  taskId?: string;
+  /** Retains cancelled history after its task has been deleted. */
+  detached?: boolean;
+  enabled: boolean;
+  kind: 'scheduled' | 'legacy-marker';
+  schedule?: {
+    cadence: 'once' | 'daily' | 'weekly';
+    localDate: string;
+    localTime: string;
+    timeZone: string;
+    nextOccurrenceAt: string;
+  };
+  markerId?: string;
+  /** Local display/lifecycle state. Pending transport is deliberately excluded. */
+  state: 'active' | 'cancelled' | 'failed' | 'already-delivered';
+}
+
+export interface PortableTaskSnapshot {
+  tasks: Task[];
+  reminders: PortableReminderRecord[];
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function isString(value: unknown): value is string { return typeof value === 'string'; }
@@ -27,6 +56,9 @@ function isIntegerIn(value: unknown, minimum: number, maximum: number): value is
   return isFiniteNumber(value) && Number.isInteger(value) && value >= minimum && value <= maximum;
 }
 function isOneOf<T extends string>(value: unknown, values: readonly T[]): value is T { return typeof value === 'string' && values.includes(value as T); }
+function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key));
+}
 function isTimerControls(value: unknown): value is TimerControls {
   return isRecord(value) && ['autoStart', 'autoPlay', 'autoReset', 'allowOverdue'].every((field) => typeof value[field] === 'boolean');
 }
@@ -111,6 +143,122 @@ export function projectTaskReminders(tasks: Task[], reminders: ReminderRecord[])
 export function canonicalTaskSnapshot(tasks: Task[], reminders: ReminderRecord[]): PersistedTaskSnapshot {
   return { formatVersion: 1, tasks: tasks.map((task) => ({ ...task, reminders: [] })), reminders: [...reminders].sort((left, right) => left.id.localeCompare(right.id)) };
 }
+
+const portableTaskKeys = [
+  'id', 'title', 'workspace', 'status', 'timerMode', 'targetAt', 'dueAt',
+  'remainingSec', 'originalDurationSec', 'lastTimerUpdateAt',
+  'pausedTimerRemainderMs', 'timerStatus', 'timerControls', 'pomodoro',
+  'pinned', 'createdAt', 'updatedAt', 'reminders',
+] as const;
+
+function clonePortableTask(task: Task): Task {
+  return {
+    id: task.id,
+    title: task.title,
+    workspace: task.workspace,
+    status: task.status,
+    timerMode: task.timerMode,
+    ...(task.targetAt === undefined ? {} : { targetAt: task.targetAt }),
+    ...(task.dueAt === undefined ? {} : { dueAt: task.dueAt }),
+    remainingSec: task.remainingSec,
+    originalDurationSec: task.originalDurationSec,
+    ...(task.lastTimerUpdateAt === undefined ? {} : { lastTimerUpdateAt: task.lastTimerUpdateAt }),
+    ...(task.pausedTimerRemainderMs === undefined ? {} : { pausedTimerRemainderMs: task.pausedTimerRemainderMs }),
+    timerStatus: task.timerStatus,
+    ...(task.timerControls === undefined ? {} : { timerControls: { ...task.timerControls } }),
+    ...(task.pomodoro === undefined ? {} : { pomodoro: { ...task.pomodoro } }),
+    reminders: [],
+    ...(task.pinned === undefined ? {} : { pinned: task.pinned }),
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+  };
+}
+
+function portableReminderState(reminder: ReminderRecord): PortableReminderRecord['state'] {
+  // A portable file restores only local scheduling. It never carries a command
+  // that another device could replay after import.
+  if (reminder.kind === 'legacy-marker') return 'cancelled';
+  if (reminder.remote.state !== 'pending') return reminder.remote.state;
+  return ['cancel', 'task-done', 'task-delete'].includes(reminder.remote.pendingOperation ?? '')
+    ? 'cancelled'
+    : 'active';
+}
+
+function portableReminderEnabled(reminder: ReminderRecord): boolean {
+  if (reminder.kind !== 'scheduled' || reminder.remote.state !== 'pending') return reminder.enabled;
+  return ['cancel', 'task-done', 'task-delete'].includes(reminder.remote.pendingOperation ?? '')
+    ? false
+    : reminder.enabled;
+}
+
+/** Removes all transport credentials and requests from a portable backup. */
+export function createPortableTaskSnapshot(tasks: Task[], reminders: ReminderRecord[]): PortableTaskSnapshot {
+  const taskIds = new Set(tasks.map((task) => task.id));
+  return {
+    tasks: tasks.map(clonePortableTask),
+    reminders: reminders.map((reminder) => reminder.kind === 'legacy-marker'
+      ? { id: reminder.id, taskId: reminder.taskId, ...(taskIds.has(reminder.taskId) ? {} : { detached: true }), enabled: reminder.enabled, kind: 'legacy-marker', markerId: reminder.markerId, state: 'cancelled' }
+      : {
+        id: reminder.id,
+        ...(reminder.taskId === undefined ? {} : { taskId: reminder.taskId }),
+        ...(reminder.taskId === undefined || taskIds.has(reminder.taskId) ? {} : { detached: true }),
+        enabled: portableReminderEnabled(reminder),
+        kind: 'scheduled',
+        schedule: { ...reminder.schedule },
+        state: portableReminderState(reminder),
+      }),
+  };
+}
+
+function isPortableTask(value: unknown): value is Task {
+  if (!isRecord(value) || !hasOnlyKeys(value, portableTaskKeys) || !isTask(value)) return false;
+  if (value.reminders.length !== 0) return false;
+  if (value.timerControls !== undefined && (!isRecord(value.timerControls) || !hasOnlyKeys(value.timerControls, ['autoStart', 'autoPlay', 'autoReset', 'allowOverdue']))) return false;
+  if (value.pomodoro !== undefined && (!isRecord(value.pomodoro) || !hasOnlyKeys(value.pomodoro, ['cycles', 'workDurationMin', 'shortBreakMin', 'longBreakMin', 'currentCycle', 'isBreak', 'autoStart', 'autoPlay', 'autoStartBreakAfterFocus', 'autoStartFocusAfterBreak']))) return false;
+  return true;
+}
+
+function portableReminderToStored(value: unknown, taskIds: Set<string>): ReminderRecord | null {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['id', 'taskId', 'detached', 'enabled', 'kind', 'schedule', 'markerId', 'state']) || !isString(value.id) || typeof value.enabled !== 'boolean' || !isOneOf(value.state, ['active', 'cancelled', 'failed', 'already-delivered'])) return null;
+  // Detached records keep only a former, valid task reference. Do not let a
+  // malformed owner masquerade as a deletion tombstone.
+  if (value.taskId !== undefined && !isString(value.taskId)) return null;
+  const missingTask = value.taskId !== undefined && !taskIds.has(value.taskId);
+  if (missingTask && (value.detached !== true || value.state === 'active')) return null;
+  if (!missingTask && value.detached !== undefined) return null;
+  if (value.kind === 'legacy-marker') {
+    if (!isString(value.taskId) || !isString(value.markerId) || value.schedule !== undefined) return null;
+    return { id: value.id, taskId: value.taskId, markerId: value.markerId, enabled: value.enabled, kind: 'legacy-marker', remote: { state: 'cancelled' } };
+  }
+  if (value.kind !== 'scheduled' || !isRecord(value.schedule) || !hasOnlyKeys(value.schedule, ['cadence', 'localDate', 'localTime', 'timeZone', 'nextOccurrenceAt'])) return null;
+  const candidate = { id: value.id, ...(value.taskId === undefined ? {} : { taskId: value.taskId }), enabled: value.enabled, kind: 'scheduled' as const, schedule: value.schedule, remote: { state: 'cancelled' as const } };
+  if (!isReminderRecord(candidate)) return null;
+  return { ...candidate, remote: { state: value.state } };
+}
+
+/** Strictly validates an external snapshot without accepting internal storage. */
+export function decodePortableTaskSnapshot(value: unknown): PortableTaskSnapshot | null {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['tasks', 'reminders']) || !Array.isArray(value.tasks) || !Array.isArray(value.reminders) || !value.tasks.every(isPortableTask)) return null;
+  const tasks = value.tasks.map(clonePortableTask);
+  const taskIds = new Set(tasks.map((task) => task.id));
+  if (taskIds.size !== tasks.length) return null;
+  const reminders = value.reminders.map((reminder) => portableReminderToStored(reminder, taskIds));
+  if (reminders.some((reminder) => reminder === null)) return null;
+  const stored = reminders as ReminderRecord[];
+  return new Set(stored.map((reminder) => reminder.id)).size === stored.length
+    ? { tasks, reminders: createPortableTaskSnapshot(tasks, stored).reminders }
+    : null;
+}
+
+/** Rebuilds internal reminder records after the external snapshot was accepted. */
+export function restorePortableTaskSnapshot(value: unknown): PersistedTaskSnapshot | null {
+  const portable = decodePortableTaskSnapshot(value);
+  if (!portable) return null;
+  const taskIds = new Set(portable.tasks.map((task) => task.id));
+  const reminders = portable.reminders.map((reminder) => portableReminderToStored(reminder, taskIds));
+  if (reminders.some((reminder) => reminder === null)) return null;
+  return canonicalTaskSnapshot(portable.tasks, reminders as ReminderRecord[]);
+}
 export function decodeTaskStorage(raw: string): DecodedTasks | null {
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return null; }
@@ -170,6 +318,10 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
   const rawRef = useRef<string | null>(null);
   const desiredRef = useRef<PersistedTaskSnapshot>({ formatVersion: 1, tasks: [], reminders: [] });
   const generationRef = useRef(0);
+  // Raw task JSON can be identical before and after a complete restore. Keep
+  // the storage generation alongside it so an already queued local intent
+  // cannot be written into the replacement generation.
+  const plannerGenerationRef = useRef<string | null>(null);
   const intentRef = useRef(false);
   const migrationRef = useRef(false);
   const normalizingRef = useRef(false);
@@ -216,11 +368,25 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       try {
         while (!blockedRef.current) {
           const queuedGeneration = generationRef.current;
+          const queuedPlannerGeneration = plannerGenerationRef.current;
           await lockManager.request(TASK_LOCK_NAME, async () => {
             // A held lock may allow add/delete/undo/reload. Only the latest
             // generation is eligible once exclusive access actually begins.
             if (blockedRef.current || queuedGeneration !== generationRef.current) return;
-            const currentRaw = window.localStorage.getItem(TASK_STORAGE_KEY);
+            if (getActivePlannerGenerationStrict() !== queuedPlannerGeneration) {
+              const currentRaw = readPlannerValueStrict(TASK_STORAGE_KEY);
+              const decoded = currentRaw === null
+                ? { tasks: [] as Task[], reminders: [] as ReminderRecord[] }
+                : decodeTaskStorage(currentRaw);
+              fail({
+                kind: 'conflict',
+                message: message('conflict'),
+                localTasks: projectTaskReminders(desiredRef.current.tasks, desiredRef.current.reminders),
+                externalTasks: decoded?.tasks ?? [],
+              });
+              return;
+            }
+            const currentRaw = readPlannerValueStrict(TASK_STORAGE_KEY);
             if (currentRaw !== rawRef.current) {
               const decoded = currentRaw === null ? { tasks: [] as Task[], reminders: [] as ReminderRecord[], migrated: false } : decodeTaskStorage(currentRaw);
               if (decoded && normalizingRef.current && !intentRef.current) {
@@ -252,7 +418,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
             }
             if (queuedGeneration !== generationRef.current) return;
             const nextRaw = JSON.stringify(latestDesired);
-            window.localStorage.setItem(TASK_STORAGE_KEY, nextRaw);
+            writePlannerValuesUnderLock({ [TASK_STORAGE_KEY]: nextRaw });
             rawRef.current = nextRaw;
             confirmedTasksRef.current = latestDesired;
             migrationRef.current = false;
@@ -274,7 +440,8 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
   const readLive = useCallback((reload: boolean, live = false) => {
     if (typeof window === 'undefined') return;
     try {
-      const raw = window.localStorage.getItem(TASK_STORAGE_KEY);
+      const plannerGeneration = getActivePlannerGenerationStrict();
+      const raw = readPlannerValueStrict(TASK_STORAGE_KEY);
         const decoded = raw === null ? { tasks: [] as Task[], reminders: [] as ReminderRecord[], migrated: false } : decodeTaskStorage(raw);
       if (!decoded) {
         const recovered = raw !== null && preserveRaw(raw);
@@ -285,7 +452,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       }
       const hasLocalIntent = intentRef.current || !sameSnapshots(desiredRef.current, confirmedTasksRef.current);
       if (!reload && hasLocalIntent) {
-        if (raw !== rawRef.current) {
+        if (plannerGeneration !== plannerGenerationRef.current || raw !== rawRef.current) {
           fail({ kind: 'conflict', message: message('conflict'), localTasks: projectTaskReminders(desiredRef.current.tasks, desiredRef.current.reminders), externalTasks: decoded.tasks });
           return;
         }
@@ -313,6 +480,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       migrationRef.current = requiresWrite;
       normalizingRef.current = normalized.changed;
       publishExternal(normalized.tasks, decoded.reminders, raw, reload, live);
+      plannerGenerationRef.current = plannerGeneration;
       if (requiresWrite) drain();
       else setPersistence({ kind: 'ready' });
     } catch {
@@ -332,18 +500,28 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       // turn a pending local edit into a conflict for an unchanged snapshot.
       // Blocked states still reread it so recovery retries are never swallowed.
       try {
-        if (!blockedRef.current && window.localStorage.getItem(TASK_STORAGE_KEY) === rawRef.current) return;
+        if (!blockedRef.current && readPlannerValueStrict(TASK_STORAGE_KEY) === rawRef.current) return;
       } catch {
         // readLive reports the storage failure through the visible status.
       }
       readLive(false, true);
     };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    const unsubscribe = onPlannerStorageChange((change) => {
+      if (change.keys.length > 0 && !change.keys.includes(TASK_STORAGE_KEY)) return;
+      // A pointer activation replaces the planner snapshot. It clears stale
+      // selection/undo state but never replays historical timer boundaries.
+      readLive(change.activated === true, change.activated !== true);
+    });
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      unsubscribe();
+    };
   }, [readLive]);
 
   const registerLocalSnapshot = useCallback((snapshot: PersistedTaskSnapshot) => {
     desiredRef.current = snapshot;
+    try { plannerGenerationRef.current = getActivePlannerGenerationStrict(); } catch { /* drain reports the unavailable storage */ }
     generationRef.current += 1;
     intentRef.current = true;
   }, []);
@@ -351,7 +529,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
   const retry = useCallback(() => {
     if (persistence.kind === 'conflict') {
       try {
-        if (window.localStorage.getItem(TASK_STORAGE_KEY) === rawRef.current) {
+        if (getActivePlannerGenerationStrict() === plannerGenerationRef.current && readPlannerValueStrict(TASK_STORAGE_KEY) === rawRef.current) {
           blockedRef.current = false;
           drain();
           return;
@@ -380,6 +558,12 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
   const recover = useCallback(() => {
     const expectedRaw = recoveryRawRef.current;
     const recoveryGeneration = generationRef.current;
+    let recoveryPlannerGeneration: string | null;
+    try { recoveryPlannerGeneration = getActivePlannerGenerationStrict(); }
+    catch {
+      fail({ kind: 'unsaved', reason: 'read', message: message('unsaved') });
+      return;
+    }
     const lockManager = locks();
     if (expectedRaw === null) return;
     if (!lockManager) {
@@ -388,8 +572,19 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
     }
     void lockManager.request(TASK_LOCK_NAME, async () => {
       try {
-        if (recoveryRawRef.current !== expectedRaw || generationRef.current !== recoveryGeneration) return;
-        const currentRaw = window.localStorage.getItem(TASK_STORAGE_KEY);
+        if (
+          recoveryRawRef.current !== expectedRaw ||
+          generationRef.current !== recoveryGeneration ||
+          getActivePlannerGenerationStrict() !== recoveryPlannerGeneration
+        ) {
+          if (getActivePlannerGenerationStrict() !== recoveryPlannerGeneration) {
+            const currentRaw = readPlannerValueStrict(TASK_STORAGE_KEY);
+            const decoded = currentRaw === null ? { tasks: [] as Task[], reminders: [] as ReminderRecord[] } : decodeTaskStorage(currentRaw);
+            fail({ kind: 'conflict', message: message('conflict'), localTasks: projectTaskReminders(desiredRef.current.tasks ?? [], desiredRef.current.reminders ?? []), externalTasks: decoded?.tasks ?? [] });
+          }
+          return;
+        }
+        const currentRaw = readPlannerValueStrict(TASK_STORAGE_KEY);
         if (currentRaw !== expectedRaw || recoveryRawRef.current !== expectedRaw) {
           const decoded = currentRaw === null ? { tasks: [] as Task[], reminders: [] as ReminderRecord[] } : decodeTaskStorage(currentRaw);
           fail({ kind: 'conflict', message: message('conflict'), localTasks: projectTaskReminders(desiredRef.current.tasks ?? [], desiredRef.current.reminders ?? []), externalTasks: decoded?.tasks ?? [] });
@@ -401,7 +596,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
         }
         const replacement = desiredRef.current;
         const replacementRaw = JSON.stringify(replacement);
-        window.localStorage.setItem(TASK_STORAGE_KEY, replacementRaw);
+        writePlannerValuesUnderLock({ [TASK_STORAGE_KEY]: replacementRaw });
         rawRef.current = replacementRaw;
         confirmedTasksRef.current = replacement;
         migrationRef.current = false;

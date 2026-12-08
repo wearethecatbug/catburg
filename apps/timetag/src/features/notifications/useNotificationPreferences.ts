@@ -2,6 +2,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { AlertEventKind } from './notification-events';
+import {
+  onPlannerStorageChange,
+  readPlannerValue,
+  writePlannerValue,
+} from '@/features/data/planner-storage';
 
 export const NOTIFICATION_PREFERENCES_STORAGE_KEY = 'timetag-notification-preferences';
 export interface NotificationPreferences {
@@ -39,17 +44,17 @@ function parse(value: string | null): NotificationPreferences {
 export function useNotificationPreferences() {
   const [preferences, setPreferences] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
   useEffect(() => {
-    const restore = () => {
-      try { setPreferences(parse(window.localStorage.getItem(NOTIFICATION_PREFERENCES_STORAGE_KEY))); } catch { setPreferences(DEFAULT_NOTIFICATION_PREFERENCES); }
-    };
+    const restore = () => setPreferences(parse(readPlannerValue(NOTIFICATION_PREFERENCES_STORAGE_KEY)));
     restore();
-    const onStorage = (event: StorageEvent) => { if (event.storageArea === window.localStorage && (event.key === NOTIFICATION_PREFERENCES_STORAGE_KEY || event.key === null)) restore(); };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    return onPlannerStorageChange((change) => {
+      if (change.keys.length === 0 || change.keys.includes(NOTIFICATION_PREFERENCES_STORAGE_KEY)) restore();
+    });
   }, []);
   const update = useCallback((next: NotificationPreferences) => {
     setPreferences(next);
-    try { window.localStorage.setItem(NOTIFICATION_PREFERENCES_STORAGE_KEY, JSON.stringify(next)); } catch { /* current tab remains usable */ }
+    void writePlannerValue(NOTIFICATION_PREFERENCES_STORAGE_KEY, JSON.stringify(next)).catch(() => {
+      // The current in-memory preferences remain usable when safe storage is unavailable.
+    });
   }, []);
   return { preferences, update };
 }

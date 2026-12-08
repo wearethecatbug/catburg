@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { nextFutureOccurrence, type ReminderRecord, type ReminderSchedule } from '@/domain/reminder.contract';
 import type { Task } from '@/domain/task.types';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
+import { onPlannerStorageChange } from '@/features/data/planner-storage';
 import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation, type LocalAlertEvent } from './notification-events';
 import type { NotificationPreferences } from './useNotificationPreferences';
 
@@ -180,6 +181,15 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     deliveryPolicy.current = { preferences, focusWorking };
     return () => { deliveryPolicy.current = null; };
   }, [preferences, focusWorking]);
+  useEffect(() => onPlannerStorageChange((change) => {
+    if (!change.activated) return;
+    // A complete import may replace this tab's records with occurrences from
+    // before activation. Keep durable receipts, but discard only tab-local
+    // schedule/hidden-event caches and observe the restored snapshot from now.
+    openedAtRef.current = Date.now();
+    localSchedulesRef.current.clear();
+    hiddenReminderEventsRef.current.clear();
+  }), []);
   const queueTimerVisual = useCallback((event: LocalAlertEvent, claimed: boolean) => {
     const key = event.taskId ?? event.id;
     const queued = hiddenTimerEventsRef.current.get(key);
