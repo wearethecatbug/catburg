@@ -16,6 +16,7 @@ interface TaskListProps {
   onMarkDone: (id: string, exitDelayMs: number) => boolean;
   onRegisterPendingDoneCancellation: (cancel: (ids: string[]) => void) => void;
   onEditReminder: (id: string, trigger: HTMLButtonElement | null) => void;
+  animationsEnabled: boolean;
   isSelecting: boolean;
 }
 
@@ -30,7 +31,7 @@ interface DeadlineEditingSession {
   returnFocusTarget: HTMLButtonElement | null;
 }
 
-export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, isSelecting }: TaskListProps) {
+export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, animationsEnabled, isSelecting }: TaskListProps) {
   const {
     filteredTasks,
     toggleTimer,
@@ -116,7 +117,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
 
   const markDoneFromRow = React.useCallback((task: Task, followingTaskIds: string[]) => {
     if (task.status !== 'active' || pendingDoneTimeoutsRef.current.has(task.id)) return;
-    const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const prefersReducedMotion = !animationsEnabled || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const exitDelayMs = prefersReducedMotion ? 150 : 1000;
     const completionAction = document.activeElement;
     const completionActionWasFocused = completionAction?.getAttribute('aria-describedby') === `done-tooltip-${task.id}`;
@@ -142,7 +143,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
       });
     }, exitDelayMs);
     pendingDoneTimeoutsRef.current.set(task.id, timeout);
-  }, [onMarkDone, resultRef, viewKey]);
+  }, [animationsEnabled, onMarkDone, resultRef, viewKey]);
 
   React.useEffect(() => () => {
     pendingDoneTimeoutsRef.current.forEach((timeout) => window.clearTimeout(timeout));

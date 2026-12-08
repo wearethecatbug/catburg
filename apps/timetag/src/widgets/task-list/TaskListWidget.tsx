@@ -82,6 +82,7 @@ export function TaskListWidget() {
     timerModePreferences,
     timerPresetSettings,
     density,
+    animations,
     nightShiftLampOn,
     theme,
     selectAppearance,
@@ -90,6 +91,7 @@ export function TaskListWidget() {
     selectTimerModePreferences,
     selectTimerPresetSettings,
     selectDensity,
+    selectAnimations,
     selectNightShiftLamp,
   } = useThemePreference();
   useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, showToast });
@@ -500,7 +502,7 @@ export function TaskListWidget() {
   };
 
   return (
-    <div ref={shellRef} className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme} data-density={density}>
+    <div ref={shellRef} className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme} data-density={density} data-motion={animations === 'off' ? 'reduced' : undefined}>
       <Header
         appearance={appearance}
         defaultDurationMin={defaultDurationMin}
@@ -509,6 +511,7 @@ export function TaskListWidget() {
         timerPresetSettings={timerPresetSettings}
         timerRuntime={state.timerRuntime}
         density={density}
+        animations={animations}
         nightShiftLampOn={nightShiftLampOn}
         notificationPreferences={notificationPreferences}
         theme={theme}
@@ -519,6 +522,7 @@ export function TaskListWidget() {
         onTimerPresetSettingsChange={selectTimerPresetSettings}
         onTimerRuntimeChange={setTimerRuntime}
         onDensityChange={selectDensity}
+        onAnimationsChange={selectAnimations}
         onNightShiftLampChange={selectNightShiftLamp}
         onNotificationPreferencesChange={updateNotificationPreferences}
       >
@@ -688,6 +692,7 @@ export function TaskListWidget() {
                 onTogglePin={pinnedTasks.togglePin}
                 onTransition={reportLifecycle}
                 onMarkDone={completeRow}
+                animationsEnabled={animations === 'on'}
                 onRegisterPendingDoneCancellation={registerPendingDoneCancellation}
                 onEditReminder={(id, trigger) => openReminderEditor(id, trigger)}
                 isSelecting={isSelecting}

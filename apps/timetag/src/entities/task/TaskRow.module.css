@@ -689,3 +689,12 @@ label.selectCheckbox {
     animation: none;
   }
 }
+
+:global(.timetag-shell[data-motion='reduced']) .doneAction,
+:global(.timetag-shell[data-motion='reduced']) .doneTooltip {
+  transition-duration: 0ms;
+}
+
+:global(.timetag-shell[data-motion='reduced']) .row:has(.doneAction[data-completing='true']) {
+  animation: none;
+}

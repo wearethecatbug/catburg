@@ -9,7 +9,7 @@ import { TimerPresetsSettings } from '@/features/settings/TimerPresetsSettings';
 import { TimerRuntimeSettings } from '@/features/settings/TimerRuntimeSettings';
 import { DURATION_PRESETS, type TimerPresetSettings } from '@/domain/timer.presets';
 import type { TimerRuntime } from '@/domain/timer.runtime';
-import type { TimerModePreferences } from '@/features/theme/useThemePreference';
+import type { Animations, TimerModePreferences } from '@/features/theme/useThemePreference';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
 import { NotificationSettings, type NotificationPreferences } from '@/features/notifications';
 
@@ -21,6 +21,7 @@ interface HeaderProps {
   timerPresetSettings: TimerPresetSettings;
   timerRuntime: TimerRuntime;
   density: Density;
+  animations: Animations;
   nightShiftLampOn: boolean;
   notificationPreferences: NotificationPreferences;
   theme: ThemeId;
@@ -31,6 +32,7 @@ interface HeaderProps {
   onTimerPresetSettingsChange: (settings: TimerPresetSettings) => void;
   onTimerRuntimeChange: (value: TimerRuntime) => void;
   onDensityChange: (density: Density) => void;
+  onAnimationsChange: (animations: Animations) => void;
   onNightShiftLampChange: (enabled: boolean) => void;
   onNotificationPreferencesChange: (value: NotificationPreferences) => void;
   children?: React.ReactNode;
@@ -72,6 +74,7 @@ export function Header({
   timerPresetSettings,
   timerRuntime,
   density,
+  animations,
   nightShiftLampOn,
   notificationPreferences,
   theme,
@@ -82,6 +85,7 @@ export function Header({
   onTimerPresetSettingsChange,
   onTimerRuntimeChange,
   onDensityChange,
+  onAnimationsChange,
   onNightShiftLampChange,
   onNotificationPreferencesChange,
   children,
@@ -308,10 +312,12 @@ export function Header({
           <AppearanceSettings
             appearance={appearance}
             density={density}
+            animations={animations}
             nightShiftLampOn={nightShiftLampOn}
             theme={theme}
             onAppearanceChange={onAppearanceChange}
             onDensityChange={onDensityChange}
+            onAnimationsChange={onAnimationsChange}
             onNightShiftLampChange={onNightShiftLampChange}
           />
           <section className="timetag-settings-section" aria-labelledby="timetag-settings-general">
