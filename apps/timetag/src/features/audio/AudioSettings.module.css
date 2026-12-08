@@ -1,0 +1,75 @@
+.audioSection {
+  scroll-margin-top: .75rem;
+}
+
+.eventRow {
+  display: grid;
+  gap: .625rem;
+  margin: 0;
+  border: 1px solid var(--tt-line);
+  border-radius: .625rem;
+  padding: .75rem;
+}
+
+.eventRow legend {
+  padding-inline: .25rem;
+  color: var(--tt-text);
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.controlRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .625rem;
+}
+
+.controlRow select,
+.fileInput {
+  min-width: 0;
+  min-height: 2.5rem;
+  border: 1px solid var(--tt-line);
+  border-radius: .5rem;
+  background: var(--tt-surface);
+  color: var(--tt-text);
+  font: inherit;
+}
+
+.controlRow select { padding: .4rem .5rem; }
+
+.previewButton,
+.secondaryButton,
+.primaryButton {
+  min-height: 2.5rem;
+  border: 1px solid var(--tt-line);
+  border-radius: .5rem;
+  padding: .4rem .625rem;
+  background: var(--tt-soft);
+  color: var(--tt-accent);
+  font: inherit;
+  font-size: .8125rem;
+  font-weight: 600;
+}
+
+.primaryButton { background: var(--tt-button-accent); border-color: var(--tt-button-accent); color: var(--tt-on-accent); }
+
+.previewButton:disabled,
+.secondaryButton:disabled,
+.primaryButton:disabled { cursor: not-allowed; opacity: .58; }
+
+.importActions { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+.status,
+.error,
+.fileNote { margin: 0; font-size: .75rem; line-height: 1.4; }
+.status,
+.fileNote { color: var(--tt-muted); }
+.error { color: var(--tt-danger, #a33); }
+
+.returnRow { display: flex; justify-content: flex-start; }
+
+@media (hover: hover) {
+  .previewButton:hover:not(:disabled),
+  .secondaryButton:hover:not(:disabled) { background: var(--tt-hover); }
+}

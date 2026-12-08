@@ -10,7 +10,7 @@ const EVENT_LABELS: Record<AlertEventKind, string> = {
   'reminder-due': 'Reminder due',
 };
 
-export function NotificationSettings({ preferences, onChange }: { preferences: NotificationPreferences; onChange: (value: NotificationPreferences) => void }) {
+export function NotificationSettings({ preferences, onChange, onConfigureSounds }: { preferences: NotificationPreferences; onChange: (value: NotificationPreferences) => void; onConfigureSounds: (trigger: HTMLElement) => void }) {
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('unsupported');
   useEffect(() => {
     const refresh = () => setPermission('Notification' in window ? Notification.permission : 'unsupported');
@@ -35,6 +35,7 @@ export function NotificationSettings({ preferences, onChange }: { preferences: N
       </fieldset>)}
       <p className="timetag-settings-hint" role="status">System permission: {permission === 'unsupported' ? 'not supported' : permission}.</p>
       {permission === 'default' && <button type="button" className="timetag-settings-inline-button" onClick={requestSystemPermission}>Enable system notifications</button>}
+      <a href="#timetag-settings-audio" className="timetag-settings-inline-button" onClick={(event) => { event.preventDefault(); onConfigureSounds(event.currentTarget); }}>Configure sounds</a>
     </section>
     <section className="timetag-settings-group" aria-labelledby="timetag-settings-focus"><h4 id="timetag-settings-focus">Focus Mode</h4>
       <label className="timetag-settings-row timetag-settings-toggle"><span>Quiet ordinary reminders during Pomodoro work</span><input type="checkbox" checked={preferences.focusMode} onChange={(event) => onChange({ ...preferences, focusMode: event.target.checked })} /></label>

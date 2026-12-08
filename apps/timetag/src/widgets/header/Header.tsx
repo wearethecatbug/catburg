@@ -12,6 +12,8 @@ import type { TimerRuntime } from '@/domain/timer.runtime';
 import type { Animations, TimerModePreferences } from '@/features/theme/useThemePreference';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
 import { NotificationSettings, type NotificationPreferences } from '@/features/notifications';
+import { AudioSettings } from '@/features/audio/AudioSettings';
+import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 
 interface HeaderProps {
   appearance: Appearance;
@@ -24,6 +26,7 @@ interface HeaderProps {
   animations: Animations;
   nightShiftLampOn: boolean;
   notificationPreferences: NotificationPreferences;
+  audio: TimeTagAudio;
   theme: ThemeId;
   onAppearanceChange: (appearance: Appearance) => void;
   onDefaultDurationChange: (minutes: number) => void;
@@ -77,6 +80,7 @@ export function Header({
   animations,
   nightShiftLampOn,
   notificationPreferences,
+  audio,
   theme,
   onAppearanceChange,
   onDefaultDurationChange,
@@ -98,6 +102,8 @@ export function Header({
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
   const settingsRef = useRef<HTMLDialogElement>(null);
   const backdropPointerIdRef = useRef<number | null>(null);
+  const alertsSoundTriggerRef = useRef<HTMLElement | null>(null);
+  const [arrivedFromAlerts, setArrivedFromAlerts] = useState(false);
   const currentTheme = THEME_OPTIONS.find((option) => option.id === theme) ?? THEME_OPTIONS[0];
   const currentAppearanceLabel = appearance === 'system' ? 'System · Classic' : currentTheme.label;
   const triggerLabel = appearance === 'system'
@@ -152,6 +158,7 @@ export function Header({
       settingsTriggerRef.current?.focus();
     }
     setSettingsOpen(false);
+    setArrivedFromAlerts(false);
   };
 
   const reconcileNativeSettingsClose = () => {
@@ -159,6 +166,7 @@ export function Header({
     if (!settingsRef.current?.open) {
       backdropPointerIdRef.current = null;
       setSettingsOpen(false);
+      setArrivedFromAlerts(false);
     }
   };
 
@@ -228,6 +236,25 @@ export function Header({
     const options = Array.from(themeMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
     const index = Math.max(0, options.indexOf(document.activeElement as HTMLButtonElement));
     options[(index + offset + options.length) % options.length]?.focus();
+  };
+
+  const configureSounds = (trigger: HTMLElement) => {
+    alertsSoundTriggerRef.current = trigger;
+    setArrivedFromAlerts(true);
+    requestAnimationFrame(() => {
+      const heading = settingsRef.current?.querySelector<HTMLElement>('#timetag-settings-audio');
+      heading?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      heading?.focus({ preventScroll: true });
+    });
+  };
+
+  const returnToAlerts = () => {
+    audio.stopPreview();
+    setArrivedFromAlerts(false);
+    requestAnimationFrame(() => {
+      alertsSoundTriggerRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      alertsSoundTriggerRef.current?.focus({ preventScroll: true });
+    });
   };
 
   return (
@@ -337,7 +364,8 @@ export function Header({
             <TimerPresetsSettings defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} />
             <TimerRuntimeSettings timerRuntime={timerRuntime} onChange={onTimerRuntimeChange} />
           </section>
-          <NotificationSettings preferences={notificationPreferences} onChange={onNotificationPreferencesChange} />
+          <NotificationSettings preferences={notificationPreferences} onChange={onNotificationPreferencesChange} onConfigureSounds={configureSounds} />
+          {isSettingsOpen && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}
           <WorkspaceSettings />
       </dialog>
     </header>

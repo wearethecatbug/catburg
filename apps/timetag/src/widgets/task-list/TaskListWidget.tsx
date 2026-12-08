@@ -25,6 +25,7 @@ import { ToastContainer } from '@/shared/ui/Toast';
 import { useKeyboardShortcuts } from '@/shared/hooks';
 import { useTasks } from '@/store';
 import { useThemePreference } from '@/features/theme';
+import { useTimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
 import { ListChecksIcon, PanelTopIcon } from '@/shared/icons';
 
@@ -75,6 +76,7 @@ export function TaskListWidget() {
   const isSelecting = isExplicitlySelecting || hasSelection;
   const { toasts, showToast, removeToast } = useToast();
   const { preferences: notificationPreferences, update: updateNotificationPreferences } = useNotificationPreferences();
+  const audio = useTimeTagAudio();
   const {
     appearance,
     defaultDurationMin,
@@ -94,7 +96,7 @@ export function TaskListWidget() {
     selectAnimations,
     selectNightShiftLamp,
   } = useThemePreference();
-  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, showToast });
+  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, audio, showToast });
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -504,6 +506,7 @@ export function TaskListWidget() {
   return (
     <div ref={shellRef} className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme} data-density={density} data-motion={animations === 'off' ? 'reduced' : undefined}>
       <Header
+        audio={audio}
         appearance={appearance}
         defaultDurationMin={defaultDurationMin}
         autoStartNewTasks={autoStartNewTasks}

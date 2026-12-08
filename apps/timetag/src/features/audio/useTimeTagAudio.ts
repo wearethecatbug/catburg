@@ -1,0 +1,680 @@
+'use client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AlertEventKind } from '@/features/notifications/notification-events';
+import {
+  DEFAULT_BUILTIN_SOUND_BY_EVENT,
+  getBuiltinSound,
+  type BuiltinSoundId,
+} from './audio-catalog';
+import {
+  AUDIO_PREFERENCES_STORAGE_KEY,
+  DEFAULT_AUDIO_PREFERENCES,
+  parseAudioPreferences,
+  serializeAudioPreferences,
+  type AudioPreferences,
+  type AudioSelection,
+} from './audio-preferences';
+import {
+  deleteLocalSound,
+  getLocalSound,
+  putLocalSound,
+} from './audio-storage';
+export type {
+  AudioPreferences,
+  AudioSelection,
+  LocalSoundMetadata,
+} from './audio-preferences';
+export {
+  AUDIO_PREFERENCES_STORAGE_KEY,
+  DEFAULT_AUDIO_PREFERENCES,
+  parseAudioPreferences,
+} from './audio-preferences';
+export interface TimeTagAudio {
+  preferences: AudioPreferences;
+  ready: boolean;
+  previewing: AlertEventKind | null;
+  update(change: Partial<Pick<AudioPreferences, 'muted' | 'volume'>>): void;
+  selectSound(kind: AlertEventKind, selection: AudioSelection): void;
+  validateImport(file: File): Promise<void>;
+  saveImportedSound(kind: AlertEventKind, file: File): Promise<void>;
+  preview(kind: AlertEventKind, file?: File): Promise<boolean>;
+  stopPreview(): void;
+  canPlayAlert(kind: AlertEventKind): boolean;
+  playAlert(
+    kind: AlertEventKind,
+    stillAllowed?: () => boolean,
+  ): Promise<boolean>;
+}
+type Voice = { stop: () => number; startAt: number; gain?: GainNode };
+const RELEASE_SECONDS = 0.01;
+function scheduleRelease(
+  audio: BaseAudioContext,
+  gate: GainNode,
+  startAt: number,
+): number {
+  const now = audio.currentTime;
+  gate.gain.cancelScheduledValues(now);
+  if (now < startAt) {
+    gate.gain.setValueAtTime(0.0001, now);
+    return now;
+  }
+  const cutoff = now + RELEASE_SECONDS;
+  gate.gain.setValueAtTime(Math.max(gate.gain.value, 0.0001), now);
+  gate.gain.exponentialRampToValueAtTime(0.0001, cutoff);
+  return cutoff;
+}
+const same = (a: AudioSelection, b: AudioSelection) =>
+  a.kind === b.kind && (a.kind === 'none' || a.id === (b as { id: string }).id);
+function mp3FrameOffset(bytes: Uint8Array) {
+  if (
+    bytes.length >= 10 &&
+    String.fromCharCode(...bytes.subarray(0, 3)) === 'ID3'
+  ) {
+    const size =
+      ((bytes[6] & 127) << 21) |
+      ((bytes[7] & 127) << 14) |
+      ((bytes[8] & 127) << 7) |
+      (bytes[9] & 127);
+    return 10 + size + (bytes[5] & 16 ? 10 : 0);
+  }
+  return 0;
+}
+function headerIsMp3(bytes: Uint8Array) {
+  if (bytes.length < 4) return false;
+  const [a, b, c] = bytes;
+  return (
+    a === 255 &&
+    (b & 224) === 224 &&
+    ((b >> 3) & 3) !== 1 &&
+    ((b >> 1) & 3) === 1 &&
+    ((c >> 4) & 15) !== 0 &&
+    ((c >> 4) & 15) !== 15 &&
+    ((c >> 2) & 3) !== 3
+  );
+}
+const newId = () =>
+  globalThis.crypto?.randomUUID?.() ??
+  `audio-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
+export function useTimeTagAudio(): TimeTagAudio {
+  const [preferences, setPreferences] = useState(DEFAULT_AUDIO_PREFERENCES);
+  const [ready, setReady] = useState(false);
+  const [previewing, setPreviewing] = useState<AlertEventKind | null>(null);
+  const prefs = useRef(preferences),
+    mounted = useRef(true),
+    readyRef = useRef(false),
+    contextRef = useRef<AudioContext | null>(null),
+    master = useRef(0),
+    previewRequest = useRef(0),
+    previewReleaseAt = useRef(0),
+    previewVoice = useRef<Voice | null>(null),
+    alerts = useRef(new Set<Voice>());
+  prefs.current = preferences;
+  const stopVoice = (voice: Voice) => {
+    try {
+      return voice.stop();
+    } catch {
+      /* already ended */
+      return contextRef.current?.currentTime ?? 0;
+    }
+  };
+  const stopPreview = useCallback(() => {
+    previewRequest.current += 1;
+    if (previewVoice.current) {
+      previewReleaseAt.current = Math.max(
+        previewReleaseAt.current,
+        stopVoice(previewVoice.current),
+      );
+    }
+    previewVoice.current = null;
+    if (mounted.current) setPreviewing(null);
+  }, []);
+  const stopEverything = useCallback(() => {
+    master.current += 1;
+    stopPreview();
+    alerts.current.forEach(stopVoice);
+    alerts.current.clear();
+  }, [stopPreview]);
+  const setActiveVolume = useCallback((volume: number) => {
+    const gain = (0.045 * volume) / 100;
+    const updateGain = (voice: Voice) => {
+      if (voice.gain)
+        voice.gain.gain.setValueAtTime(
+          gain,
+          contextRef.current?.currentTime ?? 0,
+        );
+    };
+    if (previewVoice.current) updateGain(previewVoice.current);
+    alerts.current.forEach(updateGain);
+  }, []);
+  const latest = useCallback(() => {
+    try {
+      return parseAudioPreferences(
+        window.localStorage.getItem(AUDIO_PREFERENCES_STORAGE_KEY),
+      );
+    } catch {
+      return prefs.current;
+    }
+  }, []);
+  const commit = useCallback((next: AudioPreferences) => {
+    window.localStorage.setItem(
+      AUDIO_PREFERENCES_STORAGE_KEY,
+      serializeAudioPreferences(next),
+    );
+    prefs.current = next;
+    setPreferences(next);
+  }, []);
+  const context = useCallback(async (resume: boolean) => {
+    const Ctor =
+      window.AudioContext ??
+      (window as Window & { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctor) return null;
+    const audio = contextRef.current ?? new Ctor();
+    contextRef.current = audio;
+    if (resume && audio.state !== 'running')
+      try {
+        await audio.resume();
+      } catch {
+        return null;
+      }
+    return audio;
+  }, []);
+  const restore = useCallback(() => {
+    try {
+      const next = parseAudioPreferences(
+        window.localStorage.getItem(AUDIO_PREFERENCES_STORAGE_KEY),
+      );
+      prefs.current = next;
+      setPreferences(next);
+      if (next.muted) stopEverything();
+      else setActiveVolume(next.volume);
+    } catch {
+      /* retain memory */
+    }
+  }, [setActiveVolume, stopEverything]);
+  useEffect(() => {
+    mounted.current = true;
+    restore();
+    readyRef.current = true;
+    setReady(true);
+    const unlock = () => {
+      void context(true);
+    };
+    const storage = (event: StorageEvent) => {
+      if (
+        event.storageArea === window.localStorage &&
+        (event.key === AUDIO_PREFERENCES_STORAGE_KEY || event.key === null)
+      )
+        restore();
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock);
+    window.addEventListener('storage', storage);
+    return () => {
+      mounted.current = false;
+      readyRef.current = false;
+      stopEverything();
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+      window.removeEventListener('storage', storage);
+      void contextRef.current?.close();
+      contextRef.current = null;
+    };
+  }, [context, restore, stopEverything]);
+  const valid = useCallback(
+    (file: File) =>
+      file &&
+      file.name.toLowerCase().endsWith('.mp3') &&
+      (file.type === '' ||
+        file.type === 'audio/mpeg' ||
+        file.type === 'audio/mp3'),
+    [],
+  );
+  const validateImport = useCallback(
+    async (file: File) => {
+      const leadingBytes = new Uint8Array(
+        await file.slice(0, 10).arrayBuffer(),
+      );
+      const frameOffset = mp3FrameOffset(leadingBytes);
+      const frameBytes = new Uint8Array(
+        await file.slice(frameOffset, frameOffset + 4).arrayBuffer(),
+      );
+      if (!valid(file) || !headerIsMp3(frameBytes))
+        throw new Error('Choose a valid MP3 file.');
+      const audio = await context(false);
+      if (!audio)
+        throw new Error('Audio playback is not available in this browser.');
+      try {
+        await audio.decodeAudioData(await file.arrayBuffer());
+      } catch {
+        throw new Error('Choose a valid, playable MP3 file.');
+      }
+    },
+    [context, valid],
+  );
+  const update = useCallback(
+    (change: Partial<Pick<AudioPreferences, 'muted' | 'volume'>>) => {
+      const current = latest();
+      const volume =
+        change.volume === undefined
+          ? current.volume
+          : Math.max(0, Math.min(100, Math.round(change.volume)));
+      const next = {
+        ...current,
+        ...(typeof change.muted === 'boolean' ? { muted: change.muted } : {}),
+        volume,
+      };
+      if (next.muted) stopEverything();
+      else setActiveVolume(volume);
+      commit(next);
+    },
+    [commit, latest, setActiveVolume, stopEverything],
+  );
+  const selectSound = useCallback(
+    (kind: AlertEventKind, selection: AudioSelection) => {
+      const current = latest();
+      if (
+        selection.kind === 'local' &&
+        !current.localSounds.some((sound) => sound.id === selection.id)
+      )
+        return;
+      commit({
+        ...current,
+        selections: { ...current.selections, [kind]: selection },
+      });
+    },
+    [commit, latest],
+  );
+  const saveImportedSound = useCallback(
+    async (kind: AlertEventKind, file: File) => {
+      await validateImport(file);
+      const id = newId();
+      await putLocalSound({
+        id,
+        name: file.name,
+        blob: new Blob([file], { type: 'audio/mpeg' }),
+      });
+      try {
+        const current = latest();
+        commit({
+          ...current,
+          localSounds: [...current.localSounds, { id, name: file.name }],
+          selections: { ...current.selections, [kind]: { kind: 'local', id } },
+        });
+      } catch (error) {
+        try {
+          await deleteLocalSound(id);
+        } catch {
+          /* best effort */
+        }
+        throw error;
+      }
+    },
+    [commit, latest, validateImport],
+  );
+  const permitted = useCallback(
+    (
+      kind: AlertEventKind,
+      selection: AudioSelection,
+      epoch: number,
+      request?: number,
+      allowed?: () => boolean,
+      needsSelection = true,
+    ) => {
+      const current = latest();
+      return mounted.current &&
+        epoch === master.current &&
+        (request === undefined || request === previewRequest.current) &&
+        !current.muted &&
+        current.volume > 0 &&
+        (!needsSelection || current.selections[kind].kind !== 'none') &&
+        (!needsSelection || same(current.selections[kind], selection)) &&
+        (!allowed || allowed())
+        ? current
+        : null;
+    },
+    [latest],
+  );
+  const register = useCallback(
+    (
+      voice: Voice,
+      preview: boolean,
+      request?: number,
+      kind?: AlertEventKind,
+    ) => {
+      if (preview) {
+        previewVoice.current = voice;
+        if (kind) setPreviewing(kind);
+      } else alerts.current.add(voice);
+    },
+    [],
+  );
+  const builtin = useCallback(
+    (
+      audio: AudioContext,
+      id: BuiltinSoundId,
+      volume: number,
+      preview: boolean,
+      request?: number,
+      kind?: AlertEventKind,
+      startAt = audio.currentTime,
+    ) => {
+      if (audio.state !== 'running') return false;
+      const motif = getBuiltinSound(id),
+        gain = audio.createGain(),
+        release = audio.createGain(),
+        start = startAt,
+        nodes: OscillatorNode[] = [];
+      let remainingNodes = motif.notes.length;
+      let voice: Voice | null = null;
+      gain.gain.setValueAtTime((0.045 * volume) / 100, start);
+      release.gain.setValueAtTime(1, start);
+      gain.connect(release);
+      release.connect(audio.destination);
+      try {
+        motif.notes.forEach((note) => {
+          const o = audio.createOscillator(),
+            envelope = audio.createGain(),
+            at = start + note.at,
+            end = at + note.duration;
+          o.type = 'sine';
+          o.frequency.setValueAtTime(note.frequency, at);
+          o.connect(envelope);
+          envelope.connect(gain);
+          envelope.gain.setValueAtTime(0.0001, at);
+          envelope.gain.linearRampToValueAtTime(
+            1,
+            at + Math.min(0.025, note.duration / 3),
+          );
+          envelope.gain.exponentialRampToValueAtTime(0.0001, end);
+          o.onended = () => {
+            remainingNodes -= 1;
+            if (remainingNodes === 0) {
+              try {
+                gain.disconnect();
+                release.disconnect();
+              } catch {
+                /* normal cleanup */
+              }
+              if (previewVoice.current === voice) {
+                previewVoice.current = null;
+                if (mounted.current) setPreviewing(null);
+              }
+              if (voice) alerts.current.delete(voice);
+            }
+          };
+          o.start(at);
+          o.stop(end + 0.02);
+          nodes.push(o);
+        });
+      } catch {
+        nodes.forEach((node) => {
+          try {
+            node.stop();
+          } catch {
+            /* no partial voice */
+          }
+        });
+        try {
+          gain.disconnect();
+          release.disconnect();
+        } catch {
+          /* no partial voice */
+        }
+        return false;
+      }
+      voice = {
+        gain,
+        startAt: start,
+        stop: () => {
+          const cutoff = scheduleRelease(audio, release, start);
+          nodes.forEach((o) => {
+            try {
+              o.stop(cutoff);
+            } catch {}
+          });
+          return cutoff;
+        },
+      };
+      register(voice, preview, request, kind);
+      return true;
+    },
+    [register],
+  );
+  const local = useCallback(
+    async (
+      audio: AudioContext,
+      blob: Blob,
+      preview: boolean,
+      request: number | undefined,
+      kind: AlertEventKind | undefined,
+      fresh: () => boolean,
+      startAt = audio.currentTime,
+    ) => {
+      const buffer = await audio.decodeAudioData(await blob.arrayBuffer());
+      if (!fresh() || audio.state !== 'running') return false;
+      const liveVolume = latest().volume;
+      const source = audio.createBufferSource(),
+        gain = audio.createGain(),
+        release = audio.createGain();
+      gain.gain.value = (0.045 * liveVolume) / 100;
+      release.gain.value = 1;
+      source.buffer = buffer;
+      source.connect(gain);
+      gain.connect(release);
+      release.connect(audio.destination);
+      const voice: Voice = {
+        gain,
+        startAt,
+        stop: () => {
+          const cutoff = scheduleRelease(audio, release, startAt);
+          try {
+            source.stop(cutoff);
+          } catch {}
+          return cutoff;
+        },
+      };
+      source.onended = () => {
+        if (previewVoice.current === voice) {
+          previewVoice.current = null;
+          if (mounted.current) setPreviewing(null);
+        }
+        alerts.current.delete(voice);
+        try {
+          source.disconnect();
+          gain.disconnect();
+          release.disconnect();
+        } catch {
+          /* normal cleanup */
+        }
+      };
+      if (!fresh() || audio.state !== 'running') {
+        voice.stop();
+        return false;
+      }
+      register(voice, preview, request, kind);
+      try {
+        source.start(startAt);
+        return true;
+      } catch {
+        alerts.current.delete(voice);
+        if (previewVoice.current === voice) {
+          previewVoice.current = null;
+          if (mounted.current) setPreviewing(null);
+        }
+        voice.stop();
+        return false;
+      }
+    },
+    [latest, register],
+  );
+  const play = useCallback(
+    async (
+      kind: AlertEventKind,
+      selection: AudioSelection,
+      preview: boolean,
+      explicit: boolean,
+      allowed?: () => boolean,
+      temporary?: Blob,
+    ) => {
+      let request: number | undefined;
+      if (preview) {
+        stopPreview();
+        request = previewRequest.current;
+      }
+      const epoch = master.current,
+        fresh = () =>
+          permitted(
+            kind,
+            selection,
+            epoch,
+            request,
+            allowed,
+            temporary === undefined,
+          ) !== null;
+      const fail = () => {
+        if (preview && request === previewRequest.current && mounted.current) {
+          setPreviewing(null);
+        }
+        return false;
+      };
+      if (preview && mounted.current) setPreviewing(kind);
+      let current = permitted(
+        kind,
+        selection,
+        epoch,
+        request,
+        allowed,
+        temporary === undefined,
+      );
+      if (!current) return fail();
+      const audio = explicit ? await context(true) : contextRef.current;
+      current = permitted(
+        kind,
+        selection,
+        epoch,
+        request,
+        allowed,
+        temporary === undefined,
+      );
+      if (!audio || audio.state !== 'running' || !current) return fail();
+      const startAt = preview
+        ? Math.max(audio.currentTime, previewReleaseAt.current)
+        : audio.currentTime;
+      let blob = temporary;
+      if (!blob && selection.kind === 'local')
+        try {
+          blob = (await getLocalSound(selection.id))?.blob;
+        } catch {
+          blob = undefined;
+        }
+      current = permitted(
+        kind,
+        selection,
+        epoch,
+        request,
+        allowed,
+        temporary === undefined,
+      );
+      if (!current) return fail();
+      if (blob) {
+        try {
+          const result = await local(
+            audio,
+            blob,
+            preview,
+            request,
+            kind,
+            fresh,
+            startAt,
+          );
+          if (result) return true;
+        } catch {}
+        current = permitted(
+          kind,
+          selection,
+          epoch,
+          request,
+          allowed,
+          temporary === undefined,
+        );
+        if (!current) return fail();
+      }
+      const didStart = builtin(
+        audio,
+        selection.kind === 'builtin'
+          ? selection.id
+          : DEFAULT_BUILTIN_SOUND_BY_EVENT[kind],
+        current.volume,
+        preview,
+        request,
+        kind,
+        startAt,
+      );
+      return didStart ? true : fail();
+    },
+    [builtin, context, local, permitted, stopPreview],
+  );
+  const preview = useCallback(
+    async (kind: AlertEventKind, file?: File) => {
+      if (!file)
+        return play(
+          kind,
+          prefs.current.selections[kind],
+          true,
+          true,
+          () => !prefs.current.muted,
+        );
+      stopPreview();
+      const request = previewRequest.current,
+        epoch = master.current;
+      if (mounted.current) setPreviewing(kind);
+      try {
+        await validateImport(file);
+      } catch (error) {
+        if (request === previewRequest.current && mounted.current)
+          setPreviewing(null);
+        throw error;
+      }
+      if (request !== previewRequest.current || epoch !== master.current)
+        return false;
+      return play(
+        kind,
+        { kind: 'builtin', id: DEFAULT_BUILTIN_SOUND_BY_EVENT[kind] },
+        true,
+        true,
+        () => !prefs.current.muted,
+        file,
+      );
+    },
+    [play, stopPreview, validateImport],
+  );
+  const canPlayAlert = useCallback(
+    (kind: AlertEventKind) =>
+      readyRef.current &&
+      !prefs.current.muted &&
+      prefs.current.volume > 0 &&
+      prefs.current.selections[kind].kind !== 'none' &&
+      contextRef.current?.state === 'running',
+    [],
+  );
+  const playAlert = useCallback(
+    (kind: AlertEventKind, stillAllowed?: () => boolean) =>
+      play(kind, prefs.current.selections[kind], false, false, stillAllowed),
+    [play],
+  );
+  return {
+    preferences,
+    ready,
+    previewing,
+    update,
+    selectSound,
+    validateImport,
+    saveImportedSound,
+    preview,
+    stopPreview,
+    canPlayAlert,
+    playAlert,
+  };
+}
