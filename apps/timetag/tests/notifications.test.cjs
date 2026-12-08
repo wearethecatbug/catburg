@@ -6,7 +6,7 @@ const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-mod
 const subjectPath = path.join(appRoot, 'src', 'features', 'notifications', 'notification-events.ts');
 const { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation } = loadTypeScriptModule(subjectPath);
 const timerPath = path.join(appRoot, 'src', 'domain', 'timer.logic.ts');
-const { tickTimerWithBoundaries } = loadTypeScriptModule(timerPath);
+const { tickTimer, tickTimerWithBoundaries } = loadTypeScriptModule(timerPath);
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z');
 const DUE = new Date(NOW).toISOString();
@@ -94,6 +94,14 @@ test('a delayed Pomodoro tick publishes the recent break boundary after crossing
     { kind: 'work-ended', at: new Date(NOW + 1_000).toISOString() },
     { kind: 'break-ended', at: new Date(NOW + 61_000).toISOString() },
   ]);
+  assert.deepEqual(
+    deriveTimerAlertEvents([startedWork], [after], result.boundaries.map((boundary) => ({ taskId: startedWork.id, ...boundary }))).map((event) => [event.kind, event.occurredAt]),
+    [
+      ['timer-ended', new Date(NOW + 1_000).toISOString()],
+      ['pomodoro-break-ended', new Date(NOW + 61_000).toISOString()],
+    ],
+    'the event mapper preserves the work boundary for a channel policy that does not use the later break boundary',
+  );
   assert.deepEqual(tickTimerWithBoundaries(after, new Date(NOW + 63_000).toISOString()).boundaries, [], 'the next tick does not replay either crossed boundary');
 });
 
@@ -119,6 +127,50 @@ test('Duration auto-reset retains one end event without replaying it after the r
 
   assert.equal(deriveTimerAlertEvents([before], [reset]).length, 1);
   assert.deepEqual(deriveTimerAlertEvents([reset], [later]), []);
+});
+
+test('a delayed auto-reset Duration reports its latest completed interval boundary', () => {
+  const anchor = new Date(NOW).toISOString();
+  const before = task('delayed-auto-reset', {
+    remainingSec: 60,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: anchor,
+    timerControls: { autoStart: true, autoPlay: true, autoReset: true, allowOverdue: false },
+  });
+  const after = { ...before, remainingSec: 59, lastTimerUpdateAt: new Date(NOW + 181_000).toISOString() };
+  const [event] = deriveTimerAlertEvents([before], [after]);
+
+  assert.ok(event);
+  assert.equal(event.kind, 'timer-ended');
+  assert.equal(event.occurredAt, new Date(NOW + 180_000).toISOString(), 'the notification represents the latest completed 12:03 interval, not the stale first one');
+  assert.equal(event.id, `timer:${before.id}:${event.occurredAt}`);
+  assert.deepEqual(deriveTimerAlertEvents([after], [{ ...after, remainingSec: 58, lastTimerUpdateAt: new Date(NOW + 182_000).toISOString() }]), []);
+});
+
+test('a partial first auto-reset interval reports its last real crossing instead of an elapsed-minute multiple', () => {
+  const anchor = new Date(NOW).toISOString();
+  const before = task('partial-auto-reset', {
+    remainingSec: 10,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: anchor,
+    timerControls: { autoStart: true, autoPlay: true, autoReset: true, allowOverdue: false },
+  });
+  const firstPatch = tickTimer(before, new Date(NOW + 181_000).toISOString());
+  const afterFirstDelay = { ...before, ...firstPatch };
+  const [firstEvent] = deriveTimerAlertEvents([before], [afterFirstDelay]);
+
+  assert.equal(afterFirstDelay.remainingSec, 9, 'the domain tick remains the source of truth for the delayed state');
+  assert.ok(firstEvent);
+  assert.equal(firstEvent.occurredAt, new Date(NOW + 130_000).toISOString(), 'crossings are at +10, +70 and +130 seconds');
+
+  const secondPatch = tickTimer(afterFirstDelay, new Date(NOW + 190_000).toISOString());
+  const afterSecondDelay = { ...afterFirstDelay, ...secondPatch };
+  const [secondEvent] = deriveTimerAlertEvents([afterFirstDelay], [afterSecondDelay]);
+
+  assert.equal(afterSecondDelay.remainingSec, 60);
+  assert.ok(secondEvent);
+  assert.equal(secondEvent.occurredAt, new Date(NOW + 190_000).toISOString(), 'the next genuine crossing becomes the new single cue');
+  assert.equal(deriveTimerAlertEvents([afterSecondDelay], [afterSecondDelay]).length, 0, 'a stable sample never replays the cue');
 });
 
 test('the final Pomodoro break emits once when it expires and has no stale replay', () => {

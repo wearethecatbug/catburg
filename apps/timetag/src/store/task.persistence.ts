@@ -164,7 +164,7 @@ export interface TaskPersistenceController {
   recover: () => void;
 }
 
-export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clearSelection: boolean) => void): TaskPersistenceController {
+export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => void): TaskPersistenceController {
   const [persistence, setPersistence] = useState<TaskPersistenceStatus>({ kind: 'ready' });
   const confirmedTasksRef = useRef<PersistedTaskSnapshot>({ formatVersion: 1, tasks: [], reminders: [] });
   const rawRef = useRef<string | null>(null);
@@ -192,11 +192,11 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       return true;
     } catch { return false; }
   }, []);
-  const publishExternal = useCallback((tasks: Task[], reminders: ReminderRecord[], raw: string | null, clearSelection: boolean) => {
+  const publishExternal = useCallback((tasks: Task[], reminders: ReminderRecord[], raw: string | null, clearSelection: boolean, live = false) => {
     // The Provider updates its synchronous state owner before this raw value can
     // become the baseline for a later local compare-and-swap.
     const snapshot = canonicalTaskSnapshot(tasks, reminders);
-    applyExternal({ tasks: projectTaskReminders(snapshot.tasks, snapshot.reminders), reminders: snapshot.reminders, migrated: false }, clearSelection);
+    applyExternal({ tasks: projectTaskReminders(snapshot.tasks, snapshot.reminders), reminders: snapshot.reminders, migrated: false }, clearSelection, live);
     generationRef.current += 1;
     rawRef.current = raw;
     confirmedTasksRef.current = snapshot;
@@ -227,7 +227,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
                 const normalized = normalizeLegacyRunningTasks(decoded.tasks, new Date().toISOString());
                 const requiresWrite = decoded.migrated || normalized.changed;
                 if (requiresWrite && currentRaw !== null && !preserveRaw(currentRaw)) {
-                  publishExternal(normalized.tasks, decoded.reminders, currentRaw, false);
+                  publishExternal(normalized.tasks, decoded.reminders, currentRaw, false, true);
                   migrationRef.current = true;
                   normalizingRef.current = normalized.changed;
                   fail({ kind: 'unsaved', reason: 'recovery', message: message('unsaved') });
@@ -237,7 +237,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
                 recoveryRawRef.current = null;
                 migrationRef.current = requiresWrite;
                 normalizingRef.current = normalized.changed;
-                publishExternal(normalized.tasks, decoded.reminders, currentRaw, false);
+                publishExternal(normalized.tasks, decoded.reminders, currentRaw, false, true);
                 if (!requiresWrite && mountedRef.current) setPersistence({ kind: 'ready' });
                 return;
               }
@@ -271,7 +271,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
     })();
   }, [fail, preserveRaw, publishExternal]);
 
-  const readLive = useCallback((reload: boolean) => {
+  const readLive = useCallback((reload: boolean, live = false) => {
     if (typeof window === 'undefined') return;
     try {
       const raw = window.localStorage.getItem(TASK_STORAGE_KEY);
@@ -302,7 +302,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
         : normalizeLegacyRunningTasks(decoded.tasks, new Date().toISOString());
       const requiresWrite = migrationRef.current || decoded.migrated || normalized.changed;
       if (requiresWrite && raw !== null && !preserveRaw(raw)) {
-        publishExternal(normalized.tasks, decoded.reminders, raw, reload);
+        publishExternal(normalized.tasks, decoded.reminders, raw, reload, live);
         migrationRef.current = true;
         normalizingRef.current = normalized.changed;
         fail({ kind: 'unsaved', reason: 'recovery', message: message('unsaved') });
@@ -312,7 +312,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       recoveryRawRef.current = null;
       migrationRef.current = requiresWrite;
       normalizingRef.current = normalized.changed;
-      publishExternal(normalized.tasks, decoded.reminders, raw, reload);
+      publishExternal(normalized.tasks, decoded.reminders, raw, reload, live);
       if (requiresWrite) drain();
       else setPersistence({ kind: 'ready' });
     } catch {
@@ -336,7 +336,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       } catch {
         // readLive reports the storage failure through the visible status.
       }
-      readLive(false);
+      readLive(false, true);
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);

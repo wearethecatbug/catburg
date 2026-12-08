@@ -12,7 +12,12 @@ const EVENT_LABELS: Record<AlertEventKind, string> = {
 
 export function NotificationSettings({ preferences, onChange }: { preferences: NotificationPreferences; onChange: (value: NotificationPreferences) => void }) {
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('unsupported');
-  useEffect(() => { setPermission('Notification' in window ? Notification.permission : 'unsupported'); }, []);
+  useEffect(() => {
+    const refresh = () => setPermission('Notification' in window ? Notification.permission : 'unsupported');
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, []);
   const update = (kind: AlertEventKind, field: 'visual' | 'sound' | 'system', checked: boolean) => onChange({ ...preferences, alerts: { ...preferences.alerts, [kind]: { ...preferences.alerts[kind], [field]: checked } } });
   const requestSystemPermission = async () => {
     if (!('Notification' in window) || Notification.permission !== 'default') return;

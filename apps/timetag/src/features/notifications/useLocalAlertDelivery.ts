@@ -11,6 +11,7 @@ const VISUAL_RECEIPT_PULSE_KEY = 'timetag-local-alert-visual-receipt-pulse';
 const LOCK_NAME = 'timetag-local-alert-delivery';
 const RECEIPT_TTL_MS = 2 * 60 * 1000;
 const VISUAL_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
+const TIMELY_REMINDER_WINDOW_MS = 75 * 1000;
 type LockManagerLike = { request<T>(name: string, callback: () => Promise<T> | T): Promise<T> };
 
 function readReceipts(key: string, ttl: number, now = Date.now()): Record<string, number> {
@@ -20,21 +21,11 @@ function readReceipts(key: string, ttl: number, now = Date.now()): Record<string
       .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] + ttl > now));
   } catch { return {}; }
 }
-async function claimReceipt(id: string, foregroundOnly: boolean, key: string, ttl: number): Promise<boolean> {
-  if (foregroundOnly && document.visibilityState !== 'visible') return false;
+async function withDeliveryLock<T>(callback: () => Promise<T> | T): Promise<T | false> {
   const lockManager = (navigator as Navigator & { locks?: LockManagerLike }).locks;
   if (!lockManager?.request) return false;
-  return lockManager.request(LOCK_NAME, () => {
-    const now = Date.now();
-    const receipts = readReceipts(key, ttl, now);
-    if (receipts[id] !== undefined) return false;
-    try {
-      window.localStorage.setItem(key, JSON.stringify({ ...receipts, [id]: now }));
-      return true;
-    } catch { return false; }
-  });
+  try { return await lockManager.request(LOCK_NAME, callback); } catch { return false; }
 }
-const claimAlert = (id: string, foregroundOnly: boolean) => claimReceipt(id, foregroundOnly, RECEIPT_KEY, RECEIPT_TTL_MS);
 async function claimVisualAlert(id: string, foregroundOnly: boolean): Promise<boolean> {
   if (foregroundOnly && document.visibilityState !== 'visible') return false;
   if (!('indexedDB' in window)) return false;
@@ -81,10 +72,9 @@ async function claimVisualAlert(id: string, foregroundOnly: boolean): Promise<bo
   } catch { return false; }
 }
 
-function playShortTone(context: AudioContext | null) {
-  if (!context) return;
+function playShortTone(context: AudioContext | null): boolean {
+  if (!context || context.state !== 'running') return false;
   try {
-    if (context.state !== 'running') return;
     const oscillator = context.createOscillator();
     const gain = context.createGain();
     oscillator.frequency.value = 880;
@@ -92,7 +82,11 @@ function playShortTone(context: AudioContext | null) {
     gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.12);
     oscillator.connect(gain).connect(context.destination);
     oscillator.start(); oscillator.stop(context.currentTime + 0.12);
-  } catch { /* Browser autoplay or audio policy can reject a non-essential alert. */ }
+    return true;
+  } catch {
+    // Browser autoplay or audio policy can reject a non-essential alert.
+    return false;
+  }
 }
 
 export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, timerPhaseBoundaries, preferences, showToast }: {
@@ -110,6 +104,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, timerPhas
   const localSchedulesRef = useRef(new Map<string, { source: string; schedule: ReminderSchedule }>());
   const consumedOnceRef = useRef(new Set<string>());
   const hiddenReminderEventsRef = useRef(new Map<string, LocalAlertEvent>());
+  const hiddenTimerEventsRef = useRef(new Map<string, LocalAlertEvent>());
   const flushDeferredRemindersRef = useRef<() => void>(() => {});
   const focusWorking = tasks.some((task) => task.status === 'active' && task.timerMode === 'pomodoro' && task.timerStatus === 'running' && task.pomodoro?.isBreak === false);
   const reminderVisual = preferences.alerts['reminder-due'].visual;
@@ -136,21 +131,41 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, timerPhas
     const setting = preferences.alerts[event.kind];
     if (!setting || (!setting.visual && !setting.sound && !setting.system)) return false;
     const quietReminder = preferences.focusMode && event.kind === 'reminder-due' && focusWorking;
-    const soundAllowed = setting.sound && event.soundAllowed && !quietReminder && audioContextRef.current?.state === 'running';
+    const soundAllowed = setting.sound && event.soundAllowed && !quietReminder;
     if (setting.visual) {
-      const claim = event.kind === 'reminder-due' ? claimVisualAlert(event.id, true) : claimAlert(event.id, true);
-      void claim.then((claimed) => { if (claimed) showToast(event.title); });
+      void claimVisualAlert(event.id, true).then((claimed) => { if (claimed) showToast(event.title); });
     }
-    // Audio has its own receipt: a background timely event can sound, while an
-    // unavailable context never consumes the only sound claim.
-    if (soundAllowed && await claimAlert(`sound:${event.id}`, false)) {
-      playShortTone(audioContextRef.current);
-    }
-    if (!quietReminder && setting.system && 'Notification' in window && Notification.permission === 'granted') {
-      if (await claimAlert(`system:${event.id}`, false)) {
-        try { new Notification('TimeTag', { body: event.title, tag: event.id, silent: setting.sound && event.soundAllowed }); } catch { /* A browser may reject this channel despite a prior grant. */ }
+    // Sound and system delivery share one cross-tab transaction. Receipts are
+    // written only after the browser accepted the actual channel action.
+    await withDeliveryLock(() => {
+      const now = Date.now();
+      const receipts = readReceipts(RECEIPT_KEY, RECEIPT_TTL_MS, now);
+      const soundReceipt = `sound:${event.id}`;
+      const systemReceipt = `system:${event.id}`;
+      const audibleReceipt = `audible:${event.id}`;
+      let nextReceipts = receipts;
+      let appTonePlayed = false;
+      const setReceipt = (id: string) => {
+        nextReceipts = { ...nextReceipts, [id]: now };
+      };
+      if (soundAllowed && receipts[soundReceipt] === undefined && receipts[audibleReceipt] === undefined) {
+        appTonePlayed = playShortTone(audioContextRef.current);
+        if (appTonePlayed) {
+          setReceipt(soundReceipt);
+          setReceipt(audibleReceipt);
+        }
       }
-    }
+      if (!quietReminder && setting.system && 'Notification' in window && Notification.permission === 'granted' && receipts[systemReceipt] === undefined) {
+        try {
+          const silent = appTonePlayed || receipts[soundReceipt] !== undefined;
+          new Notification('TimeTag', { body: event.title, tag: event.id, silent });
+          setReceipt(systemReceipt);
+          if (!silent) setReceipt(audibleReceipt);
+        } catch { /* A browser may reject this channel despite a prior grant. */ }
+      }
+      if (nextReceipts === receipts) return;
+      try { window.localStorage.setItem(RECEIPT_KEY, JSON.stringify(nextReceipts)); } catch { /* A failed receipt write must not claim delivery in another tab. */ }
+    });
   }, [focusWorking, preferences, showToast]);
 
   useEffect(() => {
@@ -159,27 +174,46 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, timerPhas
     previousTasksRef.current = tasks;
     observedTickRef.current = timerTickAt;
     if (previous !== null && timerTickAt !== undefined && timerTickAt !== priorTick) {
-      deriveTimerAlertEvents(previous, tasks, timerPhaseBoundaries).filter((event) => {
+      const allEvents = deriveTimerAlertEvents(previous, tasks, timerPhaseBoundaries);
+      const selectedPhase = new Map<string, LocalAlertEvent>();
+      [...allEvents].reverse().forEach((event) => {
+        if (!event.id.startsWith('pomodoro-') || selectedPhase.has(event.taskId ?? '')) return;
+        const channels = preferences.alerts[event.kind];
+        const appSoundAvailable = channels.sound && event.soundAllowed && audioContextRef.current?.state === 'running';
+        const systemAvailable = channels.system && 'Notification' in window && Notification.permission === 'granted';
+        if (channels.visual || appSoundAvailable || systemAvailable) selectedPhase.set(event.taskId ?? '', event);
+      });
+      [...allEvents.filter((event) => !event.id.startsWith('pomodoro-')), ...selectedPhase.values()].filter((event) => {
         const boundary = Date.parse(event.occurredAt ?? '');
         return !Number.isFinite(boundary) || Date.now() - boundary <= RECEIPT_TTL_MS;
-      }).forEach((event) => { void deliver(event); });
+      }).forEach((event) => {
+        if (document.visibilityState !== 'visible') {
+          if (preferences.alerts[event.kind].visual) hiddenTimerEventsRef.current.set(event.taskId ?? event.id, event);
+        }
+        void deliver(event);
+      });
     }
-  }, [deliver, tasks, timerTickAt, timerPhaseBoundaries]);
+  }, [deliver, preferences.alerts, tasks, timerTickAt, timerPhaseBoundaries]);
 
   useEffect(() => {
     const flushHiddenReminders = () => {
       if (document.visibilityState !== 'visible') return;
-      const pending = [...hiddenReminderEventsRef.current.values()];
+      const pending = [...hiddenReminderEventsRef.current.values(), ...hiddenTimerEventsRef.current.values()]
+        .filter((event) => preferences.alerts[event.kind].visual);
       hiddenReminderEventsRef.current.clear();
-      if (!preferences.alerts['reminder-due'].visual || pending.length === 0) return;
-      void Promise.all(pending.map((event) => claimVisualAlert(event.id, true))).then((claims) => {
-        const count = claims.filter(Boolean).length;
-        if (count > 0) showToast(`Missed ${count} reminder${count === 1 ? '' : 's'}`);
+      hiddenTimerEventsRef.current.clear();
+      if (pending.length === 0) return;
+      void Promise.all(pending.map(async (event) => ({ event, claimed: await claimVisualAlert(event.id, true) }))).then((results) => {
+        const claimedTimers = results.filter(({ event, claimed }) => claimed && event.kind !== 'reminder-due');
+        const missedReminders = results.filter(({ event, claimed }) => claimed && event.kind === 'reminder-due').length;
+        claimedTimers.forEach(({ event }) => showToast(event.title));
+        if (missedReminders > 0) showToast(`Missed ${missedReminders} reminder${missedReminders === 1 ? '' : 's'}`);
       });
     };
     const discardPeerVisualReceipt = (event: StorageEvent) => {
       if (event.storageArea !== window.localStorage || event.key !== VISUAL_RECEIPT_PULSE_KEY || typeof event.newValue !== 'string') return;
       hiddenReminderEventsRef.current.delete(event.newValue);
+      hiddenTimerEventsRef.current.forEach((queued, key) => { if (queued.id === event.newValue) hiddenTimerEventsRef.current.delete(key); });
     };
     flushDeferredRemindersRef.current = flushHiddenReminders;
     document.addEventListener('visibilitychange', flushHiddenReminders);
@@ -207,7 +241,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, timerPhas
         return [{ ...record, schedule: observation.schedule }];
       });
       const dueEvents = deriveDueReminderAlertEvents(effective, tasks, now);
-      const staleEvents = dueEvents.filter((event) => Number.isFinite(Date.parse(event.occurredAt ?? '')) && now - Date.parse(event.occurredAt ?? '') > 2_000);
+      const staleEvents = dueEvents.filter((event) => Number.isFinite(Date.parse(event.occurredAt ?? '')) && now - Date.parse(event.occurredAt ?? '') > TIMELY_REMINDER_WINDOW_MS);
       const freshEvents = dueEvents.filter((event) => !staleEvents.includes(event));
       const advance = (event: LocalAlertEvent) => {
         const record = effective.find((candidate) => candidate.kind === 'scheduled' && candidate.id === event.reminderId);

@@ -25,7 +25,10 @@ export function deriveTimerAlertEvents(previous: readonly Task[], current: reado
     const currentAnchor = Date.parse(task.lastTimerUpdateAt ?? '');
     const elapsed = Number.isFinite(priorAnchor) && Number.isFinite(currentAnchor) ? currentAnchor - priorAnchor : 0;
     if (task.timerMode === 'duration' && prior.remainingSec > 0 && (task.remainingSec <= 0 || (prior.timerControls?.autoReset === true && elapsed >= prior.remainingSec * 1000))) {
-      const boundary = Number.isFinite(priorAnchor) ? new Date(priorAnchor + prior.remainingSec * 1000).toISOString() : prior.updatedAt;
+      const resetOffsetSec = prior.timerControls?.autoReset && task.originalDurationSec > 0
+        ? prior.remainingSec + Math.floor(Math.max(0, elapsed / 1000 - prior.remainingSec) / task.originalDurationSec) * task.originalDurationSec
+        : prior.remainingSec;
+      const boundary = Number.isFinite(priorAnchor) ? new Date(priorAnchor + resetOffsetSec * 1000).toISOString() : prior.updatedAt;
       return [{ id: `timer:${task.id}:${boundary}`, kind: 'timer-ended' as const, taskId: task.id, occurredAt: boundary, title: `Timer finished: ${task.title}`, soundAllowed, focusQuiet: false }];
     }
     if (boundaries !== undefined || task.timerMode !== 'pomodoro' || !prior.pomodoro || !task.pomodoro) return [];
@@ -33,7 +36,7 @@ export function deriveTimerAlertEvents(previous: readonly Task[], current: reado
     if (!prior.pomodoro.isBreak && task.pomodoro.isBreak) return [{ id: `legacy-pomodoro-work:${task.id}:${at}`, kind: 'timer-ended' as const, taskId: task.id, occurredAt: at, title: `Focus session ended: ${task.title}`, soundAllowed, focusQuiet: false }];
     if (prior.pomodoro.isBreak && prior.timerStatus !== 'expired' && (!task.pomodoro.isBreak || task.timerStatus === 'expired')) return [{ id: `legacy-pomodoro-break:${task.id}:${at}`, kind: 'pomodoro-break-ended' as const, taskId: task.id, occurredAt: at, title: `Break ended: ${task.title}`, soundAllowed, focusQuiet: false }];
     return [];
-  }).concat([...new Map((boundaries ?? []).map((boundary) => [boundary.taskId, boundary])).values()].flatMap((boundary) => {
+  }).concat((boundaries ?? []).flatMap((boundary) => {
     const task = current.find((candidate) => candidate.id === boundary.taskId);
     if (!task) return [];
     const soundAllowed = task.timerControls?.autoPlay ?? task.pomodoro?.autoPlay ?? false;

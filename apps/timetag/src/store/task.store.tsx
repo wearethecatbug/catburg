@@ -114,7 +114,7 @@ type TaskAction =
   | { type: 'SET_TASKS'; payload: Task[] }
   | { type: 'UPSERT_REMINDER'; payload: ReminderRecord; expected?: ReminderRecord | null }
   | { type: 'APPLY_REMINDER_RESULT'; payload: { reminderId: string; idempotencyKey: string; result: ReminderCommandResult } }
-  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; clearSelection: boolean }
+  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; clearSelection: boolean; liveTimerTick?: { nowIso: string; boundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> } }
   | { type: 'ADD_TASK'; payload: CreateTaskInput; nowIso?: string }
   | { type: 'UPDATE_TASK'; payload: { id: string; updates: Partial<Task>; nowIso: string } }
   | { type: 'SET_PINNED'; payload: { id: string; pinned: boolean } }
@@ -123,6 +123,7 @@ type TaskAction =
   | { type: 'TOGGLE_TIMER'; payload: { id: string; nowIso: string } }
   | { type: 'RESET_TIMER'; payload: { id: string; nowIso: string } }
   | { type: 'TICK_TIMERS'; payload: { nowIso: string } }
+  | { type: 'PUBLISH_TIMER_BOUNDARIES'; payload: { nowIso: string; boundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> } }
   | { type: 'SET_TIMER_RUNTIME'; payload: TimerRuntime }
   | { type: 'SET_WORKSPACE'; payload: WorkspaceType }
   | { type: 'SET_WORKSPACE_ENTRIES'; payload: readonly WorkspaceEntry[] }
@@ -650,6 +651,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       const viewTarget = isGroupView(state.viewTarget) ? state.viewTarget : null;
       return {
         ...state,
+        ...(action.liveTimerTick ? { lastTimerTickAt: action.liveTimerTick.nowIso, timerPhaseBoundaries: action.liveTimerTick.boundaries } : {}),
         tasks: action.reminders ? projectTaskReminders(action.payload, action.reminders) : action.payload,
         reminders: action.reminders ?? state.reminders,
         selectedIds: action.clearSelection ? new Set() : state.selectedIds,
@@ -899,6 +901,8 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         }),
       };
       }
+    case 'PUBLISH_TIMER_BOUNDARIES':
+      return { ...state, lastTimerTickAt: action.payload.nowIso, timerPhaseBoundaries: action.payload.boundaries };
 
     case 'SET_TIMER_RUNTIME':
       return state.timerRuntime === action.payload ? state : { ...state, timerRuntime: action.payload };
@@ -1130,8 +1134,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<TaskState>(initialState);
   const taskOrdersRef = useRef(new Map<string, number>());
   const nextTaskOrderRef = useRef(-1);
-  const applyExternalRef = useRef<(snapshot: DecodedTasks, clearSelection: boolean) => void>(() => {});
-  const applyExternal = useCallback((snapshot: DecodedTasks, clearSelection: boolean) => applyExternalRef.current(snapshot, clearSelection), []);
+  const applyExternalRef = useRef<(snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => void>(() => {});
+  const applyExternal = useCallback((snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => applyExternalRef.current(snapshot, clearSelection, live), []);
   const {
     persistence,
     registerLocalSnapshot,
@@ -1215,19 +1219,24 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
   // Accept an external snapshot through the same synchronous owner before the
   // persistence layer advances its confirmed raw baseline.
-  applyExternalRef.current = (snapshot, clearSelection) => {
+  applyExternalRef.current = (snapshot, clearSelection, live) => {
     const now = new Date();
     const nowIso = now.toISOString();
+    const timerPhaseBoundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> = [];
     const reconciledTasks = snapshot.tasks.map((task) => (
       isRunnableTask(task) && (
         shouldTickTimer(task) || (task.timerMode === 'deadline' && isCanonicalIsoTimestamp(task.targetAt))
       )
-        ? { ...task, ...(tickTimer(task, nowIso) ?? {}) }
+        ? (() => {
+          const result = live ? tickTimerWithBoundaries(task, nowIso) : { patch: tickTimer(task, nowIso), boundaries: [] };
+          if (live) result.boundaries.forEach((boundary) => timerPhaseBoundaries.push({ taskId: task.id, ...boundary }));
+          return { ...task, ...(result.patch ?? {}) };
+        })()
         : task
     ));
     taskOrdersRef.current = new Map(reconciledTasks.map((task, index) => [task.id, index]));
     nextTaskOrderRef.current = -1;
-    applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, reminders: snapshot.reminders, clearSelection, queryNowMs: now.getTime() }, false);
+    applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, reminders: snapshot.reminders, clearSelection, queryNowMs: now.getTime(), ...(live && timerPhaseBoundaries.length > 0 ? { liveTimerTick: { nowIso, boundaries: timerPhaseBoundaries } } : {}) }, false);
   };
 
   const dispatchWithIntent = useCallback((action: QueryStampedAction) => {
