@@ -47,7 +47,7 @@ function localInstant(date: string, time: string, timeZone: string): number | nu
   return null; // DST gap has no matching local instant; caller rejects it.
 }
 function addCalendarDays(date: string, days: number): string { const [year, month, day] = date.split('-').map(Number); const result = new Date(Date.UTC(year, month - 1, day + days)); return result.toISOString().slice(0, 10); }
-function nextFutureOccurrence(schedule: ReminderSchedule, nowIso: string): ReminderSchedule | null {
+export function nextFutureOccurrence(schedule: ReminderSchedule, nowIso: string): ReminderSchedule | null {
   const now = Date.parse(nowIso); if (!Number.isFinite(now)) return null;
   if (schedule.cadence === 'once') return Date.parse(schedule.nextOccurrenceAt) > now ? schedule : null;
   // A persisted instant can deliberately be the later occurrence in a fall-back
@@ -80,6 +80,23 @@ function nextFutureOccurrence(schedule: ReminderSchedule, nowIso: string): Remin
     candidate = localInstant(localDate, schedule.localTime, schedule.timeZone);
   }
   return null;
+}
+
+/**
+ * Builds the persisted wall-clock schedule used by the Reminders form.  This
+ * deliberately shares the contract's DST and IANA-zone resolution rather than
+ * letting a UI caller manufacture an ISO instant in the browser's zone.
+ */
+export function buildReminderSchedule(
+  input: Pick<ReminderSchedule, 'cadence' | 'localDate' | 'localTime' | 'timeZone'>,
+  nowIso = new Date().toISOString(),
+): ReminderSchedule | null {
+  const { cadence, localDate, localTime, timeZone } = input;
+  if (!['once', 'daily', 'weekly'].includes(cadence)) return null;
+  const instant = localInstant(localDate, localTime, timeZone);
+  if (instant === null) return null;
+  const schedule: ReminderSchedule = { cadence, localDate, localTime, timeZone, nextOccurrenceAt: new Date(instant).toISOString() };
+  return nextFutureOccurrence(schedule, nowIso);
 }
 
 export interface ReminderRemote {
@@ -303,6 +320,7 @@ export function createReminderContractEmulator(
         if (cancellingWithoutReceipt && coherentDraft) {
           const tombstone: ScheduledReminderRecord = {
             ...clone(draft),
+            ...(command.operation === 'cancel' ? { enabled: false } : {}),
             remote: {
               ...draft.remote,
               state: 'cancelled',
@@ -371,6 +389,7 @@ export function createReminderContractEmulator(
       }
       const next: ReminderRecord = {
             ...(command.operation === 'update' && command.reminder ? clone(command.reminder) : current),
+            ...(command.operation === 'cancel' ? { enabled: false } : {}),
             schedule: clone(acknowledgedSchedule ?? current.schedule),
             remote: {
               ...current.remote,

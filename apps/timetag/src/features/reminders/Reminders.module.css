@@ -1,0 +1,17 @@
+.screen { width: min(100% - 2rem, 54rem); margin: 0 auto; padding: 2rem 0; color: var(--tt-text); }
+.screenHeading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--tt-line); padding-bottom: 1rem; }
+.screenHeading h2 { margin: .125rem 0; font-size: 1.5rem; }
+.screenHeading p { margin: 0; color: var(--tt-muted); }
+.eyebrow { color: var(--tt-accent) !important; font-size: .75rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.screenActions, .cardActions, .editorActions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.screen button, .editor button { min-height: 2.5rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); padding: .5rem .75rem; font: inherit; }
+.screenActions button:last-child, .editorActions button[type='submit'] { border-color: var(--tt-accent); background: var(--tt-button-accent); color: var(--tt-on-accent); }
+.list { display: grid; gap: .75rem; margin: 1.25rem 0; padding: 0; list-style: none; }
+.card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; border: 1px solid var(--tt-line); border-radius: .75rem; background: var(--tt-surface); padding: 1rem; }
+.card > div:first-child { min-width: 0; flex: 1 1 16rem; overflow-wrap: anywhere; }
+.card h3, .card p { margin: 0; }.card p { color: var(--tt-muted); font-size: .875rem; }.status { color: var(--tt-text) !important; font-weight: 600; }.empty { margin: 1.25rem 0; color: var(--tt-muted); }
+.editor { width: min(calc(100% - 2rem), 28rem); max-height: calc(100dvh - 2rem); overflow: auto; border: 1px solid var(--tt-line); border-radius: .875rem; background: var(--tt-surface); color: var(--tt-text); box-shadow: 0 14px 34px color-mix(in srgb, var(--tt-text) 18%, transparent); padding: 1rem; }
+.editor::backdrop { background: color-mix(in srgb, var(--tt-header-background) 56%, transparent); }
+.editorHeading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }.editorHeading h2 { margin: 0; font-size: 1rem; }.editorHeading button { min-width: 2.5rem; padding: .25rem; }.linkedTask { min-width: 0; color: var(--tt-muted); font-size: .875rem; overflow-wrap: anywhere; }
+.form { display: grid; gap: .875rem; }.form label { display: grid; gap: .375rem; color: var(--tt-text); font-size: .875rem; }.form input, .form select { min-height: 2.5rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); padding: .5rem; font: inherit; }.form label span { color: var(--tt-muted); font-size: .75rem; }.error { margin: 0; color: var(--tt-danger); }.editorActions { justify-content: end; }
+@media (max-width: 640px) { .screen { width: min(100% - 1.5rem, 54rem); padding: 1.25rem 0; }.screenActions { width: 100%; }.screenActions button { flex: 1 1 auto; }.cardActions { width: 100%; }.cardActions button { flex: 1 1 auto; } }

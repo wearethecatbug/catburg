@@ -14,6 +14,7 @@ import {
   RestoreIcon,
   TrashIcon,
   TimerRingButton,
+  BellIcon,
 } from '@/shared';
 import { getUrgencyLevel, isApproachingRed } from '@/domain/task.urgency';
 import { getActivePomodoroConfig, getDeadlineRemainingSec } from '@/domain/timer.logic';
@@ -37,6 +38,7 @@ interface TaskRowProps {
   onDelete: (id: string) => void;
   onTogglePin: (id: string) => void;
   onEditDeadline: (id: string, trigger: HTMLButtonElement | null) => void;
+  onEditReminder: (id: string, trigger: HTMLButtonElement | null) => void;
   approachingRedWindowMinutes: number;
 }
 
@@ -55,6 +57,7 @@ export function TaskRow({
                           onDelete,
                           onTogglePin,
                           onEditDeadline,
+                          onEditReminder,
                           approachingRedWindowMinutes,
                         }: TaskRowProps) {
   const { workspaceEntries } = useTasks();
@@ -209,6 +212,15 @@ export function TaskRow({
         <div className={styles.actions}>
         <button
             type="button"
+            onClick={(event) => onEditReminder(task.id, event.currentTarget)}
+            className={styles.pin}
+            aria-label={`Add reminder for ${task.title}`}
+            disabled={isCompleting || task.status !== 'active'}
+        >
+          <BellIcon size="sm" aria-hidden />
+        </button>
+        <button
+            type="button"
             onClick={() => onTogglePin(task.id)}
             className={styles.pin}
             aria-pressed={task.status === 'active' && task.pinned === true}
@@ -236,6 +248,12 @@ export function TaskRow({
           {isDeadline && task.status === 'active' && (
             <DropdownItem onClick={() => onEditDeadline(task.id, rowRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]') ?? null)}>
               Edit deadline
+            </DropdownItem>
+          )}
+          {task.status === 'active' && (
+            <DropdownItem onClick={() => onEditReminder(task.id, rowRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]') ?? null)}>
+              <BellIcon size="xs" aria-hidden />
+              Add reminder
             </DropdownItem>
           )}
           <DropdownItem
