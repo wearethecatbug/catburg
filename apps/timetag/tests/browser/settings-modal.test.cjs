@@ -1275,3 +1275,39 @@ test('a pending completion captures its delay while a subsequent completion uses
     await assert.doesNotReject(visibleTaskRow(page, secondTitle).waitFor());
   }, { clock: true });
 });
+
+test('a same-tab saved Done keeps its receipt Undo usable after persistence settles', async () => {
+  await withPage(async (page) => {
+    const title = 'Saved same-tab Done can Undo';
+    const row = await createActiveTask(page, title);
+    await row.getByRole('button', { name: 'Mark as done', exact: true }).click();
+
+    await page.waitForFunction((taskTitle) => [...Object.keys(localStorage)].some((key) => {
+      const raw = localStorage.getItem(key);
+      if (!raw) return false;
+      try {
+        const snapshot = JSON.parse(raw);
+        return Array.isArray(snapshot.tasks)
+          && snapshot.tasks.some((task) => task.title === taskTitle && task.status === 'done');
+      } catch {
+        return false;
+      }
+    }), title);
+
+    const receipt = completionReceipt(page, title);
+    await assert.doesNotReject(receipt.waitFor());
+    await receipt.getByRole('button', { name: 'Undo', exact: true }).click();
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor());
+    await page.waitForFunction((taskTitle) => [...Object.keys(localStorage)].some((key) => {
+      const raw = localStorage.getItem(key);
+      if (!raw) return false;
+      try {
+        const snapshot = JSON.parse(raw);
+        return Array.isArray(snapshot.tasks)
+          && snapshot.tasks.some((task) => task.title === taskTitle && task.status === 'active');
+      } catch {
+        return false;
+      }
+    }), title);
+  });
+});

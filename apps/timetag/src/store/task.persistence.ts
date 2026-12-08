@@ -511,7 +511,24 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       if (change.keys.length > 0 && !change.keys.includes(TASK_STORAGE_KEY)) return;
       // A pointer activation replaces the planner snapshot. It clears stale
       // selection/undo state but never replays historical timer boundaries.
-      readLive(change.activated === true, change.activated !== true);
+      if (change.activated === true) {
+        readLive(true, false);
+        return;
+      }
+      // writePlannerValuesUnderLock emits to this tab after a successful local
+      // write. Re-reading that exact generation/raw snapshot republishes it as
+      // an external replacement and discards lifecycle undo history.
+      // Keep blocked states observable so retry/recovery semantics remain.
+      try {
+        if (
+          !blockedRef.current &&
+          getActivePlannerGenerationStrict() === plannerGenerationRef.current &&
+          readPlannerValueStrict(TASK_STORAGE_KEY) === rawRef.current
+        ) return;
+      } catch {
+        // readLive reports the storage failure through the visible status.
+      }
+      readLive(false, true);
     });
     return () => {
       window.removeEventListener('storage', onStorage);
