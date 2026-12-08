@@ -750,7 +750,8 @@ test('accepted update and absent-server restore commands retain their own recurr
     assert.equal(accepted.kind, 'success', `${scenario.name} command is accepted before its caller mutates the sent payload`);
     const originalReceipt = structuredClone(accepted);
 
-    acceptedCommand.reminder.schedule = { ...acceptedCommand.reminder.schedule, localDate: '2026-12-10', nextOccurrenceAt: '2026-12-10T12:15:00.000Z' };
+    acceptedCommand.reminder.schedule.localDate = '2026-12-10';
+    acceptedCommand.reminder.schedule.nextOccurrenceAt = '2026-12-10T12:15:00.000Z';
     assert.equal(byId(emulator, scenario.record.id).schedule.nextOccurrenceAt, future, `${scenario.name} cannot mutate the stored accepted schedule through its command payload`);
     assert.deepEqual(accepted, originalReceipt, `${scenario.name} cannot mutate the receipt already returned to its caller`);
     assert.deepEqual(await emulator.execute(canonicalReplay), originalReceipt, `${scenario.name} canonical replay receives its original acknowledgement`);
