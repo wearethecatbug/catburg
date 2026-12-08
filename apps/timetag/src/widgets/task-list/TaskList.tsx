@@ -15,6 +15,7 @@ interface TaskListProps {
   onTransition: (ids: string[], status: 'active' | 'done' | 'archived') => void;
   onMarkDone: (id: string, exitDelayMs: number) => boolean;
   onRegisterPendingDoneCancellation: (cancel: (ids: string[]) => void) => void;
+  onEditReminder: (id: string, trigger: HTMLButtonElement | null) => void;
   isSelecting: boolean;
 }
 
@@ -29,7 +30,7 @@ interface DeadlineEditingSession {
   returnFocusTarget: HTMLButtonElement | null;
 }
 
-export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, isSelecting }: TaskListProps) {
+export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, isSelecting }: TaskListProps) {
   const {
     filteredTasks,
     toggleTimer,
@@ -244,6 +245,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
             onDelete={onDeleteTask}
             onTogglePin={onTogglePin}
             onEditDeadline={openDeadlineEditor}
+            onEditReminder={onEditReminder}
             approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
           />
         ))}

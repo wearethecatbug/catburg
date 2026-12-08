@@ -5,4 +5,5 @@ export { SortDropdown } from './list-sort';
 export { FilterDropdown, InlineFilterPanel } from './list-filter';
 export { BulkActionsBar } from './bulk-actions';
 export { AddTaskInput } from './task-composer';
+export { ReminderEditor, RemindersScreen, buildReminderCancellation } from './reminders';
 

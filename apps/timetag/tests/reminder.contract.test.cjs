@@ -791,3 +791,48 @@ test('UPDATE_TASK preserves multiple same-value legacy markers while leaving its
     'two equal legacy markers remain distinct after subtracting one projected scheduled marker',
   );
 });
+
+test('UPSERT_REMINDER compares its expected snapshot so a stale peer editor cannot replace, cancel, or duplicate the live record', () => {
+  const v1 = scheduled('peer-race', {
+    schedule: { cadence: 'once', localDate: '2026-12-08', localTime: '18:00', timeZone: 'UTC', nextOccurrenceAt: '2026-12-08T18:00:00.000Z' },
+    remote: { state: 'active', scheduleId: 'schedule-peer-race', version: 1 },
+  });
+  const v2 = scheduled('peer-race', {
+    schedule: { cadence: 'once', localDate: '2026-12-08', localTime: '19:00', timeZone: 'UTC', nextOccurrenceAt: '2026-12-08T19:00:00.000Z' },
+    remote: { state: 'active', scheduleId: 'schedule-peer-race', version: 2 },
+  });
+  const neighbour = scheduled('unrelated', { taskId: undefined });
+  const peerState = { ...stateWith([task('task-a')], [v2, neighbour]), selectedIds: new Set(['task-a']) };
+
+  const freshDraft = structuredClone(v2);
+  freshDraft.schedule.localTime = '19:30';
+  freshDraft.schedule.nextOccurrenceAt = '2026-12-08T19:30:00.000Z';
+  const fresh = taskReducer(peerState, { type: 'UPSERT_REMINDER', payload: freshDraft, expected: structuredClone(v2) });
+  assert.equal(fresh.reminders.find((record) => record.id === 'peer-race').schedule.localTime, '19:30', 'a current editor can update its matching live snapshot');
+  assert.strictEqual(fresh.reminders.find((record) => record.id === 'unrelated'), neighbour, 'a matching update leaves neighbouring records intact');
+  assert.deepEqual([...fresh.selectedIds], ['task-a'], 'a matching update preserves the current selection');
+
+  const staleEdit = structuredClone(v1);
+  staleEdit.remote = { ...staleEdit.remote, state: 'pending', pendingOperation: 'update', idempotencyKey: 'update:peer-race:1:1', intentSequence: 1, issuedAt: NOW };
+  const staleEditResult = taskReducer(peerState, { type: 'UPSERT_REMINDER', payload: staleEdit, expected: structuredClone(v1) });
+  assert.strictEqual(staleEditResult, peerState, 'a stale editor cannot replace the authoritative peer record or start a pending update');
+
+  const staleCancel = structuredClone(v1);
+  staleCancel.remote = { ...staleCancel.remote, state: 'pending', pendingOperation: 'cancel', idempotencyKey: 'cancel:peer-race:1:1', intentSequence: 1, issuedAt: NOW };
+  assert.strictEqual(
+    taskReducer(peerState, { type: 'UPSERT_REMINDER', payload: staleCancel, expected: structuredClone(v1) }),
+    peerState,
+    'a stale editor cannot cancel the newer peer schedule',
+  );
+
+  const duplicate = scheduled('peer-race', { schedule: { ...v1.schedule }, remote: { ...v1.remote } });
+  assert.strictEqual(
+    taskReducer(peerState, { type: 'UPSERT_REMINDER', payload: duplicate, expected: null }),
+    peerState,
+    'a create expecting absence cannot duplicate a record already persisted by another tab',
+  );
+
+  const absent = scheduled('new-absent', { taskId: undefined });
+  const created = taskReducer(peerState, { type: 'UPSERT_REMINDER', payload: absent, expected: null });
+  assert.equal(created.reminders.find((record) => record.id === 'new-absent'), absent, 'a create with an honestly absent expected record remains accepted');
+});

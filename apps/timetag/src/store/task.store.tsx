@@ -108,7 +108,7 @@ interface DeletedRecord {
 
 type TaskAction =
   | { type: 'SET_TASKS'; payload: Task[] }
-  | { type: 'UPSERT_REMINDER'; payload: ReminderRecord }
+  | { type: 'UPSERT_REMINDER'; payload: ReminderRecord; expected?: ReminderRecord | null }
   | { type: 'APPLY_REMINDER_RESULT'; payload: { reminderId: string; idempotencyKey: string; result: ReminderCommandResult } }
   | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; clearSelection: boolean }
   | { type: 'ADD_TASK'; payload: CreateTaskInput; nowIso?: string }
@@ -603,6 +603,8 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
 
     case 'UPSERT_REMINDER': {
       const index = state.reminders.findIndex((reminder) => reminder.id === action.payload.id);
+      const current = index < 0 ? null : state.reminders[index];
+      if (action.expected !== undefined && JSON.stringify(current) !== JSON.stringify(action.expected)) return state;
       const reminders = index < 0 ? [...state.reminders, action.payload] : state.reminders.map((reminder, current) => current === index ? action.payload : reminder);
       return { ...state, reminders, tasks: projectTaskReminders(state.tasks, reminders) };
     }
@@ -1049,7 +1051,7 @@ interface TaskContextValue {
   reminders: readonly ReminderRecord[];
   pendingReminderOperations: readonly ReminderRecord[];
   applyReminderResult: (reminderId: string, idempotencyKey: string, result: ReminderCommandResult) => void;
-  saveReminder: (reminder: ReminderRecord) => boolean;
+  saveReminder: (reminder: ReminderRecord, expected?: ReminderRecord | null) => boolean;
   filteredTasks: Task[];
   dispatch: React.Dispatch<TaskAction>;
   addTask: (input: CreateTaskInput) => void;
@@ -1221,15 +1223,15 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const applyReminderResult = useCallback((reminderId: string, idempotencyKey: string, result: ReminderCommandResult) => {
     dispatchWithIntent({ type: 'APPLY_REMINDER_RESULT', payload: { reminderId, idempotencyKey, result } });
   }, [dispatchWithIntent]);
-  const saveReminder = useCallback((reminder: ReminderRecord): boolean => {
+  const saveReminder = useCallback((reminder: ReminderRecord, expected?: ReminderRecord | null): boolean => {
     if (reminder.taskId !== undefined && !stateRef.current.tasks.some((task) => task.id === reminder.taskId)) return false;
     const current = stateRef.current;
     const candidate = current.reminders.some((item) => item.id === reminder.id)
       ? current.reminders.map((item) => item.id === reminder.id ? reminder : item)
       : [...current.reminders, reminder];
     if (decodeTaskStorage(JSON.stringify(canonicalTaskSnapshot(current.tasks, candidate))) === null) return false;
-    dispatchWithIntent({ type: 'UPSERT_REMINDER', payload: reminder });
-    return true;
+    const next = dispatchWithIntent({ type: 'UPSERT_REMINDER', payload: reminder, expected });
+    return next.reminders !== current.reminders;
   }, [dispatchWithIntent]);
 
   // Timer tick engine
