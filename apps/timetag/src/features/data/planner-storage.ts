@@ -121,6 +121,31 @@ export async function withPlannerWrite<T>(writer: () => Promise<T> | T): Promise
   return lockManager.request(PLANNER_STORAGE_LOCK_NAME, writer);
 }
 
+/**
+ * Serializes a write against a generation captured by its caller. Legacy
+ * pointerless data remains usable without Web Locks, but a generation-backed
+ * snapshot must never be written after a replacement has advanced the pointer.
+ */
+export async function withPlannerWriteForGeneration<T>(
+  expectedGeneration: string | null,
+  writer: () => Promise<T> | T,
+): Promise<T> {
+  if (typeof window === 'undefined') throw new Error('Planner storage is unavailable during server rendering.');
+  const lockManager = locks();
+  if (!lockManager) {
+    if (expectedGeneration !== null)
+      throw new Error('Safe planner coordination is unavailable.');
+    if (getActivePlannerGenerationStrict() !== null)
+      throw new Error('Planner data changed before this write could be saved.');
+    return writer();
+  }
+  return lockManager.request(PLANNER_STORAGE_LOCK_NAME, () => {
+    if (getActivePlannerGenerationStrict() !== expectedGeneration)
+      throw new Error('Planner data changed before this write could be saved.');
+    return writer();
+  });
+}
+
 function writeValues(storage: Storage, generation: string | null, values: PlannerStoredValues): void {
   for (const [key, value] of Object.entries(values)) {
     const destination = generation === null ? key : scopedKey(generation, key);
@@ -129,24 +154,53 @@ function writeValues(storage: Storage, generation: string | null, values: Planne
   }
 }
 
+/**
+ * localStorage has no multi-key transaction. A normal writer holds the shared
+ * lock, records each exact raw predecessor, and compensates every attempted
+ * write if a later operation fails. This preserves the linked duration/preset
+ * pair (and any other multi-value settings write) for legacy and active
+ * generations without changing the established key layout.
+ */
+function writeValuesAtomically(storage: Storage, generation: string | null, values: PlannerStoredValues): void {
+  const entries = Object.entries(values);
+  const previous = new Map(entries.map(([key]) => {
+    const destination = generation === null ? key : scopedKey(generation, key);
+    return [destination, storage.getItem(destination)];
+  }));
+  const attempted: string[] = [];
+  try {
+    for (const [key, value] of entries) {
+      const destination = generation === null ? key : scopedKey(generation, key);
+      attempted.push(destination);
+      if (value === null) storage.removeItem(destination);
+      else storage.setItem(destination, value);
+    }
+  } catch (writeError) {
+    let rollbackError: unknown = null;
+    for (const destination of [...attempted].reverse()) {
+      try {
+        const prior = previous.get(destination) ?? null;
+        if (prior === null) storage.removeItem(destination);
+        else storage.setItem(destination, prior);
+      } catch (error) {
+        rollbackError ??= error;
+      }
+    }
+    if (rollbackError) {
+      throw new Error('Planner storage write failed and rollback could not complete.', {
+        cause: { writeError, rollbackError },
+      });
+    }
+    throw writeError;
+  }
+}
+
 export async function writePlannerValues(values: PlannerStoredValues): Promise<void> {
   if (typeof window === 'undefined') return;
   // Capture the intended generation before queueing. A restore that publishes
   // first must reject this stale write instead of reviving predecessor state.
   const expectedGeneration = getActivePlannerGenerationStrict();
-  const lockManager = locks();
-  if (!lockManager) {
-    // Existing ordinary preferences remain usable in legacy-only browsers.
-    // A generated snapshot needs the lock to retain its all-or-nothing claim.
-    if (expectedGeneration !== null)
-      throw new Error('Safe planner coordination is unavailable.');
-    writeValues(window.localStorage, null, values);
-    emit({ keys: Object.keys(values), generation: null });
-    return;
-  }
-  await lockManager.request(PLANNER_STORAGE_LOCK_NAME, () => {
-    if (getActivePlannerGenerationStrict() !== expectedGeneration)
-      throw new Error('Planner data changed before this write could be saved.');
+  await withPlannerWriteForGeneration(expectedGeneration, () => {
     writePlannerValuesUnderLock(values);
   });
 }
@@ -159,22 +213,51 @@ export async function writePlannerValue(key: string, value: string): Promise<voi
 export function writePlannerValuesUnderLock(values: PlannerStoredValues): void {
   if (typeof window === 'undefined') return;
   const generation = getActivePlannerGenerationStrict();
-  writeValues(window.localStorage, generation, values);
+  if (Object.keys(values).length <= 1) writeValues(window.localStorage, generation, values);
+  else writeValuesAtomically(window.localStorage, generation, values);
   emit({ keys: Object.keys(values), generation });
 }
 
 export function onPlannerStorageChange(listener: (change: PlannerStorageChange) => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  const onCustom = (event: Event) => listener((event as CustomEvent<PlannerStorageChange>).detail);
+  let observedGeneration = getActivePlannerGeneration();
+  const publish = (change: PlannerStorageChange) => {
+    const generation = getActivePlannerGeneration();
+    // A pointer can become visible before its own storage event. Emit the
+    // activation only once per subscriber so the later pointer notification
+    // cannot reset newly-created local lifecycle state.
+    const activated = generation !== observedGeneration;
+    observedGeneration = generation;
+    listener({ keys: change.keys, generation, ...(activated ? { activated: true } : {}) });
+  };
+  const onCustom = (event: Event) => publish((event as CustomEvent<PlannerStorageChange>).detail);
   const onStorage = (event: StorageEvent) => {
     if (event.storageArea !== window.localStorage) return;
     const generation = getActivePlannerGeneration();
-    if (event.key === PLANNER_ACTIVE_GENERATION_KEY || event.key === PLANNER_RESTORE_JOURNAL_KEY) {
-      listener({ keys: [], generation, activated: event.key === PLANNER_ACTIVE_GENERATION_KEY });
+    if (event.key === PLANNER_ACTIVE_GENERATION_KEY) {
+      publish({ keys: [], generation, activated: true });
       return;
     }
-    if (event.key === null || generation === null || event.key?.startsWith(`timetag-planner:${generation}:`))
-      listener({ keys: [], generation });
+    if (event.key === PLANNER_RESTORE_JOURNAL_KEY) {
+      // Journal staging alone does not replace the active snapshot. It can be
+      // delivered ahead of the pointer event; only surface it if that pointer
+      // was already observed as changed by this listener.
+      if (generation === observedGeneration) return;
+      const journal = parseJournal(event.newValue);
+      publish({ keys: journal?.keys ?? [], generation });
+      return;
+    }
+    if (event.key === null) {
+      publish({ keys: [], generation });
+      return;
+    }
+    if (generation === null) {
+      publish({ keys: [event.key], generation });
+      return;
+    }
+    const prefix = `timetag-planner:${generation}:`;
+    if (event.key.startsWith(prefix))
+      publish({ keys: [event.key.slice(prefix.length)], generation });
   };
   window.addEventListener(PLANNER_STORAGE_EVENT, onCustom);
   window.addEventListener('storage', onStorage);

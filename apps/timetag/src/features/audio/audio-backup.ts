@@ -171,6 +171,9 @@ export async function validateAudioBackup(
     value.version !== PORTABLE_AUDIO_VERSION || !Array.isArray(value.assets)) return null;
   const preferences = validatePortableAudioPreferences(value.preferences);
   if (!preferences) return null;
+  const metadataById = new Map(
+    preferences.localSounds.map((sound) => [sound.id, sound]),
+  );
   const expectedIds = new Set(preferences.localSounds.map((sound) => sound.id));
   if (expectedIds.size !== preferences.localSounds.length ||
     value.assets.length !== expectedIds.size) return null;
@@ -188,9 +191,7 @@ export async function validateAudioBackup(
     const bytes = decodeBase64(candidate.bytesBase64);
     if (!bytes || !isMp3Bytes(bytes) ||
       candidate.sha256 !== await checksum(bytes)) return null;
-    const metadata = preferences.localSounds.find(
-      (sound) => sound.id === candidate.id,
-    );
+    const metadata = metadataById.get(candidate.id);
     if (!metadata || metadata.name !== candidate.name) return null;
     assets.push({
       id: candidate.id,

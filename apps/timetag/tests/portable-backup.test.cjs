@@ -17,6 +17,7 @@ const plannerStoragePath = path.join(appRoot, 'src', 'features', 'data', 'planne
 const {
   getActivePlannerGenerationStrict,
   PLANNER_RESTORE_JOURNAL_KEY,
+  writePlannerValues,
 } = loadTypeScriptModule(plannerStoragePath);
 const persistencePath = path.join(appRoot, 'src', 'store', 'task.persistence.ts');
 const {
@@ -28,6 +29,8 @@ const {
 } = loadTypeScriptModule(persistencePath);
 const notificationEventsPath = path.join(appRoot, 'src', 'features', 'notifications', 'notification-events.ts');
 const { getReminderObservation } = loadTypeScriptModule(notificationEventsPath);
+const reminderContractPath = path.join(appRoot, 'src', 'domain', 'reminder.contract.ts');
+const { createReminderCommand, createReminderContractEmulator } = loadTypeScriptModule(reminderContractPath);
 
 const AT = '2026-12-09T12:00:00.000Z';
 // Self-contained, short decodable MP3 fixture prepared for the isolated
@@ -163,13 +166,16 @@ function backupWithoutLocalAudio() {
   return candidate;
 }
 
-function installIsolatedRestorePlatform() {
+function installIsolatedRestorePlatform({ failSetItem } = {}) {
   const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const priorNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const values = new Map();
   const storage = {
     getItem: (key) => values.has(key) ? values.get(key) : null,
-    setItem: (key, value) => values.set(String(key), String(value)),
+    setItem: (key, value) => {
+      if (failSetItem?.(String(key), String(value))) throw new Error(`forced storage failure for ${key}`);
+      values.set(String(key), String(value));
+    },
     removeItem: (key) => values.delete(key),
   };
   const request = (result) => {
@@ -343,15 +349,15 @@ function pendingReminder(id, taskId, pendingOperation, enabled = true) {
   };
 }
 
-test('portable reminder projection removes pending transport commands while preserving local intent and deletion history', () => {
-  const tasks = [task('running', 'active')];
+test('portable reminder projection removes pending transport commands while preserving local intent and deletion history', async () => {
+  const tasks = [task('running', 'active'), task('done', 'done')];
   const source = [
     pendingReminder('create', 'running', 'create'),
     pendingReminder('update', 'running', 'update'),
     pendingReminder('reopen', 'running', 'task-reopen'),
     pendingReminder('undo', 'running', 'task-undo-delete'),
     pendingReminder('cancel', 'running', 'cancel'),
-    pendingReminder('done', 'running', 'task-done'),
+    pendingReminder('done', 'done', 'task-done'),
     pendingReminder('deleted', 'removed-task', 'task-delete'),
   ];
   assert.ok(
@@ -371,11 +377,26 @@ test('portable reminder projection removes pending transport commands while pres
       state: 'active',
     });
   }
-  for (const id of ['cancel', 'done']) {
+  for (const id of ['cancel']) {
     assert.equal(byId.get(id).state, 'cancelled');
     assert.equal(byId.get(id).enabled, false);
     assert.equal('pendingOperation' in byId.get(id), false);
   }
+  assert.deepEqual(byId.get('done'), {
+    id: 'done',
+    taskId: 'done',
+    enabled: true,
+    kind: 'scheduled',
+    schedule: { cadence: 'daily', localDate: '2026-12-09', localTime: '12:00', timeZone: 'UTC', nextOccurrenceAt: AT },
+    state: 'cancelled',
+  }, 'done stays locally inactive while retaining the enabled flag required to reopen');
+  const restored = restorePortableTaskSnapshot(portable);
+  const importedDone = restored.reminders.find((reminder) => reminder.id === 'done');
+  const emulator = createReminderContractEmulator({ initial: [importedDone], now: () => AT });
+  const reopened = await emulator.execute(createReminderCommand(importedDone, 'task-reopen', AT, 'reopen-after-import'));
+  assert.equal(reopened.kind, 'success', 'the actual reminder contract can resume imported done-task intent');
+  assert.equal(reopened.reminder.enabled, true);
+  assert.equal(reopened.reminder.remote.state, 'active', 'the contract reactivates the imported inactive schedule only after reopen');
   assert.deepEqual(byId.get('deleted'), {
     id: 'deleted',
     taskId: 'removed-task',
@@ -439,6 +460,35 @@ test('a legacy pointerless restore retires its null predecessor and permits the 
     assert.equal(second.ok, true, 'a later restore is not blocked by the retired null generation');
     assert.notEqual(second.generation, first.generation, 'the later restore publishes a fresh immutable generation');
     assert.equal(platform.storage.getItem(PLANNER_RESTORE_JOURNAL_KEY), null, 'the second completed restore also leaves no blocking journal');
+  } finally {
+    platform.restore();
+  }
+});
+
+test('a failed legacy shared-preferences write restores both linked raw values', async () => {
+  const defaultDurationKey = 'timetag-default-duration-minutes';
+  const presetSettingsKey = 'timetag-timer-preset-settings';
+  let failed = false;
+  const platform = installIsolatedRestorePlatform({
+    failSetItem(key, value) {
+      if (key !== presetSettingsKey || value !== '{"defaultId":"50"}' || failed) return false;
+      failed = true;
+      return true;
+    },
+  });
+  try {
+    platform.storage.setItem(defaultDurationKey, '25');
+    platform.storage.setItem(presetSettingsKey, '{"defaultId":"25"}');
+
+    await assert.rejects(
+      writePlannerValues({
+        [defaultDurationKey]: '50',
+        [presetSettingsKey]: '{"defaultId":"50"}',
+      }),
+      /forced storage failure/,
+    );
+    assert.equal(platform.storage.getItem(defaultDurationKey), '25', 'the first linked preference is rolled back');
+    assert.equal(platform.storage.getItem(presetSettingsKey), '{"defaultId":"25"}', 'the failed linked preference retains its original raw value');
   } finally {
     platform.restore();
   }

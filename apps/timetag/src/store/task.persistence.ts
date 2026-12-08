@@ -186,7 +186,9 @@ function portableReminderState(reminder: ReminderRecord): PortableReminderRecord
 
 function portableReminderEnabled(reminder: ReminderRecord): boolean {
   if (reminder.kind !== 'scheduled' || reminder.remote.state !== 'pending') return reminder.enabled;
-  return ['cancel', 'task-done', 'task-delete'].includes(reminder.remote.pendingOperation ?? '')
+  // task-done suspends local delivery while the task is done, but its enabled
+  // flag is what lets the normal task-reopen contract resume that schedule.
+  return ['cancel', 'task-delete'].includes(reminder.remote.pendingOperation ?? '')
     ? false
     : reminder.enabled;
 }

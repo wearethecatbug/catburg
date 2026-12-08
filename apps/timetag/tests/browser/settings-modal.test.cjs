@@ -11,6 +11,9 @@ if (!baseUrl) {
 }
 
 const faviconUrl = new URL('/favicon.ico', baseUrl).href;
+// Same short, decodable MP3 fixture used by the portable-backup contract test.
+// It is supplied to Chromium in memory; no fixture file is generated in the checkout.
+const AUDIO_RACE_MP3 = Buffer.from('SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAyAAAAAAAAAAAAAAD/+0DAAAAAAAAAAAAAAAAAAAAAAABYaW5nAAAADwAAAAYAAAUwAJubm5ubm5ubm5ubm5ubm5uvr6+vr6+vr6+vr6+vr6+vr8PDw8PDw8PDw8PDw8PDw8PX19fX19fX19fX19fX19fX1+vr6+vr6+vr6+vr6+vr6+vr/////////////////////wAAAABMYXZjNjMuMS4AAAAAAAAAAAAAAAAkBBQAAAAAAAAFMOeJw3wAAAAAAP/7sMQAAAOoIV20MAApCAyrvzLQAAAQAE9eAAAA7u7ucRwMDAwMDFnmQABwmOHj/8AAEeDYENnAHAIAOBQAAAAAAHSYlpWXJuJbIU9fw7mKIYUDYlAic6QHWE/oTUFd8J6O4Yb8LsSI9Rw/5kXi8ia/CQNFVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQD4cH7QAAAAmZmAEi8dKh6sLwGxSDZWtFN4AABfggCKykxBTUUzLjEwMKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAAgA8AAAAAAVeBcJKinwKBFaTEFNRTMuMTAwqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqgAI4PAAAAAACWWBcElQAH4NAAAp92Gg7tVMQU1FMy4xMDBVVVVVVVUAx2B7wAAAAP96BBKEwEOwNiQlnyehUjy4EJm4A4AoAoAAAAAGlU6xIXSyi0Ii5wwGIQKYDZcUG1pMYqTY/Aucy7/QhWgAkAcGcEYFUJQQAAAAAABLechgymAv8wYszZwKES5v+FBLGIYbH/gaVMBiiaJew4ILSg2gomKHBs+H7hsgntaLJeIVFzDQG8Lj1K/Jw4WUi8a//m4YGjFMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxOaCwyQncdzAgCgdA264ApyFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDE3wPBnBt1wB0kqBODboADpJVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EMTigMGwG3XAFORoKoOuOAWklFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxPgAAuQlbdSwACixhet7MnAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDE/4AK+J9b+aoQCAAANIOAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQ==', 'base64');
 
 async function withPage(run, { fixedTime, clock = false, initScript, initScriptArg } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
@@ -1309,5 +1312,121 @@ test('a same-tab saved Done keeps its receipt Undo usable after persistence sett
         return false;
       }
     }), title);
+  });
+});
+
+test('pointerless ordinary Audio preferences persist without Web Locks', async () => {
+  await withPage(async (page) => {
+    assert.equal(await page.evaluate(() => navigator.locks), undefined, 'the legacy profile has no Web Locks');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-planner-active-generation')), null, 'ordinary preferences start without a replacement generation');
+
+    let { dialog } = await openSettings(page);
+    const mute = dialog.getByLabel('Mute all TimeTag sounds', { exact: true });
+    const volume = dialog.getByLabel('TimeTag sound volume', { exact: true });
+    const timerEndedSound = dialog.getByLabel('Timer ends sound', { exact: true });
+    await assert.doesNotReject(mute.waitFor({ state: 'visible' }));
+    assert.equal(await mute.isDisabled(), false, 'ordinary Audio preferences remain editable without Web Locks');
+
+    await mute.check();
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      if (!raw) return false;
+      try { return JSON.parse(raw).muted === true; } catch { return false; }
+    });
+    await volume.fill('31');
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      if (!raw) return false;
+      try { return JSON.parse(raw).volume === 31; } catch { return false; }
+    });
+    await timerEndedSound.selectOption('builtin:tap');
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      if (!raw) return false;
+      try {
+        const selection = JSON.parse(raw).selections?.['timer-ended'];
+        return selection?.kind === 'builtin' && selection.id === 'tap';
+      } catch { return false; }
+    });
+
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    assert.equal(await dialog.getByLabel('Mute all TimeTag sounds', { exact: true }).isChecked(), true, 'mute restores from the legacy pointerless store');
+    assert.equal(await dialog.getByLabel('TimeTag sound volume', { exact: true }).inputValue(), '31', 'volume restores from the legacy pointerless store');
+    assert.equal(await dialog.getByLabel('Timer ends sound', { exact: true }).inputValue(), 'builtin:tap', 'selection restores from the legacy pointerless store');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-planner-active-generation')), null, 'ordinary Audio writes do not publish a restore generation');
+  }, {
+    initScript: () => Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined }),
+  });
+});
+
+test('a pointerless concurrent volume edit survives a held local MP3 import', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page);
+    const importInput = dialog.getByLabel('Add an MP3 sound for Timer ends', { exact: true });
+    await importInput.setInputFiles({
+      name: 'race-proof.mp3',
+      mimeType: 'audio/mpeg',
+      buffer: AUDIO_RACE_MP3,
+    });
+    const useSound = dialog.getByRole('button', { name: 'Use this sound', exact: true });
+    await assert.doesNotReject(useSound.waitFor({ state: 'visible' }));
+    await useSound.click();
+    await page.waitForFunction(() => window.__timetagAudioImportHold?.completed === true);
+
+    const volume = dialog.getByLabel('TimeTag sound volume', { exact: true });
+    await volume.fill('29');
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      if (!raw) return false;
+      try { return JSON.parse(raw).volume === 29; } catch { return false; }
+    });
+
+    await page.evaluate(() => window.__timetagAudioImportHold.release());
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      if (!raw) return false;
+      try {
+        const preferences = JSON.parse(raw);
+        const selected = preferences.selections?.['timer-ended'];
+        return preferences.volume === 29
+          && selected?.kind === 'local'
+          && preferences.localSounds?.some((sound) => sound.id === selected.id && sound.name === 'race-proof.mp3');
+      } catch { return false; }
+    });
+    assert.match(
+      await dialog.getByLabel('Timer ends sound', { exact: true }).inputValue(),
+      /^local:/,
+      'the completed import remains selected after the concurrent preference edit',
+    );
+  }, {
+    initScript: () => {
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+      const nativeTransaction = IDBDatabase.prototype.transaction;
+      let intercepted = false;
+      window.__timetagAudioImportHold = { completed: false, release: () => {} };
+      IDBDatabase.prototype.transaction = function transactionWithHeldCompletion(storeNames, mode, ...rest) {
+        const transaction = nativeTransaction.call(this, storeNames, mode, ...rest);
+        const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+        if (intercepted || mode !== 'readwrite' || !names.includes('sounds')) return transaction;
+        intercepted = true;
+        let completeHandler = null;
+        let released = false;
+        Object.defineProperty(transaction, 'oncomplete', {
+          configurable: true,
+          get: () => completeHandler,
+          set: (handler) => { completeHandler = handler; },
+        });
+        transaction.addEventListener('complete', (event) => {
+          window.__timetagAudioImportHold.completed = true;
+          window.__timetagAudioImportHold.release = () => {
+            if (released) return;
+            released = true;
+            completeHandler?.call(transaction, event);
+          };
+        });
+        return transaction;
+      };
+    },
   });
 });

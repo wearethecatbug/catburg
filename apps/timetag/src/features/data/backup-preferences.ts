@@ -1,3 +1,5 @@
+import { DEADLINE_PRESETS, DURATION_PRESETS, POMODORO_PRESETS } from '@/domain/timer.presets';
+
 const APPEARANCE_STORAGE_KEY = 'timetag-theme';
 const DENSITY_STORAGE_KEY = 'timetag-density';
 const NIGHT_SHIFT_LAMP_STORAGE_KEY = 'timetag-night-shift-lamp';
@@ -26,10 +28,10 @@ export type PortablePlannerPreferences = Record<PlannerPreferenceKey, string | n
 const appearances = new Set(['system', 'classic-light', 'classic-dark', 'airy-pink', 'night-shift']);
 const densities = new Set(['comfortable', 'compact']);
 const toggles = new Set(['on', 'off']);
-const durationValues = new Set(['5', '10', '15', '25', '30', '45', '60', '1440', '7200']);
+const durationValues = new Set(DURATION_PRESETS.map((preset) => String(preset.minutes)));
 const durationNumbers = new Set([...durationValues].map(Number));
-const pomodoroIds = new Set(['classic', 'focus', 'extended', 'quick']);
-const deadlineIds = new Set(['1d', '2d', '5d', '10d']);
+const pomodoroIds = new Set<string>(POMODORO_PRESETS.map((preset) => preset.id));
+const deadlineIds = new Set<string>(DEADLINE_PRESETS.map((preset) => preset.id));
 const alertKinds = ['timer-ended', 'pomodoro-break-ended', 'reminder-due'] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

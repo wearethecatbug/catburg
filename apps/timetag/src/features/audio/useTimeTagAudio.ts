@@ -21,11 +21,11 @@ import {
   putLocalSound,
 } from './audio-storage';
 import {
-  getActivePlannerGeneration,
+  getActivePlannerGenerationStrict,
   onPlannerStorageChange,
-  readPlannerValue,
+  readPlannerValueStrict,
   writePlannerValuesUnderLock,
-  withPlannerWrite,
+  withPlannerWriteForGeneration,
 } from '@/features/data/planner-storage';
 export type {
   AudioPreferences,
@@ -84,6 +84,7 @@ export function useTimeTagAudio(): TimeTagAudio {
     mounted = useRef(true),
     readyRef = useRef(false),
     contextRef = useRef<AudioContext | null>(null),
+    plannerGeneration = useRef<string | null | undefined>(undefined),
     master = useRef(0),
     previewRequest = useRef(0),
     previewReleaseAt = useRef(0),
@@ -127,19 +128,15 @@ export function useTimeTagAudio(): TimeTagAudio {
     if (previewVoice.current) updateGain(previewVoice.current);
     alerts.current.forEach(updateGain);
   }, []);
-  const latest = useCallback(() => {
-    try {
-      return parseAudioPreferences(readPlannerValue(AUDIO_PREFERENCES_STORAGE_KEY));
-    } catch {
-      return prefs.current;
-    }
-  }, []);
   const commit = useCallback(async (
     change: (current: AudioPreferences) => AudioPreferences,
   ) => {
-    const next = await withPlannerWrite(() => {
+    // Capture before queueing so a published replacement cannot turn this into
+    // a write against the successor generation.
+    const generation = getActivePlannerGenerationStrict();
+    const next = await withPlannerWriteForGeneration(generation, () => {
       const current = parseAudioPreferences(
-        readPlannerValue(AUDIO_PREFERENCES_STORAGE_KEY),
+        readPlannerValueStrict(AUDIO_PREFERENCES_STORAGE_KEY),
       );
       const next = change(current);
       writePlannerValuesUnderLock({
@@ -168,10 +165,14 @@ export function useTimeTagAudio(): TimeTagAudio {
   }, []);
   const restore = useCallback(() => {
     try {
-      const next = parseAudioPreferences(readPlannerValue(AUDIO_PREFERENCES_STORAGE_KEY));
+      const generation = getActivePlannerGenerationStrict();
+      const next = parseAudioPreferences(readPlannerValueStrict(AUDIO_PREFERENCES_STORAGE_KEY));
+      const changed = plannerGeneration.current !== undefined &&
+        plannerGeneration.current !== generation;
+      plannerGeneration.current = generation;
       prefs.current = next;
       setPreferences(next);
-      if (next.muted) stopEverything();
+      if (changed || next.muted) stopEverything();
       else setActiveVolume(next.volume);
     } catch {
       /* retain memory */
@@ -266,16 +267,30 @@ export function useTimeTagAudio(): TimeTagAudio {
   );
   const saveImportedSound = useCallback(
     async (kind: AlertEventKind, file: File) => {
+      // Capture before decoding: an import selected for an old generation must
+      // never be appended after a restore publishes a replacement.
+      const generation = getActivePlannerGenerationStrict();
+      // Do not turn a denied preferences read into defaults after the file
+      // validation/IndexedDB work has begun.
+      parseAudioPreferences(readPlannerValueStrict(AUDIO_PREFERENCES_STORAGE_KEY));
       await validateImport(file);
       const id = newId();
-      let generation: string | null = null;
       let stored = false;
       try {
-        const next = await withPlannerWrite(async () => {
+        // IndexedDB is deliberately outside the synchronous preference commit.
+        // In a pointerless browser this lets a concurrent ordinary preference
+        // edit finish first; the following read then merges against its latest
+        // durable value with no await before the localStorage write.
+        await withPlannerWriteForGeneration(generation, () => putLocalSound({
+          id,
+          name: file.name,
+          blob: new Blob([file], { type: 'audio/mpeg' }),
+        }, generation));
+        stored = true;
+        const next = await withPlannerWriteForGeneration(generation, () => {
           const current = parseAudioPreferences(
-            readPlannerValue(AUDIO_PREFERENCES_STORAGE_KEY),
+            readPlannerValueStrict(AUDIO_PREFERENCES_STORAGE_KEY),
           );
-          generation = getActivePlannerGeneration();
           const next = {
             ...current,
             localSounds: [...current.localSounds, { id, name: file.name }],
@@ -284,12 +299,6 @@ export function useTimeTagAudio(): TimeTagAudio {
               [kind]: { kind: 'local' as const, id },
             },
           };
-          await putLocalSound({
-            id,
-            name: file.name,
-            blob: new Blob([file], { type: 'audio/mpeg' }),
-          }, generation);
-          stored = true;
           writePlannerValuesUnderLock({
             [AUDIO_PREFERENCES_STORAGE_KEY]: serializeAudioPreferences(next),
           });
@@ -300,7 +309,12 @@ export function useTimeTagAudio(): TimeTagAudio {
       } catch (error) {
         if (stored)
           try {
-            await withPlannerWrite(() => deleteLocalSound(id, generation));
+            // Delete only the exact stage that this attempt created. A newer
+            // replacement wins over best-effort cleanup.
+            await withPlannerWriteForGeneration(
+              generation,
+              () => deleteLocalSound(id, generation),
+            );
           } catch {
             /* best effort cleanup of the failed generation write */
           }
@@ -314,11 +328,20 @@ export function useTimeTagAudio(): TimeTagAudio {
       kind: AlertEventKind,
       selection: AudioSelection,
       epoch: number,
+      generation: string | null,
       request?: number,
       allowed?: () => boolean,
       needsSelection = true,
     ) => {
-      const current = latest();
+      let current: AudioPreferences;
+      try {
+        if (getActivePlannerGenerationStrict() !== generation) return null;
+        current = parseAudioPreferences(
+          readPlannerValueStrict(AUDIO_PREFERENCES_STORAGE_KEY),
+        );
+      } catch {
+        return null;
+      }
       return mounted.current &&
         epoch === master.current &&
         (request === undefined || request === previewRequest.current) &&
@@ -330,7 +353,7 @@ export function useTimeTagAudio(): TimeTagAudio {
         ? current
         : null;
     },
-    [latest],
+    [],
   );
   const register = useCallback(
     (voice: Voice, preview: boolean, kind?: AlertEventKind) => {
@@ -349,8 +372,9 @@ export function useTimeTagAudio(): TimeTagAudio {
       preview: boolean,
       kind?: AlertEventKind,
       startAt = audio.currentTime,
+      canStart: () => boolean = () => true,
     ) => {
-      if (audio.state !== 'running') return false;
+      if (!canStart() || audio.state !== 'running') return false;
       const motif = getBuiltinSound(id),
         gain = audio.createGain(),
         release = audio.createGain(),
@@ -363,6 +387,11 @@ export function useTimeTagAudio(): TimeTagAudio {
       gain.connect(release);
       release.connect(audio.destination);
       try {
+        if (!canStart() || audio.state !== 'running') {
+          gain.disconnect();
+          release.disconnect();
+          return false;
+        }
         motif.notes.forEach((note) => {
           const o = audio.createOscillator(),
             envelope = audio.createGain(),
@@ -504,6 +533,7 @@ export function useTimeTagAudio(): TimeTagAudio {
     async (
       audio: AudioContext,
       blob: Blob,
+      volume: number,
       preview: boolean,
       kind: AlertEventKind | undefined,
       fresh: () => boolean,
@@ -513,14 +543,14 @@ export function useTimeTagAudio(): TimeTagAudio {
       return startBuffer(
         audio,
         buffer,
-        latest().volume,
+        volume,
         preview,
         kind,
         startAt,
         fresh,
       );
     },
-    [latest, startBuffer],
+    [startBuffer],
   );
   const play = useCallback(
     async (
@@ -536,27 +566,35 @@ export function useTimeTagAudio(): TimeTagAudio {
         stopPreview();
         request = previewRequest.current;
       }
-      const epoch = master.current,
-        fresh = () =>
-          permitted(
-            kind,
-            selection,
-            epoch,
-            request,
-            allowed,
-            temporary === undefined,
-          ) !== null;
+      const epoch = master.current;
       const fail = () => {
         if (preview && request === previewRequest.current && mounted.current) {
           setPreviewing(null);
         }
         return false;
       };
+      let generation: string | null;
+      try {
+        generation = getActivePlannerGenerationStrict();
+      } catch {
+        return fail();
+      }
+      const fresh = () =>
+        permitted(
+          kind,
+          selection,
+          epoch,
+          generation,
+          request,
+          allowed,
+          temporary === undefined,
+        ) !== null;
       if (preview && mounted.current) setPreviewing(kind);
       let current = permitted(
         kind,
         selection,
         epoch,
+        generation,
         request,
         allowed,
         temporary === undefined,
@@ -567,6 +605,7 @@ export function useTimeTagAudio(): TimeTagAudio {
         kind,
         selection,
         epoch,
+        generation,
         request,
         allowed,
         temporary === undefined,
@@ -580,7 +619,7 @@ export function useTimeTagAudio(): TimeTagAudio {
         try {
           blob = (await getLocalSound(
             selection.id,
-            getActivePlannerGeneration(),
+            generation,
           ))?.blob;
         } catch {
           blob = undefined;
@@ -589,6 +628,7 @@ export function useTimeTagAudio(): TimeTagAudio {
         kind,
         selection,
         epoch,
+        generation,
         request,
         allowed,
         temporary === undefined,
@@ -599,6 +639,7 @@ export function useTimeTagAudio(): TimeTagAudio {
           const result = await local(
             audio,
             blob,
+            current.volume,
             preview,
             kind,
             fresh,
@@ -610,6 +651,7 @@ export function useTimeTagAudio(): TimeTagAudio {
           kind,
           selection,
           epoch,
+          generation,
           request,
           allowed,
           temporary === undefined,
@@ -625,6 +667,15 @@ export function useTimeTagAudio(): TimeTagAudio {
         preview,
         kind,
         startAt,
+        () => permitted(
+          kind,
+          selection,
+          epoch,
+          generation,
+          request,
+          allowed,
+          temporary === undefined,
+        ) !== null,
       );
       return didStart ? true : fail();
     },
@@ -677,7 +728,13 @@ export function useTimeTagAudio(): TimeTagAudio {
     async (kind: AlertEventKind) => {
       const selection = prefs.current.selections[kind];
       const epoch = master.current;
-      const initial = permitted(kind, selection, epoch, undefined, undefined);
+      let generation: string | null;
+      try {
+        generation = getActivePlannerGenerationStrict();
+      } catch {
+        return null;
+      }
+      const initial = permitted(kind, selection, epoch, generation, undefined, undefined);
       if (!initial) return null;
 
       let buffer: AudioBuffer | null = null;
@@ -686,7 +743,7 @@ export function useTimeTagAudio(): TimeTagAudio {
           const audio = await context(false);
           const stored = await getLocalSound(
             selection.id,
-            getActivePlannerGeneration(),
+            generation,
           );
           if (audio && stored) {
             buffer = await audio.decodeAudioData(
@@ -703,6 +760,7 @@ export function useTimeTagAudio(): TimeTagAudio {
           kind,
           selection,
           epoch,
+          generation,
           undefined,
           stillAllowed,
         );
@@ -716,6 +774,16 @@ export function useTimeTagAudio(): TimeTagAudio {
               : DEFAULT_BUILTIN_SOUND_BY_EVENT[kind],
             current.volume,
             false,
+            undefined,
+            audio.currentTime,
+            () => permitted(
+              kind,
+              selection,
+              epoch,
+              generation,
+              undefined,
+              stillAllowed,
+            ) !== null,
           );
         }
 
@@ -727,7 +795,7 @@ export function useTimeTagAudio(): TimeTagAudio {
           undefined,
           audio.currentTime,
           () =>
-            permitted(kind, selection, epoch, undefined, stillAllowed) !== null,
+            permitted(kind, selection, epoch, generation, undefined, stillAllowed) !== null,
         );
       };
     },
