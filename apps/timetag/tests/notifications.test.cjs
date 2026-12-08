@@ -5,6 +5,8 @@ const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-mod
 
 const subjectPath = path.join(appRoot, 'src', 'features', 'notifications', 'notification-events.ts');
 const { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation } = loadTypeScriptModule(subjectPath);
+const timerPath = path.join(appRoot, 'src', 'domain', 'timer.logic.ts');
+const { tickTimerWithBoundaries } = loadTypeScriptModule(timerPath);
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z');
 const DUE = new Date(NOW).toISOString();
@@ -61,6 +63,38 @@ test('Pomodoro phase boundaries classify work and break events once, regardless 
   assert.deepEqual(deriveTimerAlertEvents([work], [startedBreak]).map((event) => event.kind), ['timer-ended']);
   assert.deepEqual(deriveTimerAlertEvents([startedBreak], [nextWork]).map((event) => event.kind), ['pomodoro-break-ended']);
   assert.equal(deriveTimerAlertEvents([work], [work]).length, 0, 'unchanged auto-start state does not duplicate an event');
+});
+
+test('a delayed Pomodoro tick publishes the recent break boundary after crossing work and an auto-start break', () => {
+  const anchor = new Date(NOW).toISOString();
+  const startedWork = task('delayed-pomodoro', {
+    timerMode: 'pomodoro',
+    remainingSec: 1,
+    originalDurationSec: 60,
+    lastTimerUpdateAt: anchor,
+    pomodoro: {
+      cycles: 2,
+      workDurationMin: 1,
+      shortBreakMin: 1,
+      longBreakMin: 1,
+      currentCycle: 0,
+      isBreak: false,
+      autoStartBreakAfterFocus: true,
+      autoStartFocusAfterBreak: true,
+      autoPlay: true,
+    },
+  });
+  const delayedAt = new Date(NOW + 62_000).toISOString();
+  const result = tickTimerWithBoundaries(startedWork, delayedAt);
+  const after = { ...startedWork, ...result.patch };
+
+  assert.equal(after.pomodoro.isBreak, false, 'the state has already re-entered work');
+  assert.equal(after.remainingSec, 59);
+  assert.deepEqual(result.boundaries, [
+    { kind: 'work-ended', at: new Date(NOW + 1_000).toISOString() },
+    { kind: 'break-ended', at: new Date(NOW + 61_000).toISOString() },
+  ]);
+  assert.deepEqual(tickTimerWithBoundaries(after, new Date(NOW + 63_000).toISOString()).boundaries, [], 'the next tick does not replay either crossed boundary');
 });
 
 test('explicit task sound opt-out survives globally enabled alert defaults', () => {

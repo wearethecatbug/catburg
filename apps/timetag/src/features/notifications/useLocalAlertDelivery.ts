@@ -95,10 +95,11 @@ function playShortTone(context: AudioContext | null) {
   } catch { /* Browser autoplay or audio policy can reject a non-essential alert. */ }
 }
 
-export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, preferences, showToast }: {
+export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, timerPhaseBoundaries, preferences, showToast }: {
   tasks: readonly Task[];
   reminders: readonly ReminderRecord[];
   timerTickAt?: string;
+  timerPhaseBoundaries: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[];
   preferences: NotificationPreferences;
   showToast: (message: string) => void;
 }) {
@@ -135,14 +136,14 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, preferenc
     const setting = preferences.alerts[event.kind];
     if (!setting || (!setting.visual && !setting.sound && !setting.system)) return false;
     const quietReminder = preferences.focusMode && event.kind === 'reminder-due' && focusWorking;
-    const soundAllowed = setting.sound && event.soundAllowed && !quietReminder;
+    const soundAllowed = setting.sound && event.soundAllowed && !quietReminder && audioContextRef.current?.state === 'running';
     if (setting.visual) {
       const claim = event.kind === 'reminder-due' ? claimVisualAlert(event.id, true) : claimAlert(event.id, true);
-      if (await claim) {
-        showToast(event.title);
-        if (soundAllowed) playShortTone(audioContextRef.current);
-      }
-    } else if (soundAllowed && await claimAlert(event.id, true)) {
+      void claim.then((claimed) => { if (claimed) showToast(event.title); });
+    }
+    // Audio has its own receipt: a background timely event can sound, while an
+    // unavailable context never consumes the only sound claim.
+    if (soundAllowed && await claimAlert(`sound:${event.id}`, false)) {
       playShortTone(audioContextRef.current);
     }
     if (!quietReminder && setting.system && 'Notification' in window && Notification.permission === 'granted') {
@@ -158,12 +159,12 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, preferenc
     previousTasksRef.current = tasks;
     observedTickRef.current = timerTickAt;
     if (previous !== null && timerTickAt !== undefined && timerTickAt !== priorTick) {
-      deriveTimerAlertEvents(previous, tasks).filter((event) => {
+      deriveTimerAlertEvents(previous, tasks, timerPhaseBoundaries).filter((event) => {
         const boundary = Date.parse(event.occurredAt ?? '');
         return !Number.isFinite(boundary) || Date.now() - boundary <= RECEIPT_TTL_MS;
       }).forEach((event) => { void deliver(event); });
     }
-  }, [deliver, tasks, timerTickAt]);
+  }, [deliver, tasks, timerTickAt, timerPhaseBoundaries]);
 
   useEffect(() => {
     const flushHiddenReminders = () => {

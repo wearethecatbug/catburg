@@ -15,7 +15,7 @@ export interface LocalAlertEvent {
 }
 
 /** Derives one logical event from an authoritative timer state transition. */
-export function deriveTimerAlertEvents(previous: readonly Task[], current: readonly Task[]): LocalAlertEvent[] {
+export function deriveTimerAlertEvents(previous: readonly Task[], current: readonly Task[], boundaries?: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[]): LocalAlertEvent[] {
   const before = new Map(previous.map((task) => [task.id, task]));
   return current.flatMap<LocalAlertEvent>((task) => {
     const prior = before.get(task.id);
@@ -28,16 +28,17 @@ export function deriveTimerAlertEvents(previous: readonly Task[], current: reado
       const boundary = Number.isFinite(priorAnchor) ? new Date(priorAnchor + prior.remainingSec * 1000).toISOString() : prior.updatedAt;
       return [{ id: `timer:${task.id}:${boundary}`, kind: 'timer-ended' as const, taskId: task.id, occurredAt: boundary, title: `Timer finished: ${task.title}`, soundAllowed, focusQuiet: false }];
     }
-    if (task.timerMode !== 'pomodoro' || !prior.pomodoro || !task.pomodoro) return [];
-    const phaseBoundary = Number.isFinite(priorAnchor) ? new Date(priorAnchor + prior.remainingSec * 1000).toISOString() : prior.updatedAt;
-    if (!prior.pomodoro.isBreak && task.pomodoro.isBreak) {
-      return [{ id: `pomodoro-work:${task.id}:${phaseBoundary}`, kind: 'timer-ended' as const, taskId: task.id, occurredAt: phaseBoundary, title: `Focus session ended: ${task.title}`, soundAllowed, focusQuiet: false }];
-    }
-    if (prior.pomodoro.isBreak && prior.timerStatus !== 'expired' && (!task.pomodoro.isBreak || task.timerStatus === 'expired')) {
-      return [{ id: `pomodoro-break:${task.id}:${phaseBoundary}`, kind: 'pomodoro-break-ended' as const, taskId: task.id, occurredAt: phaseBoundary, title: `Break ended: ${task.title}`, soundAllowed, focusQuiet: false }];
-    }
+    if (boundaries !== undefined || task.timerMode !== 'pomodoro' || !prior.pomodoro || !task.pomodoro) return [];
+    const at = task.updatedAt;
+    if (!prior.pomodoro.isBreak && task.pomodoro.isBreak) return [{ id: `legacy-pomodoro-work:${task.id}:${at}`, kind: 'timer-ended' as const, taskId: task.id, occurredAt: at, title: `Focus session ended: ${task.title}`, soundAllowed, focusQuiet: false }];
+    if (prior.pomodoro.isBreak && prior.timerStatus !== 'expired' && (!task.pomodoro.isBreak || task.timerStatus === 'expired')) return [{ id: `legacy-pomodoro-break:${task.id}:${at}`, kind: 'pomodoro-break-ended' as const, taskId: task.id, occurredAt: at, title: `Break ended: ${task.title}`, soundAllowed, focusQuiet: false }];
     return [];
-  });
+  }).concat([...new Map((boundaries ?? []).map((boundary) => [boundary.taskId, boundary])).values()].flatMap((boundary) => {
+    const task = current.find((candidate) => candidate.id === boundary.taskId);
+    if (!task) return [];
+    const soundAllowed = task.timerControls?.autoPlay ?? task.pomodoro?.autoPlay ?? false;
+    return [{ id: `pomodoro-${boundary.kind}:${task.id}:${boundary.at}`, kind: boundary.kind === 'work-ended' ? 'timer-ended' as const : 'pomodoro-break-ended' as const, taskId: task.id, occurredAt: boundary.at, title: boundary.kind === 'work-ended' ? `Focus session ended: ${task.title}` : `Break ended: ${task.title}`, soundAllowed, focusQuiet: false }];
+  }));
 }
 
 function locallyDeliverable(record: ReminderRecord, tasks: ReadonlyMap<string, Task>): record is ScheduledReminderRecord {

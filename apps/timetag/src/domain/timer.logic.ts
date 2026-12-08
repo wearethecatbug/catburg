@@ -5,6 +5,7 @@ import type { PomodoroConfig, Task } from './task.types';
 // ============================================================================
 
 export type TimerEvent = 'toggle' | 'reset' | 'tick';
+export interface TimerPhaseBoundary { kind: 'work-ended' | 'break-ended'; at: string; }
 
 const MAX_POMODORO_CYCLES = 10;
 const MAX_WORK_MINUTES = 60;
@@ -201,7 +202,7 @@ export function resetTimerState(task: Task, nowIso: string): Partial<Task> {
 /**
  * Reconcile a timer with an injected wall clock.
  */
-export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
+function tickTimerInternal(task: Task, nowIso: string, boundaries?: TimerPhaseBoundary[]): Partial<Task> | null {
   const now = new Date(nowIso).getTime();
   if (!Number.isFinite(now)) return null;
 
@@ -240,9 +241,11 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
     // The validated configuration has at most ten work/break pairs, and each
     // iteration strictly advances a phase toward the terminal final break.
     while (remainingElapsedSec >= remainingSec) {
+      const boundaryAt = new Date(anchor + (elapsedSec - remainingElapsedSec + remainingSec) * 1000).toISOString();
       remainingElapsedSec -= remainingSec;
 
       if (!currentPomodoro.isBreak) {
+        boundaries?.push({ kind: 'work-ended', at: boundaryAt });
         const completedWork = currentPomodoro.currentCycle + 1;
         currentPomodoro = { ...currentPomodoro, currentCycle: completedWork, isBreak: true };
         remainingSec = getPomodoroPhaseDurationSec(currentPomodoro);
@@ -262,6 +265,7 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
       }
 
       if (currentPomodoro.currentCycle >= currentPomodoro.cycles) {
+        boundaries?.push({ kind: 'break-ended', at: boundaryAt });
         return {
           remainingSec: 0,
           originalDurationSec,
@@ -272,6 +276,7 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
       }
 
       currentPomodoro = { ...currentPomodoro, isBreak: false };
+      boundaries?.push({ kind: 'break-ended', at: boundaryAt });
       remainingSec = getPomodoroPhaseDurationSec(currentPomodoro);
       originalDurationSec = remainingSec;
       if (!currentPomodoro.autoStartFocusAfterBreak) {
@@ -319,6 +324,17 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
     timerStatus: isExpired ? 'expired' : 'running',
     lastTimerUpdateAt: isExpired ? undefined : nextAnchor,
   };
+}
+
+/** Existing patch API for all non-notification timer consumers. */
+export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
+  return tickTimerInternal(task, nowIso);
+}
+
+/** One authoritative advance with its crossed Pomodoro boundaries. */
+export function tickTimerWithBoundaries(task: Task, nowIso: string): { patch: Partial<Task> | null; boundaries: TimerPhaseBoundary[] } {
+  const boundaries: TimerPhaseBoundary[] = [];
+  return { patch: tickTimerInternal(task, nowIso, boundaries), boundaries };
 }
 
 export function formatMmSs(totalSec: number): string {

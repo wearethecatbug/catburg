@@ -25,6 +25,7 @@ import {
   resetTimerState,
   shouldTickTimer,
   tickTimer,
+  tickTimerWithBoundaries,
 } from '@/domain/timer.logic';
 import {
   DEFAULT_TIMER_RUNTIME,
@@ -66,6 +67,7 @@ interface TaskState {
   queryNowMs?: number;
   /** Transient marker emitted only by the authoritative timer tick action. */
   lastTimerTickAt?: string;
+  timerPhaseBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }>;
 }
 
 interface SavedListView {
@@ -881,16 +883,22 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       };
 
     case 'TICK_TIMERS':
+      {
+      const timerPhaseBoundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> = [];
       return {
         ...state,
         queryNowMs: new Date(action.payload.nowIso).getTime(),
         lastTimerTickAt: action.payload.nowIso,
+        timerPhaseBoundaries,
         tasks: state.tasks.map((t) => {
           if (!isRunnableTask(t)) return t;
-          const patch = tickTimer(t, action.payload.nowIso);
+          const result = tickTimerWithBoundaries(t, action.payload.nowIso);
+          result.boundaries.forEach((boundary) => timerPhaseBoundaries.push({ taskId: t.id, ...boundary }));
+          const patch = result.patch;
           return patch ? { ...t, ...patch } : t;
         }),
       };
+      }
 
     case 'SET_TIMER_RUNTIME':
       return state.timerRuntime === action.payload ? state : { ...state, timerRuntime: action.payload };
@@ -1051,6 +1059,7 @@ function taskReducer(state: TaskState, action: QueryStampedAction): TaskState {
 interface TaskContextValue {
   state: TaskState;
   lastTimerTickAt?: string;
+  timerPhaseBoundaries: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[];
   /** Canonical local records for future Reminders UI and explicit transport owner. */
   reminders: readonly ReminderRecord[];
   pendingReminderOperations: readonly ReminderRecord[];
@@ -1438,6 +1447,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const value: TaskContextValue = {
     state,
     lastTimerTickAt: state.lastTimerTickAt,
+    timerPhaseBoundaries: state.timerPhaseBoundaries ?? [],
     reminders: state.reminders,
     pendingReminderOperations: state.reminders.filter((reminder) => reminder.kind === 'scheduled' && reminder.remote.state === 'pending'),
     applyReminderResult,
