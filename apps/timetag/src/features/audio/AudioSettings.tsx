@@ -103,6 +103,16 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
     }
   };
 
+  const handleStopPreview = () => {
+    previewSequenceRef.current += 1;
+    stopPreview();
+  };
+
+  const handleMuteChange = (muted: boolean) => {
+    if (muted) previewSequenceRef.current += 1;
+    updatePreference(() => update({ muted }), 'Sound preference could not be saved.');
+  };
+
   const handleUseStagedSound = async () => {
     if (!stagedImport || isSaving) return;
     const { kind, file } = stagedImport;
@@ -132,7 +142,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
     <h3 id="timetag-settings-audio" tabIndex={-1}>Audio</h3>
     <section className="timetag-settings-group" aria-labelledby="timetag-audio-controls">
       <h4 id="timetag-audio-controls">TimeTag sounds</h4>
-      <label className="timetag-settings-row timetag-settings-toggle"><span>Mute all TimeTag sounds</span><input type="checkbox" checked={preferences.muted} disabled={!ready} onChange={(event) => updatePreference(() => update({ muted: event.target.checked }), 'Sound preference could not be saved.')} /></label>
+      <label className="timetag-settings-row timetag-settings-toggle"><span>Mute all TimeTag sounds</span><input type="checkbox" checked={preferences.muted} disabled={!ready} onChange={(event) => handleMuteChange(event.target.checked)} /></label>
       <label className="timetag-settings-row"><span>Volume <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} disabled={!ready} onChange={(event) => updatePreference(() => update({ volume: Number(event.target.value) }), 'Sound preference could not be saved.')} aria-label="TimeTag sound volume" /></label>
       <p className="timetag-settings-hint">This controls sounds played inside TimeTag. System notifications use your device settings and may be silent.</p>
     </section>
@@ -152,7 +162,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
               {preferences.localSounds.map((sound) => <option key={sound.id} value={`local:${sound.id}`}>{sound.name}</option>)}
               {missingLocalId && <option value={`local:${missingLocalId}`}>Unavailable local sound</option>}
             </select>
-            <button type="button" className={styles.previewButton} disabled={!ready || (!staged && selection.kind === 'none') || (preferences.muted && !isPreviewing)} onClick={() => { if (isPreviewing) stopPreview(); else void handlePreview(kind); }} aria-label={`${isPreviewing ? 'Stop preview' : 'Preview'} ${label} sound`} aria-describedby={feedbackId}>
+            <button type="button" className={styles.previewButton} disabled={!ready || (!staged && selection.kind === 'none') || (preferences.muted && !isPreviewing)} onClick={() => { if (isPreviewing) handleStopPreview(); else void handlePreview(kind); }} aria-label={`${isPreviewing ? 'Stop preview' : 'Preview'} ${label} sound`} aria-describedby={feedbackId}>
               {isPreviewing ? 'Stop' : '▶ Preview'}
             </button>
           </div>

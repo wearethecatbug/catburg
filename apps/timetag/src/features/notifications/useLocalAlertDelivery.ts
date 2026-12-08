@@ -8,6 +8,7 @@ import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObserv
 import type { NotificationPreferences } from './useNotificationPreferences';
 
 const VISUAL_RECEIPT_PULSE_KEY = 'timetag-local-alert-visual-receipt-pulse';
+const LEGACY_RECEIPT_KEY = 'timetag-local-alert-receipts';
 const RECEIPT_STORE = 'visual-receipts';
 const LOCK_NAME = 'timetag-local-alert-delivery';
 const RECEIPT_TTL_MS = 2 * 60 * 1000;
@@ -17,6 +18,26 @@ type LockManagerLike = { request<T>(name: string, callback: () => Promise<T> | T
 
 type VisualReceipt = { id: string; at: number };
 type ChannelReceipt = VisualReceipt & { sound: boolean; system: boolean; pending: boolean };
+type LegacyReceipts = Record<string, number>;
+
+function readLegacyReceipts(now: number): LegacyReceipts {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(LEGACY_RECEIPT_KEY) ?? '{}') as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(stored)
+      .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] + RECEIPT_TTL_MS > now));
+  } catch {
+    return {};
+  }
+}
+
+function writeLegacyReceipts(receipts: LegacyReceipts): boolean {
+  try {
+    window.localStorage.setItem(LEGACY_RECEIPT_KEY, JSON.stringify(receipts));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function withReceiptDatabase<T>(action: (database: IDBDatabase) => Promise<T>): Promise<T | null> {
   if (!('indexedDB' in window)) return null;
@@ -139,18 +160,19 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   timerPhaseBoundaries: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[];
   durationPauseAtByTask: ReadonlyMap<string, string>;
   preferences: NotificationPreferences;
-  audio: Pick<TimeTagAudio, 'canPlayAlert' | 'playAlert'>;
+  audio: Pick<TimeTagAudio, 'canPlayAlert' | 'prepareAlert'>;
   showToast: (message: string) => void;
 }) {
   const previousTasksRef = useRef<readonly Task[] | null>(null);
   const observedTickRef = useRef<number | undefined>(undefined);
   const openedAtRef = useRef(Date.now());
-  const { canPlayAlert, playAlert } = audio;
+  const { canPlayAlert, prepareAlert } = audio;
   const localSchedulesRef = useRef(new Map<string, { source: string; schedule: ReminderSchedule }>());
   const consumedOnceRef = useRef(new Set<string>());
   const hiddenReminderEventsRef = useRef(new Map<string, QueuedVisualEvent>());
   const hiddenTimerEventsRef = useRef(new Map<string, QueuedVisualEvent>());
   const flushDeferredRemindersRef = useRef<() => void>(() => {});
+  const storageFailureNotifiedRef = useRef(false);
   const focusWorking = tasks.some((task) => task.status === 'active' && task.timerMode === 'pomodoro' && task.timerStatus === 'running' && task.pomodoro?.isBreak === false);
   const reminderVisual = preferences.alerts['reminder-due'].visual;
   const deliveryPolicy = useRef<{ preferences: NotificationPreferences; focusWorking: boolean } | null>(null);
@@ -198,44 +220,107 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         }
       });
     }
-    if (!setting.sound && !setting.system) return;
-    // A renderer's localStorage view can lag behind another tab even after a
-    // Web Lock is handed off. Commit claims in the shared receipt database.
-    await withDeliveryLock(() => withReceiptDatabase(async (database) => {
+    const mayPrepareSound = setting.sound && event.soundAllowed && channelAllowed('sound') && canPlayAlert(event.kind);
+    let preparedAlert: ((stillAllowed: () => boolean) => boolean) | null = null;
+    if (mayPrepareSound) {
+      try { preparedAlert = await prepareAlert(event.kind); } catch { /* System delivery remains available. */ }
+    }
+    const systemRequested = setting.system
+      && channelAllowed('system')
+      && 'Notification' in window
+      && Notification.permission === 'granted';
+    if (!preparedAlert && !systemRequested) return;
+    // Preparing a local MP3 can await IndexedDB and decoding. Keep that work
+    // outside the global receipt lock so unrelated notices keep their window.
+    await withDeliveryLock(async () => {
       const now = Date.now();
-      const id = `channels:${event.id}`;
-      let shouldPlayTone = false;
-      let shouldSendSystem = false;
-      const reservation = await updateReceipt<ChannelReceipt>(database, id, (existing) => {
-        const previous = existing && existing.at + RECEIPT_TTL_MS > now ? existing : undefined;
-        if (previous?.pending) return null;
-        shouldPlayTone = setting.sound && event.soundAllowed && channelAllowed('sound') && canPlayAlert(event.kind) && !previous?.sound && !previous?.system;
-        shouldSendSystem = setting.system && channelAllowed('system') && 'Notification' in window && Notification.permission === 'granted' && !previous?.system;
-        if (!shouldPlayTone && !shouldSendSystem) return null;
-        return { id, at: now, sound: previous?.sound ?? false, system: previous?.system ?? false, pending: true };
-      });
-      if (!reservation) return;
-      let appTonePlayed = false;
-      if (shouldPlayTone) {
-        try { appTonePlayed = await playAlert(event.kind, () => channelAllowed('sound')); } catch { /* Keep the other delivery channels available. */ }
-      }
-      let systemDelivered = false;
-      if (shouldSendSystem && channelAllowed('system') && Notification.permission === 'granted') {
+      const soundReceipt = `sound:${event.id}`;
+      const systemReceipt = `system:${event.id}`;
+      const audibleReceipt = `audible:${event.id}`;
+      const pendingSoundReceipt = `pending:${soundReceipt}`;
+      const pendingSystemReceipt = `pending:${systemReceipt}`;
+      const pendingAudibleReceipt = `pending:${audibleReceipt}`;
+      const outcome = await withReceiptDatabase(async (database) => {
+        // Read the legacy bridge only after the native receipt store is open,
+        // while the shared lock is held, so older renderers have the best
+        // chance to publish their receipt before this renderer decides.
+        const legacy = readLegacyReceipts(now);
+        if (legacy[pendingSoundReceipt] !== undefined || legacy[pendingSystemReceipt] !== undefined || legacy[pendingAudibleReceipt] !== undefined) return 'duplicate';
+        const shouldPlayTone = preparedAlert !== null
+          && channelAllowed('sound')
+          && legacy[soundReceipt] === undefined
+          && legacy[audibleReceipt] === undefined;
+        const shouldSendSystem = systemRequested && legacy[systemReceipt] === undefined;
+        if (!shouldPlayTone && !shouldSendSystem) return 'duplicate';
+        const id = `channels:${event.id}`;
+        let toneReserved = false;
+        let systemReserved = false;
+        const reservation = await updateReceipt<ChannelReceipt>(database, id, (existing) => {
+          const previous = existing && existing.at + RECEIPT_TTL_MS > now ? existing : undefined;
+          if (previous?.pending) return null;
+          toneReserved = shouldPlayTone && !previous?.sound && !previous?.system;
+          systemReserved = shouldSendSystem && !previous?.system;
+          if (!toneReserved && !systemReserved) return null;
+          return { id, at: now, sound: previous?.sound ?? false, system: previous?.system ?? false, pending: true };
+        });
+        if (!reservation) return 'duplicate';
+        const pendingLegacy = {
+          ...legacy,
+          ...(toneReserved ? { [pendingSoundReceipt]: now } : {}),
+          ...(systemReserved ? { [pendingSystemReceipt]: now } : {}),
+          [pendingAudibleReceipt]: now,
+        };
+        if (!writeLegacyReceipts(pendingLegacy)) return 'legacy-write-failed';
+        let appTonePlayed = false;
+        if (toneReserved && preparedAlert) {
+          try { appTonePlayed = preparedAlert(() => channelAllowed('sound')); } catch { /* System delivery remains available. */ }
+        }
+        let systemDelivered = false;
+        if (systemReserved && channelAllowed('system') && Notification.permission === 'granted') {
+          try {
+            new Notification('TimeTag', {
+              body: event.title,
+              tag: event.id,
+              silent: appTonePlayed
+                || reservation.sound
+                || legacy[audibleReceipt] !== undefined
+                || legacy[soundReceipt] !== undefined,
+            });
+            systemDelivered = true;
+          } catch { /* A browser may reject this channel despite a prior grant. */ }
+        }
+        let finalReceipt: ChannelReceipt | null;
         try {
-          const silent = appTonePlayed || reservation.sound;
-          new Notification('TimeTag', { body: event.title, tag: event.id, silent });
-          systemDelivered = true;
-        } catch { /* A browser may reject this channel despite a prior grant. */ }
+          finalReceipt = await updateReceipt(database, id, () => ({
+            ...reservation,
+            sound: reservation.sound || appTonePlayed,
+            system: reservation.system || systemDelivered,
+            pending: false,
+          }));
+        } catch {
+          return 'finalize-failed';
+        }
+        removeExpiredReceipts(database, now);
+        if (!finalReceipt) return 'finalize-failed';
+        if (toneReserved) delete pendingLegacy[pendingSoundReceipt];
+        if (systemReserved) delete pendingLegacy[pendingSystemReceipt];
+        delete pendingLegacy[pendingAudibleReceipt];
+        if (appTonePlayed) pendingLegacy[soundReceipt] = now;
+        if (systemDelivered) pendingLegacy[systemReceipt] = now;
+        if (appTonePlayed || systemDelivered) pendingLegacy[audibleReceipt] = now;
+        writeLegacyReceipts(pendingLegacy);
+        return 'delivered';
+      });
+      if (outcome === null || outcome === 'legacy-write-failed') {
+        if (systemRequested && !storageFailureNotifiedRef.current) {
+          storageFailureNotifiedRef.current = true;
+          showToast('System notifications are temporarily unavailable because browser storage could not be used.');
+        }
+        return;
       }
-      await updateReceipt(database, id, () => ({
-        ...reservation,
-        sound: reservation.sound || appTonePlayed,
-        system: reservation.system || systemDelivered,
-        pending: false,
-      }));
-      removeExpiredReceipts(database, now);
-    }));
-  }, [canPlayAlert, playAlert, preferences, queueTimerVisual, showToast]);
+      if (outcome === 'delivered' || outcome === 'duplicate') storageFailureNotifiedRef.current = false;
+    });
+  }, [canPlayAlert, prepareAlert, preferences, queueTimerVisual, showToast]);
 
   useEffect(() => {
     const previous = previousTasksRef.current;

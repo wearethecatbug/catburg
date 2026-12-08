@@ -238,12 +238,14 @@ export function Header({
     options[(index + offset + options.length) % options.length]?.focus();
   };
 
+  const settingsScrollBehavior = (): ScrollBehavior => window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+
   const configureSounds = (trigger: HTMLElement) => {
     alertsSoundTriggerRef.current = trigger;
     setArrivedFromAlerts(true);
     requestAnimationFrame(() => {
       const heading = settingsRef.current?.querySelector<HTMLElement>('#timetag-settings-audio');
-      heading?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      heading?.scrollIntoView({ block: 'start', behavior: settingsScrollBehavior() });
       heading?.focus({ preventScroll: true });
     });
   };
@@ -252,7 +254,7 @@ export function Header({
     audio.stopPreview();
     setArrivedFromAlerts(false);
     requestAnimationFrame(() => {
-      alertsSoundTriggerRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      alertsSoundTriggerRef.current?.scrollIntoView({ block: 'center', behavior: settingsScrollBehavior() });
       alertsSoundTriggerRef.current?.focus({ preventScroll: true });
     });
   };

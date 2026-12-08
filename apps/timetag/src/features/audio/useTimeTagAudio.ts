@@ -40,10 +40,9 @@ export interface TimeTagAudio {
   preview(kind: AlertEventKind, file?: File): Promise<boolean>;
   stopPreview(): void;
   canPlayAlert(kind: AlertEventKind): boolean;
-  playAlert(
+  prepareAlert(
     kind: AlertEventKind,
-    stillAllowed?: () => boolean,
-  ): Promise<boolean>;
+  ): Promise<((stillAllowed: () => boolean) => boolean) | null>;
 }
 type Voice = { stop: () => number; startAt: number; gain?: GainNode };
 const RELEASE_SECONDS = 0.01;
@@ -337,12 +336,7 @@ export function useTimeTagAudio(): TimeTagAudio {
     [latest],
   );
   const register = useCallback(
-    (
-      voice: Voice,
-      preview: boolean,
-      request?: number,
-      kind?: AlertEventKind,
-    ) => {
+    (voice: Voice, preview: boolean, kind?: AlertEventKind) => {
       if (preview) {
         previewVoice.current = voice;
         if (kind) setPreviewing(kind);
@@ -356,7 +350,6 @@ export function useTimeTagAudio(): TimeTagAudio {
       id: BuiltinSoundId,
       volume: number,
       preview: boolean,
-      request?: number,
       kind?: AlertEventKind,
       startAt = audio.currentTime,
     ) => {
@@ -437,29 +430,27 @@ export function useTimeTagAudio(): TimeTagAudio {
           return cutoff;
         },
       };
-      register(voice, preview, request, kind);
+      register(voice, preview, kind);
       return true;
     },
     [register],
   );
-  const local = useCallback(
-    async (
+  const startBuffer = useCallback(
+    (
       audio: AudioContext,
-      blob: Blob,
+      buffer: AudioBuffer,
+      volume: number,
       preview: boolean,
-      request: number | undefined,
       kind: AlertEventKind | undefined,
-      fresh: () => boolean,
-      startAt = audio.currentTime,
+      startAt: number,
+      canStart: () => boolean,
     ) => {
-      const buffer = await audio.decodeAudioData(await blob.arrayBuffer());
-      if (!fresh() || audio.state !== 'running') return false;
-      const liveVolume = latest().volume;
+      if (!canStart() || audio.state !== 'running') return false;
       const actualStartAt = Math.max(audio.currentTime, startAt);
       const source = audio.createBufferSource(),
         gain = audio.createGain(),
         release = audio.createGain();
-      gain.gain.value = (0.045 * liveVolume) / 100;
+      gain.gain.value = (0.045 * volume) / 100;
       release.gain.value = 1;
       source.buffer = buffer;
       source.connect(gain);
@@ -472,7 +463,9 @@ export function useTimeTagAudio(): TimeTagAudio {
           const cutoff = scheduleRelease(audio, release, actualStartAt);
           try {
             source.stop(cutoff);
-          } catch {}
+          } catch {
+            /* already stopped */
+          }
           return cutoff;
         },
       };
@@ -490,11 +483,11 @@ export function useTimeTagAudio(): TimeTagAudio {
           /* normal cleanup */
         }
       };
-      if (!fresh() || audio.state !== 'running') {
+      if (!canStart() || audio.state !== 'running') {
         voice.stop();
         return false;
       }
-      register(voice, preview, request, kind);
+      register(voice, preview, kind);
       try {
         source.start(actualStartAt);
         return true;
@@ -508,7 +501,29 @@ export function useTimeTagAudio(): TimeTagAudio {
         return false;
       }
     },
-    [latest, register],
+    [register],
+  );
+  const local = useCallback(
+    async (
+      audio: AudioContext,
+      blob: Blob,
+      preview: boolean,
+      kind: AlertEventKind | undefined,
+      fresh: () => boolean,
+      startAt = audio.currentTime,
+    ) => {
+      const buffer = await audio.decodeAudioData(await blob.arrayBuffer());
+      return startBuffer(
+        audio,
+        buffer,
+        latest().volume,
+        preview,
+        kind,
+        startAt,
+        fresh,
+      );
+    },
+    [latest, startBuffer],
   );
   const play = useCallback(
     async (
@@ -585,7 +600,6 @@ export function useTimeTagAudio(): TimeTagAudio {
             audio,
             blob,
             preview,
-            request,
             kind,
             fresh,
             startAt,
@@ -609,7 +623,6 @@ export function useTimeTagAudio(): TimeTagAudio {
           : DEFAULT_BUILTIN_SOUND_BY_EVENT[kind],
         current.volume,
         preview,
-        request,
         kind,
         startAt,
       );
@@ -660,10 +673,62 @@ export function useTimeTagAudio(): TimeTagAudio {
       contextRef.current?.state === 'running',
     [],
   );
-  const playAlert = useCallback(
-    (kind: AlertEventKind, stillAllowed?: () => boolean) =>
-      play(kind, prefs.current.selections[kind], false, false, stillAllowed),
-    [play],
+  const prepareAlert = useCallback(
+    async (kind: AlertEventKind) => {
+      const selection = prefs.current.selections[kind];
+      const epoch = master.current;
+      const initial = permitted(kind, selection, epoch, undefined, undefined);
+      if (!initial) return null;
+
+      let buffer: AudioBuffer | null = null;
+      if (selection.kind === 'local') {
+        try {
+          const audio = await context(false);
+          const stored = await getLocalSound(selection.id);
+          if (audio && stored) {
+            buffer = await audio.decodeAudioData(
+              await stored.blob.arrayBuffer(),
+            );
+          }
+        } catch {
+          buffer = null;
+        }
+      }
+
+      return (stillAllowed: () => boolean) => {
+        const current = permitted(
+          kind,
+          selection,
+          epoch,
+          undefined,
+          stillAllowed,
+        );
+        const audio = contextRef.current;
+        if (!current || !audio || audio.state !== 'running') return false;
+        if (!buffer) {
+          return builtin(
+            audio,
+            selection.kind === 'builtin'
+              ? selection.id
+              : DEFAULT_BUILTIN_SOUND_BY_EVENT[kind],
+            current.volume,
+            false,
+          );
+        }
+
+        return startBuffer(
+          audio,
+          buffer,
+          current.volume,
+          false,
+          undefined,
+          audio.currentTime,
+          () =>
+            permitted(kind, selection, epoch, undefined, stillAllowed) !== null,
+        );
+      };
+    },
+    [builtin, context, permitted, startBuffer],
   );
   return {
     preferences,
@@ -676,6 +741,6 @@ export function useTimeTagAudio(): TimeTagAudio {
     preview,
     stopPreview,
     canPlayAlert,
-    playAlert,
+    prepareAlert,
   };
 }
