@@ -61,7 +61,7 @@ export function TaskListWidget() {
     getSelectedVisibleTaskIds,
     reminders,
     saveReminder,
-    lastTimerTickAt,
+    timerTickRevision,
     timerPhaseBoundaries,
   } = useTasks();
   const [isExplicitlySelecting, setIsExplicitlySelecting] = useState(false);
@@ -91,7 +91,7 @@ export function TaskListWidget() {
     selectDensity,
     selectNightShiftLamp,
   } = useThemePreference();
-  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickAt: lastTimerTickAt, timerPhaseBoundaries, preferences: notificationPreferences, showToast });
+  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, preferences: notificationPreferences, showToast });
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);

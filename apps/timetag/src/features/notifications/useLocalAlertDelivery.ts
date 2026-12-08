@@ -89,16 +89,16 @@ function playShortTone(context: AudioContext | null): boolean {
   }
 }
 
-export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, timerPhaseBoundaries, preferences, showToast }: {
+export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, preferences, showToast }: {
   tasks: readonly Task[];
   reminders: readonly ReminderRecord[];
-  timerTickAt?: string;
+  timerTickRevision?: number;
   timerPhaseBoundaries: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[];
   preferences: NotificationPreferences;
   showToast: (message: string) => void;
 }) {
   const previousTasksRef = useRef<readonly Task[] | null>(null);
-  const observedTickRef = useRef<string | undefined>(undefined);
+  const observedTickRef = useRef<number | undefined>(undefined);
   const openedAtRef = useRef(Date.now());
   const audioContextRef = useRef<AudioContext | null>(null);
   const localSchedulesRef = useRef(new Map<string, { source: string; schedule: ReminderSchedule }>());
@@ -172,8 +172,8 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, timerPhas
     const previous = previousTasksRef.current;
     const priorTick = observedTickRef.current;
     previousTasksRef.current = tasks;
-    observedTickRef.current = timerTickAt;
-    if (previous !== null && timerTickAt !== undefined && timerTickAt !== priorTick) {
+    observedTickRef.current = timerTickRevision;
+    if (previous !== null && timerTickRevision !== undefined && timerTickRevision !== priorTick) {
       const allEvents = deriveTimerAlertEvents(previous, tasks, timerPhaseBoundaries);
       const selectedPhase = new Map<string, LocalAlertEvent>();
       [...allEvents].reverse().forEach((event) => {
@@ -193,7 +193,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickAt, timerPhas
         void deliver(event);
       });
     }
-  }, [deliver, preferences.alerts, tasks, timerTickAt, timerPhaseBoundaries]);
+  }, [deliver, preferences.alerts, tasks, timerTickRevision, timerPhaseBoundaries]);
 
   useEffect(() => {
     const flushHiddenReminders = () => {

@@ -65,8 +65,8 @@ interface TaskState {
   timerRuntime: TimerRuntime;
   /** Nonpersistent sample for all query consumers; never changes task data. */
   queryNowMs?: number;
-  /** Transient marker emitted only by the authoritative timer tick action. */
-  lastTimerTickAt?: string;
+  /** Transient marker for each timer advance, including live peer reconciliation. */
+  timerTickRevision?: number;
   timerPhaseBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }>;
 }
 
@@ -114,7 +114,7 @@ type TaskAction =
   | { type: 'SET_TASKS'; payload: Task[] }
   | { type: 'UPSERT_REMINDER'; payload: ReminderRecord; expected?: ReminderRecord | null }
   | { type: 'APPLY_REMINDER_RESULT'; payload: { reminderId: string; idempotencyKey: string; result: ReminderCommandResult } }
-  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; clearSelection: boolean; liveTimerTick?: { nowIso: string; boundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> } }
+  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; clearSelection: boolean; liveTimerBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> }
   | { type: 'ADD_TASK'; payload: CreateTaskInput; nowIso?: string }
   | { type: 'UPDATE_TASK'; payload: { id: string; updates: Partial<Task>; nowIso: string } }
   | { type: 'SET_PINNED'; payload: { id: string; pinned: boolean } }
@@ -123,7 +123,6 @@ type TaskAction =
   | { type: 'TOGGLE_TIMER'; payload: { id: string; nowIso: string } }
   | { type: 'RESET_TIMER'; payload: { id: string; nowIso: string } }
   | { type: 'TICK_TIMERS'; payload: { nowIso: string } }
-  | { type: 'PUBLISH_TIMER_BOUNDARIES'; payload: { nowIso: string; boundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> } }
   | { type: 'SET_TIMER_RUNTIME'; payload: TimerRuntime }
   | { type: 'SET_WORKSPACE'; payload: WorkspaceType }
   | { type: 'SET_WORKSPACE_ENTRIES'; payload: readonly WorkspaceEntry[] }
@@ -651,7 +650,10 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       const viewTarget = isGroupView(state.viewTarget) ? state.viewTarget : null;
       return {
         ...state,
-        ...(action.liveTimerTick ? { lastTimerTickAt: action.liveTimerTick.nowIso, timerPhaseBoundaries: action.liveTimerTick.boundaries } : {}),
+        ...(action.liveTimerBoundaries !== undefined ? {
+          timerTickRevision: (state.timerTickRevision ?? 0) + 1,
+          timerPhaseBoundaries: action.liveTimerBoundaries,
+        } : {}),
         tasks: action.reminders ? projectTaskReminders(action.payload, action.reminders) : action.payload,
         reminders: action.reminders ?? state.reminders,
         selectedIds: action.clearSelection ? new Set() : state.selectedIds,
@@ -890,7 +892,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       return {
         ...state,
         queryNowMs: new Date(action.payload.nowIso).getTime(),
-        lastTimerTickAt: action.payload.nowIso,
+        timerTickRevision: (state.timerTickRevision ?? 0) + 1,
         timerPhaseBoundaries,
         tasks: state.tasks.map((t) => {
           if (!isRunnableTask(t)) return t;
@@ -901,9 +903,6 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         }),
       };
       }
-    case 'PUBLISH_TIMER_BOUNDARIES':
-      return { ...state, lastTimerTickAt: action.payload.nowIso, timerPhaseBoundaries: action.payload.boundaries };
-
     case 'SET_TIMER_RUNTIME':
       return state.timerRuntime === action.payload ? state : { ...state, timerRuntime: action.payload };
 
@@ -1062,7 +1061,7 @@ function taskReducer(state: TaskState, action: QueryStampedAction): TaskState {
 
 interface TaskContextValue {
   state: TaskState;
-  lastTimerTickAt?: string;
+  timerTickRevision?: number;
   timerPhaseBoundaries: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[];
   /** Canonical local records for future Reminders UI and explicit transport owner. */
   reminders: readonly ReminderRecord[];
@@ -1236,7 +1235,14 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     ));
     taskOrdersRef.current = new Map(reconciledTasks.map((task, index) => [task.id, index]));
     nextTaskOrderRef.current = -1;
-    applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, reminders: snapshot.reminders, clearSelection, queryNowMs: now.getTime(), ...(live && timerPhaseBoundaries.length > 0 ? { liveTimerTick: { nowIso, boundaries: timerPhaseBoundaries } } : {}) }, false);
+    applyAction({
+      type: 'REPLACE_PERSISTED_TASKS',
+      payload: reconciledTasks,
+      reminders: snapshot.reminders,
+      clearSelection,
+      queryNowMs: now.getTime(),
+      ...(live ? { liveTimerBoundaries: timerPhaseBoundaries } : {}),
+    }, false);
   };
 
   const dispatchWithIntent = useCallback((action: QueryStampedAction) => {
@@ -1455,7 +1461,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
   const value: TaskContextValue = {
     state,
-    lastTimerTickAt: state.lastTimerTickAt,
+    timerTickRevision: state.timerTickRevision,
     timerPhaseBoundaries: state.timerPhaseBoundaries ?? [],
     reminders: state.reminders,
     pendingReminderOperations: state.reminders.filter((reminder) => reminder.kind === 'scheduled' && reminder.remote.state === 'pending'),
