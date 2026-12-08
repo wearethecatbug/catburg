@@ -12,7 +12,7 @@ if (!baseUrl) {
 
 const faviconUrl = new URL('/favicon.ico', baseUrl).href;
 
-async function withPage(run, { fixedTime } = {}) {
+async function withPage(run, { fixedTime, clock = false, initScript, initScriptArg } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
@@ -37,7 +37,9 @@ async function withPage(run, { fixedTime } = {}) {
   });
 
   try {
-    if (fixedTime !== undefined) await page.clock.setFixedTime(fixedTime);
+    if (initScript) await page.addInitScript(initScript, initScriptArg);
+    if (clock) await page.clock.install({ time: fixedTime ?? new Date('2035-01-01T00:00:00Z') });
+    if (fixedTime !== undefined && !clock) await page.clock.setFixedTime(fixedTime);
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await run(page);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('\n')}`);
@@ -73,6 +75,26 @@ function taskSpacingControl(dialog) {
   return dialog.getByRole('combobox', { name: 'Task spacing', exact: true });
 }
 
+function animationsControl(dialog) {
+  return dialog.getByRole('checkbox', { name: 'Animations', exact: true });
+}
+
+function doneStatusControl(page) {
+  return page.locator('.timetag-status-filters button').filter({ hasText: /^Done/ });
+}
+
+function completionReceipt(page, title) {
+  return page.locator('.timetag-toast-card').filter({ hasText: new RegExp(`${title}.*moved to Done`) });
+}
+
+async function createActiveTask(page, title) {
+  await page.getByLabel('Add a new task', { exact: true }).fill(title);
+  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  const row = visibleTaskRow(page, title);
+  await assert.doesNotReject(row.waitFor());
+  return row;
+}
+
 function generalAutoStartControl(dialog) {
   return dialog.getByLabel('Auto Start', { exact: true });
 }
@@ -82,6 +104,10 @@ function runtimeControls(dialog) {
     one: dialog.getByRole('radio', { name: 'One timer', exact: true }),
     multiple: dialog.getByRole('radio', { name: 'Multiple timers', exact: true }),
   };
+}
+
+function notificationTabStops(dialog) {
+  return dialog.locator('section[aria-labelledby="timetag-settings-notifications"] input:not(:disabled), section[aria-labelledby="timetag-settings-notifications"] button:not(:disabled)');
 }
 
 function presetControls(dialog) {
@@ -180,6 +206,7 @@ test('Settings is a centered native modal with retained controls', async () => {
     await assert.doesNotReject(dialog.getByRole('heading', { name: 'Theme' }).waitFor());
     await assert.doesNotReject(dialog.getByRole('heading', { name: 'List view' }).waitFor());
     await assert.doesNotReject(taskSpacingControl(dialog).waitFor());
+    await assert.doesNotReject(animationsControl(dialog).waitFor());
     await assert.doesNotReject(dialog.getByLabel('Default duration', { exact: true }).waitFor());
     await assert.doesNotReject(dialog.getByRole('heading', { name: 'Workspaces' }).waitFor());
 
@@ -306,6 +333,7 @@ test('Appearance stays reachable at narrow and desktop widths without duplicate 
       const { dialog, trigger } = await openSettings(page);
       assert.equal(await appearanceThemeControl(dialog).count(), 1);
       assert.equal(await taskSpacingControl(dialog).count(), 1);
+      assert.equal(await animationsControl(dialog).count(), 1);
       await dialog.getByRole('button', { name: 'Close settings' }).focus();
       await page.keyboard.press('Tab');
       assert.equal(await appearanceThemeControl(dialog).evaluate((element) => document.activeElement === element), true);
@@ -390,6 +418,7 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const close = dialog.getByRole('button', { name: 'Close settings' });
     const theme = appearanceThemeControl(dialog);
     const spacing = taskSpacingControl(dialog);
+    const animations = animationsControl(dialog);
     const autoStart = generalAutoStartControl(dialog);
     const duration = dialog.getByLabel('Default duration', { exact: true });
     const continuePastZero = dialog.getByLabel('Continue counting past zero');
@@ -402,6 +431,7 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const showOverdue = dialog.getByLabel('Show overdue time');
     const presets = presetControls(dialog);
     const runtime = runtimeControls(dialog);
+    const notificationStops = notificationTabStops(dialog);
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
 
@@ -410,6 +440,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await theme.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await spacing.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await animations.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await autoStart.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
@@ -436,6 +468,10 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     }
     await page.keyboard.press('Tab');
     assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
+    for (let index = 0; index < await notificationStops.count(); index += 1) {
+      await page.keyboard.press('Tab');
+      assert.equal(await notificationStops.nth(index).evaluate((element) => document.activeElement === element), true);
+    }
     await page.keyboard.press('Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
@@ -448,6 +484,10 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     await page.keyboard.press('Shift+Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
+    for (let index = (await notificationStops.count()) - 1; index >= 0; index -= 1) {
+      assert.equal(await notificationStops.nth(index).evaluate((element) => document.activeElement === element), true);
+      await page.keyboard.press('Shift+Tab');
+    }
     assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
     for (const preset of [...presets].reverse()) {
       await page.keyboard.press('Shift+Tab');
@@ -473,6 +513,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await autoStart.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await animations.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await spacing.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
@@ -500,12 +542,17 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     const showOverdue = dialog.getByLabel('Show overdue time');
     const presets = presetControls(dialog);
     const runtime = runtimeControls(dialog);
+    const notificationStops = notificationTabStops(dialog);
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
 
     // The heading uses tabIndex=-1 so removal can announce its result. It is
-    // not part of the normal reverse Tab sequence, whose last control is Timer Mode.
+    // not part of the normal reverse Tab sequence, whose last controls are Notifications then Timer Mode.
     await page.keyboard.press('Shift+Tab');
+    for (let index = (await notificationStops.count()) - 1; index >= 0; index -= 1) {
+      assert.equal(await notificationStops.nth(index).evaluate((element) => document.activeElement === element), true);
+      await page.keyboard.press('Shift+Tab');
+    }
     assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
     for (const preset of [...presets].reverse()) {
       await page.keyboard.press('Shift+Tab');
@@ -519,6 +566,10 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     }
     await page.keyboard.press('Tab');
     assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
+    for (let index = 0; index < await notificationStops.count(); index += 1) {
+      await page.keyboard.press('Tab');
+      assert.equal(await notificationStops.nth(index).evaluate((element) => document.activeElement === element), true);
+    }
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
   });
@@ -1018,4 +1069,172 @@ test('Deadline editor keeps a future draft while Running timers filters an expir
     await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
     assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), replacementTarget, 'Save commits the replacement target after the old target was filtered out');
   }, { fixedTime: baseTime });
+});
+
+test('Appearance owns one immediate Animations preference with valid-or-On restoration', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page);
+    const animations = animationsControl(dialog);
+    assert.equal(await page.getByRole('checkbox', { name: 'Animations', exact: true }).count(), 1, 'Animations has one control in the product');
+    assert.equal(await animations.isChecked(), true, 'a clean profile defaults Animations to On');
+    assert.equal(await dialog.getByRole('heading', { name: 'List view', exact: true }).count(), 1);
+
+    await animations.uncheck();
+    assert.equal(await animations.isChecked(), false, 'Off applies without dismissing Settings');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-animations')), 'off');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    assert.equal(await animationsControl(dialog).isChecked(), false, 'valid Off restores after reload');
+
+    await animationsControl(dialog).check();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    assert.equal(await animationsControl(dialog).isChecked(), true, 'system reduced motion does not overwrite the stored On choice');
+
+    await page.evaluate(() => {
+      localStorage.setItem('timetag-animations', 'malformed');
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    assert.equal(await animationsControl(dialog).isChecked(), true, 'malformed storage falls back to On');
+
+    await page.evaluate(() => {
+      localStorage.setItem('timetag-animations', 'off');
+      localStorage.removeItem('timetag-animations');
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'timetag-animations',
+        newValue: null,
+        storageArea: localStorage,
+      }));
+    });
+    assert.equal(await animationsControl(dialog).isChecked(), true, 'a cross-tab clear resolves to On');
+  });
+});
+
+test('Animations remains usable when its local storage read or write is denied', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page);
+    const animations = animationsControl(dialog);
+    assert.equal(await animations.isChecked(), true, 'a denied read uses deterministic On');
+    await animations.uncheck();
+    assert.equal(await animations.isChecked(), false, 'a denied write retains the current in-memory Off choice');
+    await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {
+      key: 'timetag-animations',
+      newValue: 'on',
+      storageArea: localStorage,
+    })));
+    await page.waitForFunction(() => [...document.querySelectorAll('input[type="checkbox"]')]
+      .some((input) => input.closest('label')?.textContent?.includes('Animations') && input.checked));
+    assert.equal(await animations.isChecked(), true, 'a peer event whose animation-key read is denied returns the effective preference to deterministic On');
+  }, {
+    initScript: () => {
+      const nativeGet = Storage.prototype.getItem;
+      const nativeSet = Storage.prototype.setItem;
+      Storage.prototype.getItem = function getItem(key) {
+        if (key === 'timetag-animations') throw new Error('blocked animation preference read');
+        return nativeGet.call(this, key);
+      };
+      Storage.prototype.setItem = function setItem(key, value) {
+        if (key === 'timetag-animations') throw new Error('blocked animation preference write');
+        return nativeSet.call(this, key, value);
+      };
+    },
+  });
+});
+
+test('Done tooltip keeps delayed hover intent and immediate keyboard focus', async () => {
+  await withPage(async (page) => {
+    const row = await createActiveTask(page, 'Motion tooltip evidence');
+    const done = row.getByRole('button', { name: 'Mark as done', exact: true });
+    const tooltip = row.getByRole('tooltip', { name: 'Mark as done', exact: true });
+
+    await done.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    assert.equal(await done.evaluate((element) => document.activeElement === element), true, 'keyboard traversal returns focus to the Done action');
+    assert.match(await tooltip.evaluate((element) => getComputedStyle(element).transitionDelay), /^0s(?:, 0s)*$/, 'keyboard focus has no tooltip intent delay');
+    await page.waitForTimeout(150);
+    assert.equal(await tooltip.evaluate((element) => getComputedStyle(element).opacity), '1', 'keyboard focus makes the tooltip visible without pointer-intent delay');
+
+    await done.blur();
+    await done.hover();
+    assert.match(await tooltip.evaluate((element) => getComputedStyle(element).transitionDelay), /^1.5s(?:, 1.5s)*$/, 'pointer hover retains the 1500 ms intent delay');
+  });
+});
+
+test('Animations chooses the approved completion receipt interval without delaying Done', async () => {
+  const matrix = [
+    { name: 'normal OS plus On', reducedMotion: 'no-preference', stored: 'on', delay: 1000 },
+    { name: 'normal OS plus Off', reducedMotion: 'no-preference', stored: 'off', delay: 150 },
+    { name: 'reduced OS plus stored On', reducedMotion: 'reduce', stored: 'on', delay: 150 },
+    { name: 'reduced OS plus stored Off', reducedMotion: 'reduce', stored: 'off', delay: 150 },
+  ];
+
+  for (const scenario of matrix) {
+    await withPage(async (page) => {
+      await page.emulateMedia({ reducedMotion: scenario.reducedMotion });
+      const title = `Motion matrix ${scenario.name}`;
+      const row = await createActiveTask(page, title);
+      await page.clock.pauseAt(await page.evaluate(() => Date.now()));
+      await row.getByRole('button', { name: 'Mark as done', exact: true }).evaluate((button) => button.click());
+
+      assert.match(await doneStatusControl(page).innerText(), /1/, `${scenario.name}: task is Done immediately`);
+      const receipt = completionReceipt(page, title);
+      assert.equal(await receipt.count(), 0, `${scenario.name}: first receipt is not immediate`);
+      await page.clock.runFor(scenario.delay - 1);
+      assert.equal(await receipt.count(), 0, `${scenario.name}: receipt waits for the complete interval`);
+      await page.clock.runFor(1);
+      await assert.doesNotReject(receipt.waitFor());
+      await assert.doesNotReject(row.waitFor({ state: 'hidden' }));
+
+      if (scenario.name === 'normal OS plus On') {
+        const undo = receipt.getByRole('button', { name: 'Undo', exact: true });
+        assert.equal(await undo.isVisible(), true, 'Undo is live from receipt appearance');
+        await page.clock.runFor(4999);
+        assert.equal(await undo.isVisible(), true, 'Undo stays live for roughly five seconds after the receipt');
+        await page.clock.runFor(2);
+        await assert.doesNotReject(undo.waitFor({ state: 'hidden' }));
+      }
+    }, {
+      clock: true,
+      initScript: (stored) => localStorage.setItem('timetag-animations', stored),
+      initScriptArg: scenario.stored,
+    });
+  }
+});
+
+test('a pending completion captures its delay while a subsequent completion uses the new motion choice', async () => {
+  await withPage(async (page) => {
+    const firstTitle = 'Captured normal motion completion';
+    const secondTitle = 'New reduced motion completion';
+    const first = await createActiveTask(page, firstTitle);
+    const second = await createActiveTask(page, secondTitle);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()));
+    await first.getByRole('button', { name: 'Mark as done', exact: true }).evaluate((button) => button.click());
+
+    const { dialog } = await openSettings(page);
+    await animationsControl(dialog).evaluate((input) => input.click());
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.keyboard.press('Escape');
+
+    const firstReceipt = completionReceipt(page, firstTitle);
+    await page.clock.runFor(150);
+    assert.equal(await firstReceipt.count(), 0, 'changing preference and OS does not reschedule the pending normal-motion receipt');
+
+    await second.getByRole('button', { name: 'Mark as done', exact: true }).evaluate((button) => button.click());
+    const secondReceipt = completionReceipt(page, secondTitle);
+    await page.clock.runFor(150);
+    await assert.doesNotReject(secondReceipt.waitFor());
+    assert.equal(await firstReceipt.count(), 0, 'the first receipt still waits for its captured interval');
+    await page.clock.runFor(850);
+    const announcement = page.locator('.timetag-toast-rail > .sr-only');
+    assert.match(await announcement.innerText(), new RegExp(firstTitle), 'the first receipt reaches the independent live receipt queue on its captured schedule');
+    await page.getByRole('button', { name: 'Next notification', exact: true }).click();
+    await assert.doesNotReject(firstReceipt.waitFor());
+
+    await page.getByRole('button', { name: 'Previous notification', exact: true }).click();
+    const undo = secondReceipt.getByRole('button', { name: 'Undo', exact: true });
+    await undo.click();
+    await assert.doesNotReject(visibleTaskRow(page, secondTitle).waitFor());
+  }, { clock: true });
 });

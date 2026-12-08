@@ -1,15 +1,17 @@
 'use client';
 
-import type { Appearance, Density, ThemeId } from './useThemePreference';
+import type { Animations, Appearance, Density, ThemeId } from './useThemePreference';
 import { APPEARANCE_OPTIONS } from './useThemePreference';
 
 interface AppearanceSettingsProps {
   appearance: Appearance;
   density: Density;
+  animations: Animations;
   nightShiftLampOn: boolean;
   theme: ThemeId;
   onAppearanceChange: (appearance: Appearance) => void;
   onDensityChange: (density: Density) => void;
+  onAnimationsChange: (animations: Animations) => void;
   onNightShiftLampChange: (enabled: boolean) => void;
 }
 
@@ -17,10 +19,12 @@ interface AppearanceSettingsProps {
 export function AppearanceSettings({
   appearance,
   density,
+  animations,
   nightShiftLampOn,
   theme,
   onAppearanceChange,
   onDensityChange,
+  onAnimationsChange,
   onNightShiftLampChange,
 }: AppearanceSettingsProps) {
   return (
@@ -56,6 +60,10 @@ export function AppearanceSettings({
             <option value="comfortable">Comfortable</option>
             <option value="compact">Compact</option>
           </select>
+        </label>
+        <label className="timetag-settings-row timetag-settings-toggle">
+          <span>Animations</span>
+          <input type="checkbox" checked={animations === 'on'} onChange={(event) => onAnimationsChange(event.target.checked ? 'on' : 'off')} />
         </label>
         <div className={`timetag-density-sample timetag-density-sample--${density}`} role="group" aria-label={`List density preview: ${density === 'compact' ? 'Compact' : 'Comfortable'} task spacing`}>
           <div><span>Prepare sprint update</span><time dateTime="PT15M">15m</time></div>

@@ -13,6 +13,7 @@ export const THEME_OPTIONS = [
 export type ThemeId = (typeof THEME_OPTIONS)[number]['id'];
 export type Appearance = ThemeId | 'system';
 export type Density = 'comfortable' | 'compact';
+export type Animations = 'on' | 'off';
 
 export interface TimerModePreferences {
   durationAllowOverdue: boolean;
@@ -35,6 +36,7 @@ export const APPEARANCE_OPTIONS: ReadonlyArray<{ id: Appearance; label: string }
 export const APPEARANCE_STORAGE_KEY = 'timetag-theme';
 export const DENSITY_STORAGE_KEY = 'timetag-density';
 export const NIGHT_SHIFT_LAMP_STORAGE_KEY = 'timetag-night-shift-lamp';
+export const ANIMATIONS_STORAGE_KEY = 'timetag-animations';
 export const DEFAULT_DURATION_STORAGE_KEY = 'timetag-default-duration-minutes';
 export const AUTO_START_NEW_TASKS_STORAGE_KEY = 'timetag-auto-start-new-tasks';
 export const TIMER_MODE_PREFERENCES_STORAGE_KEY = 'timetag-timer-mode-preferences';
@@ -42,6 +44,7 @@ export const TIMER_PRESET_SETTINGS_STORAGE_KEY = 'timetag-timer-preset-settings'
 
 const DEFAULT_APPEARANCE: Appearance = 'classic-light';
 const DEFAULT_DENSITY: Density = 'comfortable';
+const DEFAULT_ANIMATIONS: Animations = 'on';
 const DEFAULT_DURATION_MIN = 25;
 const DEFAULT_AUTO_START_NEW_TASKS = true;
 const SAVED_DURATION_MINUTES = DURATION_PRESETS.map((preset) => preset.minutes);
@@ -68,6 +71,10 @@ function isAppearance(value: string | null): value is Appearance {
 
 function isDensity(value: string | null): value is Density {
   return value === 'comfortable' || value === 'compact';
+}
+
+function parseAnimations(value: string | null): Animations {
+  return value === 'off' ? 'off' : DEFAULT_ANIMATIONS;
 }
 
 function parseLamp(value: string | null): boolean {
@@ -146,6 +153,7 @@ function writePreference(key: string, value: string) {
 export function useThemePreference() {
   const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE);
   const [density, setDensity] = useState<Density>(DEFAULT_DENSITY);
+  const [animations, setAnimations] = useState<Animations>(DEFAULT_ANIMATIONS);
   const [nightShiftLampOn, setNightShiftLampOn] = useState(true);
   const [defaultDurationMin, setDefaultDurationMin] = useState(DEFAULT_DURATION_MIN);
   const [autoStartNewTasks, setAutoStartNewTasks] = useState(DEFAULT_AUTO_START_NEW_TASKS);
@@ -166,6 +174,13 @@ export function useThemePreference() {
     };
     const applyStoredLamp = (storage: Storage) => {
       setNightShiftLampOn(parseLamp(storage.getItem(NIGHT_SHIFT_LAMP_STORAGE_KEY)));
+    };
+    const applyStoredAnimations = (storage: Storage) => {
+      try {
+        setAnimations(parseAnimations(storage.getItem(ANIMATIONS_STORAGE_KEY)));
+      } catch {
+        setAnimations(DEFAULT_ANIMATIONS);
+      }
     };
     const applyStoredDuration = (storage: Storage) => {
       setDefaultDurationMin(parseDefaultDuration(storage.getItem(DEFAULT_DURATION_STORAGE_KEY)));
@@ -193,6 +208,7 @@ export function useThemePreference() {
       setAutoStartNewTasks(parseAutoStartNewTasks(storedAutoStartNewTasks));
       setTimerModePreferences(parseTimerModePreferences(storedTimerModePreferences));
       setTimerPresetSettings(parseTimerPresetSettings(storage.getItem(TIMER_PRESET_SETTINGS_STORAGE_KEY), parseDefaultDuration(storedDuration)));
+      applyStoredAnimations(storage);
     };
 
     try {
@@ -218,6 +234,9 @@ export function useThemePreference() {
         }
         if (event.key === NIGHT_SHIFT_LAMP_STORAGE_KEY) {
           applyStoredLamp(storage);
+        }
+        if (event.key === ANIMATIONS_STORAGE_KEY) {
+          applyStoredAnimations(storage);
         }
         if (event.key === DEFAULT_DURATION_STORAGE_KEY) {
           applyStoredDuration(storage);
@@ -256,6 +275,10 @@ export function useThemePreference() {
     setNightShiftLampOn(enabled);
     writePreference(NIGHT_SHIFT_LAMP_STORAGE_KEY, enabled ? 'on' : 'off');
   }, []);
+  const selectAnimations = useCallback((nextAnimations: Animations) => {
+    setAnimations(nextAnimations);
+    writePreference(ANIMATIONS_STORAGE_KEY, nextAnimations);
+  }, []);
   const selectDefaultDuration = useCallback((minutes: number) => {
     if (!SAVED_DURATION_MINUTES.includes(minutes)) return;
     const normalizedPresetSettings = normalizeTimerPresetSettings(timerPresetSettings, minutes);
@@ -281,6 +304,7 @@ export function useThemePreference() {
   return {
     appearance,
     density,
+    animations,
     defaultDurationMin,
     autoStartNewTasks,
     timerModePreferences,
@@ -289,6 +313,7 @@ export function useThemePreference() {
     theme: resolveTheme(appearance, isSystemDark),
     selectAppearance,
     selectDensity,
+    selectAnimations,
     selectDefaultDuration,
     selectAutoStartNewTasks,
     selectTimerModePreferences,
