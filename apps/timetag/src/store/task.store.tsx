@@ -22,9 +22,12 @@ import {
   getDeadlineRemainingSec,
   getActivePomodoroConfig,
   toggleTimerState,
+  toggleTimerWithBoundaries,
   resetTimerState,
   shouldTickTimer,
   tickTimer,
+  tickTimerWithBoundaries,
+  recoverPomodoroBoundariesFromSnapshot,
 } from '@/domain/timer.logic';
 import {
   DEFAULT_TIMER_RUNTIME,
@@ -42,6 +45,8 @@ import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord } from '@/domain/reminder.contract';
 import { canonicalTaskSnapshot, decodeTaskStorage, projectTaskReminders, useTaskPersistence, type DecodedTasks, type TaskPersistenceStatus } from './task.persistence';
 import { DEFAULT_WORKSPACES, WORKSPACE_STORAGE_KEY, type WorkspaceEntry } from '@/domain/workspaces';
+
+const EMPTY_DURATION_PAUSE_SAMPLES: ReadonlyMap<string, string> = new Map();
 
 // ============================================================================
 // State
@@ -64,6 +69,10 @@ interface TaskState {
   timerRuntime: TimerRuntime;
   /** Nonpersistent sample for all query consumers; never changes task data. */
   queryNowMs?: number;
+  /** Transient marker for each timer advance, including live peer reconciliation. */
+  timerTickRevision?: number;
+  timerPhaseBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }>;
+  durationPauseAtByTask?: ReadonlyMap<string, string>;
 }
 
 interface SavedListView {
@@ -110,7 +119,7 @@ type TaskAction =
   | { type: 'SET_TASKS'; payload: Task[] }
   | { type: 'UPSERT_REMINDER'; payload: ReminderRecord; expected?: ReminderRecord | null }
   | { type: 'APPLY_REMINDER_RESULT'; payload: { reminderId: string; idempotencyKey: string; result: ReminderCommandResult } }
-  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; clearSelection: boolean }
+  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; clearSelection: boolean; liveTimerBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> }
   | { type: 'ADD_TASK'; payload: CreateTaskInput; nowIso?: string }
   | { type: 'UPDATE_TASK'; payload: { id: string; updates: Partial<Task>; nowIso: string } }
   | { type: 'SET_PINNED'; payload: { id: string; pinned: boolean } }
@@ -442,10 +451,54 @@ function isRunnableTask(task: Task): boolean {
   return task.status === 'active';
 }
 
-function pauseWorkingTimer(task: Task, nowIso: string): Task {
-  return task.status === 'active' && isWorkingTimer(task) && task.timerStatus === 'running'
-    ? { ...task, ...toggleTimerState(task, nowIso) }
-    : task;
+interface TimerPauseObservation {
+  boundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }>;
+  didAdvance: boolean;
+  durationPauseAtByTask: Map<string, string>;
+}
+
+function pauseWorkingTimer(task: Task, nowIso: string, observation?: TimerPauseObservation): Task {
+  if (task.status !== 'active' || !isWorkingTimer(task) || task.timerStatus !== 'running') return task;
+  if (!observation) return { ...task, ...toggleTimerState(task, nowIso) };
+  const result = toggleTimerWithBoundaries(task, nowIso);
+  if (result.didAdvance) {
+    observation.didAdvance = true;
+    result.boundaries.forEach((boundary) => observation.boundaries.push({ taskId: task.id, ...boundary }));
+    if (task.timerMode === 'duration' && result.patch.timerStatus === 'paused') {
+      observation.durationPauseAtByTask.set(task.id, nowIso);
+    }
+  }
+  return { ...task, ...result.patch };
+}
+
+function createTimerPauseObservation(): TimerPauseObservation {
+  return { boundaries: [], didAdvance: false, durationPauseAtByTask: new Map() };
+}
+
+function observeUserTimerAdvance(
+  state: TaskState,
+  advance: (observation: TimerPauseObservation) => Task[],
+): TaskState {
+  const observation = createTimerPauseObservation();
+  const tasks = advance(observation);
+  if (!observation.didAdvance) return { ...state, tasks };
+  return {
+    ...state,
+    tasks,
+    timerTickRevision: (state.timerTickRevision ?? 0) + 1,
+    timerPhaseBoundaries: observation.boundaries,
+    durationPauseAtByTask: observation.durationPauseAtByTask,
+  };
+}
+
+function pauseSelectedTimers(
+  state: TaskState,
+  shouldPause: (task: Task) => boolean,
+  nowIso: string,
+): TaskState {
+  return observeUserTimerAdvance(state, (observation) => state.tasks.map((task) => (
+    shouldPause(task) ? pauseWorkingTimer(task, nowIso, observation) : task
+  )));
 }
 
 function startWorkingTimers(
@@ -453,13 +506,14 @@ function startWorkingTimers(
   ids: ReadonlySet<string>,
   timerRuntime: TimerRuntime,
   nowIso: string,
+  observation?: TimerPauseObservation,
 ): Task[] {
   const starters = new Set(tasks.filter((task) => ids.has(task.id) && isStartableWorkingTimer(task)).map((task) => task.id));
   if (starters.size === 0) return tasks;
   const shouldPauseOthers = timerRuntime === 'one';
   return tasks.map((task) => {
     if (starters.has(task.id)) return { ...task, ...toggleTimerState(task, nowIso) };
-    return shouldPauseOthers ? pauseWorkingTimer(task, nowIso) : task;
+    return shouldPauseOthers ? pauseWorkingTimer(task, nowIso, observation) : task;
   });
 }
 
@@ -646,6 +700,11 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       const viewTarget = isGroupView(state.viewTarget) ? state.viewTarget : null;
       return {
         ...state,
+        ...(action.liveTimerBoundaries !== undefined ? {
+          timerTickRevision: (state.timerTickRevision ?? 0) + 1,
+          timerPhaseBoundaries: action.liveTimerBoundaries,
+          durationPauseAtByTask: new Map(),
+        } : {}),
         tasks: action.reminders ? projectTaskReminders(action.payload, action.reminders) : action.payload,
         reminders: action.reminders ?? state.reminders,
         selectedIds: action.clearSelection ? new Set() : state.selectedIds,
@@ -662,13 +721,13 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       const shouldStart = task.timerStatus === 'running';
       const created = shouldStart ? { ...task, timerStatus: 'idle' as const, lastTimerUpdateAt: undefined } : task;
       const tasks = [created, ...state.tasks];
-      return shouldStart
-        ? {
-            ...state,
-            queryNowMs: Date.parse(created.createdAt),
-            tasks: startWorkingTimers(tasks, new Set([created.id]), state.timerRuntime, created.createdAt),
-          }
-        : { ...state, queryNowMs: Date.parse(created.createdAt), tasks };
+      if (!shouldStart) return { ...state, queryNowMs: Date.parse(created.createdAt), tasks };
+      return {
+        ...observeUserTimerAdvance(state, (observation) => (
+          startWorkingTimers(tasks, new Set([created.id]), state.timerRuntime, created.createdAt, observation)
+        )),
+        queryNowMs: Date.parse(created.createdAt),
+      };
     }
 
     case 'UPDATE_TASK': {
@@ -861,12 +920,17 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       const target = state.tasks.find((task) => task.id === action.payload.id);
       if (!target || !isWorkingTimer(target) || !isRunnableTask(target)) return state;
       if (target.timerStatus === 'running') {
-        return { ...state, tasks: state.tasks.map((task) => task.id === target.id ? pauseWorkingTimer(task, action.payload.nowIso) : task) };
+        return pauseSelectedTimers(
+          state,
+          (task) => task.id === target.id,
+          action.payload.nowIso,
+        );
       }
       if (!isStartableWorkingTimer(target)) return state;
       return {
-        ...state,
-        tasks: startWorkingTimers(state.tasks, new Set([target.id]), state.timerRuntime, action.payload.nowIso),
+        ...observeUserTimerAdvance(state, (observation) => (
+          startWorkingTimers(state.tasks, new Set([target.id]), state.timerRuntime, action.payload.nowIso, observation)
+        )),
       };
     }
 
@@ -879,16 +943,23 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       };
 
     case 'TICK_TIMERS':
+      {
+      const timerPhaseBoundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> = [];
       return {
         ...state,
         queryNowMs: new Date(action.payload.nowIso).getTime(),
+        timerTickRevision: (state.timerTickRevision ?? 0) + 1,
+        timerPhaseBoundaries,
+        durationPauseAtByTask: new Map(),
         tasks: state.tasks.map((t) => {
           if (!isRunnableTask(t)) return t;
-          const patch = tickTimer(t, action.payload.nowIso);
+          const result = tickTimerWithBoundaries(t, action.payload.nowIso);
+          result.boundaries.forEach((boundary) => timerPhaseBoundaries.push({ taskId: t.id, ...boundary }));
+          const patch = result.patch;
           return patch ? { ...t, ...patch } : t;
         }),
       };
-
+      }
     case 'SET_TIMER_RUNTIME':
       return state.timerRuntime === action.payload ? state : { ...state, timerRuntime: action.payload };
 
@@ -947,20 +1018,15 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
     // Bulk actions
     case 'PAUSE_SELECTED': {
       const selectedIds = new Set(selectSelectedVisibleTasks(state).map((task) => task.id));
-      return {
-        ...state,
-        tasks: state.tasks.map((t) =>
-          selectedIds.has(t.id)
-            ? pauseWorkingTimer(t, action.payload.nowIso)
-            : t,
-        ),
-      };
+      return pauseSelectedTimers(state, (task) => selectedIds.has(task.id), action.payload.nowIso);
     }
 
     case 'PLAY_SELECTED': {
       const selectedIds = new Set(selectSelectedVisibleTasks(state).map((task) => task.id));
       if (state.timerRuntime === 'one' && state.selectedIds.size > 1) return state;
-      return { ...state, tasks: startWorkingTimers(state.tasks, selectedIds, state.timerRuntime, action.payload.nowIso) };
+      return observeUserTimerAdvance(state, (observation) => (
+        startWorkingTimers(state.tasks, selectedIds, state.timerRuntime, action.payload.nowIso, observation)
+      ));
     }
 
     case 'RESET_SELECTED': {
@@ -1047,6 +1113,9 @@ function taskReducer(state: TaskState, action: QueryStampedAction): TaskState {
 
 interface TaskContextValue {
   state: TaskState;
+  timerTickRevision?: number;
+  timerPhaseBoundaries: readonly { taskId: string; kind: 'work-ended' | 'break-ended'; at: string }[];
+  durationPauseAtByTask: ReadonlyMap<string, string>;
   /** Canonical local records for future Reminders UI and explicit transport owner. */
   reminders: readonly ReminderRecord[];
   pendingReminderOperations: readonly ReminderRecord[];
@@ -1117,8 +1186,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<TaskState>(initialState);
   const taskOrdersRef = useRef(new Map<string, number>());
   const nextTaskOrderRef = useRef(-1);
-  const applyExternalRef = useRef<(snapshot: DecodedTasks, clearSelection: boolean) => void>(() => {});
-  const applyExternal = useCallback((snapshot: DecodedTasks, clearSelection: boolean) => applyExternalRef.current(snapshot, clearSelection), []);
+  const applyExternalRef = useRef<(snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => void>(() => {});
+  const applyExternal = useCallback((snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => applyExternalRef.current(snapshot, clearSelection, live), []);
   const {
     persistence,
     registerLocalSnapshot,
@@ -1202,19 +1271,38 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
   // Accept an external snapshot through the same synchronous owner before the
   // persistence layer advances its confirmed raw baseline.
-  applyExternalRef.current = (snapshot, clearSelection) => {
+  applyExternalRef.current = (snapshot, clearSelection, live) => {
     const now = new Date();
     const nowIso = now.toISOString();
-    const reconciledTasks = snapshot.tasks.map((task) => (
-      isRunnableTask(task) && (
+    const timerPhaseBoundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> = [];
+    const previousTasks = live ? new Map(stateRef.current.tasks.map((task) => [task.id, task])) : undefined;
+    const reconciledTasks = snapshot.tasks.map((task) => {
+      const recoveredBoundaries = live
+        ? recoverPomodoroBoundariesFromSnapshot(previousTasks?.get(task.id) ?? task, task, nowIso)
+        : [];
+      const result = isRunnableTask(task) && (
         shouldTickTimer(task) || (task.timerMode === 'deadline' && isCanonicalIsoTimestamp(task.targetAt))
       )
-        ? { ...task, ...(tickTimer(task, nowIso) ?? {}) }
-        : task
-    ));
+        ? (live ? tickTimerWithBoundaries(task, nowIso) : { patch: tickTimer(task, nowIso), boundaries: [] })
+        : { patch: null, boundaries: [] };
+      if (live) {
+        // Recovered boundaries end at the accepted snapshot's timer state.
+        // The ordinary tick begins from that state and can only add later ones.
+        recoveredBoundaries.forEach((boundary) => timerPhaseBoundaries.push({ taskId: task.id, ...boundary }));
+        result.boundaries.forEach((boundary) => timerPhaseBoundaries.push({ taskId: task.id, ...boundary }));
+      }
+      return result.patch ? { ...task, ...result.patch } : task;
+    });
     taskOrdersRef.current = new Map(reconciledTasks.map((task, index) => [task.id, index]));
     nextTaskOrderRef.current = -1;
-    applyAction({ type: 'REPLACE_PERSISTED_TASKS', payload: reconciledTasks, reminders: snapshot.reminders, clearSelection, queryNowMs: now.getTime() }, false);
+    applyAction({
+      type: 'REPLACE_PERSISTED_TASKS',
+      payload: reconciledTasks,
+      reminders: snapshot.reminders,
+      clearSelection,
+      queryNowMs: now.getTime(),
+      ...(live ? { liveTimerBoundaries: timerPhaseBoundaries } : {}),
+    }, false);
   };
 
   const dispatchWithIntent = useCallback((action: QueryStampedAction) => {
@@ -1433,6 +1521,9 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
   const value: TaskContextValue = {
     state,
+    timerTickRevision: state.timerTickRevision,
+    timerPhaseBoundaries: state.timerPhaseBoundaries ?? [],
+    durationPauseAtByTask: state.durationPauseAtByTask ?? EMPTY_DURATION_PAUSE_SAMPLES,
     reminders: state.reminders,
     pendingReminderOperations: state.reminders.filter((reminder) => reminder.kind === 'scheduled' && reminder.remote.state === 'pending'),
     applyReminderResult,

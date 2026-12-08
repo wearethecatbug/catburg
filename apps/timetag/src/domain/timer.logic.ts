@@ -5,6 +5,7 @@ import type { PomodoroConfig, Task } from './task.types';
 // ============================================================================
 
 export type TimerEvent = 'toggle' | 'reset' | 'tick';
+export interface TimerPhaseBoundary { kind: 'work-ended' | 'break-ended'; at: string; }
 
 const MAX_POMODORO_CYCLES = 10;
 const MAX_WORK_MINUTES = 60;
@@ -125,22 +126,29 @@ export function shouldTickTimer(task: Task): boolean {
   return task.timerStatus === 'running';
 }
 
+export interface TimerToggleResult {
+  patch: Partial<Task>;
+  boundaries: TimerPhaseBoundary[];
+  didAdvance: boolean;
+}
+
 /**
- * Compute next timer state after toggle.
- * running → paused, paused/idle → running, expired → expired (no-op)
+ * Compute the next timer state and retain any phase boundaries crossed by an
+ * explicit user pause. The caller decides whether the transition is observable.
  */
-export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
-  if (task.timerMode === 'deadline') return {};
-  if (task.timerStatus === 'expired') return {};
+export function toggleTimerWithBoundaries(task: Task, nowIso: string): TimerToggleResult {
+  if (task.timerMode === 'deadline') return { patch: {}, boundaries: [], didAdvance: false };
+  if (task.timerStatus === 'expired') return { patch: {}, boundaries: [], didAdvance: false };
 
   if (task.timerStatus === 'running') {
-    const elapsedPatch = tickTimer(task, nowIso);
-    if (elapsedPatch?.timerStatus === 'expired') return elapsedPatch;
+    const { patch: elapsedPatch, boundaries } = tickTimerWithBoundaries(task, nowIso);
+    const didAdvance = elapsedPatch !== null;
+    if (elapsedPatch?.timerStatus === 'expired') return { patch: elapsedPatch, boundaries, didAdvance };
     // A manual phase boundary may already have paused the new full phase.
     // Do not calculate a fractional remainder from the completed phase's
     // stale anchor when the user happened to toggle at that instant.
     if (elapsedPatch?.timerStatus === 'paused') {
-      return { ...elapsedPatch, updatedAt: nowIso };
+      return { patch: { ...elapsedPatch, updatedAt: nowIso }, boundaries, didAdvance };
     }
 
     const pausedTimerRemainderMs = getPausedRemainderMs(
@@ -149,22 +157,38 @@ export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
     );
 
     return {
-      ...elapsedPatch,
-      timerStatus: 'paused',
-      lastTimerUpdateAt: undefined,
-      pausedTimerRemainderMs,
-      updatedAt: nowIso,
+      patch: {
+        ...elapsedPatch,
+        timerStatus: 'paused',
+        lastTimerUpdateAt: undefined,
+        pausedTimerRemainderMs,
+        updatedAt: nowIso,
+      },
+      boundaries,
+      didAdvance,
     };
   }
 
   const pausedTimerRemainderMs = getStoredPausedRemainderMs(task.pausedTimerRemainderMs);
 
   return {
-    timerStatus: 'running',
-    lastTimerUpdateAt: getResumeAnchor(nowIso, pausedTimerRemainderMs),
-    pausedTimerRemainderMs: undefined,
-    updatedAt: nowIso,
+    patch: {
+      timerStatus: 'running',
+      lastTimerUpdateAt: getResumeAnchor(nowIso, pausedTimerRemainderMs),
+      pausedTimerRemainderMs: undefined,
+      updatedAt: nowIso,
+    },
+    boundaries: [],
+    didAdvance: false,
   };
+}
+
+/**
+ * Compatibility wrapper for state owners that intentionally keep a toggle
+ * silent, such as lifecycle reconciliation.
+ */
+export function toggleTimerState(task: Task, nowIso: string): Partial<Task> {
+  return toggleTimerWithBoundaries(task, nowIso).patch;
 }
 
 /**
@@ -201,7 +225,7 @@ export function resetTimerState(task: Task, nowIso: string): Partial<Task> {
 /**
  * Reconcile a timer with an injected wall clock.
  */
-export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
+function tickTimerInternal(task: Task, nowIso: string, boundaries?: TimerPhaseBoundary[]): Partial<Task> | null {
   const now = new Date(nowIso).getTime();
   if (!Number.isFinite(now)) return null;
 
@@ -240,9 +264,11 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
     // The validated configuration has at most ten work/break pairs, and each
     // iteration strictly advances a phase toward the terminal final break.
     while (remainingElapsedSec >= remainingSec) {
+      const boundaryAt = new Date(anchor + (elapsedSec - remainingElapsedSec + remainingSec) * 1000).toISOString();
       remainingElapsedSec -= remainingSec;
 
       if (!currentPomodoro.isBreak) {
+        boundaries?.push({ kind: 'work-ended', at: boundaryAt });
         const completedWork = currentPomodoro.currentCycle + 1;
         currentPomodoro = { ...currentPomodoro, currentCycle: completedWork, isBreak: true };
         remainingSec = getPomodoroPhaseDurationSec(currentPomodoro);
@@ -262,6 +288,7 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
       }
 
       if (currentPomodoro.currentCycle >= currentPomodoro.cycles) {
+        boundaries?.push({ kind: 'break-ended', at: boundaryAt });
         return {
           remainingSec: 0,
           originalDurationSec,
@@ -272,6 +299,7 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
       }
 
       currentPomodoro = { ...currentPomodoro, isBreak: false };
+      boundaries?.push({ kind: 'break-ended', at: boundaryAt });
       remainingSec = getPomodoroPhaseDurationSec(currentPomodoro);
       originalDurationSec = remainingSec;
       if (!currentPomodoro.autoStartFocusAfterBreak) {
@@ -319,6 +347,75 @@ export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
     timerStatus: isExpired ? 'expired' : 'running',
     lastTimerUpdateAt: isExpired ? undefined : nextAnchor,
   };
+}
+
+/** Existing patch API for all non-notification timer consumers. */
+export function tickTimer(task: Task, nowIso: string): Partial<Task> | null {
+  return tickTimerInternal(task, nowIso);
+}
+
+/** One authoritative advance with its crossed Pomodoro boundaries. */
+export function tickTimerWithBoundaries(task: Task, nowIso: string): { patch: Partial<Task> | null; boundaries: TimerPhaseBoundary[] } {
+  const boundaries: TimerPhaseBoundary[] = [];
+  return { patch: tickTimerInternal(task, nowIso, boundaries), boundaries };
+}
+
+function samePomodoroState(left: Task, right: Task): boolean {
+  const leftPomodoro = getActivePomodoroConfig(left.pomodoro);
+  const rightPomodoro = getActivePomodoroConfig(right.pomodoro);
+  if (!leftPomodoro || !rightPomodoro) return false;
+  return leftPomodoro.cycles === rightPomodoro.cycles
+    && leftPomodoro.workDurationMin === rightPomodoro.workDurationMin
+    && leftPomodoro.shortBreakMin === rightPomodoro.shortBreakMin
+    && leftPomodoro.longBreakMin === rightPomodoro.longBreakMin
+    && leftPomodoro.currentCycle === rightPomodoro.currentCycle
+    && leftPomodoro.isBreak === rightPomodoro.isBreak
+    && leftPomodoro.autoStartBreakAfterFocus === rightPomodoro.autoStartBreakAfterFocus
+    && leftPomodoro.autoStartFocusAfterBreak === rightPomodoro.autoStartFocusAfterBreak;
+}
+
+/**
+ * Recover Pomodoro phase boundaries from an accepted live peer snapshot only
+ * when replaying the local running timer reaches that exact peer timer state.
+ * This keeps snapshot reconciliation from treating a reset or edited timer as
+ * an elapsed phase transition.
+ */
+export function recoverPomodoroBoundariesFromSnapshot(previous: Task, snapshot: Task, liveNowIso: string): TimerPhaseBoundary[] {
+  if (
+    previous.id !== snapshot.id ||
+    previous.status !== 'active' ||
+    snapshot.status !== 'active' ||
+    previous.timerMode !== 'pomodoro' ||
+    snapshot.timerMode !== 'pomodoro' ||
+    previous.timerStatus !== 'running'
+  ) return [];
+
+  const liveNow = Date.parse(liveNowIso);
+  // Running snapshots retain their authoritative timer anchor. A phase that
+  // intentionally stops after its boundary records the same instant in
+  // updatedAt instead. An expired snapshot can use the receiving live clock
+  // only when its unchanged update timestamp proves the same timer lineage.
+  const endpoint = snapshot.lastTimerUpdateAt
+    ?? (snapshot.timerStatus === 'paused'
+      ? snapshot.updatedAt
+      : snapshot.timerStatus === 'expired' && snapshot.updatedAt === previous.updatedAt
+        ? liveNowIso
+        : undefined);
+  if (!endpoint || !Number.isFinite(Date.parse(endpoint)) || !Number.isFinite(liveNow) || Date.parse(endpoint) > liveNow) return [];
+
+  const result = tickTimerWithBoundaries(previous, endpoint);
+  if (!result.patch || result.boundaries.length === 0) return [];
+  const derived = { ...previous, ...result.patch };
+  if (
+    derived.remainingSec !== snapshot.remainingSec ||
+    derived.originalDurationSec !== snapshot.originalDurationSec ||
+    derived.timerStatus !== snapshot.timerStatus ||
+    derived.lastTimerUpdateAt !== snapshot.lastTimerUpdateAt ||
+    derived.pausedTimerRemainderMs !== snapshot.pausedTimerRemainderMs ||
+    !samePomodoroState(derived, snapshot)
+  ) return [];
+
+  return result.boundaries;
 }
 
 export function formatMmSs(totalSec: number): string {
