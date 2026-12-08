@@ -58,7 +58,8 @@ export function RemindersScreen({ reminders, actionError, taskTitle, taskIsActiv
     {actionError && <p className={styles.error} role="alert">{actionError}</p>}
     {scheduled.length === 0 ? <p className={styles.empty} role="status">No reminders yet.</p> : <ul className={styles.list} aria-label="Reminders list">{reminderItems.map(({ record, occurrence }) => {
       const taskActionAvailable = record.taskId === undefined || taskIsActive(record.taskId);
-      const actionAvailable = taskActionAvailable && record.remote.state !== 'cancelled' && record.remote.state !== 'already-delivered' && record.remote.pendingOperation !== 'cancel';
+      const terminalDelivery = record.remote.state === 'already-delivered' && (record.schedule.cadence === 'once' || !record.enabled);
+      const actionAvailable = taskActionAvailable && record.remote.state !== 'cancelled' && !terminalDelivery && record.remote.pendingOperation !== 'cancel';
       return <li key={record.id} className={styles.card}>
       <div><h3>{record.taskId ? taskTitle(record.taskId) ?? 'Linked task' : 'Standalone reminder'}</h3><p>{record.schedule.cadence} · {record.schedule.timeZone} · {occurrence.label}{occurrence.instant && <>: <time dateTime={occurrence.instant}>{new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: record.schedule.timeZone }).format(new Date(occurrence.instant))}</time></>}</p><p className={styles.status} role="status">{reminderStatusText(record)}</p></div>
       <div className={styles.cardActions}><button type="button" onClick={(event) => onEdit(record, event.currentTarget)} disabled={!actionAvailable}>Edit reminder</button><button type="button" onClick={(event) => onCancel(record, event.currentTarget)} disabled={!actionAvailable}>Cancel reminder</button></div>
