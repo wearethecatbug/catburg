@@ -225,17 +225,21 @@ function stableValue(value: unknown): string {
 
 function commandFingerprint(command: ReminderCommand): string { return stableValue(command); }
 
-function validSchedule(schedule: ReminderSchedule, nowIso: string): boolean {
+function hasCoherentSchedule(schedule: ReminderSchedule): boolean {
   try {
     if (!schedule || !['once', 'daily', 'weekly'].includes(schedule.cadence) || typeof schedule.localDate !== 'string' || typeof schedule.localTime !== 'string' || typeof schedule.timeZone !== 'string' || typeof schedule.nextOccurrenceAt !== 'string') return false;
     const instant = Date.parse(schedule.nextOccurrenceAt);
-    if (!Number.isFinite(instant) || new Date(instant).toISOString() !== schedule.nextOccurrenceAt || instant <= Date.parse(nowIso)) return false;
+    if (!Number.isFinite(instant) || new Date(instant).toISOString() !== schedule.nextOccurrenceAt) return false;
     if (localInstant(schedule.localDate, schedule.localTime, schedule.timeZone) === null) return false;
     const atInstant = zoneParts(instant, schedule.timeZone);
     return atInstant.date === schedule.localDate && atInstant.time === schedule.localTime;
   } catch {
     return false;
   }
+}
+
+function validSchedule(schedule: ReminderSchedule, nowIso: string): boolean {
+  return hasCoherentSchedule(schedule) && Date.parse(schedule.nextOccurrenceAt) > Date.parse(nowIso);
 }
 
 function validSubscription(subscription: ReminderSubscription, nowIso: string, allowExpired = false): boolean {
@@ -292,11 +296,11 @@ export function createReminderContractEmulator(
         const cancellingWithoutReceipt = command.operation === 'cancel' || command.operation === 'task-done' || command.operation === 'task-delete';
         const restoringWithoutReceipt = command.operation === 'task-undo-delete' || command.operation === 'task-reopen';
         const draft = command.reminder;
-        const validDraft = draft?.kind === 'scheduled'
+        const coherentDraft = draft?.kind === 'scheduled'
           && draft.id === command.reminderId
           && draft.taskId === command.taskId
-          && validSchedule(draft.schedule, options.now());
-        if (cancellingWithoutReceipt && validDraft) {
+          && hasCoherentSchedule(draft.schedule);
+        if (cancellingWithoutReceipt && coherentDraft) {
           const tombstone: ScheduledReminderRecord = {
             ...clone(draft),
             remote: {
@@ -313,7 +317,7 @@ export function createReminderContractEmulator(
           reminders.set(tombstone.id, tombstone);
           return remember(command, { kind: 'success', reminder: clone(tombstone), nextOccurrenceAt: tombstone.schedule.nextOccurrenceAt });
         }
-        if (restoringWithoutReceipt && validDraft) {
+        if (restoringWithoutReceipt && coherentDraft) {
           const restoredSchedule = nextFutureOccurrence(draft.schedule, options.now());
           if (!draft.enabled || !restoredSchedule) return remember(command, { kind: 'rejected', code: 'restore_ineligible' });
           const restored: ScheduledReminderRecord = {

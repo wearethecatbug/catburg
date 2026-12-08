@@ -694,6 +694,36 @@ test('Delete and Undo retain a locally unacknowledged Create draft while late Cr
   assert.deepEqual(retry.reminder.schedule, pendingCreate.schedule, 'retry retains the original local draft without requiring a server round trip');
 });
 
+test('Undo Delete restores an unacknowledged recurring draft at its first future occurrence and rejects an expired one-time draft', async () => {
+  const elapsedNow = '2026-12-09T12:16:00.000Z';
+  const fixture = (cadence) => scheduled(`local-${cadence}`, {
+    remote: { state: 'pending', pendingOperation: 'create', idempotencyKey: `create:local-${cadence}:1`, intentSequence: 1, issuedAt: NOW },
+    schedule: { cadence, localDate: '2026-12-08', localTime: '12:15', timeZone: 'UTC', nextOccurrenceAt: FUTURE },
+  });
+  const restoreDraft = (draft) => {
+    const initial = stateWith([task('task-a')], [draft]);
+    const deleted = taskReducer(initial, { type: 'DELETE_TASK', payload: { id: 'task-a', nowIso: '2026-12-08T12:01:00.000Z' } });
+    const restored = taskReducer(deleted, {
+      type: 'UNDO_DELETE',
+      payload: { records: [{ task: initial.tasks[0], order: 0, lifecyclePointer: null }], currentOrders: {}, generation: 0, nowIso: '2026-12-08T12:02:00.000Z' },
+    });
+    const pending = restored.reminders[0];
+    assert.equal(pending.remote.pendingOperation, 'task-undo-delete', 'Undo keeps the latest local lifecycle intent for an unsent draft');
+    return createReminderCommand(pending, 'task-undo-delete', pending.remote.issuedAt, pending.remote.idempotencyKey);
+  };
+
+  for (const [cadence, expected] of [['daily', '2026-12-10T12:15:00.000Z'], ['weekly', '2026-12-15T12:15:00.000Z']]) {
+    const emulator = createReminderContractEmulator({ now: () => elapsedNow });
+    const result = await emulator.execute(restoreDraft(fixture(cadence)));
+    assert.equal(result.kind, 'success', `${cadence} draft restores without a prior Create receipt`);
+    assert.equal(result.nextOccurrenceAt, expected, `${cadence} restoration skips elapsed occurrences and chooses the first strictly future instant`);
+    assert.equal(byId(emulator, `local-${cadence}`).schedule.nextOccurrenceAt, expected, 'the emulator persists the rebased schedule');
+  }
+
+  const expired = await createReminderContractEmulator({ now: () => elapsedNow }).execute(restoreDraft(fixture('once')));
+  assert.deepEqual(expired, { kind: 'rejected', code: 'restore_ineligible' }, 'Undo never revives an elapsed one-time draft');
+});
+
 test('an empty-string task owner remains linked through Done/Delete and command identity serialization', () => {
   const emptyLinked = scheduled('empty-linked', {
     taskId: '',
