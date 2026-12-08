@@ -6,12 +6,14 @@ const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-mod
 const contractPath = path.join(appRoot, 'src', 'domain', 'reminder.contract.ts');
 const persistencePath = path.join(appRoot, 'src', 'store', 'task.persistence.ts');
 const storePath = path.join(appRoot, 'src', 'store', 'task.store.tsx');
+const pipelinePath = path.join(appRoot, 'src', 'domain', 'task.pipeline.ts');
 const {
   applyReminderCommandResult,
   createReminderCommand,
   createReminderContractEmulator,
 } = loadTypeScriptModule(contractPath);
 const { canonicalTaskSnapshot, decodeTaskStorage } = loadTypeScriptModule(persistencePath);
+const { applyPipeline } = loadTypeScriptModule(pipelinePath);
 const { taskReducer } = loadTypeScriptModule(storePath, {
   transformSource(source, filePath) {
     return filePath === storePath ? `${source}\nexport { taskReducer };\n` : source;
@@ -522,4 +524,205 @@ test('store accepts an assigned schedule ID when a pending create acknowledgemen
 
   assert.equal(next.reminders[0].remote.state, 'active');
   assert.equal(next.reminders[0].remote.scheduleId, 'assigned-schedule-id', 'the server-assigned ID is accepted only for the current pending create intent');
+});
+
+test('a stale Delete after a successful recurring Reopen rebases onto the new occurrence before cancelling it', async () => {
+  const oldOccurrence = scheduled('recurring', {
+    schedule: { cadence: 'daily', localDate: '2026-12-07', localTime: '12:15', timeZone: 'UTC', nextOccurrenceAt: '2026-12-07T12:15:00.000Z' },
+    remote: { state: 'cancelled', scheduleId: 'schedule-recurring', version: 4, occurrenceId: 'occurrence-recurring:old' },
+  });
+  const emulator = createReminderContractEmulator({ now: () => NOW, initial: [oldOccurrence] });
+  const reopenIntent = {
+    ...oldOccurrence,
+    remote: { ...oldOccurrence.remote, state: 'pending', pendingOperation: 'task-reopen', idempotencyKey: 'reopen:recurring:4:1', intentSequence: 1, issuedAt: NOW },
+  };
+  const reopen = createReminderCommand(reopenIntent, 'task-reopen', NOW, reopenIntent.remote.idempotencyKey);
+  const opened = await emulator.execute(reopen);
+  assert.equal(opened.kind, 'success');
+  assert.ok(Date.parse(opened.nextOccurrenceAt) > Date.parse(NOW), 'the server advances the recurring schedule to a future occurrence');
+  assert.notEqual(opened.reminder.remote.occurrenceId, oldOccurrence.remote.occurrenceId, 'the reopened repeat receives a new occurrence identity');
+
+  const deleteIntent = {
+    ...reopenIntent,
+    remote: { ...reopenIntent.remote, state: 'pending', pendingOperation: 'task-delete', idempotencyKey: 'delete:recurring:4:2', intentSequence: 2, issuedAt: '2026-12-08T12:01:00.000Z' },
+  };
+  assert.strictEqual(
+    applyReminderCommandResult(deleteIntent, reopen, opened),
+    deleteIntent,
+    'a late Reopen receipt cannot overwrite the newer Delete intent',
+  );
+
+  const staleDelete = createReminderCommand(deleteIntent, 'task-delete', deleteIntent.remote.issuedAt, deleteIntent.remote.idempotencyKey);
+  const conflict = await emulator.execute(staleDelete);
+  assert.equal(conflict.kind, 'conflict', 'a stale version takes the recoverable conflict path even when its occurrence is also stale');
+
+  const rebased = applyReminderCommandResult(deleteIntent, staleDelete, conflict);
+  assert.equal(rebased.remote.pendingOperation, 'task-delete', 'rebase retains the latest operation');
+  assert.equal(rebased.remote.issuedAt, deleteIntent.remote.issuedAt, 'rebase retains the latest operation time');
+  assert.equal(rebased.remote.version, opened.reminder.remote.version, 'rebase uses the server revision');
+  assert.equal(rebased.remote.occurrenceId, opened.reminder.remote.occurrenceId, 'rebase targets the replacement recurring occurrence');
+  assert.notEqual(rebased.remote.idempotencyKey, staleDelete.idempotencyKey, 'the rebased payload receives a new idempotency key');
+
+  const retry = createReminderCommand(rebased, 'task-delete', rebased.remote.issuedAt, rebased.remote.idempotencyKey);
+  assert.equal(retry.occurrenceId, opened.reminder.remote.occurrenceId, 'retry addresses the re-opened occurrence rather than the stale one');
+  const cancelled = await emulator.execute(retry);
+  assert.equal(cancelled.kind, 'success');
+  assert.equal(byId(emulator, 'recurring').remote.state, 'cancelled', 'retry cancels the current recurring occurrence without leaving an active orphan');
+});
+
+test('ADD_TASK preserves supplied reminder markers through the canonical codec and reminder filter without creating an Undo intent', () => {
+  const created = taskReducer(stateWith([]), {
+    type: 'ADD_TASK',
+    payload: { title: 'new reminder task', workspace: 'work', durationSec: 600, reminders: [{ id: 'new-marker', enabled: true }] },
+    nowIso: NOW,
+  });
+  assert.equal(created.tasks.length, 1, 'valid CreateTaskInput produces one task');
+  assert.equal(created.reminders.length, 1, 'the supplied marker is materialized as a canonical reminder record');
+  assert.equal(created.reminders[0].kind, 'legacy-marker');
+  assert.equal(created.reminders[0].remote.pendingOperation, undefined, 'creating a task is not interpreted as Undo Delete');
+
+  const decoded = decodeTaskStorage(JSON.stringify(canonicalTaskSnapshot(created.tasks, created.reminders)));
+  assert.ok(decoded, 'the created task and its canonical marker survive a persistence round-trip');
+  assert.deepEqual(decoded.tasks[0].reminders, [{ id: 'new-marker', enabled: true }]);
+  const visible = applyPipeline(decoded.tasks, {
+    workspace: 'all', searchQuery: '', sort: { field: 'createdAt', direction: 'desc' },
+    filter: { ...stateWith([]).filter, hasReminders: 'yes' }, nowMs: Date.parse(NOW),
+  });
+  assert.deepEqual(visible.map((item) => item.id), [decoded.tasks[0].id], 'the marker remains observable through the existing reminders filter');
+});
+
+test('restoring a recurrence preserves an explicitly selected future fold and skips a DST gap', async () => {
+  const selectedFold = scheduled('selected-fold', {
+    schedule: { cadence: 'daily', localDate: '2026-11-01', localTime: '01:30', timeZone: 'America/New_York', nextOccurrenceAt: '2026-11-01T06:30:00.000Z' },
+    remote: { state: 'cancelled', scheduleId: 'schedule-selected-fold', version: 3, occurrenceId: 'fold-later-occurrence' },
+  });
+  const gap = scheduled('gap', {
+    schedule: { cadence: 'daily', localDate: '2026-03-07', localTime: '02:30', timeZone: 'America/New_York', nextOccurrenceAt: '2026-03-07T07:30:00.000Z' },
+    remote: { state: 'cancelled', scheduleId: 'schedule-gap', version: 3, occurrenceId: 'gap-before-transition' },
+  });
+  const foldEmulator = createReminderContractEmulator({ now: () => '2026-11-01T06:00:00.000Z', initial: [selectedFold] });
+  const gapEmulator = createReminderContractEmulator({ now: () => '2026-03-08T12:00:00.000Z', initial: [gap] });
+
+  const fold = await foldEmulator.execute(createReminderCommand(selectedFold, 'task-reopen', NOW, 'selected-fold-reopen'));
+  const skippedGap = await gapEmulator.execute(createReminderCommand(gap, 'task-reopen', NOW, 'gap-reopen'));
+
+  assert.equal(fold.kind, 'success');
+  assert.equal(fold.reminder.schedule.timeZone, 'America/New_York', 'the persisted explicit zone, not the runtime zone, controls recurrence');
+  assert.equal(fold.nextOccurrenceAt, '2026-11-01T06:30:00.000Z', 'the selected later fold remains the future occurrence');
+  assert.equal(skippedGap.kind, 'success');
+  assert.equal(skippedGap.nextOccurrenceAt, '2026-03-09T06:30:00.000Z', 'a restored daily schedule skips the non-existent spring-forward wall time');
+});
+
+test('update command snapshots are immutable and a delivered once restore reaches the eligibility guard', async () => {
+  const updateDraft = scheduled('immutable-update', {
+    schedule: { cadence: 'daily', localDate: '2026-12-09', localTime: '12:15', timeZone: 'UTC', nextOccurrenceAt: '2026-12-09T12:15:00.000Z' },
+    remote: { state: 'active', scheduleId: 'schedule-immutable-update', version: 3, occurrenceId: 'immutable-update-occurrence' },
+  });
+  const update = createReminderCommand(updateDraft, 'update', NOW, 'update:immutable:1');
+  updateDraft.schedule.nextOccurrenceAt = '2030-01-01T00:00:00.000Z';
+  updateDraft.schedule.localDate = '2030-01-01';
+  assert.equal(update.reminder.schedule.nextOccurrenceAt, '2026-12-09T12:15:00.000Z', 'a caller mutation cannot alter the stored update payload');
+
+  const deliveredOnce = scheduled('delivered-guard', {
+    remote: { state: 'already-delivered', scheduleId: 'schedule-delivered-guard', version: 3, occurrenceId: 'delivered-once-occurrence' },
+  });
+  const emulator = createReminderContractEmulator({ now: () => NOW, initial: [deliveredOnce] });
+  const restore = await emulator.execute(createReminderCommand(deliveredOnce, 'task-reopen', NOW, 'delivered-guard-reopen'));
+  assert.deepEqual(restore, { kind: 'rejected', code: 'restore_ineligible' }, 'matching owner, version, and occurrence reach the delivered-once restore guard');
+});
+
+test('Undo Done reopens its future reminder, while Undo Delete of an already Done task preserves cancellation', () => {
+  const linked = scheduled('lifecycle');
+  const initial = stateWith([task('task-a')], [linked]);
+  const done = taskReducer(initial, { type: 'TRANSITION_TASKS', payload: { ids: ['task-a'], status: 'done', nowIso: NOW } });
+  const record = { before: initial.tasks[0], after: done.tasks[0], token: done.lifecyclePointers.get('task-a'), previousToken: null };
+  const undoneDone = taskReducer(done, { type: 'UNDO_LIFECYCLE', payload: { records: [record], generation: 0, nowIso: '2026-12-08T12:01:00.000Z' } });
+  assert.equal(undoneDone.tasks[0].status, 'active');
+  assert.equal(undoneDone.reminders[0].remote.pendingOperation, 'task-reopen', 'Undo Done is the lifecycle inverse that restores the previously active future reminder');
+
+  const deletedDone = taskReducer(done, { type: 'DELETE_TASK', payload: { id: 'task-a', nowIso: '2026-12-08T12:02:00.000Z' } });
+  const restoredDone = taskReducer(deletedDone, {
+    type: 'UNDO_DELETE',
+    payload: { records: [{ task: done.tasks[0], order: 0, lifecyclePointer: done.lifecyclePointers.get('task-a') ?? null }], currentOrders: {}, generation: 0, nowIso: '2026-12-08T12:03:00.000Z' },
+  });
+  assert.equal(restoredDone.tasks[0].status, 'done');
+  assert.equal(restoredDone.reminders[0].remote.pendingOperation, 'task-done', 'Undo Delete does not revive a reminder that was already cancelled by Done');
+});
+
+test('UPDATE_TASK reconciles legacy marker changes without cloning projected scheduled reminders', () => {
+  const marker = { id: '', markerId: '', taskId: 'task-a', enabled: false, kind: 'legacy-marker', remote: { state: 'cancelled' } };
+  const scheduledRecord = scheduled('scheduled-record');
+  const taskWithProjection = task('task-a', { reminders: [{ id: 'scheduled-record', enabled: true }, { id: '', enabled: false }] });
+  const enabled = taskReducer(stateWith([taskWithProjection], [marker, scheduledRecord]), {
+    type: 'UPDATE_TASK', payload: { id: 'task-a', updates: { reminders: [{ id: '', enabled: true }, { id: 'scheduled-record', enabled: true }] }, nowIso: NOW },
+  });
+  assert.equal(enabled.reminders.filter((record) => record.kind === 'legacy-marker').length, 1, 'a normally projected scheduled record does not acquire a bogus legacy clone');
+  assert.equal(enabled.reminders.find((record) => record.kind === 'legacy-marker').enabled, true, 'an existing empty-ID legacy marker receives its explicit enabled update');
+
+  const removed = taskReducer(enabled, { type: 'UPDATE_TASK', payload: { id: 'task-a', updates: { reminders: [{ id: 'scheduled-record', enabled: true }] }, nowIso: '2026-12-08T12:01:00.000Z' } });
+  assert.equal(removed.reminders.some((record) => record.kind === 'legacy-marker'), false, 'removing the marker from a task update removes its canonical legacy record');
+});
+
+test('Delete and Undo retain a locally unacknowledged Create draft while late Create receipts remain inert', () => {
+  const pendingCreate = scheduled('local-create', {
+    remote: { state: 'pending', pendingOperation: 'create', idempotencyKey: 'create:local-create:1', intentSequence: 1, issuedAt: NOW },
+  });
+  const initial = stateWith([task('task-a')], [pendingCreate]);
+  const create = createReminderCommand(pendingCreate, 'create', NOW, pendingCreate.remote.idempotencyKey);
+  const deleted = taskReducer(initial, { type: 'DELETE_TASK', payload: { id: 'task-a', nowIso: '2026-12-08T12:01:00.000Z' } });
+  const deleteDraft = deleted.reminders[0];
+  const deleteCommand = createReminderCommand(deleteDraft, 'task-delete', deleteDraft.remote.issuedAt, deleteDraft.remote.idempotencyKey);
+  assert.equal(deleteCommand.reminder?.id, 'local-create', 'an unsent lifecycle tombstone carries the scheduled draft when no server schedule ID exists');
+  assert.equal(deleteCommand.intentSequence, 2, 'the later Delete is explicitly ordered after the unsent Create');
+
+  const restored = taskReducer(deleted, {
+    type: 'UNDO_DELETE',
+    payload: { records: [{ task: initial.tasks[0], order: 0, lifecyclePointer: null }], currentOrders: {}, generation: 0, nowIso: '2026-12-08T12:02:00.000Z' },
+  });
+  const undoDraft = restored.reminders[0];
+  assert.equal(undoDraft.remote.pendingOperation, 'task-undo-delete');
+  assert.equal(undoDraft.remote.intentSequence, 3, 'Undo is ordered after the local Delete rather than replaying Create');
+  assert.strictEqual(
+    applyReminderCommandResult(undoDraft, create, { kind: 'success', reminder: scheduled('local-create', { remote: { state: 'active', scheduleId: 'server-local-create', version: 1 } }) }),
+    undoDraft,
+    'the late Create acknowledgement cannot overwrite the newer Undo intent',
+  );
+  const reloaded = decodeTaskStorage(JSON.stringify(canonicalTaskSnapshot(restored.tasks, restored.reminders)));
+  assert.ok(reloaded, 'the final local intent remains retryable after a codec reload');
+  const retry = createReminderCommand(reloaded.reminders[0], 'task-undo-delete', reloaded.reminders[0].remote.issuedAt, reloaded.reminders[0].remote.idempotencyKey);
+  assert.equal(retry.intentSequence, 3, 'reload retains the newest logical intent sequence for replay protection');
+  assert.deepEqual(retry.reminder.schedule, pendingCreate.schedule, 'retry retains the original local draft without requiring a server round trip');
+});
+
+test('an empty-string task owner remains linked through Done/Delete and command identity serialization', () => {
+  const emptyLinked = scheduled('empty-linked', {
+    taskId: '',
+    remote: { state: 'active', scheduleId: '', version: 3, occurrenceId: '' },
+  });
+  const initial = stateWith([task('')], [emptyLinked]);
+  const done = taskReducer(initial, { type: 'TRANSITION_TASKS', payload: { ids: [''], status: 'done', nowIso: NOW } });
+  assert.equal(done.reminders[0].remote.pendingOperation, 'task-done', 'an empty string is a linked task ID, not an absent owner');
+  const doneCommand = createReminderCommand(done.reminders[0], 'task-done', done.reminders[0].remote.issuedAt, done.reminders[0].remote.idempotencyKey);
+  assert.equal(doneCommand.taskId, '', 'the command retains an explicitly admitted empty linked task ID');
+  assert.equal(doneCommand.scheduleId, '', 'the command does not erase an explicitly admitted empty schedule ID');
+  assert.equal(doneCommand.occurrenceId, '', 'the command does not erase an explicitly admitted empty occurrence ID');
+
+  const deleted = taskReducer(initial, { type: 'DELETE_TASK', payload: { id: '', nowIso: NOW } });
+  assert.equal(deleted.reminders[0].remote.pendingOperation, 'task-delete', 'Delete also cancels the empty-ID linked schedule');
+});
+
+test('UPDATE_TASK preserves multiple same-value legacy markers while leaving its scheduled projection unchanged', () => {
+  const scheduledRecord = scheduled('shared-id');
+  const legacyOne = { id: 'legacy-one', markerId: 'shared-id', taskId: 'task-a', enabled: true, kind: 'legacy-marker', remote: { state: 'cancelled' } };
+  const legacyTwo = { id: 'legacy-two', markerId: 'shared-id', taskId: 'task-a', enabled: true, kind: 'legacy-marker', remote: { state: 'cancelled' } };
+  const original = task('task-a', { reminders: [{ id: 'shared-id', enabled: true }, { id: 'shared-id', enabled: true }, { id: 'shared-id', enabled: true }] });
+  const next = taskReducer(stateWith([original], [scheduledRecord, legacyOne, legacyTwo]), {
+    type: 'UPDATE_TASK', payload: { id: 'task-a', updates: { reminders: [...original.reminders] }, nowIso: NOW },
+  });
+  assert.strictEqual(next.reminders.find((record) => record.kind === 'scheduled'), scheduledRecord, 'the legitimate scheduled record remains the existing canonical object');
+  assert.deepEqual(
+    next.reminders.filter((record) => record.kind === 'legacy-marker').map((record) => [record.markerId, record.enabled]),
+    [['shared-id', true], ['shared-id', true]],
+    'two equal legacy markers remain distinct after subtracting one projected scheduled marker',
+  );
 });

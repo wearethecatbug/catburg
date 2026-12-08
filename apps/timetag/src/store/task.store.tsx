@@ -261,7 +261,7 @@ function createTask(input: CreateTaskInput, now = new Date().toISOString()): Tas
 function requestLinkedReminderOperation(reminders: ReminderRecord[], taskIds: Set<string>, operation: 'task-done' | 'task-delete' | 'task-undo-delete' | 'task-reopen', nowIso: string): ReminderRecord[] {
   const now = Date.parse(nowIso);
   return reminders.map((reminder) => {
-    if (reminder.kind !== 'scheduled' || !reminder.taskId || !taskIds.has(reminder.taskId) || !reminder.enabled) return reminder;
+    if (reminder.kind !== 'scheduled' || reminder.taskId === undefined || !taskIds.has(reminder.taskId) || !reminder.enabled) return reminder;
     const restoring = operation === 'task-undo-delete' || operation === 'task-reopen';
     const pastOccurrence = Date.parse(reminder.schedule.nextOccurrenceAt) <= now;
     // A past/delivered single occurrence cannot come back. Recurrences are
@@ -286,7 +286,7 @@ function requestLinkedReminderOperation(reminders: ReminderRecord[], taskIds: Se
 function lifecycleNowIso(action: QueryStampedAction): string | null {
   if (action.type === 'DELETE_TASK') return typeof action.payload === 'string' ? null : action.payload.nowIso;
   if (action.type === 'DELETE_SELECTED') return action.payload?.nowIso ?? null;
-  if (action.type === 'UNDO_DELETE') return action.payload.nowIso ?? null;
+  if (action.type === 'UNDO_DELETE' || action.type === 'UNDO_LIFECYCLE') return action.payload.nowIso ?? null;
   if (action.type === 'MARK_DONE_SELECTED' || action.type === 'TRANSITION_TASKS' || action.type === 'UPDATE_TASK') return action.payload.nowIso;
   return null;
 }
@@ -302,26 +302,68 @@ function storedLifecycleTimestamp(previous: TaskState, next: TaskState, ids: Rea
 function shouldReconcileReminders(action: QueryStampedAction): boolean {
   return action.type === 'SET_TASKS' ||
     (action.type === 'REPLACE_PERSISTED_TASKS' && action.reminders === undefined) ||
-    action.type === 'DELETE_TASK' || action.type === 'DELETE_SELECTED' || action.type === 'UNDO_DELETE' ||
-    action.type === 'MARK_DONE_SELECTED' || action.type === 'TRANSITION_TASKS' || action.type === 'UPDATE_TASK';
+    action.type === 'ADD_TASK' || action.type === 'DELETE_TASK' || action.type === 'DELETE_SELECTED' || action.type === 'UNDO_DELETE' ||
+    action.type === 'MARK_DONE_SELECTED' || action.type === 'TRANSITION_TASKS' || action.type === 'UNDO_LIFECYCLE' || action.type === 'UPDATE_TASK';
+}
+
+function legacyMarkerRecordId(taskId: string, markerId: string, index: number): string {
+  return `legacy:${JSON.stringify([taskId, markerId, index])}`;
+}
+
+function legacyMarkerRecords(task: Task): ReminderRecord[] {
+  return (task.reminders ?? []).map((marker, index) => ({
+    id: legacyMarkerRecordId(task.id, marker.id, index),
+    markerId: marker.id,
+    taskId: task.id,
+    enabled: marker.enabled,
+    kind: 'legacy-marker' as const,
+    remote: { state: 'cancelled' as const },
+  }));
 }
 
 function ensureCanonicalReminderRecords(tasks: Task[], reminders: ReminderRecord[]): ReminderRecord[] {
-  const existing = new Set(reminders.filter((reminder) => reminder.taskId).map((reminder) => `${reminder.taskId}:${reminder.kind === 'legacy-marker' ? reminder.markerId : reminder.id}`));
+  const existing = new Set(reminders.filter((reminder) => reminder.kind === 'legacy-marker').map((reminder) => reminder.id));
   const additions: ReminderRecord[] = [];
-  tasks.forEach((task) => task.reminders.forEach((marker, index) => {
-    const key = `${task.id}:${marker.id}`;
-    if (existing.has(key)) return;
-    additions.push({
-      id: `legacy:${JSON.stringify([task.id, marker.id, index])}`,
-      markerId: marker.id,
-      taskId: task.id,
-      enabled: marker.enabled,
-      kind: 'legacy-marker',
-      remote: { state: 'cancelled' },
-    });
+  tasks.forEach((task) => legacyMarkerRecords(task).forEach((record) => {
+    if (!existing.has(record.id)) additions.push(record);
   }));
   return additions.length === 0 ? reminders : [...reminders, ...additions];
+}
+
+function replaceCanonicalLegacyReminderRecords(reminders: ReminderRecord[], task: Task): ReminderRecord[] {
+  const projectionCounts = new Map<string, number>();
+  reminders
+    .filter((reminder) => reminder.kind === 'scheduled' && reminder.taskId === task.id)
+    .forEach((reminder) => {
+      const key = JSON.stringify([reminder.id, reminder.enabled]);
+      projectionCounts.set(key, (projectionCounts.get(key) ?? 0) + 1);
+    });
+  const markers = (task.reminders ?? []).filter((marker) => {
+    const key = JSON.stringify([marker.id, marker.enabled]);
+    const remaining = projectionCounts.get(key) ?? 0;
+    if (remaining === 0) return true;
+    projectionCounts.set(key, remaining - 1);
+    return false;
+  });
+  return [
+    ...reminders.filter((reminder) => reminder.kind !== 'legacy-marker' || reminder.taskId !== task.id),
+    ...legacyMarkerRecords({ ...task, reminders: markers }),
+  ];
+}
+
+function reconcileLegacyReminderRecords(previous: TaskState, next: TaskState, action: QueryStampedAction, reminders: ReminderRecord[]): ReminderRecord[] {
+  if (action.type === 'ADD_TASK') {
+    const previousIds = new Set(previous.tasks.map((task) => task.id));
+    return ensureCanonicalReminderRecords(next.tasks.filter((task) => !previousIds.has(task.id)), reminders);
+  }
+  if (action.type === 'UPDATE_TASK' && Object.hasOwn(action.payload.updates, 'reminders')) {
+    const task = next.tasks.find((candidate) => candidate.id === action.payload.id);
+    return task ? replaceCanonicalLegacyReminderRecords(reminders, task) : reminders;
+  }
+  if (action.type === 'SET_TASKS' || (action.type === 'REPLACE_PERSISTED_TASKS' && action.reminders === undefined)) {
+    return ensureCanonicalReminderRecords(next.tasks, reminders);
+  }
+  return reminders;
 }
 
 function applyReminderLifecycle(previous: TaskState, next: TaskState, action: QueryStampedAction): TaskState {
@@ -340,11 +382,12 @@ function applyReminderLifecycle(previous: TaskState, next: TaskState, action: Qu
   // Legacy direct reducer callers did not carry an intent clock. Their stored
   // task revision is deterministic, unlike sampling wall time inside reducer.
   const nowIso = lifecycleNowIso(action) ?? storedLifecycleTimestamp(previous, next, affectedIds);
-  let reminders = ensureCanonicalReminderRecords(next.tasks, next.reminders ?? previous.reminders ?? []);
+  let reminders = reconcileLegacyReminderRecords(previous, next, action, next.reminders ?? previous.reminders ?? []);
   if (nowIso) {
     if (removed.size) reminders = requestLinkedReminderOperation(reminders, removed, 'task-delete', nowIso);
     if (done.size) reminders = requestLinkedReminderOperation(reminders, done, 'task-done', nowIso);
-    if (restored.size) reminders = requestLinkedReminderOperation(reminders, restored, 'task-undo-delete', nowIso);
+    const restoredActive = new Set([...restored].filter((id) => after.get(id)?.status === 'active'));
+    if (restoredActive.size) reminders = requestLinkedReminderOperation(reminders, restoredActive, 'task-undo-delete', nowIso);
     if (reopened.size) reminders = requestLinkedReminderOperation(reminders, reopened, 'task-reopen', nowIso);
   }
   return reminders === next.reminders ? next : { ...next, reminders, tasks: projectTaskReminders(next.tasks, reminders) };
@@ -581,10 +624,10 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         )) return reminder;
         const command = {
           operation: reminder.remote.pendingOperation ?? 'update', reminderId: reminder.id,
-          ...(reminder.taskId ? { taskId: reminder.taskId } : {}),
-          ...(reminder.remote.scheduleId ? { scheduleId: reminder.remote.scheduleId } : {}),
+          ...(reminder.taskId !== undefined ? { taskId: reminder.taskId } : {}),
+          ...(reminder.remote.scheduleId !== undefined ? { scheduleId: reminder.remote.scheduleId } : {}),
           ...(reminder.remote.version !== undefined ? { expectedVersion: reminder.remote.version } : {}),
-          ...(reminder.remote.occurrenceId ? { occurrenceId: reminder.remote.occurrenceId } : {}),
+          ...(reminder.remote.occurrenceId !== undefined ? { occurrenceId: reminder.remote.occurrenceId } : {}),
           idempotencyKey: action.payload.idempotencyKey,
           issuedAt: reminder.remote.issuedAt ?? new Date(0).toISOString(),
         } as ReminderCommand;
@@ -1179,7 +1222,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     dispatchWithIntent({ type: 'APPLY_REMINDER_RESULT', payload: { reminderId, idempotencyKey, result } });
   }, [dispatchWithIntent]);
   const saveReminder = useCallback((reminder: ReminderRecord): boolean => {
-    if (reminder.taskId && !stateRef.current.tasks.some((task) => task.id === reminder.taskId)) return false;
+    if (reminder.taskId !== undefined && !stateRef.current.tasks.some((task) => task.id === reminder.taskId)) return false;
     const current = stateRef.current;
     const candidate = current.reminders.some((item) => item.id === reminder.id)
       ? current.reminders.map((item) => item.id === reminder.id ? reminder : item)

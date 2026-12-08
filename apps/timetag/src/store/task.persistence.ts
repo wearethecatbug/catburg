@@ -90,13 +90,13 @@ function isReminderRecord(value: unknown): value is ReminderRecord {
   if (value.kind === 'legacy-marker') return isString(value.markerId) && isString(value.taskId) && isReminderRemote(value.remote, true);
   if (!isReminderRemote(value.remote, false)) return false;
   if (value.kind !== 'scheduled' || !isRecord(value.schedule) || (value.taskId !== undefined && !isString(value.taskId))) return false;
-  try { new Intl.DateTimeFormat(undefined, { timeZone: value.schedule.timeZone as string }); } catch { return false; }
-  if (!isOneOf(value.schedule.cadence, ['once', 'daily', 'weekly']) || !isString(value.schedule.localDate) || !isString(value.schedule.localTime) || !isCanonicalIsoTimestamp(value.schedule.nextOccurrenceAt)) return false;
+  if (!isOneOf(value.schedule.cadence, ['once', 'daily', 'weekly']) || !isString(value.schedule.localDate) || !isString(value.schedule.localTime) || !isString(value.schedule.timeZone) || !isCanonicalIsoTimestamp(value.schedule.nextOccurrenceAt)) return false;
+  try { new Intl.DateTimeFormat(undefined, { timeZone: value.schedule.timeZone }); } catch { return false; }
   const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.schedule.localDate); const timeMatch = /^(\d{2}):(\d{2})$/.exec(value.schedule.localTime);
   if (!dateMatch || !timeMatch) return false;
   const [year, month, day] = dateMatch.slice(1).map(Number); const [hour, minute] = timeMatch.slice(1).map(Number);
   const calendar = new Date(Date.UTC(year, month - 1, day)); if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day || hour > 23 || minute > 59) return false;
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: value.schedule.timeZone as string, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(value.schedule.nextOccurrenceAt));
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: value.schedule.timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(value.schedule.nextOccurrenceAt));
   const get = (type: string) => parts.find((part) => part.type === type)?.value;
   return `${get('year')}-${get('month')}-${get('day')}` === value.schedule.localDate && `${get('hour')}:${get('minute')}` === value.schedule.localTime;
 }
@@ -105,7 +105,7 @@ function legacyRecords(tasks: Task[]): ReminderRecord[] {
 }
 export function projectTaskReminders(tasks: Task[], reminders: ReminderRecord[]): Task[] {
   const byTask = new Map<string, Task['reminders']>();
-  reminders.forEach((reminder) => { if (reminder.taskId) byTask.set(reminder.taskId, [...(byTask.get(reminder.taskId) ?? []), reminderMarker(reminder)]); });
+  reminders.forEach((reminder) => { if (reminder.taskId !== undefined) byTask.set(reminder.taskId, [...(byTask.get(reminder.taskId) ?? []), reminderMarker(reminder)]); });
   return tasks.map((task) => ({ ...task, reminders: byTask.get(task.id) ?? [] }));
 }
 export function canonicalTaskSnapshot(tasks: Task[], reminders: ReminderRecord[]): PersistedTaskSnapshot {

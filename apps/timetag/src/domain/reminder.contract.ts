@@ -50,18 +50,36 @@ function addCalendarDays(date: string, days: number): string { const [year, mont
 function nextFutureOccurrence(schedule: ReminderSchedule, nowIso: string): ReminderSchedule | null {
   const now = Date.parse(nowIso); if (!Number.isFinite(now)) return null;
   if (schedule.cadence === 'once') return Date.parse(schedule.nextOccurrenceAt) > now ? schedule : null;
+  // A persisted instant can deliberately be the later occurrence in a fall-back
+  // fold. Retain that exact choice while it is still future; localInstant() is
+  // only used when selecting a new recurring occurrence.
+  const persisted = Date.parse(schedule.nextOccurrenceAt);
+  if (Number.isFinite(persisted) && persisted > now) {
+    try {
+      const actual = zoneParts(persisted, schedule.timeZone);
+      if (actual.date === schedule.localDate && actual.time === schedule.localTime) return schedule;
+    } catch {
+      return null;
+    }
+  }
   let localDate = schedule.localDate;
-  let candidate = localInstant(localDate, schedule.localTime, schedule.timeZone); if (candidate === null) return null;
+  let candidate = localInstant(localDate, schedule.localTime, schedule.timeZone);
   const step = schedule.cadence === 'daily' ? 1 : 7;
-  if (candidate <= now) {
+  if (candidate !== null && candidate <= now) {
     // A local calendar day is 23 or 25 hours around DST. Start conservatively,
     // then walk local dates so a fall-back day cannot skip an eligible occurrence.
     const missed = Math.max(1, Math.floor((now - candidate) / (step * 86_400_000)));
     localDate = addCalendarDays(localDate, missed * step);
     candidate = localInstant(localDate, schedule.localTime, schedule.timeZone);
-    while (candidate !== null && candidate <= now) { localDate = addCalendarDays(localDate, step); candidate = localInstant(localDate, schedule.localTime, schedule.timeZone); }
   }
-  return candidate === null ? null : { ...schedule, localDate, nextOccurrenceAt: new Date(candidate).toISOString() };
+  // Missing wall-clock times on spring-forward dates are not occurrences. Bound
+  // the walk after the coarse calendar estimate so malformed data cannot loop.
+  for (let attempts = 0; attempts < 8; attempts += 1) {
+    if (candidate !== null && candidate > now) return { ...schedule, localDate, nextOccurrenceAt: new Date(candidate).toISOString() };
+    localDate = addCalendarDays(localDate, step);
+    candidate = localInstant(localDate, schedule.localTime, schedule.timeZone);
+  }
+  return null;
 }
 
 export interface ReminderRemote {
@@ -113,6 +131,8 @@ export type ReminderCommand =
       scheduleId?: string;
       expectedVersion?: number;
       occurrenceId?: string;
+      /** Monotonically increasing local intent order while no server version exists. */
+      intentSequence?: number;
       idempotencyKey: string;
       issuedAt: string;
     }
@@ -145,11 +165,13 @@ export function createReminderCommand(
   return {
     operation,
     reminderId: record.id,
-    ...(record.taskId ? { taskId: record.taskId } : {}),
-    ...(remote.scheduleId ? { scheduleId: remote.scheduleId } : {}),
+    ...(record.taskId !== undefined ? { taskId: record.taskId } : {}),
+    ...(remote.scheduleId !== undefined ? { scheduleId: remote.scheduleId } : {}),
     ...(remote.version !== undefined ? { expectedVersion: remote.version } : {}),
-    ...(remote.occurrenceId ? { occurrenceId: remote.occurrenceId } : {}),
+    ...(remote.occurrenceId !== undefined ? { occurrenceId: remote.occurrenceId } : {}),
     ...((operation === 'create' || operation === 'update') && record.kind === 'scheduled' ? { reminder: clone(record) } : {}),
+    ...((operation !== 'create' && operation !== 'update' && record.kind === 'scheduled' && remote.scheduleId === undefined) ? { reminder: clone(record) } : {}),
+    ...(remote.intentSequence !== undefined ? { intentSequence: remote.intentSequence } : {}),
     idempotencyKey,
     issuedAt,
   };
@@ -182,6 +204,7 @@ export function applyReminderCommandResult(
       remote: {
         ...record.remote,
         version: conflictVersion,
+        occurrenceId: (result.current.remote as ReminderRemote).occurrenceId,
         intentSequence: ((record.remote as ReminderRemote).intentSequence ?? 0) + 1,
         idempotencyKey: `${command.idempotencyKey}:rebase:${((record.remote as ReminderRemote).intentSequence ?? 0) + 1}:${conflictVersion}`,
       },
@@ -266,6 +289,50 @@ export function createReminderContractEmulator(
         return remember(command, receipt);
       }
       if (!current) {
+        const cancellingWithoutReceipt = command.operation === 'cancel' || command.operation === 'task-done' || command.operation === 'task-delete';
+        const restoringWithoutReceipt = command.operation === 'task-undo-delete' || command.operation === 'task-reopen';
+        const draft = command.reminder;
+        const validDraft = draft?.kind === 'scheduled'
+          && draft.id === command.reminderId
+          && draft.taskId === command.taskId
+          && validSchedule(draft.schedule, options.now());
+        if (cancellingWithoutReceipt && validDraft) {
+          const tombstone: ScheduledReminderRecord = {
+            ...clone(draft),
+            remote: {
+              ...draft.remote,
+              state: 'cancelled',
+              scheduleId: draft.remote.scheduleId ?? `schedule-${draft.id}`,
+              occurrenceId: draft.remote.occurrenceId ?? `occurrence-${draft.id}:${draft.schedule.nextOccurrenceAt}`,
+              version: 1,
+              intentSequence: command.intentSequence,
+              pendingOperation: undefined,
+              idempotencyKey: undefined,
+            },
+          };
+          reminders.set(tombstone.id, tombstone);
+          return remember(command, { kind: 'success', reminder: clone(tombstone), nextOccurrenceAt: tombstone.schedule.nextOccurrenceAt });
+        }
+        if (restoringWithoutReceipt && validDraft) {
+          const restoredSchedule = nextFutureOccurrence(draft.schedule, options.now());
+          if (!draft.enabled || !restoredSchedule) return remember(command, { kind: 'rejected', code: 'restore_ineligible' });
+          const restored: ScheduledReminderRecord = {
+            ...clone(draft),
+            schedule: restoredSchedule,
+            remote: {
+              ...draft.remote,
+              state: 'active',
+              scheduleId: draft.remote.scheduleId ?? `schedule-${draft.id}`,
+              occurrenceId: draft.remote.occurrenceId ?? `occurrence-${draft.id}:${restoredSchedule.nextOccurrenceAt}`,
+              version: 1,
+              intentSequence: command.intentSequence,
+              pendingOperation: undefined,
+              idempotencyKey: undefined,
+            },
+          };
+          reminders.set(restored.id, restored);
+          return remember(command, { kind: 'success', reminder: clone(restored), nextOccurrenceAt: restored.schedule.nextOccurrenceAt });
+        }
         const receipt: ReminderCommandResult = { kind: 'rejected', code: 'reminder_not_found' };
         return remember(command, receipt);
       }
@@ -273,12 +340,19 @@ export function createReminderContractEmulator(
         const receipt: ReminderCommandResult = { kind: 'rejected', code: 'legacy_marker' };
         return remember(command, receipt);
       }
-      if ((command.taskId !== undefined && command.taskId !== current.taskId) || (command.scheduleId !== undefined && command.scheduleId !== current.remote.scheduleId) || (command.occurrenceId !== undefined && current.remote.occurrenceId !== undefined && command.occurrenceId !== current.remote.occurrenceId)) {
+      if ((command.taskId !== undefined && command.taskId !== current.taskId) || (command.scheduleId !== undefined && command.scheduleId !== current.remote.scheduleId)) {
         const receipt: ReminderCommandResult = { kind: 'rejected', code: 'task_owner_mismatch' };
         return remember(command, receipt);
       }
+      if (command.intentSequence !== undefined && current.remote.intentSequence !== undefined && command.intentSequence < current.remote.intentSequence) {
+        return remember(command, { kind: 'rejected', code: 'stale_intent' });
+      }
       if (command.expectedVersion !== undefined && (current.remote as ReminderRemote).version !== command.expectedVersion) {
         const receipt: ReminderCommandResult = { kind: 'conflict', current: clone(current) };
+        return remember(command, receipt);
+      }
+      if (command.occurrenceId !== undefined && current.remote.occurrenceId !== undefined && command.occurrenceId !== current.remote.occurrenceId) {
+        const receipt: ReminderCommandResult = { kind: 'rejected', code: 'task_owner_mismatch' };
         return remember(command, receipt);
       }
       if (command.operation === 'update' && (!command.reminder || command.reminder.kind !== 'scheduled' || command.reminder.id !== current.id || command.reminder.taskId !== current.taskId || !validSchedule(command.reminder.schedule, options.now()))) return remember(command, { kind: 'rejected', code: 'invalid_update' });
@@ -292,7 +366,7 @@ export function createReminderContractEmulator(
         return remember(command, receipt);
       }
       const next: ReminderRecord = {
-            ...(command.operation === 'update' && command.reminder ? command.reminder : current),
+            ...(command.operation === 'update' && command.reminder ? clone(command.reminder) : current),
             schedule: acknowledgedSchedule ?? current.schedule,
             remote: {
               ...current.remote,
@@ -304,6 +378,7 @@ export function createReminderContractEmulator(
                 : current.remote.occurrenceId,
               pendingOperation: undefined,
               idempotencyKey: undefined,
+              intentSequence: command.intentSequence ?? current.remote.intentSequence,
               version: ((current.remote as ReminderRemote).version ?? 0) + 1,
             },
           };
