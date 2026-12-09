@@ -145,7 +145,9 @@ async function finishDeletionCleanupUnderLock(): Promise<'deleted' | 'cleanup-pe
       return 'storage-error';
     }
   }
-  if (active !== journal.nextGeneration) return 'cleanup-pending';
+  // A marker from another/corrupt pointer lineage must never be retried as
+  // this deletion. Only the authenticated successor authorizes cleanup.
+  if (active !== journal.nextGeneration) return 'storage-error';
   const activePrefix = `timetag-planner:${journal.nextGeneration}:`;
   if (new Set(journal.cleanupKeys).size !== journal.cleanupKeys.length ||
     !journal.cleanupKeys.every((key) => isOwnedCleanupKey(key) && !key.startsWith(activePrefix)))
@@ -166,18 +168,31 @@ async function finishDeletionCleanupUnderLock(): Promise<'deleted' | 'cleanup-pe
   }
 }
 
+/** `cleanup-pending` is valid only for this journal's already-published successor. */
+function classifyUnfinishedCleanup(
+  outcome: Exclude<Awaited<ReturnType<typeof finishDeletionCleanupUnderLock>>, 'deleted' | 'aborted'>,
+  nextGeneration: string,
+): Extract<LocalDeletionResult, { status: 'cleanup-pending' }> | Extract<LocalDeletionResult, { status: 'storage-error' }> {
+  try {
+    if (getActivePlannerGenerationStrict() !== nextGeneration)
+      return { status: 'storage-error' };
+  } catch {
+    return { status: 'storage-error' };
+  }
+  return { status: 'cleanup-pending', cause: outcome === 'audio-error' ? 'audio' : 'storage' };
+}
+
 /** Resumes only a committed deletion and never removes values in its active successor generation. */
 export async function recoverPendingLocalDeletion(): Promise<LocalDeletionRecoveryResult> {
   try {
     const pending = await withPlannerReadLock(() => Boolean(readLocalDeletionJournalStrict()));
     if (!pending) return { status: 'not-pending' };
     return await withPlannerWrite(async () => {
-      if (!readLocalDeletionJournalStrict()) return { status: 'not-pending' };
+      const journal = readLocalDeletionJournalStrict();
+      if (!journal) return { status: 'not-pending' };
       const status = await finishDeletionCleanupUnderLock();
-      return status === 'deleted' || status === 'aborted' ? { status } : {
-        status: 'cleanup-pending',
-        cause: status === 'audio-error' ? 'audio' : 'storage',
-      };
+      if (status === 'deleted' || status === 'aborted') return { status };
+      return classifyUnfinishedCleanup(status, journal.nextGeneration);
     });
   } catch {
     return { status: 'storage-error' };
@@ -190,8 +205,19 @@ export async function deleteLocalPlannerData(
 ): Promise<LocalDeletionResult> {
   try {
     return await withPlannerWrite(async () => {
-      if (readLocalDeletionJournalStrict() || hasPendingPlannerGenerationCleanupStrict())
-        return { status: 'cleanup-pending', cause: 'storage' };
+      const pendingDeletion = readLocalDeletionJournalStrict();
+      if (pendingDeletion) {
+        const previous = await finishDeletionCleanupUnderLock();
+        if (previous === 'deleted') return { status: 'deleted' };
+        // A failed pointer write leaves the predecessor authoritative. Its
+        // journal is safely aborted above, but a fresh user confirmation is
+        // still required for a new attempt.
+        if (previous === 'aborted') return { status: 'storage-error' };
+        return classifyUnfinishedCleanup(previous, pendingDeletion.nextGeneration);
+      }
+      // A restore/import journal is not a committed deletion and must never
+      // be presented to the deletion UI as one.
+      if (hasPendingPlannerGenerationCleanupStrict()) return { status: 'storage-error' };
       const generation = assertUsableGeneration();
       const values = readPlannerSnapshotStrict(PLANNER_BACKUP_STORAGE_KEYS);
       const current = confirmationFromValues(values, generation);
@@ -207,14 +233,28 @@ export async function deleteLocalPlannerData(
         nextGeneration,
         cleanupKeys: ownedCleanupKeys(storage),
       });
-      beginPlannerGenerationUnderLock(nextGeneration, PLANNER_BACKUP_STORAGE_KEYS);
-      commitPlannerGenerationUnderLock(nextGeneration, emptyValues());
+      try {
+        beginPlannerGenerationUnderLock(nextGeneration, PLANNER_BACKUP_STORAGE_KEYS);
+        commitPlannerGenerationUnderLock(nextGeneration, emptyValues());
+      } catch {
+        // The marker was durable before staging. Resolve this exact journal
+        // under the held lock: predecessor means abort only staging; successor
+        // means the pointer actually committed and must use normal cleanup.
+        const outcome = await finishDeletionCleanupUnderLock();
+        if (outcome === 'deleted') return { status: 'deleted' };
+        return outcome === 'aborted'
+          ? { status: 'storage-error' }
+          : classifyUnfinishedCleanup(outcome, nextGeneration);
+      }
       const outcome = await finishDeletionCleanupUnderLock();
       return outcome === 'deleted' ? { status: 'deleted' } :
-        outcome === 'audio-error' || outcome === 'storage-error' ? { status: 'cleanup-pending', cause: outcome === 'audio-error' ? 'audio' : 'storage' } :
-          outcome === 'aborted' ? { status: 'storage-error' } : { status: 'cleanup-pending', cause: 'storage' };
+        outcome === 'aborted' ? { status: 'storage-error' } :
+          classifyUnfinishedCleanup(outcome, nextGeneration);
     });
   } catch {
+    // The durable marker is intentionally left for explicit recovery/retry.
+    // `recoverPendingLocalDeletion` first proves which pointer won before it
+    // either resumes committed cleanup or aborts an uncommitted successor.
     return { status: 'storage-error' };
   }
 }

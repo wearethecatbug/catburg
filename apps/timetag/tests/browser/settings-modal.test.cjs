@@ -1806,6 +1806,76 @@ test('Data local deletion requires its final confirmation and leaves an intentio
   });
 });
 
+test('Data local deletion keeps the predecessor active when publishing the empty generation is denied', async () => {
+  await withPage(async (page) => {
+    const title = 'Active pointer denial predecessor';
+    await createActiveTask(page, title);
+    const { dialog: settings } = await openSettings(page);
+    const data = dataSettings(settings);
+
+    const download = page.waitForEvent('download');
+    await data.download.click();
+    const backup = await readDownloadedJson(await download);
+    await data.restoreFile.setInputFiles({ name: 'active-pointer-predecessor.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+    await data.review.click();
+    await data.replace.click();
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor(), 'the restore fixture creates a committed predecessor generation');
+
+    const predecessor = await page.evaluate(() => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = generation === null
+        ? localStorage.getItem('timetag-tasks')
+        : localStorage.getItem(`timetag-planner:${generation}:timetag-tasks`);
+      return { generation, raw };
+    });
+    assert.ok(predecessor.generation, 'the fixture has an actual active planner generation to protect');
+    assert.match(predecessor.raw ?? '', new RegExp(title), 'the predecessor generation contains the task before deletion');
+
+    await page.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      let deniedWrites = 0;
+      Storage.prototype.setItem = function denyPlannerActivation(key, value) {
+        if (key === 'timetag-planner-active-generation') {
+          deniedWrites += 1;
+          throw new Error('injected active planner generation write denial');
+        }
+        return original.call(this, key, value);
+      };
+      window.__timetagActivePointerDenial = {
+        deniedWrites: () => deniedWrites,
+        restore: () => { Storage.prototype.setItem = original; },
+      };
+    });
+
+    await data.deleteLocal.click();
+    const deletion = localDataDeletionDialog(page);
+    await deletion.confirm.click();
+    await page.waitForFunction(() => [...document.querySelectorAll('dialog[open] [role="alert"]')]
+      .some((alert) => (alert.textContent ?? '').trim().length > 0));
+    assert.ok(await page.evaluate(() => window.__timetagActivePointerDenial.deniedWrites() > 0), 'the fixture denied the actual active-pointer write');
+    assert.match(await deletion.dialog.getByRole('alert').innerText(), /не было зафиксировано|не смог удалить|не объявлено успешно/i, 'the user receives a pre-commit failure rather than a success claim');
+    assert.doesNotMatch(await deletion.dialog.innerText(), /Удаление зафиксировано/i, 'a rejected pointer write is never presented as committed deletion');
+    assert.equal(await page.getByRole('button', { name: 'Повторить очистку', exact: true }).count(), 0, 'pre-commit failure does not offer post-commit cleanup retry');
+    const rejected = await page.evaluate(() => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = generation === null
+        ? localStorage.getItem('timetag-tasks')
+        : localStorage.getItem(`timetag-planner:${generation}:timetag-tasks`);
+      return { generation, raw };
+    });
+    assert.deepEqual(rejected, predecessor, 'the rejected activation leaves the predecessor pointer and records selected');
+    await page.evaluate(() => window.__timetagActivePointerDenial.restore());
+
+    await afterAnimationFrames(page);
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor(), 'lifting the injected denial alone cannot delete the predecessor');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-planner-active-generation')), predecessor.generation, 'no recovery action replaces the predecessor before another explicit click');
+    assert.equal(await deletion.confirm.count(), 1, 'a fresh explicit confirmation remains available after the rejected activation');
+    await deletion.confirm.click();
+    await assert.doesNotReject(deletion.dialog.waitFor({ state: 'hidden' }));
+    assert.equal(await visibleTaskRow(page, title).count(), 0, 'the separate fresh confirmation may commit deletion after the denial is lifted');
+  });
+});
+
 test('Data local deletion download delegates once to the portable backup and never confirms deletion', async () => {
   await withPage(async (page) => {
     const title = 'Delete dialog download source';

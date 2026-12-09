@@ -458,7 +458,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       if (!decoded) {
         const recovered = raw !== null && await preserveRaw(raw, plannerGeneration);
         if (generationRef.current !== readStateGeneration) {
-          if (!intentRef.current) void readLive(false, live);
+          if (!intentRef.current) void readLive(reload, live);
           return;
         }
         if (getActivePlannerGenerationStrict() !== plannerGeneration || readPlannerValueStrict(TASK_STORAGE_KEY) !== raw) {
@@ -479,7 +479,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
         if (migrationRef.current && raw !== null) {
           const recovered = await preserveRaw(raw, plannerGeneration);
           if (generationRef.current !== readStateGeneration) {
-            if (!intentRef.current) void readLive(false, live);
+            if (!intentRef.current) void readLive(reload, live);
             return;
           }
           if (getActivePlannerGenerationStrict() !== plannerGeneration || readPlannerValueStrict(TASK_STORAGE_KEY) !== raw) {
@@ -502,7 +502,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       if (requiresWrite && raw !== null) {
         const recovered = await preserveRaw(raw, plannerGeneration);
         if (generationRef.current !== readStateGeneration) {
-          if (!intentRef.current) void readLive(false, live);
+          if (!intentRef.current) void readLive(reload, live);
           return;
         }
         if (getActivePlannerGenerationStrict() !== plannerGeneration || readPlannerValueStrict(TASK_STORAGE_KEY) !== raw) {

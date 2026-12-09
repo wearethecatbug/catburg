@@ -217,19 +217,35 @@ test('unavailable coordination and pre-commit storage faults fail closed without
   } finally { platform.restore(); }
 });
 
-test('an interruption after staging but before pointer publication is aborted on recovery and requires a fresh confirmation', async () => {
-  const platform = installPlatform(fixtureEntries(), { failMutation: ({ method, key }) => method === 'set' && key === ACTIVE });
+test('a one-shot pointer failure rolls back uncommitted staging and requires a fresh confirmation', async () => {
+  let denyPointer = true;
+  let denySuccessorCleanup = true;
+  const platform = installPlatform(fixtureEntries(), {
+    failMutation: ({ method, key }) => {
+      if (method === 'set' && key === ACTIVE && denyPointer) {
+        denyPointer = false;
+        return true;
+      }
+      return method === 'remove' && key.startsWith('timetag-planner:delete-') && denySuccessorCleanup;
+    },
+  });
   try {
     const confirmation = await captureLocalDeletionConfirmation();
     assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'storage-error' });
     assert.equal(platform.storage.getItem(ACTIVE), 'old-generation', 'the prior generation remains authoritative before publication');
-    assert.ok(platform.storage.getItem(DELETION_JOURNAL), 'the interrupted staging is observable for recovery');
+    assert.ok(platform.storage.getItem(DELETION_JOURNAL), 'a temporarily denied rollback remains observable instead of being treated as committed');
+    const predecessor = platform.storage.getItem(scoped('old-generation', TASKS));
+    assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'storage-error' }, 'a retry during denied rollback never impersonates committed cleanup');
+    assert.equal(platform.storage.getItem(ACTIVE), 'old-generation');
+    assert.equal(platform.storage.getItem(scoped('old-generation', TASKS)), predecessor, 'the repeated request cannot alter the predecessor');
+    denySuccessorCleanup = false;
     assert.deepEqual(await recoverPendingLocalDeletion(), { status: 'aborted' }, 'recovery discards the unselected staging generation');
     assert.equal(platform.storage.getItem(DELETION_JOURNAL), null);
     const replacementConfirmation = await captureLocalDeletionConfirmation();
     assert.notStrictEqual(replacementConfirmation, confirmation, 'the caller must reacquire explicit confirmation after abort');
     assert.deepEqual(replacementConfirmation.counts, { tasks: 3, workspaces: 2 });
     assert.ok(platform.storage.getItem(scoped('old-generation', TASKS)), 'abort preserves the full old snapshot');
+    assert.equal(platform.storage.getItem(ACTIVE), 'old-generation', 'rollback never treats the original confirmation as a second delete request');
   } finally { platform.restore(); }
 });
 
