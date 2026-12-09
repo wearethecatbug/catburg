@@ -1,5 +1,9 @@
+import { PLANNER_PREFERENCE_RESET_KEYS } from './backup-preferences';
+
 export const PLANNER_ACTIVE_GENERATION_KEY = 'timetag-planner-active-generation';
 export const PLANNER_RESTORE_JOURNAL_KEY = 'timetag-planner-restore-journal';
+export const PLANNER_PREFERENCE_REVISION_KEY = 'timetag-planner-preference-revision';
+export const PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY = 'timetag-planner-preference-transaction';
 export const PLANNER_STORAGE_LOCK_NAME = 'timetag-tasks';
 const PLANNER_STORAGE_EVENT = 'timetag-planner-storage-change';
 
@@ -13,6 +17,25 @@ interface RestoreJournal {
   nextGeneration: string;
   keys: readonly string[];
 }
+
+interface PreferenceTransactionJournal {
+  version: 1;
+  generation: string | null;
+  revision: number;
+  before: PlannerStoredValues;
+  after: PlannerStoredValues;
+  phase: 'prepared' | 'committed';
+}
+
+export interface PlannerValuesExpectation {
+  generation: string | null;
+  revision: number;
+  values: PlannerStoredValues;
+}
+
+export type PlannerValuesReplacementResult =
+  | { ok: true }
+  | { ok: false; reason: 'conflict' | 'storage' };
 
 export interface PlannerGenerationCleanup {
   /** null means the first replacement has no retired generation to delete. */
@@ -31,6 +54,8 @@ export type PlannerStorageChange = {
 type PlannerWriteIntent = {
   /** `undefined` means that the active-generation read itself was denied. */
   generation: string | null | undefined;
+  /** Present only for a write that reset may supersede across browser tabs. */
+  preferenceRevision?: number;
 };
 
 // Optimistic owners deliberately keep their local UI state if a durable write
@@ -81,6 +106,35 @@ function parseJournal(raw: string | null): RestoreJournal | null {
   }
 }
 
+function parsePreferenceTransactionJournal(raw: string | null): PreferenceTransactionJournal | null {
+  if (raw === null) return null;
+  try {
+    const candidate = JSON.parse(raw) as Partial<PreferenceTransactionJournal>;
+    const revision = candidate.revision;
+    if (
+      candidate.version !== 1 ||
+      (typeof candidate.generation !== 'string' && candidate.generation !== null) ||
+      typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 ||
+      (candidate.phase !== 'prepared' && candidate.phase !== 'committed') ||
+      typeof candidate.before !== 'object' || candidate.before === null ||
+      typeof candidate.after !== 'object' || candidate.after === null
+    ) return null;
+    const isValues = (values: unknown): values is PlannerStoredValues =>
+      Object.values(values as Record<string, unknown>).every((value) => typeof value === 'string' || value === null);
+    if (!isValues(candidate.before) || !isValues(candidate.after)) return null;
+    return {
+      version: 1,
+      generation: candidate.generation,
+      revision,
+      before: candidate.before,
+      after: candidate.after,
+      phase: candidate.phase,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function getActivePlannerGeneration(): string | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -114,7 +168,16 @@ export function arePlannerValuesCurrent(keys: readonly string[]): boolean {
     const intent = latestPlannerWriteIntent.get(key);
     if (!intent) return true;
     if (intent.generation === undefined) return false;
-    return intent.generation !== generation;
+    if (intent.generation !== generation) return true;
+    if (intent.preferenceRevision === undefined) return false;
+    try {
+      // A preference reset in another tab cannot clear this tab's local
+      // failed intent. Its committed epoch proves this stale write lost, so it
+      // must not keep a later export falsely ineligible.
+      return getPlannerPreferenceRevisionStrict() !== intent.preferenceRevision;
+    } catch {
+      return false;
+    }
   });
 }
 
@@ -122,6 +185,11 @@ export function readPlannerValue(key: string): string | null {
   if (typeof window === 'undefined') return null;
   try {
     const generation = getActivePlannerGeneration();
+    const journalRaw = window.localStorage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY);
+    const journal = parsePreferenceTransactionJournal(journalRaw);
+    if (journalRaw !== null && journal === null) return null;
+    if (journal && journal.generation === generation && Object.prototype.hasOwnProperty.call(journal.before, key))
+      return (journal.phase === 'committed' ? journal.after : journal.before)[key] ?? null;
     return generation === null
       ? window.localStorage.getItem(key)
       : window.localStorage.getItem(scopedKey(generation, key));
@@ -134,6 +202,12 @@ export function readPlannerValue(key: string): string | null {
 export function readPlannerValueStrict(key: string): string | null {
   if (typeof window === 'undefined') throw new Error('Planner storage is unavailable during server rendering.');
   const generation = getActivePlannerGenerationStrict();
+  const journalRaw = window.localStorage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY);
+  const journal = parsePreferenceTransactionJournal(journalRaw);
+  if (journalRaw !== null && journal === null)
+    throw new Error('Planner preference transaction journal is invalid.');
+  if (journal && journal.generation === generation && Object.prototype.hasOwnProperty.call(journal.before, key))
+    return (journal.phase === 'committed' ? journal.after : journal.before)[key] ?? null;
   return window.localStorage.getItem(generation === null ? key : scopedKey(generation, key));
 }
 
@@ -145,10 +219,41 @@ export function readPlannerSnapshotStrict(keys: readonly string[]): PlannerStore
   return Object.fromEntries(keys.map((key) => [key, readPlannerValueStrict(key)]));
 }
 
+function preferenceRevisionDestination(generation: string | null): string {
+  return generation === null
+    ? PLANNER_PREFERENCE_REVISION_KEY
+    : scopedKey(generation, PLANNER_PREFERENCE_REVISION_KEY);
+}
+
+/** A reset-only epoch: ordinary queued preference edits deliberately do not advance it. */
+export function getPlannerPreferenceRevisionStrict(): number {
+  if (typeof window === 'undefined') throw new Error('Planner storage is unavailable during server rendering.');
+  const raw = window.localStorage.getItem(preferenceRevisionDestination(getActivePlannerGenerationStrict()));
+  if (raw === null) return 0;
+  const revision = Number(raw);
+  if (!Number.isSafeInteger(revision) || revision < 0)
+    throw new Error('Planner preference revision is invalid.');
+  return revision;
+}
+
+function writePlannerPreferenceRevision(storage: Storage, generation: string | null, revision: number): void {
+  storage.setItem(preferenceRevisionDestination(generation), String(revision));
+}
+
+function samePlannerValues(left: PlannerStoredValues, right: PlannerStoredValues): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  return leftKeys.length === rightKeys.length && leftKeys.every((key) =>
+    Object.prototype.hasOwnProperty.call(right, key) && left[key] === right[key]);
+}
+
 export async function withPlannerWrite<T>(writer: () => Promise<T> | T): Promise<T> {
   const lockManager = locks();
   if (!lockManager) throw new Error('Safe planner coordination is unavailable.');
-  return lockManager.request(PLANNER_STORAGE_LOCK_NAME, writer);
+  return lockManager.request(PLANNER_STORAGE_LOCK_NAME, () => {
+    recoverPreferenceTransactionUnderLock();
+    return writer();
+  });
 }
 
 /**
@@ -159,18 +264,23 @@ export async function withPlannerWrite<T>(writer: () => Promise<T> | T): Promise
 export async function withPlannerWriteForGeneration<T>(
   expectedGeneration: string | null,
   writer: () => Promise<T> | T,
+  expectedPreferenceRevision?: number,
 ): Promise<T> {
   if (typeof window === 'undefined') throw new Error('Planner storage is unavailable during server rendering.');
   const lockManager = locks();
   if (!lockManager) {
     if (expectedGeneration !== null)
       throw new Error('Safe planner coordination is unavailable.');
-    if (getActivePlannerGenerationStrict() !== null)
+    if (getActivePlannerGenerationStrict() !== null ||
+      window.localStorage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY) !== null ||
+      (expectedPreferenceRevision !== undefined && getPlannerPreferenceRevisionStrict() !== expectedPreferenceRevision))
       throw new Error('Planner data changed before this write could be saved.');
     return writer();
   }
   return lockManager.request(PLANNER_STORAGE_LOCK_NAME, () => {
-    if (getActivePlannerGenerationStrict() !== expectedGeneration)
+    recoverPreferenceTransactionUnderLock();
+    if (getActivePlannerGenerationStrict() !== expectedGeneration ||
+      (expectedPreferenceRevision !== undefined && getPlannerPreferenceRevisionStrict() !== expectedPreferenceRevision))
       throw new Error('Planner data changed before this write could be saved.');
     return writer();
   });
@@ -233,10 +343,14 @@ export async function writePlannerValues(values: PlannerStoredValues): Promise<v
   const keys = Object.keys(values);
   keys.forEach((key) => latestPlannerWriteIntent.set(key, intent));
   const generation = getActivePlannerGenerationStrict();
+  const revision = keys.some((key) => PLANNER_PREFERENCE_RESET_KEYS.includes(key as typeof PLANNER_PREFERENCE_RESET_KEYS[number]))
+    ? getPlannerPreferenceRevisionStrict()
+    : undefined;
+  intent.preferenceRevision = revision;
   intent.generation = generation;
   await withPlannerWriteForGeneration(generation, () => {
     writePlannerValuesUnderLock(values);
-  });
+  }, revision);
   keys.forEach((key) => {
     if (latestPlannerWriteIntent.get(key) === intent) latestPlannerWriteIntent.delete(key);
   });
@@ -253,6 +367,88 @@ export function writePlannerValuesUnderLock(values: PlannerStoredValues): void {
   if (Object.keys(values).length <= 1) writeValues(window.localStorage, generation, values);
   else writeValuesAtomically(window.localStorage, generation, values);
   emit({ keys: Object.keys(values), generation });
+}
+
+/** Captures a raw, generation-bound expectation for a preference-only transaction. */
+export function capturePlannerValuesExpectation(keys: readonly string[]): PlannerValuesExpectation {
+  const generation = getActivePlannerGenerationStrict();
+  const revision = getPlannerPreferenceRevisionStrict();
+  const values = readPlannerSnapshotStrict(keys);
+  if (getActivePlannerGenerationStrict() !== generation || getPlannerPreferenceRevisionStrict() !== revision)
+    throw new Error('Planner data changed while preferences were being read.');
+  return { generation, revision, values };
+}
+
+function recoverPreferenceTransactionUnderLock(): void {
+  if (typeof window === 'undefined') return;
+  const storage = window.localStorage;
+  const raw = storage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY);
+  const journal = parsePreferenceTransactionJournal(raw);
+  if (raw !== null && journal === null)
+    throw new Error('Planner preference transaction journal is invalid.');
+  if (!journal) return;
+  if (getActivePlannerGenerationStrict() !== journal.generation)
+    throw new Error('A preference transaction belongs to a different planner generation.');
+  const values = journal.phase === 'committed' ? journal.after : journal.before;
+  writeValuesAtomically(storage, journal.generation, values);
+  writePlannerPreferenceRevision(storage, journal.generation, journal.phase === 'committed' ? journal.revision + 1 : journal.revision);
+  storage.removeItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY);
+  emit({ keys: Object.keys(values), generation: journal.generation });
+}
+
+/** Completes or rolls back an interrupted preference transaction while holding the shared lock. */
+export async function recoverPlannerPreferenceTransaction(): Promise<void> {
+  await withPlannerWrite(recoverPreferenceTransactionUnderLock);
+}
+
+/**
+ * Replaces only the supplied raw keys. It never selects a replacement
+ * generation, so task data, running timers, and undo state stay untouched.
+ */
+export async function replacePlannerValues(
+  expected: PlannerValuesExpectation,
+  next: PlannerStoredValues,
+  isStillCurrent?: () => boolean,
+): Promise<PlannerValuesReplacementResult> {
+  try {
+    return await withPlannerWrite(() => {
+      recoverPreferenceTransactionUnderLock();
+      const generation = getActivePlannerGenerationStrict();
+      const current = readPlannerSnapshotStrict(Object.keys(expected.values));
+      if (generation !== expected.generation ||
+        getPlannerPreferenceRevisionStrict() !== expected.revision ||
+        !samePlannerValues(current, expected.values) ||
+        (isStillCurrent !== undefined && !isStillCurrent())) return { ok: false, reason: 'conflict' };
+
+      const storage = window.localStorage;
+      const journal: PreferenceTransactionJournal = {
+        version: 1,
+        generation,
+        revision: expected.revision,
+        before: expected.values,
+        after: next,
+        phase: 'prepared',
+      };
+      storage.setItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY, JSON.stringify(journal));
+      writeValuesAtomically(storage, generation, next);
+      writePlannerPreferenceRevision(storage, generation, expected.revision + 1);
+      storage.setItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY, JSON.stringify({ ...journal, phase: 'committed' }));
+      // The committed journal is a durable success marker. Cleanup is only
+      // housekeeping: if it fails, recovery can safely complete it after a
+      // reload, but this tab must still publish the completed reset exactly
+      // once and must not report a false storage failure.
+      try {
+        storage.removeItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY);
+      } catch {
+        // Leave the committed journal for lock-bound recovery.
+      }
+      Object.keys(next).forEach((key) => latestPlannerWriteIntent.delete(key));
+      emit({ keys: Object.keys(next), generation });
+      return { ok: true };
+    });
+  } catch {
+    return { ok: false, reason: 'storage' };
+  }
 }
 
 export function onPlannerStorageChange(listener: (change: PlannerStorageChange) => void): () => void {

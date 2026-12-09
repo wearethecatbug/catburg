@@ -1,0 +1,320 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const path = require('node:path');
+
+const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-module.cjs');
+
+const resetModule = loadTypeScriptModule(
+  path.join(appRoot, 'src/features/data/reset-preferences.ts'),
+);
+const { PLANNER_PREFERENCE_KEYS } = loadTypeScriptModule(
+  path.join(appRoot, 'src/features/data/backup-preferences.ts'),
+);
+const {
+  AUDIO_PREFERENCES_STORAGE_KEY,
+  DEFAULT_AUDIO_PREFERENCES,
+} = loadTypeScriptModule(path.join(appRoot, 'src/features/audio/audio-preferences.ts'));
+const { TIMER_RUNTIME_STORAGE_KEY } = loadTypeScriptModule(
+  path.join(appRoot, 'src/domain/timer.runtime.ts'),
+);
+const {
+  PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY,
+  onPlannerStorageChange,
+  recoverPlannerPreferenceTransaction,
+  writePlannerValue,
+} = loadTypeScriptModule(path.join(appRoot, 'src/features/data/planner-storage.ts'));
+
+const {
+  capturePreferenceResetExpectation,
+  resetPlannerPreferences,
+} = resetModule;
+
+const ACTIVE_GENERATION_KEY = 'timetag-planner-active-generation';
+const RESTORE_JOURNAL_KEY = 'timetag-planner-restore-journal';
+
+function storageKey(generation, key) {
+  return generation === null ? key : `timetag-planner:${generation}:${key}`;
+}
+
+function installPlatform(initialEntries, { failOnMutation = null } = {}) {
+  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const priorNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const values = new Map(initialEntries);
+  const events = new EventTarget();
+  let mutationCount = 0;
+  let indexedDbOpenCount = 0;
+  const mutate = (method, key, value) => {
+    mutationCount += 1;
+    if (failOnMutation?.({ method, key: String(key), value: value === undefined ? undefined : String(value), mutationCount }))
+      throw new Error(`forced durable storage interruption at ${key}`);
+    if (method === 'remove') values.delete(String(key));
+    else values.set(String(key), String(value));
+  };
+  const storage = {
+    getItem(key) { return values.has(String(key)) ? values.get(String(key)) : null; },
+    setItem(key, value) { mutate('set', key, value); },
+    removeItem(key) { mutate('remove', key); },
+  };
+  const browserWindow = {
+    localStorage: storage,
+    indexedDB: { open() { indexedDbOpenCount += 1; throw new Error('reset must not access the MP3 asset database'); } },
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    dispatchEvent: events.dispatchEvent.bind(events),
+  };
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: browserWindow });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { locks: { request: async (_name, callback) => callback() } },
+  });
+  return {
+    storage,
+    entries: values,
+    mutationCount: () => mutationCount,
+    indexedDbOpenCount: () => indexedDbOpenCount,
+    restore() {
+      if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow);
+      else delete globalThis.window;
+      if (priorNavigator) Object.defineProperty(globalThis, 'navigator', priorNavigator);
+      else delete globalThis.navigator;
+    },
+  };
+}
+
+function createHeldLockManager() {
+  let releaseBlocker;
+  let signalEntered;
+  const blocker = new Promise((resolve) => { releaseBlocker = resolve; });
+  const entered = new Promise((resolve) => { signalEntered = resolve; });
+  let tail = Promise.resolve();
+  const locks = {
+    request(_name, callback) {
+      const prior = tail;
+      let release;
+      tail = new Promise((resolve) => { release = resolve; });
+      return prior.then(async () => {
+        try {
+          return await callback();
+        } finally {
+          release();
+        }
+      });
+    },
+  };
+  const occupied = locks.request('timetag-tasks', async () => {
+    signalEntered();
+    await blocker;
+  });
+  return { locks, entered, release: releaseBlocker, occupied };
+}
+
+function resetFixture(generation = null) {
+  const localSounds = [
+    { id: 'assigned-mp3', name: 'Focus signal.mp3' },
+    { id: 'unassigned-mp3', name: 'Quiet bell.mp3' },
+  ];
+  const values = new Map([
+    [ACTIVE_GENERATION_KEY, generation],
+    [storageKey(generation, 'timetag-tasks'), JSON.stringify({ tasks: [{ id: 'duration-running', status: 'active', startedAt: '2026-12-09T08:00:00.000Z' }], reminders: [{ id: 'linked', taskId: 'duration-running' }, { id: 'standalone', taskId: 'standalone' }] })],
+    [storageKey(generation, 'timetag-workspaces'), JSON.stringify([{ id: 'work', name: 'Work' }, { id: 'client', name: 'Client' }])],
+    [storageKey(generation, 'timetag-data-last-exported-at'), '2026-12-08T23:59:00.000Z'],
+    ['timetag-tasks-recovery-84-a1b2c3d4', '{"version":2,"recovery":true}'],
+    [storageKey(generation, 'unrelated-persisted-value'), 'retain-me'],
+    [storageKey(generation, TIMER_RUNTIME_STORAGE_KEY), 'one'],
+    [storageKey(generation, AUDIO_PREFERENCES_STORAGE_KEY), JSON.stringify({
+      version: 1,
+      muted: true,
+      volume: 17,
+      selections: {
+        'timer-ended': { kind: 'local', id: 'assigned-mp3' },
+        'pomodoro-break-ended': { kind: 'none' },
+        'reminder-due': { kind: 'local', id: 'assigned-mp3' },
+      },
+      localSounds,
+    })],
+  ]);
+  PLANNER_PREFERENCE_KEYS.forEach((key, index) => {
+    values.set(storageKey(generation, key), `custom-${index}`);
+  });
+  return {
+    values,
+    localSounds,
+    // These bytes model the separate IndexedDB asset records: reset may retain
+    // metadata but must neither open nor mutate the durable audio library.
+    assetBytes: new Map([
+      ['assigned-mp3', Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x41])],
+      ['unassigned-mp3', Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x42])],
+    ]),
+  };
+}
+
+function observedRawState(storage, generation) {
+  const keys = [
+    ...PLANNER_PREFERENCE_KEYS,
+    TIMER_RUNTIME_STORAGE_KEY,
+    AUDIO_PREFERENCES_STORAGE_KEY,
+    'timetag-tasks',
+    'timetag-workspaces',
+    'timetag-data-last-exported-at',
+    'timetag-tasks-recovery-84-a1b2c3d4',
+    'unrelated-persisted-value',
+  ];
+  return Object.fromEntries(keys.map((key) => [key, readProtectedValue(storage, generation, key)]));
+}
+
+function readProtectedValue(storage, generation, key) {
+  return key.startsWith('timetag-tasks-recovery-')
+    ? storage.getItem(key)
+    : storage.getItem(storageKey(generation, key));
+}
+
+test('reset durably restores all planner preferences while retaining the active generation and MP3 library', async () => {
+  const generation = 'existing-generation';
+  const fixture = resetFixture(generation);
+  const platform = installPlatform(fixture.values);
+  const beforeAssets = new Map(fixture.assetBytes);
+  const beforeProtected = observedRawState(platform.storage, generation);
+  try {
+    const result = await resetPlannerPreferences(capturePreferenceResetExpectation());
+
+    assert.deepEqual(result, { ok: true }, 'only a complete durable reset reports success');
+    for (const key of PLANNER_PREFERENCE_KEYS)
+      assert.equal(platform.storage.getItem(storageKey(generation, key)), null, `${key} reverts to its owner default`);
+    assert.equal(platform.storage.getItem(storageKey(generation, TIMER_RUNTIME_STORAGE_KEY)), 'multiple');
+    assert.deepEqual(
+      JSON.parse(platform.storage.getItem(storageKey(generation, AUDIO_PREFERENCES_STORAGE_KEY))),
+      { ...DEFAULT_AUDIO_PREFERENCES, localSounds: fixture.localSounds },
+      'audio control values reset without unregistering either MP3',
+    );
+    assert.equal(platform.storage.getItem(ACTIVE_GENERATION_KEY), generation, 'reset is not a replacement generation');
+    assert.equal(platform.storage.getItem(RESTORE_JOURNAL_KEY), null, 'reset does not stage recovery replacement work');
+    assert.equal(platform.storage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY), null, 'completed preference transaction leaves no replay journal');
+    for (const key of ['timetag-tasks', 'timetag-workspaces', 'timetag-data-last-exported-at', 'timetag-tasks-recovery-84-a1b2c3d4', 'unrelated-persisted-value'])
+      assert.equal(readProtectedValue(platform.storage, generation, key), beforeProtected[key], `${key} is outside the reset scope`);
+    assert.deepEqual(fixture.assetBytes, beforeAssets, 'assigned and unassigned MP3 bytes remain exactly intact');
+    assert.equal(platform.indexedDbOpenCount(), 0, 'reset never accesses the MP3 asset database');
+  } finally {
+    platform.restore();
+  }
+});
+
+test('a stale expectation rejects a substantive peer preference update without reverting that peer', async () => {
+  const generation = 'shared-generation';
+  const fixture = resetFixture(generation);
+  const platform = installPlatform(fixture.values);
+  try {
+    const expected = capturePreferenceResetExpectation();
+    const peerKey = PLANNER_PREFERENCE_KEYS[0];
+    platform.storage.setItem(storageKey(generation, peerKey), 'peer-selected-theme');
+    const before = observedRawState(platform.storage, generation);
+
+    const result = await resetPlannerPreferences(expected);
+
+    assert.deepEqual(result, { ok: false, reason: 'conflict' });
+    assert.deepEqual(observedRawState(platform.storage, generation), before, 'conflict has no partial write and leaves the peer change intact');
+    assert.equal(platform.storage.getItem(ACTIVE_GENERATION_KEY), generation);
+  } finally {
+    platform.restore();
+  }
+});
+
+test('a mid-transaction durable storage interruption rolls every reset value back and never reports success', async () => {
+  const fixture = resetFixture(null);
+  let armed = false;
+  const platform = installPlatform(fixture.values, {
+    failOnMutation({ mutationCount }) {
+      return armed && mutationCount === 4;
+    },
+  });
+  try {
+    const expected = capturePreferenceResetExpectation();
+    const before = observedRawState(platform.storage, null);
+    armed = true;
+
+    const result = await resetPlannerPreferences(expected);
+
+    assert.deepEqual(result, { ok: false, reason: 'storage' });
+    assert.ok(platform.mutationCount() >= 4, 'control: failure occurs after earlier writes, not before the transaction starts');
+    assert.deepEqual(observedRawState(platform.storage, null), before, 'interruption leaves the complete previous durable preference set readable after reload');
+    assert.equal(platform.storage.getItem(ACTIVE_GENERATION_KEY), null, 'failure cannot create or activate a replacement generation');
+    assert.notEqual(platform.storage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY), null, 'interrupted transaction is durably identifiable for recovery');
+
+    await recoverPlannerPreferenceTransaction();
+
+    assert.deepEqual(observedRawState(platform.storage, null), before, 'recovery retains the full pre-reset value set after a restarted tab');
+    assert.equal(platform.storage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY), null, 'recovery settles the interrupted transaction instead of replaying it later');
+  } finally {
+    platform.restore();
+  }
+});
+
+test('a committed reset survives journal-cleanup failure, publishes once, and recovery never restores task data', async () => {
+  const generation = 'cleanup-failure-generation';
+  const fixture = resetFixture(generation);
+  let failCommittedCleanup = false;
+  const platform = installPlatform(fixture.values, {
+    failOnMutation({ method, key }) {
+      return failCommittedCleanup && method === 'remove' && key === PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY;
+    },
+  });
+  const changes = [];
+  const stopListening = onPlannerStorageChange((change) => changes.push(change));
+  const taskBefore = platform.storage.getItem(storageKey(generation, 'timetag-tasks'));
+  try {
+    const expected = capturePreferenceResetExpectation();
+    failCommittedCleanup = true;
+    const result = await resetPlannerPreferences(expected);
+    await new Promise((resolve) => queueMicrotask(resolve));
+
+    assert.deepEqual(result, { ok: true }, 'a committed reset must not be reported as a failed reset when only journal cleanup fails');
+    assert.equal(platform.storage.getItem(storageKey(generation, PLANNER_PREFERENCE_KEYS[0])), null, 'the committed default remains visible before recovery');
+    assert.equal(platform.storage.getItem(storageKey(generation, 'timetag-tasks')), taskBefore, 'cleanup failure cannot mutate tasks');
+    assert.equal(JSON.parse(platform.storage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY)).phase, 'committed', 'a failed cleanup leaves a durable committed marker for reload recovery');
+    assert.equal(changes.length, 1, 'the same tab receives exactly one coherent reset notification');
+    assert.deepEqual(new Set(changes[0].keys), new Set([...PLANNER_PREFERENCE_KEYS, TIMER_RUNTIME_STORAGE_KEY, AUDIO_PREFERENCES_STORAGE_KEY]));
+    assert.equal(changes[0].generation, generation);
+
+    stopListening();
+    failCommittedCleanup = false;
+    await recoverPlannerPreferenceTransaction();
+
+    assert.equal(platform.storage.getItem(storageKey(generation, PLANNER_PREFERENCE_KEYS[0])), null, 'recovery preserves committed defaults instead of replaying predecessors');
+    assert.equal(platform.storage.getItem(storageKey(generation, 'timetag-tasks')), taskBefore, 'recovery keeps task data outside the reset transaction');
+    assert.equal(platform.storage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY), null, 'recovery retires the committed cleanup marker');
+  } finally {
+    stopListening();
+    platform.restore();
+  }
+});
+
+test('a queued reset rejects an older preference write but lets an older workspace write finish durably', async () => {
+  const fixture = resetFixture(null);
+  const platform = installPlatform(fixture.values);
+  const held = createHeldLockManager();
+  const priorNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: held.locks } });
+  const preferenceKey = PLANNER_PREFERENCE_KEYS[0];
+  const workspaceKey = 'timetag-workspaces';
+  const replacementWorkspaces = JSON.stringify([{ id: 'work', name: 'Work' }, { id: 'after-reset', name: 'After reset' }]);
+  const taskBefore = platform.storage.getItem('timetag-tasks');
+  try {
+    await held.entered;
+    const reset = resetPlannerPreferences(capturePreferenceResetExpectation());
+    const stalePreferenceWrite = writePlannerValue(preferenceKey, 'must-not-resurrect');
+    const workspaceWrite = writePlannerValue(workspaceKey, replacementWorkspaces);
+    held.release();
+
+    assert.deepEqual(await reset, { ok: true });
+    await assert.rejects(stalePreferenceWrite, /Planner data changed before this write could be saved/, 'an older preference write must not resurrect a reset value');
+    await workspaceWrite;
+    assert.equal(platform.storage.getItem(preferenceKey), null, 'the queued pre-reset preference remains reset');
+    assert.equal(platform.storage.getItem(workspaceKey), replacementWorkspaces, 'the queued workspace update completes after the reset');
+    assert.equal(platform.storage.getItem('timetag-tasks'), taskBefore, 'the queued sequence does not mutate tasks');
+  } finally {
+    held.release();
+    await held.occupied;
+    if (priorNavigator) Object.defineProperty(globalThis, 'navigator', priorNavigator);
+    else delete globalThis.navigator;
+    platform.restore();
+  }
+});

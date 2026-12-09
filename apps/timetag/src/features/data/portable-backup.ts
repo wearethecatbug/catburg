@@ -272,6 +272,13 @@ export function captureRestoreExpectation(): RestoreExpectation {
   return { generation: getActivePlannerGenerationStrict(), semanticToken: semanticToken(values) };
 }
 
+/** Reuses the restore token for confirmation flows that must ignore timer ticks. */
+export function isRestoreExpectationCurrent(expected: RestoreExpectation): boolean {
+  const values = readPlannerSnapshotStrict(PLANNER_BACKUP_STORAGE_KEYS);
+  return getActivePlannerGenerationStrict() === expected.generation &&
+    semanticToken(values) === expected.semanticToken;
+}
+
 function valuesFor(backup: PortableBackupV1): PlannerStoredValues {
   const preferences = backup.planner.preferences;
   const taskSnapshot = restorePortableTaskSnapshot(backup.planner.tasks);
@@ -301,8 +308,7 @@ export async function replacePortableBackup(
   try {
     return await withPlannerWrite(async () => {
       await settlePendingPortableReplacementUnderLock();
-      const current = readPlannerSnapshotStrict(PLANNER_BACKUP_STORAGE_KEYS);
-      if (getActivePlannerGenerationStrict() !== expected.generation || semanticToken(current) !== expected.semanticToken)
+      if (!isRestoreExpectationCurrent(expected))
         return { ok: false, reason: 'conflict' };
       beginPlannerGenerationUnderLock(generation, PLANNER_BACKUP_STORAGE_KEYS);
       try {

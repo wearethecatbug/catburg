@@ -331,6 +331,10 @@ export function Header({
       </div>
       {children}
       <dialog ref={settingsRef} id="timetag-settings-panel" className="timetag-settings-panel" aria-label="Planner settings" onKeyDownCapture={(event) => {
+        // A child native modal may be portaled outside this dialog's DOM while
+        // React still routes its keyboard event through this capture handler.
+        // Keep that modal's Escape/Tab ownership local to its own dialog.
+        if (event.target instanceof Element && event.target.closest('dialog') !== event.currentTarget) return;
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSettings(); }
         if ((event.ctrlKey || event.metaKey) && ['k', 'n'].includes(event.key.toLowerCase())) { event.preventDefault(); event.stopPropagation(); }
         trapSettingsTab(event);
