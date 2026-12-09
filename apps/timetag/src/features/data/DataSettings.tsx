@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTasks } from '@/store';
 import {
   captureRestoreExpectation,
@@ -13,6 +14,11 @@ import {
   type RestoreExpectation,
 } from './portable-backup';
 import { arePlannerValuesCurrent } from './planner-storage';
+import {
+  capturePreferenceResetExpectation,
+  resetPlannerPreferences,
+  type PreferenceResetExpectation,
+} from './reset-preferences';
 import styles from './DataSettings.module.css';
 
 type Candidate = {
@@ -57,17 +63,25 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const restoreButtonRef = useRef<HTMLButtonElement>(null);
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
+  const resetButtonRef = useRef<HTMLButtonElement>(null);
+  const resetCancelRef = useRef<HTMLButtonElement>(null);
+  const resetConfirmRef = useRef<HTMLButtonElement>(null);
+  const resetDialogRef = useRef<HTMLDialogElement>(null);
   const openRef = useRef(isOpen);
   const interactionGenerationRef = useRef(0);
   const selectionSequenceRef = useRef(0);
   const isReadingRef = useRef(false);
   const isExportingRef = useRef(false);
   const isReplacingRef = useRef(false);
+  const isResettingRef = useRef(false);
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [isReviewing, setReviewing] = useState(false);
   const [isReading, setReading] = useState(false);
   const [isExporting, setExporting] = useState(false);
   const [isReplacing, setReplacing] = useState(false);
+  const [resetExpectation, setResetExpectation] = useState<PreferenceResetExpectation | null>(null);
+  const [isResetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
   const [lastExportedAt, setLastExportedAt] = useState<Date | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -105,10 +119,24 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       setCandidate(null);
       setReviewing(false);
       setReading(false);
+      setResetExpectation(null);
+      setResetting(false);
+      isResettingRef.current = false;
+      setResetError(null);
       if (inputRef.current) inputRef.current.value = '';
       setError(null);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    const dialog = resetDialogRef.current;
+    if (!dialog) return;
+    if (resetExpectation && !dialog.open) {
+      dialog.showModal();
+      requestAnimationFrame(() => resetCancelRef.current?.focus());
+    }
+    if (!resetExpectation && dialog.open) dialog.close();
+  }, [resetExpectation]);
 
   useEffect(() => {
     try {
@@ -130,6 +158,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
     setExporting(true);
     setError(null);
     setFeedback(null);
+    setResetError(null);
     let anchor: HTMLAnchorElement | null = null;
     let url: string | null = null;
     try {
@@ -232,8 +261,63 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
     }
   };
 
-  const busy = isReading || isExporting || isReplacing;
+  const openResetConfirmation = () => {
+    if (isResetting || isExportingRef.current || isReplacingRef.current || isReadingRef.current) return;
+    setError(null);
+    setFeedback(null);
+    try {
+      setResetExpectation(capturePreferenceResetExpectation());
+    } catch {
+      setError('TimeTag could not safely read the current settings. No settings were changed.');
+    }
+  };
+
+  const cancelReset = () => {
+    if (isResettingRef.current) return;
+    setResetExpectation(null);
+    setResetError(null);
+    requestAnimationFrame(() => resetButtonRef.current?.focus());
+  };
+
+  const resetCurrentPreferences = async () => {
+    if (!resetExpectation || isResettingRef.current || !openRef.current) return;
+    isResettingRef.current = true;
+    setResetting(true);
+    setError(null);
+    setFeedback(null);
+    let closeDialog = false;
+    try {
+      const result = await resetPlannerPreferences(resetExpectation);
+      if (result.ok) {
+        closeDialog = true;
+        setResetExpectation(null);
+        setFeedback('Настройки сброшены. Задачи, рабочие пространства и запущенные таймеры сохранены.');
+      } else {
+        if (result.reason === 'conflict') {
+          try {
+            setResetExpectation(capturePreferenceResetExpectation());
+            setResetError('Настройки или данные планнера изменились. Проверьте подтверждение и нажмите «Сбросить настройки» ещё раз.');
+          } catch {
+            setResetError('Настройки или данные планнера изменились. Ничего не сброшено.');
+          }
+        } else {
+          setResetError('TimeTag не смог сбросить настройки. Ничего не сброшено.');
+        }
+      }
+    } catch {
+      setResetError('TimeTag не смог сбросить настройки. Ничего не сброшено.');
+    } finally {
+      isResettingRef.current = false;
+      setResetting(false);
+      if (closeDialog) requestAnimationFrame(() => resetButtonRef.current?.focus());
+    }
+  };
+
+  const busy = isReading || isExporting || isReplacing || isResetting;
   const formattedLastExport = lastExportedAt?.toLocaleString();
+  const resetPortalTarget = typeof document === 'undefined'
+    ? null
+    : resetButtonRef.current?.closest('.timetag-shell') ?? document.body;
 
   return (
     <section className={`timetag-settings-section ${styles.section}`} aria-labelledby="timetag-settings-data">
@@ -291,6 +375,43 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       {isReading && <p className={styles.note} aria-live="polite">Checking backup…</p>}
       <p className={styles.status} role="status" aria-atomic="true">{feedback}</p>
       <p className={styles.error} role="alert" aria-atomic="true">{error}</p>
+      <section className={styles.reset} aria-labelledby="timetag-settings-reset">
+        <div><h4 id="timetag-settings-reset">Сброс и удаление</h4><p>Верните локальные настройки планнера к исходным значениям.</p></div>
+        <button ref={resetButtonRef} type="button" className={styles.dangerButton} onClick={openResetConfirmation} disabled={busy}>Сбросить настройки</button>
+      </section>
+      {resetExpectation && resetPortalTarget && createPortal(
+        <dialog ref={resetDialogRef} className={styles.resetDialog} aria-labelledby="timetag-reset-preferences-title" onCancel={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelReset();
+        }} onKeyDown={(event) => {
+          event.stopPropagation();
+          if ((event.ctrlKey || event.metaKey) && ['k', 'n'].includes(event.key.toLowerCase())) {
+            event.preventDefault();
+            return;
+          }
+          if (event.key !== 'Tab') return;
+          const cancel = resetCancelRef.current;
+          const confirm = resetConfirmRef.current;
+          if (!cancel || !confirm) return;
+          if (event.shiftKey && document.activeElement === cancel) {
+            event.preventDefault();
+            confirm.focus();
+          } else if (!event.shiftKey && document.activeElement === confirm) {
+            event.preventDefault();
+            cancel.focus();
+          }
+        }} onPointerDown={(event) => event.stopPropagation()}>
+          <h4 id="timetag-reset-preferences-title">Вернуть настройки по умолчанию?</h4>
+          <p>Задачи, рабочие пространства и запущенные таймеры сохранятся</p>
+          <p className={styles.error} role="alert" aria-atomic="true">{resetError}</p>
+          <div className={styles.reviewActions}>
+            <button ref={resetCancelRef} type="button" className={styles.secondaryButton} onClick={cancelReset} aria-disabled={isResetting}>Отмена</button>
+            <button ref={resetConfirmRef} type="button" className={styles.dangerButton} onClick={() => void resetCurrentPreferences()} aria-disabled={isResetting}>Сбросить настройки</button>
+          </div>
+        </dialog>,
+        resetPortalTarget,
+      )}
     </section>
   );
 }

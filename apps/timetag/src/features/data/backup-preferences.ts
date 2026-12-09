@@ -1,4 +1,6 @@
 import { DEADLINE_PRESETS, DURATION_PRESETS, POMODORO_PRESETS } from '@/domain/timer.presets';
+import { TIMER_RUNTIME_STORAGE_KEY } from '@/domain/timer.runtime';
+import { AUDIO_PREFERENCES_STORAGE_KEY } from '@/features/audio/audio-preferences';
 
 const APPEARANCE_STORAGE_KEY = 'timetag-theme';
 const DENSITY_STORAGE_KEY = 'timetag-density';
@@ -20,6 +22,13 @@ export const PLANNER_PREFERENCE_KEYS = [
   TIMER_MODE_PREFERENCES_STORAGE_KEY,
   TIMER_PRESET_SETTINGS_STORAGE_KEY,
   NOTIFICATION_PREFERENCES_STORAGE_KEY,
+] as const;
+
+/** The only keys a confirmed planner-preferences reset may replace. */
+export const PLANNER_PREFERENCE_RESET_KEYS = [
+  ...PLANNER_PREFERENCE_KEYS,
+  TIMER_RUNTIME_STORAGE_KEY,
+  AUDIO_PREFERENCES_STORAGE_KEY,
 ] as const;
 
 export type PlannerPreferenceKey = (typeof PLANNER_PREFERENCE_KEYS)[number];

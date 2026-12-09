@@ -473,6 +473,7 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const runtime = runtimeControls(dialog);
     const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
     const data = dataSettings(dialog);
+    const reset = data.reset;
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
 
@@ -518,6 +519,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
     }
     await page.keyboard.press('Tab');
+    assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
@@ -528,6 +531,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     for (const control of [data.restore, data.download]) {
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
@@ -593,11 +598,14 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     const runtime = runtimeControls(dialog);
     const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
     const data = dataSettings(dialog);
+    const reset = data.reset;
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
 
     // The heading uses tabIndex=-1 so removal can announce its result. It is
     // not part of the normal reverse Tab sequence, whose last controls are Data, Audio then Timer Mode.
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     for (const control of [data.restore, data.download]) {
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
@@ -628,6 +636,8 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
       await page.keyboard.press('Tab');
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
     }
+    await page.keyboard.press('Tab');
+    assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
   });
@@ -924,6 +934,10 @@ test('Pomodoro Mode number fields retain invalid drafts without replacing the sa
       const field = dialog.getByLabel(setting.label, { exact: true });
 
       await field.fill(String(setting.valid));
+      await page.waitForFunction(({ key, value }) => {
+        const raw = window.localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro[key] === value;
+      }, { key: setting.key, value: setting.valid });
       assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} saves a valid integer immediately`);
 
       await field.focus();
@@ -1692,11 +1706,37 @@ function dataSettings(dialog) {
     download: section.getByRole('button', { name: 'Download TimeTag backup (.json)', exact: true }),
     restore: section.getByRole('button', { name: 'Restore from file', exact: true }),
     restoreFile: section.locator('input[type="file"]'),
+    reset: section.getByRole('button', { name: 'Сбросить настройки', exact: true }),
     review: section.getByRole('button', { name: 'Review backup', exact: true }),
     replace: section.getByRole('button', { name: 'Replace planner data', exact: true }),
     cancel: section.getByRole('button', { name: 'Cancel', exact: true }),
   };
 }
+
+test('Data reset confirmation keeps keyboard focus in its dialog and restores the Settings trigger on Escape', async () => {
+  await withPage(async (page) => {
+    const { dialog: settings } = await openSettings(page);
+    const reset = dataSettings(settings).reset;
+    await reset.click();
+
+    const confirmation = page.getByRole('dialog', { name: 'Вернуть настройки по умолчанию?', exact: true });
+    const cancel = confirmation.getByRole('button', { name: 'Отмена', exact: true });
+    const confirm = confirmation.getByRole('button', { name: 'Сбросить настройки', exact: true });
+    await assert.doesNotReject(confirmation.waitFor({ state: 'visible' }));
+    await afterAnimationFrames(page);
+    assert.equal(await cancel.evaluate((element) => document.activeElement === element), true, 'the confirmation initially focuses Cancel');
+
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await confirm.evaluate((element) => document.activeElement === element), true, 'Shift+Tab from Cancel wraps to the reset confirmation');
+    await page.keyboard.press('Tab');
+    assert.equal(await cancel.evaluate((element) => document.activeElement === element), true, 'Tab from reset confirmation wraps back to Cancel');
+
+    await page.keyboard.press('Escape');
+    await assert.doesNotReject(confirmation.waitFor({ state: 'hidden' }));
+    await assert.doesNotReject(settings.waitFor({ state: 'visible' }));
+    assert.equal(await reset.evaluate((element) => document.activeElement === element), true, 'Escape returns focus to the reset trigger in the still-open Settings dialog');
+  });
+});
 
 test('Data downloads a portable JSON and replaces a populated planner only after an explicit review', async () => {
   let exported;

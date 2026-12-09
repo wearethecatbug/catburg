@@ -22,6 +22,7 @@ import {
 } from './audio-storage';
 import {
   getActivePlannerGenerationStrict,
+  getPlannerPreferenceRevisionStrict,
   onPlannerStorageChange,
   readPlannerValueStrict,
   writePlannerValuesUnderLock,
@@ -135,6 +136,7 @@ export function useTimeTagAudio(): TimeTagAudio {
     // Capture before queueing so a published replacement cannot turn this into
     // a write against the successor generation.
     const generation = getActivePlannerGenerationStrict();
+    const preferenceRevision = getPlannerPreferenceRevisionStrict();
     const next = await withPlannerWriteForGeneration(generation, () => {
       const current = parseAudioPreferences(
         readPlannerValueStrict(AUDIO_PREFERENCES_STORAGE_KEY),
@@ -144,7 +146,7 @@ export function useTimeTagAudio(): TimeTagAudio {
         [AUDIO_PREFERENCES_STORAGE_KEY]: serializeAudioPreferences(next),
       });
       return next;
-    });
+    }, preferenceRevision);
     prefs.current = next;
     setPreferences(next);
   }, []);
@@ -271,6 +273,7 @@ export function useTimeTagAudio(): TimeTagAudio {
       // Capture before decoding: an import selected for an old generation must
       // never be appended after a restore publishes a replacement.
       const generation = getActivePlannerGenerationStrict();
+      const preferenceRevision = getPlannerPreferenceRevisionStrict();
       // Do not turn a denied preferences read into defaults after the file
       // validation/IndexedDB work has begun.
       parseAudioPreferences(readPlannerValueStrict(AUDIO_PREFERENCES_STORAGE_KEY));
@@ -286,7 +289,7 @@ export function useTimeTagAudio(): TimeTagAudio {
           id,
           name: file.name,
           blob: new Blob([file], { type: 'audio/mpeg' }),
-        }, generation));
+        }, generation), preferenceRevision);
         stored = true;
         const next = await withPlannerWriteForGeneration(generation, () => {
           const current = parseAudioPreferences(
@@ -304,7 +307,7 @@ export function useTimeTagAudio(): TimeTagAudio {
             [AUDIO_PREFERENCES_STORAGE_KEY]: serializeAudioPreferences(next),
           });
           return next;
-        });
+        }, preferenceRevision);
         prefs.current = next;
         setPreferences(next);
       } catch (error) {
