@@ -4,6 +4,7 @@ export const PLANNER_ACTIVE_GENERATION_KEY = 'timetag-planner-active-generation'
 export const PLANNER_RESTORE_JOURNAL_KEY = 'timetag-planner-restore-journal';
 export const PLANNER_PREFERENCE_REVISION_KEY = 'timetag-planner-preference-revision';
 export const PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY = 'timetag-planner-preference-transaction';
+export const PLANNER_DELETION_JOURNAL_KEY = 'timetag-planner-local-deletion';
 export const PLANNER_STORAGE_LOCK_NAME = 'timetag-tasks';
 const PLANNER_STORAGE_EVENT = 'timetag-planner-storage-change';
 
@@ -41,6 +42,13 @@ export interface PlannerGenerationCleanup {
   /** null means the first replacement has no retired generation to delete. */
   generation: string | null;
   keys: readonly string[];
+}
+
+export interface LocalDeletionJournal {
+  version: 1;
+  previousGeneration: string | null;
+  nextGeneration: string;
+  cleanupKeys: readonly string[];
 }
 
 export type PlannerStoredValues = Record<string, string | null>;
@@ -274,6 +282,47 @@ export async function withPlannerWrite<T>(writer: () => Promise<T> | T): Promise
     recoverPreferenceTransactionUnderLock();
     return writer();
   });
+}
+
+/** A lock-bound observation which deliberately performs no journal recovery. */
+export async function withPlannerReadLock<T>(reader: () => Promise<T> | T): Promise<T> {
+  const lockManager = locks();
+  if (!lockManager) throw new Error('Safe planner coordination is unavailable.');
+  return lockManager.request(PLANNER_STORAGE_LOCK_NAME, reader);
+}
+
+function parseLocalDeletionJournal(raw: string | null): LocalDeletionJournal | null {
+  if (raw === null) return null;
+  try {
+    const candidate = JSON.parse(raw) as Partial<LocalDeletionJournal>;
+    if (candidate.version !== 1 || typeof candidate.nextGeneration !== 'string' || candidate.nextGeneration.length === 0 ||
+      (typeof candidate.previousGeneration !== 'string' && candidate.previousGeneration !== null) ||
+      !Array.isArray(candidate.cleanupKeys) || !candidate.cleanupKeys.every((key) => typeof key === 'string')) return null;
+    return { version: 1, previousGeneration: candidate.previousGeneration, nextGeneration: candidate.nextGeneration, cleanupKeys: candidate.cleanupKeys };
+  } catch {
+    return null;
+  }
+}
+
+/** Invalid deletion intent is a fail-closed storage error, never an empty planner. */
+export function readLocalDeletionJournalStrict(): LocalDeletionJournal | null {
+  if (typeof window === 'undefined') throw new Error('Planner storage is unavailable during server rendering.');
+  const raw = window.localStorage.getItem(PLANNER_DELETION_JOURNAL_KEY);
+  const journal = parseLocalDeletionJournal(raw);
+  if (raw !== null && journal === null) throw new Error('Planner deletion journal is invalid.');
+  return journal;
+}
+
+export function writeLocalDeletionJournalUnderLock(journal: LocalDeletionJournal): void {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(PLANNER_DELETION_JOURNAL_KEY, JSON.stringify(journal));
+}
+
+export function clearLocalDeletionJournalUnderLock(expectedGeneration: string): void {
+  if (typeof window === 'undefined') return;
+  const journal = readLocalDeletionJournalStrict();
+  if (journal?.nextGeneration === expectedGeneration)
+    window.localStorage.removeItem(PLANNER_DELETION_JOURNAL_KEY);
 }
 
 /**
@@ -616,6 +665,15 @@ export function pendingPlannerGenerationCleanupUnderLock(
   if (active === journal.previousGeneration || (active === null && journal.previousGeneration === null))
     return { generation: journal.nextGeneration, keys: journal.keys.length > 0 ? journal.keys : fallbackKeys };
   return null;
+}
+
+/** A replacement journal belongs to restore/import and must be settled by that owner first. */
+export function hasPendingPlannerGenerationCleanupStrict(): boolean {
+  if (typeof window === 'undefined') throw new Error('Planner storage is unavailable during server rendering.');
+  const raw = window.localStorage.getItem(PLANNER_RESTORE_JOURNAL_KEY);
+  if (raw === null) return false;
+  if (!parseJournal(raw)) throw new Error('Planner replacement journal is invalid.');
+  return true;
 }
 
 /** Removes the journal only after both scoped storage and external cleanup succeeded. */

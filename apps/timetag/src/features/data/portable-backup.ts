@@ -41,6 +41,7 @@ import {
   discardPlannerGenerationUnderLock,
   getActivePlannerGenerationStrict,
   pendingPlannerGenerationCleanupUnderLock,
+  readLocalDeletionJournalStrict,
   readPlannerSnapshotStrict,
   withPlannerWrite,
   type PlannerStoredValues,
@@ -104,7 +105,7 @@ export interface RestoreExpectation {
 
 export type RestoreResult =
   | { ok: true; generation: string; summary: BackupSummary }
-  | { ok: false; reason: BackupValidationError | 'conflict' | 'storage' | 'audio' };
+  | { ok: false; reason: BackupValidationError | 'conflict' | 'storage' | 'audio' | 'cleanup-pending' };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -196,6 +197,8 @@ export async function validatePortableBackup(value: unknown): Promise<BackupVali
 
 export async function createPortableBackup(): Promise<{ backup: PortableBackupV1; summary: BackupSummary }> {
   return withPlannerWrite(async () => {
+    if (readLocalDeletionJournalStrict())
+      throw new Error('Local data deletion cleanup is pending.');
     await settlePendingPortableReplacementUnderLock();
     const generation = getActivePlannerGenerationStrict();
     const values = readPlannerSnapshotStrict(PLANNER_BACKUP_STORAGE_KEYS);
@@ -269,7 +272,15 @@ function semanticToken(values: PlannerStoredValues): string {
 
 export function captureRestoreExpectation(): RestoreExpectation {
   const values = readPlannerSnapshotStrict(PLANNER_BACKUP_STORAGE_KEYS);
-  return { generation: getActivePlannerGenerationStrict(), semanticToken: semanticToken(values) };
+  return captureRestoreExpectationFromValues(values, getActivePlannerGenerationStrict());
+}
+
+/** Lets another lock-bound command capture the exact same values it counted. */
+export function captureRestoreExpectationFromValues(
+  values: PlannerStoredValues,
+  generation: string | null,
+): RestoreExpectation {
+  return { generation, semanticToken: semanticToken(values) };
 }
 
 /** Reuses the restore token for confirmation flows that must ignore timer ticks. */
@@ -307,6 +318,8 @@ export async function replacePortableBackup(
   let published = false;
   try {
     return await withPlannerWrite(async () => {
+      if (readLocalDeletionJournalStrict())
+        return { ok: false, reason: 'cleanup-pending' };
       await settlePendingPortableReplacementUnderLock();
       if (!isRestoreExpectationCurrent(expected))
         return { ok: false, reason: 'conflict' };

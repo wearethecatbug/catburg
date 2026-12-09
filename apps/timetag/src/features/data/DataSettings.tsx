@@ -19,12 +19,23 @@ import {
   resetPlannerPreferences,
   type PreferenceResetExpectation,
 } from './reset-preferences';
+import {
+  captureLocalDeletionConfirmation,
+  deleteLocalPlannerData,
+  recoverPendingLocalDeletion,
+} from './delete-local-data';
 import styles from './DataSettings.module.css';
 
 type Candidate = {
   backup: PortableBackupV1;
   expectation: RestoreExpectation;
   summary: BackupSummary;
+};
+
+type LocalDeletionConfirmation = Awaited<ReturnType<typeof captureLocalDeletionConfirmation>>;
+type ExportFeedback = {
+  feedback: (message: string) => void;
+  error: (message: string) => void;
 };
 
 const LAST_EXPORT_STORAGE_KEY = 'timetag-data-last-exported-at';
@@ -67,6 +78,11 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
   const resetCancelRef = useRef<HTMLButtonElement>(null);
   const resetConfirmRef = useRef<HTMLButtonElement>(null);
   const resetDialogRef = useRef<HTMLDialogElement>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
+  const deleteDownloadRef = useRef<HTMLButtonElement>(null);
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
+  const deleteConfirmRef = useRef<HTMLButtonElement>(null);
+  const deleteDialogRef = useRef<HTMLDialogElement>(null);
   const openRef = useRef(isOpen);
   const interactionGenerationRef = useRef(0);
   const selectionSequenceRef = useRef(0);
@@ -74,6 +90,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
   const isExportingRef = useRef(false);
   const isReplacingRef = useRef(false);
   const isResettingRef = useRef(false);
+  const isDeletingRef = useRef(false);
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [isReviewing, setReviewing] = useState(false);
   const [isReading, setReading] = useState(false);
@@ -82,6 +99,12 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
   const [resetExpectation, setResetExpectation] = useState<PreferenceResetExpectation | null>(null);
   const [isResetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [deletionConfirmation, setDeletionConfirmation] = useState<LocalDeletionConfirmation | null>(null);
+  const [isCapturingDeletion, setCapturingDeletion] = useState(false);
+  const [isDeleting, setDeleting] = useState(false);
+  const [deletionCleanupPending, setDeletionCleanupPending] = useState(false);
+  const [deletionFeedback, setDeletionFeedback] = useState<string | null>(null);
+  const [deletionError, setDeletionError] = useState<string | null>(null);
   const [lastExportedAt, setLastExportedAt] = useState<Date | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -123,6 +146,13 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       setResetting(false);
       isResettingRef.current = false;
       setResetError(null);
+      setDeletionConfirmation(null);
+      setCapturingDeletion(false);
+      setDeleting(false);
+      setDeletionCleanupPending(false);
+      isDeletingRef.current = false;
+      setDeletionFeedback(null);
+      setDeletionError(null);
       if (inputRef.current) inputRef.current.value = '';
       setError(null);
     }
@@ -139,6 +169,37 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
   }, [resetExpectation]);
 
   useEffect(() => {
+    const dialog = deleteDialogRef.current;
+    if (!dialog) return;
+    if (deletionConfirmation && !dialog.open) {
+      dialog.showModal();
+      requestAnimationFrame(() => deleteCancelRef.current?.focus());
+    }
+    if (!deletionConfirmation && dialog.open) dialog.close();
+  }, [deletionConfirmation]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let current = true;
+    void recoverPendingLocalDeletion().then((result) => {
+      if (!current || !openRef.current) return;
+      if (result.status === 'cleanup-pending') {
+        setError('Предыдущее удаление ещё завершается. Данные не объявлены удалёнными; перезагрузите страницу или повторите проверку позже.');
+      } else if (result.status === 'deleted') {
+        setFeedback('Незавершённая очистка локальных данных TimeTag завершена.');
+      } else if (result.status === 'aborted') {
+        setError('Предыдущее удаление было безопасно отменено до фиксации. Локальные данные сохранены; для удаления потребуется новое подтверждение.');
+      } else if (result.status !== 'not-pending') {
+        setError('TimeTag не смог завершить предыдущую очистку локальных данных. Ничего не объявлено успешно; повторите проверку позже.');
+      }
+    }).catch(() => {
+      if (current && openRef.current)
+        setError('TimeTag не смог проверить незавершённую очистку локальных данных. Ничего не удалено.');
+    });
+    return () => { current = false; };
+  }, [isOpen]);
+
+  useEffect(() => {
     try {
       const raw = window.localStorage.getItem(LAST_EXPORT_STORAGE_KEY);
       if (raw && !Number.isNaN(Date.parse(raw))) setLastExportedAt(new Date(raw));
@@ -147,28 +208,33 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
     }
   }, []);
 
-  const downloadCurrentBackup = async () => {
-    if (isExportingRef.current || isReplacingRef.current || isReadingRef.current || !openRef.current) return;
+  const downloadCurrentBackup = async (reported?: ExportFeedback) => {
+    if (isExportingRef.current || isReplacingRef.current || isReadingRef.current || isDeletingRef.current || !openRef.current) return;
+    const report = reported ?? { feedback: setFeedback, error: setError };
+    const exportTaskError = reported ? 'TimeTag не может подтвердить сохранение всех видимых изменений. Устраните ошибку хранения и повторите выгрузку.' : TASK_PERSISTENCE_ERROR;
+    const exportPlannerError = reported ? 'Некоторые изменения планнера ещё не сохранены. Повторите изменение или перезагрузите страницу, затем скачайте копию.' : PLANNER_VALUES_ERROR;
+    const exportFailure = reported ? 'TimeTag не смог подготовить текущую копию. Данные планнера не изменены.' : 'TimeTag could not prepare the current data for download. Your planner data is unchanged.';
+    const exportSuccess = reported ? 'Скачивание копии начато.' : 'Backup download started.';
     if (persistence.kind !== 'ready') {
-      setFeedback(null);
-      setError(TASK_PERSISTENCE_ERROR);
+      report.feedback('');
+      report.error(exportTaskError);
       return;
     }
     isExportingRef.current = true;
     setExporting(true);
-    setError(null);
-    setFeedback(null);
+    report.error('');
+    report.feedback('');
     setResetError(null);
     let anchor: HTMLAnchorElement | null = null;
     let url: string | null = null;
     try {
       const { backup } = await createPortableBackup();
       if (!arePlannerValuesCurrent(PLANNER_BACKUP_STORAGE_KEYS)) {
-        setError(PLANNER_VALUES_ERROR);
+        report.error(exportPlannerError);
         return;
       }
       if (!isTaskPersistenceCurrent()) {
-        setError(TASK_PERSISTENCE_ERROR);
+        report.error(exportTaskError);
         return;
       }
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
@@ -182,9 +248,9 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       const exportedAt = new Date(backup.createdAt);
       setLastExportedAt(exportedAt);
       try { window.localStorage.setItem(LAST_EXPORT_STORAGE_KEY, exportedAt.toISOString()); } catch { /* Display hint only. */ }
-      setFeedback('Backup download started.');
+      report.feedback(exportSuccess);
     } catch {
-      setError('TimeTag could not prepare the current data for download. Your planner data is unchanged.');
+      report.error(exportFailure);
     } finally {
       anchor?.remove();
       const objectUrl = url;
@@ -262,13 +328,128 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
   };
 
   const openResetConfirmation = () => {
-    if (isResetting || isExportingRef.current || isReplacingRef.current || isReadingRef.current) return;
+    if (isResetting || isExportingRef.current || isReplacingRef.current || isReadingRef.current || isCapturingDeletion || isDeleting) return;
     setError(null);
     setFeedback(null);
     try {
       setResetExpectation(capturePreferenceResetExpectation());
     } catch {
       setError('TimeTag could not safely read the current settings. No settings were changed.');
+    }
+  };
+
+  const openDeletionConfirmation = async () => {
+    if (isCapturingDeletion || isDeletingRef.current || isExportingRef.current || isReplacingRef.current || isReadingRef.current || isResettingRef.current || !openRef.current) return;
+    const interactionGeneration = interactionGenerationRef.current;
+    setCapturingDeletion(true);
+    setError(null);
+    setFeedback(null);
+    setDeletionError(null);
+    setDeletionFeedback(null);
+    try {
+      const confirmation = await captureLocalDeletionConfirmation();
+      if (openRef.current && interactionGeneration === interactionGenerationRef.current) setDeletionConfirmation(confirmation);
+    } catch {
+      if (openRef.current && interactionGeneration === interactionGenerationRef.current) setError('TimeTag не смог безопасно прочитать текущие локальные данные. Ничего не удалено.');
+    } finally {
+      if (openRef.current && interactionGeneration === interactionGenerationRef.current) setCapturingDeletion(false);
+    }
+  };
+
+  const cancelDeletion = () => {
+    if (isDeletingRef.current || isExportingRef.current) return;
+    setDeletionConfirmation(null);
+    setDeletionError(null);
+    setDeletionFeedback(null);
+    setDeletionCleanupPending(false);
+    requestAnimationFrame(() => deleteButtonRef.current?.focus());
+  };
+
+  const downloadDeletionBackup = async () => {
+    if (isDeletingRef.current || isExportingRef.current) return;
+    await downloadCurrentBackup({ feedback: setDeletionFeedback, error: setDeletionError });
+  };
+
+  const recaptureDeletionConfirmation = async (message: string) => {
+    try {
+      const confirmation = await captureLocalDeletionConfirmation();
+      if (!openRef.current) return;
+      setDeletionConfirmation(confirmation);
+      setDeletionCleanupPending(false);
+      setDeletionError(message);
+    } catch {
+      if (openRef.current)
+        setDeletionError('TimeTag не смог заново прочитать локальные данные. Ничего не объявлено успешно; закройте диалог и повторите попытку.');
+    }
+  };
+
+  const resumeDeletionCleanup = async () => {
+    if (!deletionConfirmation || isDeletingRef.current || isExportingRef.current || !openRef.current) return;
+    isDeletingRef.current = true;
+    setDeleting(true);
+    setDeletionError(null);
+    try {
+      const result = await recoverPendingLocalDeletion();
+      if (!openRef.current) return;
+      if (result.status === 'deleted') {
+        setDeletionConfirmation(null);
+        setDeletionCleanupPending(false);
+        setFeedback('Локальные данные TimeTag удалены с этого устройства.');
+        requestAnimationFrame(() => deleteButtonRef.current?.focus());
+      } else if (result.status === 'cleanup-pending') {
+        setDeletionError('Удаление зафиксировано, но очистка прежних локальных данных ещё не завершена. Повторите очистку позже.');
+      } else if (result.status === 'aborted') {
+        await recaptureDeletionConfirmation('Предыдущее удаление не было завершено. Проверьте обновлённые числа и подтвердите удаление ещё раз.');
+      } else if (result.status === 'not-pending') {
+        setDeletionCleanupPending(false);
+        setDeletionError('Незавершённая очистка больше не ожидается. Закройте диалог и проверьте текущие данные перед новой операцией.');
+      } else {
+        setDeletionError('Очистка локальных данных не завершилась. Данные не объявлены удалёнными; повторите очистку позже.');
+      }
+    } catch {
+      if (openRef.current) setDeletionError('TimeTag не смог завершить очистку локальных данных. Данные не объявлены удалёнными; повторите очистку позже.');
+    } finally {
+      isDeletingRef.current = false;
+      setDeleting(false);
+    }
+  };
+
+  const confirmDeletion = async () => {
+    if (!deletionConfirmation || isDeletingRef.current || isExportingRef.current || !openRef.current) return;
+    if (deletionCleanupPending) {
+      await resumeDeletionCleanup();
+      return;
+    }
+    isDeletingRef.current = true;
+    setDeleting(true);
+    setDeletionError(null);
+    setDeletionFeedback(null);
+    try {
+      const result = await deleteLocalPlannerData(deletionConfirmation);
+      if (!openRef.current) return;
+      if (result.status === 'deleted') {
+        setDeletionConfirmation(null);
+        setFeedback('Локальные данные TimeTag удалены с этого устройства.');
+        requestAnimationFrame(() => deleteButtonRef.current?.focus());
+        return;
+      }
+      if (result.status === 'conflict') {
+        setDeletionConfirmation(result.confirmation);
+        setDeletionCleanupPending(false);
+        setDeletionError('Локальные данные изменились. Проверьте обновлённые числа и подтвердите удаление ещё раз.');
+        return;
+      }
+      if (result.status === 'storage-error') {
+        await recaptureDeletionConfirmation('Удаление не было зафиксировано. Проверьте обновлённые числа и подтвердите удаление ещё раз.');
+        return;
+      }
+      setDeletionCleanupPending(true);
+      setDeletionError('Удаление зафиксировано, но очистка прежних локальных данных ещё не завершена. Повторите очистку позже.');
+    } catch {
+      setDeletionError('TimeTag не смог удалить все локальные данные. Ничего не объявлено успешно; проверьте состояние и повторите попытку.');
+    } finally {
+      isDeletingRef.current = false;
+      setDeleting(false);
     }
   };
 
@@ -313,11 +494,14 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
     }
   };
 
-  const busy = isReading || isExporting || isReplacing || isResetting;
+  const busy = isReading || isExporting || isReplacing || isResetting || isCapturingDeletion || isDeleting;
   const formattedLastExport = lastExportedAt?.toLocaleString();
   const resetPortalTarget = typeof document === 'undefined'
     ? null
     : resetButtonRef.current?.closest('.timetag-shell') ?? document.body;
+  const deletePortalTarget = typeof document === 'undefined'
+    ? null
+    : deleteButtonRef.current?.closest('.timetag-shell') ?? document.body;
 
   return (
     <section className={`timetag-settings-section ${styles.section}`} aria-labelledby="timetag-settings-data">
@@ -378,6 +562,10 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       <section className={styles.reset} aria-labelledby="timetag-settings-reset">
         <div><h4 id="timetag-settings-reset">Сброс и удаление</h4><p>Верните локальные настройки планнера к исходным значениям.</p></div>
         <button ref={resetButtonRef} type="button" className={styles.dangerButton} onClick={openResetConfirmation} disabled={busy}>Сбросить настройки</button>
+        <div className={styles.deleteAction}>
+          <span>Удаляет локальные задачи, рабочие пространства, настройки, напоминания и загруженные звуки только из этого браузерного профиля.</span>
+          <button ref={deleteButtonRef} type="button" className={styles.dangerButton} onClick={() => void openDeletionConfirmation()} disabled={busy}>Удалить данные TimeTag с этого устройства</button>
+        </div>
       </section>
       {resetExpectation && resetPortalTarget && createPortal(
         <dialog ref={resetDialogRef} className={styles.resetDialog} aria-labelledby="timetag-reset-preferences-title" onCancel={(event) => {
@@ -411,6 +599,48 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
           </div>
         </dialog>,
         resetPortalTarget,
+      )}
+      {deletionConfirmation && deletePortalTarget && createPortal(
+        <dialog ref={deleteDialogRef} className={styles.resetDialog} aria-labelledby="timetag-delete-local-data-title" onCancel={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelDeletion();
+        }} onKeyDown={(event) => {
+          event.stopPropagation();
+          if ((event.ctrlKey || event.metaKey) && ['k', 'n'].includes(event.key.toLowerCase())) {
+            event.preventDefault();
+            return;
+          }
+          if (event.key !== 'Tab') return;
+          const controls = [deleteDownloadRef.current, deleteCancelRef.current, deleteConfirmRef.current].filter((control): control is HTMLButtonElement => control !== null);
+          if (controls.length === 0) return;
+          const current = document.activeElement;
+          const index = controls.indexOf(current as HTMLButtonElement);
+          if (index === -1) return;
+          if (event.shiftKey && index === 0) {
+            event.preventDefault();
+            controls[controls.length - 1]?.focus();
+          } else if (!event.shiftKey && index === controls.length - 1) {
+            event.preventDefault();
+            controls[0]?.focus();
+          }
+        }} onPointerDown={(event) => event.stopPropagation()}>
+          <h4 id="timetag-delete-local-data-title">Удалить данные TimeTag с этого устройства?</h4>
+          <dl className={styles.summary} aria-label="Локальные данные для удаления">
+            <div><dt>Локальные задачи, включая завершённые и архивные</dt><dd>{deletionConfirmation.counts.tasks}</dd></div>
+            <div><dt>Рабочие пространства</dt><dd>{deletionConfirmation.counts.workspaces}</dd></div>
+          </dl>
+          <p>Также будут удалены локальные настройки планнера, самостоятельные и привязанные напоминания, загруженные в TimeTag звуки и их назначения.</p>
+          <p className={styles.warning}>Отменить удаление нельзя. Восстановить данные можно из заранее скачанной копии</p>
+          <p className={styles.status} role="status" aria-atomic="true">{deletionFeedback}</p>
+          <p className={styles.error} role="alert" aria-atomic="true">{deletionError}</p>
+          <div className={styles.reviewActions}>
+            <button ref={deleteDownloadRef} type="button" className={styles.secondaryButton} onClick={() => void downloadDeletionBackup()} aria-disabled={isDeleting || isExporting}>Скачать копию</button>
+            <button ref={deleteCancelRef} type="button" className={styles.secondaryButton} onClick={cancelDeletion} aria-disabled={isDeleting || isExporting}>Отмена</button>
+            <button ref={deleteConfirmRef} type="button" className={styles.dangerButton} onClick={() => void confirmDeletion()} aria-disabled={isDeleting || isExporting}>{deletionCleanupPending ? 'Повторить очистку' : 'Удалить данные'}</button>
+          </div>
+        </dialog>,
+        deletePortalTarget,
       )}
     </section>
   );

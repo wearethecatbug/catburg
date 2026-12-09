@@ -521,6 +521,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     await page.keyboard.press('Tab');
     assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
+    assert.equal(await data.deleteLocal.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
@@ -531,6 +533,8 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await data.deleteLocal.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
@@ -605,6 +609,8 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     // The heading uses tabIndex=-1 so removal can announce its result. It is
     // not part of the normal reverse Tab sequence, whose last controls are Data, Audio then Timer Mode.
     await page.keyboard.press('Shift+Tab');
+    assert.equal(await data.deleteLocal.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Shift+Tab');
     assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     for (const control of [data.restore, data.download]) {
@@ -638,6 +644,8 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     }
     await page.keyboard.press('Tab');
     assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await data.deleteLocal.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
   });
@@ -791,6 +799,7 @@ test('Timer Presets exposes a custom Pomodoro default and restores a selected pr
 
     dialog = (await openSettings(page)).dialog;
     await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).selectOption('extended');
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Focus duration in minutes"]')?.value === '25');
     assert.equal(await dialog.getByLabel('Focus duration in minutes', { exact: true }).inputValue(), '25');
     assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '5');
     assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '15');
@@ -1707,11 +1716,190 @@ function dataSettings(dialog) {
     restore: section.getByRole('button', { name: 'Restore from file', exact: true }),
     restoreFile: section.locator('input[type="file"]'),
     reset: section.getByRole('button', { name: 'Сбросить настройки', exact: true }),
+    deleteLocal: section.getByRole('button', { name: 'Удалить данные TimeTag с этого устройства', exact: true }),
     review: section.getByRole('button', { name: 'Review backup', exact: true }),
     replace: section.getByRole('button', { name: 'Replace planner data', exact: true }),
     cancel: section.getByRole('button', { name: 'Cancel', exact: true }),
   };
 }
+
+function localDataDeletionDialog(page) {
+  const dialog = page.getByRole('dialog', { name: 'Удалить данные TimeTag с этого устройства?', exact: true });
+  const counts = dialog.locator('dl[aria-label="Локальные данные для удаления"]');
+  const count = (label) => counts.locator('dt', { hasText: label }).locator('xpath=following-sibling::dd[1]');
+  return {
+    dialog,
+    taskCount: count('Локальные задачи, включая завершённые и архивные'),
+    workspaceCount: count('Рабочие пространства'),
+    download: dialog.getByRole('button', { name: 'Скачать копию', exact: true }),
+    cancel: dialog.getByRole('button', { name: 'Отмена', exact: true }),
+    confirm: dialog.getByRole('button', { name: 'Удалить данные', exact: true }),
+  };
+}
+
+test('Data local deletion dialog counts the full current set and Escape preserves it', async () => {
+  await withPage(async (page) => {
+    await createActiveTask(page, 'Delete dialog active task');
+    await createActiveTask(page, 'Delete dialog second task');
+    await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
+    await page.getByPlaceholder('Workspace name', { exact: true }).fill('Delete dialog workspace');
+    await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
+    await assert.doesNotReject(page.getByRole('tab', { name: 'Delete dialog workspace', exact: true }).waitFor());
+
+    const { dialog: settings } = await openSettings(page);
+    const trigger = dataSettings(settings).deleteLocal;
+    await trigger.click();
+    const deletion = localDataDeletionDialog(page);
+    await assert.doesNotReject(deletion.dialog.waitFor({ state: 'visible' }));
+    await afterAnimationFrames(page);
+    assert.equal(await deletion.cancel.evaluate((element) => document.activeElement === element), true, 'the destructive confirmation initially focuses Cancel');
+    assert.equal(await deletion.taskCount.innerText(), '2', 'the dialog reports every current task rather than an example count');
+    assert.equal(await deletion.workspaceCount.innerText(), '3', 'the dialog counts real workspaces and excludes the virtual All filter');
+    assert.match(await deletion.dialog.innerText(), /самостоятельные и привязанные напоминания/i, 'the deletion scope names standalone and linked local reminders');
+    assert.match(await deletion.dialog.innerText(), /(?:uploaded.*sounds|загруженн.*звуки)/i, 'the deletion scope names uploaded sounds and assignments');
+    assert.match(await deletion.dialog.innerText(), /Отменить удаление нельзя\. Восстановить данные можно из заранее скачанной копии/, 'the irreversible warning is exact');
+
+    await page.keyboard.press('Escape');
+    await assert.doesNotReject(deletion.dialog.waitFor({ state: 'hidden' }));
+    await assert.doesNotReject(settings.waitFor({ state: 'visible' }), 'Escape leaves the parent Settings dialog open');
+    assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, 'Escape restores the delete trigger inside Settings');
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await page.getByRole('tab', { name: 'All', exact: true }).click();
+    await assert.doesNotReject(visibleTaskRow(page, 'Delete dialog active task').waitFor());
+    await assert.doesNotReject(visibleTaskRow(page, 'Delete dialog second task').waitFor());
+    assert.equal(await page.getByRole('tab', { name: 'Delete dialog workspace', exact: true }).count(), 1, 'Escape performs no deletion');
+  });
+});
+
+test('Data local deletion requires its final confirmation and leaves an intentionally empty workspace registry', async () => {
+  await withPage(async (page) => {
+    const title = 'Delete final confirmation source';
+    await createActiveTask(page, title);
+    await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
+    await page.getByPlaceholder('Workspace name', { exact: true }).fill('Delete final confirmation workspace');
+    await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
+    await assert.doesNotReject(page.getByRole('tab', { name: 'Delete final confirmation workspace', exact: true }).waitFor());
+
+    const { dialog: settings } = await openSettings(page);
+    const trigger = dataSettings(settings).deleteLocal;
+    await trigger.click();
+    const deletion = localDataDeletionDialog(page);
+    await deletion.cancel.click();
+    await assert.doesNotReject(settings.waitFor({ state: 'visible' }), 'Cancel leaves the parent Settings dialog open');
+    assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, 'Cancel returns focus to the delete trigger');
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await page.getByRole('tab', { name: 'All', exact: true }).click();
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor(), 'Cancel does not become confirmation');
+
+    const reopenedSettings = (await openSettings(page)).dialog;
+    await dataSettings(reopenedSettings).deleteLocal.click();
+    await deletion.confirm.click();
+    await assert.doesNotReject(deletion.dialog.waitFor({ state: 'hidden' }));
+    await page.reload({ waitUntil: 'networkidle' });
+    assert.equal(await visibleTaskRow(page, title).count(), 0, 'only the explicit final confirmation deletes local tasks');
+    assert.equal(await page.getByRole('tab', { name: 'Delete final confirmation workspace', exact: true }).count(), 0, 'the confirmed deletion removes real workspace records');
+    assert.equal(await page.getByRole('tab', { name: 'All', exact: true }).count(), 1, 'the virtual All filter remains available without recreating a workspace');
+    const reloadedSettings = (await openSettings(page)).dialog;
+    await dataSettings(reloadedSettings).deleteLocal.click();
+    assert.equal(await localDataDeletionDialog(page).taskCount.innerText(), '0', 'the next confirmation reads the durable empty task registry');
+    assert.equal(await localDataDeletionDialog(page).workspaceCount.innerText(), '0', 'the next confirmation reads the durable empty workspace registry');
+  });
+});
+
+test('Data local deletion download delegates once to the portable backup and never confirms deletion', async () => {
+  await withPage(async (page) => {
+    const title = 'Delete dialog download source';
+    await createActiveTask(page, title);
+    const { dialog: settings } = await openSettings(page);
+    const trigger = dataSettings(settings).deleteLocal;
+    await trigger.click();
+    const deletion = localDataDeletionDialog(page);
+    const download = page.waitForEvent('download');
+    await deletion.download.click();
+    const exported = await readDownloadedJson(await download);
+    assert.equal(exported.schemaVersion, 1, 'the destructive dialog uses the shared complete portable-backup provider');
+    assert.ok(exported.planner.tasks.tasks.some((task) => task.title === title), 'the shared download includes the current task');
+    await assert.doesNotReject(deletion.dialog.waitFor({ state: 'visible' }), 'a successful download leaves the final confirmation pending');
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor());
+    assert.equal(await deletion.confirm.isVisible(), true, 'download does not substitute for explicit Delete data confirmation');
+    assert.equal(await settings.getByText(/^Last exported\b/).count(), 1, 'only the successful browser handoff updates the shared export metadata');
+  });
+});
+
+test('Data local deletion backup restores assigned and unassigned MP3 bytes into a clean browser context', async () => {
+  let exported;
+  await withPage(async (page) => {
+    const sourceTitle = 'Delete dialog portable audio source';
+    await createActiveTask(page, sourceTitle);
+    const { dialog: settings } = await openSettings(page);
+    const assignedInput = settings.getByLabel('Add an MP3 sound for Timer ends', { exact: true });
+    await assignedInput.setInputFiles({ name: 'assigned-delete-proof.mp3', mimeType: 'audio/mpeg', buffer: AUDIO_RACE_MP3 });
+    await settings.getByRole('button', { name: 'Use this sound', exact: true }).click();
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      try { return JSON.parse(raw).localSounds?.some((sound) => sound.name === 'assigned-delete-proof.mp3'); } catch { return false; }
+    });
+
+    const unassignedInput = settings.getByLabel('Add an MP3 sound for Pomodoro break ends', { exact: true });
+    await unassignedInput.setInputFiles({ name: 'unassigned-delete-proof.mp3', mimeType: 'audio/mpeg', buffer: AUDIO_RACE_MP3 });
+    await settings.getByRole('button', { name: 'Use this sound', exact: true }).click();
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      try { return JSON.parse(raw).localSounds?.some((sound) => sound.name === 'unassigned-delete-proof.mp3'); } catch { return false; }
+    });
+    await settings.getByLabel('Pomodoro break ends sound', { exact: true }).selectOption('builtin:tap');
+
+    const trigger = dataSettings(settings).deleteLocal;
+    await trigger.click();
+    const deletion = localDataDeletionDialog(page);
+    const download = page.waitForEvent('download');
+    await deletion.download.click();
+    exported = await readDownloadedJson(await download);
+    const assets = exported.audio.assets;
+    assert.equal(assets.length, 2, 'the destructive-dialog export contains both registered custom sounds');
+    assert.deepEqual(assets.map((asset) => asset.name).sort(), ['assigned-delete-proof.mp3', 'unassigned-delete-proof.mp3']);
+    assert.ok(assets.every((asset) => asset.bytesBase64 === AUDIO_RACE_MP3.toString('base64')), 'the destructive-dialog export keeps exact MP3 bytes');
+    const assigned = exported.audio.preferences.selections['timer-ended'];
+    const unassigned = exported.audio.preferences.localSounds.find((sound) => sound.name === 'unassigned-delete-proof.mp3');
+    assert.equal(assigned.kind, 'local', 'the first custom MP3 remains assigned');
+    assert.ok(unassigned && !Object.values(exported.audio.preferences.selections).some((selection) => selection.kind === 'local' && selection.id === unassigned.id), 'the second registered MP3 remains intentionally unassigned');
+  });
+
+  await withPage(async (page) => {
+    assert.equal(await visibleTaskRow(page, 'Delete dialog portable audio source').count(), 0, 'a fresh browser context starts without the source task');
+    const { dialog } = await openSettings(page);
+    const data = dataSettings(dialog);
+    await data.restoreFile.setInputFiles({ name: 'delete-dialog-portable.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(exported)) });
+    await data.review.click();
+    await data.replace.click();
+    await assert.doesNotReject(visibleTaskRow(page, 'Delete dialog portable audio source').waitFor());
+    const restored = await page.evaluate(async () => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      if (!generation) throw new Error('restore did not publish an active planner generation');
+      const preferences = JSON.parse(localStorage.getItem(`timetag-planner:${generation}:timetag-audio-preferences`));
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('timetag-audio');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result);
+      });
+      const sounds = await new Promise((resolve, reject) => {
+        const transaction = db.transaction('backup-sounds', 'readonly');
+        const request = transaction.objectStore('backup-sounds').getAll();
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result);
+      });
+      db.close();
+      return {
+        preferences,
+        sounds: await Promise.all(sounds
+          .filter((sound) => sound.generation === generation)
+          .map(async (sound) => ({ id: sound.soundId, name: sound.name, bytesBase64: btoa(String.fromCharCode(...new Uint8Array(await sound.blob.arrayBuffer()))) }))),
+      };
+    });
+    assert.deepEqual(restored.preferences, exported.audio.preferences, 'clean-context restoration keeps sound IDs, names, and assignments');
+    assert.deepEqual(restored.sounds.sort((a, b) => a.id.localeCompare(b.id)), exported.audio.assets.map(({ id, name, bytesBase64 }) => ({ id, name, bytesBase64 })).sort((a, b) => a.id.localeCompare(b.id)), 'clean-context restoration keeps every registered MP3 byte-for-byte');
+  });
+});
 
 test('Data reset confirmation keeps keyboard focus in its dialog and restores the Settings trigger on Escape', async () => {
   await withPage(async (page) => {

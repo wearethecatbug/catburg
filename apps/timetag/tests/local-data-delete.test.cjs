@@ -1,0 +1,276 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const path = require('node:path');
+
+const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-module.cjs');
+
+const deletion = loadTypeScriptModule(
+  path.join(appRoot, 'src', 'features', 'data', 'delete-local-data.ts'),
+);
+const { canonicalTaskSnapshot } = loadTypeScriptModule(
+  path.join(appRoot, 'src', 'store', 'task.persistence.ts'),
+);
+
+const {
+  captureLocalDeletionConfirmation,
+  deleteLocalPlannerData,
+  recoverPendingLocalDeletion,
+} = deletion;
+
+const ACTIVE = 'timetag-planner-active-generation';
+const DELETION_JOURNAL = 'timetag-planner-local-deletion';
+const TASKS = 'timetag-tasks';
+const WORKSPACES = 'timetag-workspaces';
+
+function task(id, status = 'active', overrides = {}) {
+  return {
+    id,
+    title: `Task ${id}`,
+    workspace: 'client',
+    status,
+    timerMode: 'duration',
+    remainingSec: 600,
+    originalDurationSec: 900,
+    timerStatus: status === 'active' ? 'running' : 'idle',
+    lastTimerUpdateAt: '2026-12-09T12:00:00.000Z',
+    reminders: [],
+    createdAt: '2026-12-09T12:00:00.000Z',
+    updatedAt: '2026-12-09T12:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function scoped(generation, key) {
+  return `timetag-planner:${generation}:${key}`;
+}
+
+function fixtureEntries(generation = 'old-generation') {
+  const snapshot = canonicalTaskSnapshot([
+    task('running'), task('done', 'done'), task('archived', 'archived'),
+  ], []);
+  return new Map([
+    [ACTIVE, generation],
+    [scoped(generation, TASKS), JSON.stringify(snapshot)],
+    [scoped(generation, WORKSPACES), JSON.stringify([{ id: 'work', label: 'Work' }, { id: 'client', label: 'Client' }])],
+    [scoped(generation, 'timetag-theme'), 'classic-dark'],
+    [scoped(generation, 'timetag-audio-preferences'), JSON.stringify({ version: 1, muted: false, volume: 65, selections: {}, localSounds: [] })],
+    [scoped(generation, 'timetag-data-last-exported-at'), '2026-12-09T11:00:00.000Z'],
+    [scoped('retired-generation', TASKS), JSON.stringify(snapshot)],
+    ['timetag-tasks-recovery-123-abc', JSON.stringify(snapshot)],
+    ['foreign-origin-control', 'must-survive'],
+  ]);
+}
+
+function installPlatform(entries, { failMutation = null, failRead = null, failAudioClear = false, locks = true } = {}) {
+  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const priorNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const values = new Map(entries);
+  let audioClearFails = failAudioClear;
+  let mutations = 0;
+  const storage = {
+    get length() { return values.size; },
+    key(index) { return [...values.keys()][index] ?? null; },
+    getItem(key) {
+      if (failRead?.(String(key))) throw new Error('forced storage read failure');
+      return values.has(String(key)) ? values.get(String(key)) : null;
+    },
+    setItem(key, value) {
+      mutations += 1;
+      if (failMutation?.({ method: 'set', key: String(key), mutations })) throw new Error('forced storage failure');
+      values.set(String(key), String(value));
+    },
+    removeItem(key) {
+      mutations += 1;
+      if (failMutation?.({ method: 'remove', key: String(key), mutations })) throw new Error('forced storage failure');
+      values.delete(String(key));
+    },
+  };
+  const stores = new Map([
+    ['sounds', new Map([['assigned', { id: 'assigned', name: 'Assigned.mp3', blob: new Blob(['assigned'], { type: 'audio/mpeg' }) }], ['unassigned', { id: 'unassigned', name: 'Unassigned.mp3', blob: new Blob(['unassigned'], { type: 'audio/mpeg' }) }]])],
+    ['backup-sounds', new Map([[['retired-generation', 'staged'].join('|'), { generation: 'retired-generation', soundId: 'staged' }]])],
+    ['foreign-store', new Map([['foreign', { id: 'foreign' }]])],
+  ]);
+  const database = {
+    objectStoreNames: { contains: (name) => stores.has(name) },
+    close() {},
+    transaction(names) {
+      const requested = Array.isArray(names) ? names : [names];
+      const transaction = { error: null, oncomplete: null, onabort: null, onerror: null };
+      transaction.objectStore = (name) => ({
+        clear() {
+          if (!requested.includes(name) || name === 'foreign-store') throw new Error(`unexpected clear ${name}`);
+          if (audioClearFails) {
+            transaction.error = new Error('forced audio clear failure');
+            setImmediate(() => transaction.onerror?.());
+            return;
+          }
+          stores.get(name).clear();
+        },
+        getAllKeys() {
+          const request = { result: null, error: null, onsuccess: null, onerror: null };
+          queueMicrotask(() => {
+            request.result = [...stores.get(name).keys()].map((key) =>
+              name === 'backup-sounds' ? String(key).split('|') : key,
+            );
+            request.onsuccess?.();
+          });
+          return request;
+        },
+        delete(key) {
+          const stableKey = Array.isArray(key) ? key.join('|') : key;
+          stores.get(name).delete(stableKey);
+        },
+      });
+      setImmediate(() => { if (!transaction.error) transaction.oncomplete?.(); });
+      return transaction;
+    },
+  };
+  const indexedDB = {
+    open() {
+      const request = { result: database, error: null, onsuccess: null, onerror: null, onblocked: null, onupgradeneeded: null };
+      queueMicrotask(() => request.onsuccess?.());
+      return request;
+    },
+  };
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage: storage, indexedDB, dispatchEvent: () => true } });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: locks ? { locks: { request: async (_name, callback) => callback() } } : {},
+  });
+  return {
+    storage, values, stores,
+    allowAudioClear() { audioClearFails = false; },
+    restore() {
+      if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow); else delete globalThis.window;
+      if (priorNavigator) Object.defineProperty(globalThis, 'navigator', priorNavigator); else delete globalThis.navigator;
+    },
+  };
+}
+
+test('deletion counts the whole active snapshot and removes only owned local payloads and both audio stores', async () => {
+  const platform = installPlatform(fixtureEntries());
+  try {
+    const confirmation = await captureLocalDeletionConfirmation();
+    assert.deepEqual(confirmation.counts, { tasks: 3, workspaces: 2 }, 'counts include active, done, archived and only real workspaces');
+    assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'deleted' });
+
+    const active = platform.storage.getItem(ACTIVE);
+    assert.ok(active?.startsWith('delete-'), 'empty successor becomes authoritative');
+    assert.deepEqual(JSON.parse(platform.storage.getItem(scoped(active, WORKSPACES))), [], 'the committed registry is intentionally empty');
+    assert.deepEqual(JSON.parse(platform.storage.getItem(scoped(active, TASKS))).tasks, [], 'no active task survives');
+    assert.equal(platform.storage.getItem(scoped('old-generation', TASKS)), null, 'old active generation is physically removed');
+    assert.equal(platform.storage.getItem(scoped('retired-generation', TASKS)), null, 'retired generation is physically removed');
+    assert.equal(platform.storage.getItem('timetag-tasks-recovery-123-abc'), null, 'raw recovery cannot resurrect tasks');
+    assert.equal(platform.storage.getItem(DELETION_JOURNAL), null, 'success leaves no pending cleanup marker');
+    assert.equal(platform.stores.get('sounds').size, 0, 'assigned and unassigned MP3 records are removed');
+    assert.equal(platform.stores.get('backup-sounds').size, 0, 'staged MP3 records are removed');
+    assert.equal(platform.stores.get('foreign-store').size, 1, 'foreign same-origin IndexedDB data is untouched');
+    assert.equal(platform.storage.getItem('foreign-origin-control'), 'must-survive', 'foreign same-origin storage is untouched');
+  } finally { platform.restore(); }
+});
+
+test('a timer tick keeps confirmation valid, but same-count peer content changes conflict without deleting', async () => {
+  const platform = installPlatform(fixtureEntries());
+  try {
+    const confirmation = await captureLocalDeletionConfirmation();
+    const raw = JSON.parse(platform.storage.getItem(scoped('old-generation', TASKS)));
+    raw.tasks[0].remainingSec = 599;
+    raw.tasks[0].lastTimerUpdateAt = '2026-12-09T12:00:01.000Z';
+    platform.storage.setItem(scoped('old-generation', TASKS), JSON.stringify(raw));
+    assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'deleted' }, 'clock-only maintenance does not starve confirmation');
+  } finally { platform.restore(); }
+
+  const peer = installPlatform(fixtureEntries());
+  try {
+    const confirmation = await captureLocalDeletionConfirmation();
+    const raw = JSON.parse(peer.storage.getItem(scoped('old-generation', TASKS)));
+    raw.tasks[0].title = 'Same-count peer edit';
+    peer.storage.setItem(scoped('old-generation', TASKS), JSON.stringify(raw));
+    const result = await deleteLocalPlannerData(confirmation);
+    assert.equal(result.status, 'conflict');
+    assert.deepEqual(result.confirmation.counts, { tasks: 3, workspaces: 2 }, 'conflict refreshes real counts even when unchanged');
+    assert.equal(peer.storage.getItem(ACTIVE), 'old-generation', 'conflict never publishes deletion');
+    assert.equal(peer.stores.get('sounds').size, 2, 'conflict cannot delete audio');
+  } finally { peer.restore(); }
+});
+
+test('unavailable coordination and pre-commit storage faults fail closed without inventing an empty planner', async () => {
+  const unavailable = installPlatform(fixtureEntries(), { locks: false });
+  try {
+    await assert.rejects(captureLocalDeletionConfirmation(), /coordination/i);
+    assert.equal(unavailable.storage.getItem(ACTIVE), 'old-generation');
+  } finally { unavailable.restore(); }
+
+  const unreadable = installPlatform(fixtureEntries(), { failRead: (key) => key === scoped('old-generation', TASKS) });
+  try {
+    await assert.rejects(captureLocalDeletionConfirmation(), /read failure/);
+    assert.equal(unreadable.storage.getItem(ACTIVE), 'old-generation', 'unreadable data is not represented as zero counts');
+  } finally { unreadable.restore(); }
+
+  const platform = installPlatform(fixtureEntries(), { failMutation: ({ key }) => key === DELETION_JOURNAL });
+  try {
+    const confirmation = await captureLocalDeletionConfirmation();
+    assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'storage-error' });
+    assert.equal(platform.storage.getItem(ACTIVE), 'old-generation', 'failure before the commit signal retains old generation');
+    assert.ok(platform.storage.getItem(scoped('old-generation', TASKS)), 'full predecessor remains readable');
+    assert.equal(platform.stores.get('sounds').size, 2, 'pre-commit failure cannot remove audio');
+  } finally { platform.restore(); }
+});
+
+test('an interruption after staging but before pointer publication is aborted on recovery and requires a fresh confirmation', async () => {
+  const platform = installPlatform(fixtureEntries(), { failMutation: ({ method, key }) => method === 'set' && key === ACTIVE });
+  try {
+    const confirmation = await captureLocalDeletionConfirmation();
+    assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'storage-error' });
+    assert.equal(platform.storage.getItem(ACTIVE), 'old-generation', 'the prior generation remains authoritative before publication');
+    assert.ok(platform.storage.getItem(DELETION_JOURNAL), 'the interrupted staging is observable for recovery');
+    assert.deepEqual(await recoverPendingLocalDeletion(), { status: 'aborted' }, 'recovery discards the unselected staging generation');
+    assert.equal(platform.storage.getItem(DELETION_JOURNAL), null);
+    const replacementConfirmation = await captureLocalDeletionConfirmation();
+    assert.notStrictEqual(replacementConfirmation, confirmation, 'the caller must reacquire explicit confirmation after abort');
+    assert.deepEqual(replacementConfirmation.counts, { tasks: 3, workspaces: 2 });
+    assert.ok(platform.storage.getItem(scoped('old-generation', TASKS)), 'abort preserves the full old snapshot');
+  } finally { platform.restore(); }
+});
+
+test('post-commit audio failure is pending, then recovery preserves new active data while removing only old remnants', async () => {
+  const platform = installPlatform(fixtureEntries(), { failAudioClear: true });
+  try {
+    const confirmation = await captureLocalDeletionConfirmation();
+    assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'cleanup-pending', cause: 'audio' });
+    const successor = platform.storage.getItem(ACTIVE);
+    assert.ok(successor?.startsWith('delete-'));
+    assert.ok(platform.storage.getItem(DELETION_JOURNAL), 'recovery state remains observable after failed cleanup');
+    assert.ok(platform.storage.getItem(scoped('old-generation', TASKS)), 'failure does not masquerade as physically complete cleanup');
+
+    const newSnapshot = canonicalTaskSnapshot([task('new-after-delete')], []);
+    platform.storage.setItem(scoped(successor, TASKS), JSON.stringify(newSnapshot));
+    platform.stores.get('backup-sounds').set([successor, 'new-after-delete'].join('|'), {
+      generation: successor, soundId: 'new-after-delete', name: 'New.mp3', blob: new Blob(['new'], { type: 'audio/mpeg' }),
+    });
+    platform.allowAudioClear();
+    assert.deepEqual(await recoverPendingLocalDeletion(), { status: 'deleted' }, 'retry completes the already committed deletion');
+    assert.ok(platform.storage.getItem(scoped(successor, TASKS)).includes('new-after-delete'), 'retry cannot erase newer successor data');
+    assert.ok(platform.stores.get('backup-sounds').has([successor, 'new-after-delete'].join('|')), 'retry preserves a new active-generation MP3');
+    assert.equal(platform.storage.getItem(scoped('old-generation', TASKS)), null, 'retry removes only predecessor remnants');
+    assert.equal(platform.storage.getItem(DELETION_JOURNAL), null, 'completed retry retires its marker');
+    assert.equal(platform.storage.getItem('foreign-origin-control'), 'must-survive');
+  } finally { platform.restore(); }
+});
+
+test('a tampered cleanup manifest cannot remove active or foreign values during retry', async () => {
+  const platform = installPlatform(fixtureEntries(), { failAudioClear: true });
+  try {
+    const confirmation = await captureLocalDeletionConfirmation();
+    assert.equal((await deleteLocalPlannerData(confirmation)).status, 'cleanup-pending');
+    const successor = platform.storage.getItem(ACTIVE);
+    const journal = JSON.parse(platform.storage.getItem(DELETION_JOURNAL));
+    journal.cleanupKeys.push('foreign-origin-control', scoped(successor, TASKS));
+    platform.storage.setItem(DELETION_JOURNAL, JSON.stringify(journal));
+    platform.allowAudioClear();
+    assert.deepEqual(await recoverPendingLocalDeletion(), { status: 'cleanup-pending', cause: 'storage' });
+    assert.equal(platform.storage.getItem('foreign-origin-control'), 'must-survive');
+    assert.ok(platform.storage.getItem(scoped(successor, TASKS)), 'tampering cannot clear active successor storage');
+    assert.ok(platform.storage.getItem(DELETION_JOURNAL), 'retry remains pending rather than claiming success');
+  } finally { platform.restore(); }
+});
