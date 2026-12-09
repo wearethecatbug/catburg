@@ -251,6 +251,26 @@ export async function discardStagedLocalSounds(
   }
 }
 
+/** Removes legacy/retired audio while preserving records written to the active successor. */
+export async function discardRetiredLocalSounds(activeGeneration: string): Promise<void> {
+  const database = await openAudioDatabase();
+  try {
+    const transaction = database.transaction(
+      [AUDIO_SOUNDS_STORE, AUDIO_BACKUP_SOUNDS_STORE],
+      'readwrite',
+    );
+    transaction.objectStore(AUDIO_SOUNDS_STORE).clear();
+    const staged = transaction.objectStore(AUDIO_BACKUP_SOUNDS_STORE);
+    const keys = await requestResult(staged.getAllKeys());
+    keys.forEach((key) => {
+      if (!Array.isArray(key) || key[0] !== activeGeneration) staged.delete(key);
+    });
+    await transactionDone(transaction);
+  } finally {
+    database.close();
+  }
+}
+
 export async function deleteLocalSound(
   id: string,
   generation: string | null = null,
