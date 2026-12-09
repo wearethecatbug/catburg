@@ -45,6 +45,11 @@ import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord } from '@/domain/reminder.contract';
 import { canonicalTaskSnapshot, decodeTaskStorage, projectTaskReminders, useTaskPersistence, type DecodedTasks, type TaskPersistenceStatus } from './task.persistence';
 import { DEFAULT_WORKSPACES, WORKSPACE_STORAGE_KEY, type WorkspaceEntry } from '@/domain/workspaces';
+import {
+  onPlannerStorageChange,
+  readPlannerValue,
+  writePlannerValue,
+} from '@/features/data/planner-storage';
 
 const EMPTY_DURATION_PAUSE_SAMPLES: ReadonlyMap<string, string> = new Map();
 
@@ -1237,36 +1242,33 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const applyWorkspaceStorage = (initialize: boolean) => {
       try {
-        const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+        const raw = readPlannerValue(WORKSPACE_STORAGE_KEY);
         if (raw === null && initialize) {
-          window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(DEFAULT_WORKSPACES));
+          void writePlannerValue(WORKSPACE_STORAGE_KEY, JSON.stringify(DEFAULT_WORKSPACES))
+            .catch((error) => console.error(`Error setting localStorage key "${WORKSPACE_STORAGE_KEY}":`, error));
         }
         const entries = parseWorkspaceEntries(raw);
         if (entries) applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: entries }, false);
       } catch (error) { console.error(`Error reading localStorage key "${WORKSPACE_STORAGE_KEY}":`, error); }
     };
     applyWorkspaceStorage(true);
-    const onStorage = (event: StorageEvent) => {
-      if (event.storageArea !== window.localStorage || (event.key !== WORKSPACE_STORAGE_KEY && event.key !== null)) return;
+    return onPlannerStorageChange((change) => {
+      // An ordinary task write must not reapply workspace state. A committed
+      // generation activation replaces every planner value, while other
+      // updates are relevant only when they name the workspace registry.
+      if (!change.activated && change.keys.length > 0 && !change.keys.includes(WORKSPACE_STORAGE_KEY)) return;
       applyWorkspaceStorage(false);
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    });
   }, [applyAction, parseWorkspaceEntries]);
 
   useEffect(() => {
     const applyRuntimeStorage = () => {
       try {
-        applyAction({ type: 'SET_TIMER_RUNTIME', payload: readTimerRuntime(window.localStorage.getItem(TIMER_RUNTIME_STORAGE_KEY)) }, false);
+        applyAction({ type: 'SET_TIMER_RUNTIME', payload: readTimerRuntime(readPlannerValue(TIMER_RUNTIME_STORAGE_KEY)) }, false);
       } catch (error) { console.error(`Error reading localStorage key "${TIMER_RUNTIME_STORAGE_KEY}":`, error); }
     };
     applyRuntimeStorage();
-    const onStorage = (event: StorageEvent) => {
-      if (event.storageArea !== window.localStorage || (event.key !== TIMER_RUNTIME_STORAGE_KEY && event.key !== null)) return;
-      applyRuntimeStorage();
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    return onPlannerStorageChange(applyRuntimeStorage);
   }, [applyAction]);
 
   // Accept an external snapshot through the same synchronous owner before the
@@ -1430,8 +1432,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const resetTimer = useCallback((id: string) => dispatchWithIntent({ type: 'RESET_TIMER', payload: { id, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const setTimerRuntime = useCallback((value: TimerRuntime) => {
     if (!isTimerRuntime(value)) return;
-    try { window.localStorage.setItem(TIMER_RUNTIME_STORAGE_KEY, value); }
-    catch (error) { console.error(`Error setting localStorage key "${TIMER_RUNTIME_STORAGE_KEY}":`, error); }
+    void writePlannerValue(TIMER_RUNTIME_STORAGE_KEY, value)
+      .catch((error) => console.error(`Error setting localStorage key "${TIMER_RUNTIME_STORAGE_KEY}":`, error));
     dispatchWithIntent({ type: 'SET_TIMER_RUNTIME', payload: value });
   }, [dispatchWithIntent]);
   const dispatchQueryAction = useCallback((action: TaskAction) => (
@@ -1441,8 +1443,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     dispatchQueryAction({ type: 'SET_WORKSPACE', payload: ws })
   ), [dispatchQueryAction]);
   const setWorkspaceEntries = useCallback((entries: readonly WorkspaceEntry[]) => {
-    try { window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(entries)); }
-    catch (error) { console.error(`Error setting localStorage key "${WORKSPACE_STORAGE_KEY}":`, error); }
+    void writePlannerValue(WORKSPACE_STORAGE_KEY, JSON.stringify(entries))
+      .catch((error) => console.error(`Error setting localStorage key "${WORKSPACE_STORAGE_KEY}":`, error));
     dispatchWithIntent({ type: 'SET_WORKSPACE_ENTRIES', payload: entries });
   }, [dispatchWithIntent]);
   const setFilter = useCallback((f: Partial<FilterState>) => {

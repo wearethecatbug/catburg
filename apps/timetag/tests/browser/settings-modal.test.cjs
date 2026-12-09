@@ -11,6 +11,9 @@ if (!baseUrl) {
 }
 
 const faviconUrl = new URL('/favicon.ico', baseUrl).href;
+// Same short, decodable MP3 fixture used by the portable-backup contract test.
+// It is supplied to Chromium in memory; no fixture file is generated in the checkout.
+const AUDIO_RACE_MP3 = Buffer.from('SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAyAAAAAAAAAAAAAAD/+0DAAAAAAAAAAAAAAAAAAAAAAABYaW5nAAAADwAAAAYAAAUwAJubm5ubm5ubm5ubm5ubm5uvr6+vr6+vr6+vr6+vr6+vr8PDw8PDw8PDw8PDw8PDw8PX19fX19fX19fX19fX19fX1+vr6+vr6+vr6+vr6+vr6+vr/////////////////////wAAAABMYXZjNjMuMS4AAAAAAAAAAAAAAAAkBBQAAAAAAAAFMOeJw3wAAAAAAP/7sMQAAAOoIV20MAApCAyrvzLQAAAQAE9eAAAA7u7ucRwMDAwMDFnmQABwmOHj/8AAEeDYENnAHAIAOBQAAAAAAHSYlpWXJuJbIU9fw7mKIYUDYlAic6QHWE/oTUFd8J6O4Yb8LsSI9Rw/5kXi8ia/CQNFVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQD4cH7QAAAAmZmAEi8dKh6sLwGxSDZWtFN4AABfggCKykxBTUUzLjEwMKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAAgA8AAAAAAVeBcJKinwKBFaTEFNRTMuMTAwqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqgAI4PAAAAAACWWBcElQAH4NAAAp92Gg7tVMQU1FMy4xMDBVVVVVVVUAx2B7wAAAAP96BBKEwEOwNiQlnyehUjy4EJm4A4AoAoAAAAAGlU6xIXSyi0Ii5wwGIQKYDZcUG1pMYqTY/Aucy7/QhWgAkAcGcEYFUJQQAAAAAABLechgymAv8wYszZwKES5v+FBLGIYbH/gaVMBiiaJew4ILSg2gomKHBs+H7hsgntaLJeIVFzDQG8Lj1K/Jw4WUi8a//m4YGjFMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxOaCwyQncdzAgCgdA264ApyFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDE3wPBnBt1wB0kqBODboADpJVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EMTigMGwG3XAFORoKoOuOAWklFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxPgAAuQlbdSwACixhet7MnAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDE/4AK+J9b+aoQCAAANIOAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQ==', 'base64');
 
 async function withPage(run, { fixedTime, clock = false, initScript, initScriptArg } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
@@ -1274,4 +1277,384 @@ test('a pending completion captures its delay while a subsequent completion uses
     await undo.click();
     await assert.doesNotReject(visibleTaskRow(page, secondTitle).waitFor());
   }, { clock: true });
+});
+
+test('a same-tab saved Done keeps its receipt Undo usable after persistence settles', async () => {
+  await withPage(async (page) => {
+    const title = 'Saved same-tab Done can Undo';
+    const row = await createActiveTask(page, title);
+    await row.getByRole('button', { name: 'Mark as done', exact: true }).click();
+
+    await page.waitForFunction((taskTitle) => [...Object.keys(localStorage)].some((key) => {
+      const raw = localStorage.getItem(key);
+      if (!raw) return false;
+      try {
+        const snapshot = JSON.parse(raw);
+        return Array.isArray(snapshot.tasks)
+          && snapshot.tasks.some((task) => task.title === taskTitle && task.status === 'done');
+      } catch {
+        return false;
+      }
+    }), title);
+
+    const receipt = completionReceipt(page, title);
+    await assert.doesNotReject(receipt.waitFor());
+    await receipt.getByRole('button', { name: 'Undo', exact: true }).click();
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor());
+    await page.waitForFunction((taskTitle) => [...Object.keys(localStorage)].some((key) => {
+      const raw = localStorage.getItem(key);
+      if (!raw) return false;
+      try {
+        const snapshot = JSON.parse(raw);
+        return Array.isArray(snapshot.tasks)
+          && snapshot.tasks.some((task) => task.title === taskTitle && task.status === 'active');
+      } catch {
+        return false;
+      }
+    }), title);
+  });
+});
+
+test('pointerless ordinary Audio preferences persist without Web Locks', async () => {
+  await withPage(async (page) => {
+    assert.equal(await page.evaluate(() => navigator.locks), undefined, 'the legacy profile has no Web Locks');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-planner-active-generation')), null, 'ordinary preferences start without a replacement generation');
+
+    let { dialog } = await openSettings(page);
+    const mute = dialog.getByLabel('Mute all TimeTag sounds', { exact: true });
+    const volume = dialog.getByLabel('TimeTag sound volume', { exact: true });
+    const timerEndedSound = dialog.getByLabel('Timer ends sound', { exact: true });
+    await assert.doesNotReject(mute.waitFor({ state: 'visible' }));
+    assert.equal(await mute.isDisabled(), false, 'ordinary Audio preferences remain editable without Web Locks');
+
+    await mute.check();
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      if (!raw) return false;
+      try { return JSON.parse(raw).muted === true; } catch { return false; }
+    });
+    await volume.fill('31');
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      if (!raw) return false;
+      try { return JSON.parse(raw).volume === 31; } catch { return false; }
+    });
+    await timerEndedSound.selectOption('builtin:tap');
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      if (!raw) return false;
+      try {
+        const selection = JSON.parse(raw).selections?.['timer-ended'];
+        return selection?.kind === 'builtin' && selection.id === 'tap';
+      } catch { return false; }
+    });
+
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    assert.equal(await dialog.getByLabel('Mute all TimeTag sounds', { exact: true }).isChecked(), true, 'mute restores from the legacy pointerless store');
+    assert.equal(await dialog.getByLabel('TimeTag sound volume', { exact: true }).inputValue(), '31', 'volume restores from the legacy pointerless store');
+    assert.equal(await dialog.getByLabel('Timer ends sound', { exact: true }).inputValue(), 'builtin:tap', 'selection restores from the legacy pointerless store');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-planner-active-generation')), null, 'ordinary Audio writes do not publish a restore generation');
+  }, {
+    initScript: () => Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined }),
+  });
+});
+
+test('a pointerless concurrent volume edit survives a held local MP3 import', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page);
+    const importInput = dialog.getByLabel('Add an MP3 sound for Timer ends', { exact: true });
+    await importInput.setInputFiles({
+      name: 'race-proof.mp3',
+      mimeType: 'audio/mpeg',
+      buffer: AUDIO_RACE_MP3,
+    });
+    const useSound = dialog.getByRole('button', { name: 'Use this sound', exact: true });
+    await assert.doesNotReject(useSound.waitFor({ state: 'visible' }));
+    await useSound.click();
+    await page.waitForFunction(() => window.__timetagAudioImportHold?.completed === true);
+
+    const volume = dialog.getByLabel('TimeTag sound volume', { exact: true });
+    await volume.fill('29');
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      if (!raw) return false;
+      try { return JSON.parse(raw).volume === 29; } catch { return false; }
+    });
+
+    await page.evaluate(() => window.__timetagAudioImportHold.release());
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-audio-preferences');
+      if (!raw) return false;
+      try {
+        const preferences = JSON.parse(raw);
+        const selected = preferences.selections?.['timer-ended'];
+        return preferences.volume === 29
+          && selected?.kind === 'local'
+          && preferences.localSounds?.some((sound) => sound.id === selected.id && sound.name === 'race-proof.mp3');
+      } catch { return false; }
+    });
+    assert.match(
+      await dialog.getByLabel('Timer ends sound', { exact: true }).inputValue(),
+      /^local:/,
+      'the completed import remains selected after the concurrent preference edit',
+    );
+  }, {
+    initScript: () => {
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+      const nativeTransaction = IDBDatabase.prototype.transaction;
+      let intercepted = false;
+      window.__timetagAudioImportHold = { completed: false, release: () => {} };
+      IDBDatabase.prototype.transaction = function transactionWithHeldCompletion(storeNames, mode, ...rest) {
+        const transaction = nativeTransaction.call(this, storeNames, mode, ...rest);
+        const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+        if (intercepted || mode !== 'readwrite' || !names.includes('sounds')) return transaction;
+        intercepted = true;
+        let completeHandler = null;
+        let released = false;
+        Object.defineProperty(transaction, 'oncomplete', {
+          configurable: true,
+          get: () => completeHandler,
+          set: (handler) => { completeHandler = handler; },
+        });
+        transaction.addEventListener('complete', (event) => {
+          window.__timetagAudioImportHold.completed = true;
+          window.__timetagAudioImportHold.release = () => {
+            if (released) return;
+            released = true;
+            completeHandler?.call(transaction, event);
+          };
+        });
+        return transaction;
+      };
+    },
+  });
+});
+
+function hiddenTimerSeedScript(title) {
+  let visibility = 'visible';
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => visibility !== 'visible' });
+  window.__setTimeTagTestVisibility = (next) => {
+    visibility = next;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  const now = new Date().toISOString();
+  localStorage.setItem('timetag-tasks', JSON.stringify({
+    formatVersion: 1,
+    tasks: [{
+      id: 'hidden-timer-regression-task',
+      title,
+      workspace: 'work',
+      status: 'active',
+      timerMode: 'duration',
+      remainingSec: 3,
+      originalDurationSec: 3,
+      timerStatus: 'running',
+      timerControls: { autoStart: true, autoPlay: false, autoReset: false, allowOverdue: false },
+      reminders: [],
+      createdAt: now,
+      updatedAt: now,
+      lastTimerUpdateAt: now,
+    }],
+    reminders: [],
+  }));
+}
+
+async function waitForHiddenTimerExpiry(page, title) {
+  const row = visibleTaskRow(page, title);
+  await assert.doesNotReject(row.waitFor());
+  await page.evaluate(() => window.__setTimeTagTestVisibility('hidden'));
+  await assert.doesNotReject(row.getByText('Time is up', { exact: true }).waitFor({ timeout: 10_000 }));
+  // The browser-visible expiry establishes the queued event's source state;
+  // alert receipt work is asynchronous and needs one turn before restoration.
+  await page.waitForTimeout(300);
+}
+
+test('a hidden tab flushes a reached timer completion when it becomes visible', async () => {
+  const title = 'Hidden completion control';
+  await withPage(async (page) => {
+    await waitForHiddenTimerExpiry(page, title);
+    await page.evaluate(() => window.__setTimeTagTestVisibility('visible'));
+    await assert.doesNotReject(page.locator('.timetag-toast-card').filter({ hasText: `Timer finished: ${title}` }).waitFor());
+  }, {
+    initScript: hiddenTimerSeedScript,
+    initScriptArg: title,
+  });
+});
+
+test('restore activation discards a hidden timer completion from the replaced snapshot', async () => {
+  const oldTitle = 'Pre-restore hidden completion';
+  const restoredTitle = 'Restored task is current';
+  await withPage(async (page) => {
+    await waitForHiddenTimerExpiry(page, oldTitle);
+
+    const replacement = await page.evaluate((nextTitle) => {
+      const snapshot = JSON.parse(localStorage.getItem('timetag-tasks'));
+      const source = snapshot.tasks[0];
+      const now = new Date().toISOString();
+      return {
+        formatVersion: 1,
+        tasks: [{
+          ...source,
+          id: 'restored-timer-notification-task',
+          title: nextTitle,
+          remainingSec: 300,
+          originalDurationSec: 300,
+          timerStatus: 'idle',
+          lastTimerUpdateAt: undefined,
+          pausedTimerRemainderMs: undefined,
+          createdAt: now,
+          updatedAt: now,
+        }],
+        reminders: [],
+      };
+    }, restoredTitle);
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      await peer.evaluate((snapshot) => {
+        const generation = 'restore-hidden-timer-regression';
+        localStorage.setItem(`timetag-planner:${generation}:timetag-tasks`, JSON.stringify(snapshot));
+        localStorage.setItem('timetag-planner-active-generation', generation);
+      }, replacement);
+      await assert.doesNotReject(visibleTaskRow(page, restoredTitle).waitFor());
+      assert.equal(await visibleTaskRow(page, oldTitle).count(), 0, 'the activated generation replaces the old task before foreground delivery');
+      await page.evaluate(() => window.__setTimeTagTestVisibility('visible'));
+      await page.waitForTimeout(500);
+      assert.equal(await page.locator('.timetag-toast-card').filter({ hasText: `Timer finished: ${oldTitle}` }).count(), 0, 'a completion queued before restore must not leak from the replaced snapshot');
+    } finally {
+      await peer.close();
+    }
+  }, {
+    initScript: hiddenTimerSeedScript,
+    initScriptArg: oldTitle,
+  });
+});
+
+test('a durable restore pointer suppresses a pending foreground visual receipt before its storage listener runs', async () => {
+  const oldTitle = 'Foreground receipt before restore';
+  const restoredTitle = 'Foreground receipt after restore';
+  await withPage(async (page) => {
+    const row = visibleTaskRow(page, oldTitle);
+    await assert.doesNotReject(row.waitFor());
+    await assert.doesNotReject(row.getByText('Time is up', { exact: true }).waitFor({ timeout: 10_000 }));
+    await page.waitForFunction(() => window.__timetagRestoreReceiptRace?.receiptCompletionHeld === true);
+
+    const replacement = await page.evaluate((nextTitle) => {
+      const snapshot = JSON.parse(localStorage.getItem('timetag-tasks'));
+      const source = snapshot.tasks[0];
+      const now = new Date().toISOString();
+      return {
+        formatVersion: 1,
+        tasks: [{
+          ...source,
+          id: 'foreground-restored-timer-task',
+          title: nextTitle,
+          remainingSec: 300,
+          originalDurationSec: 300,
+          timerStatus: 'idle',
+          lastTimerUpdateAt: undefined,
+          pausedTimerRemainderMs: undefined,
+          createdAt: now,
+          updatedAt: now,
+        }],
+        reminders: [],
+      };
+    }, restoredTitle);
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      await peer.evaluate((snapshot) => {
+        const generation = 'restore-foreground-receipt-race';
+        localStorage.setItem(`timetag-planner:${generation}:timetag-tasks`, JSON.stringify(snapshot));
+        localStorage.setItem('timetag-planner-active-generation', generation);
+      }, replacement);
+      await page.waitForFunction(() => localStorage.getItem('timetag-planner-active-generation') === 'restore-foreground-receipt-race');
+      await page.waitForFunction(() => window.__timetagRestoreReceiptRace?.deferredStorageCallbacks > 0);
+      await page.evaluate(() => window.__timetagRestoreReceiptRace.releaseReceipt());
+      await page.waitForTimeout(500);
+      assert.equal(
+        await page.locator('.timetag-toast-card').filter({ hasText: `Timer finished: ${oldTitle}` }).count(),
+        0,
+        'a visual receipt must recheck the durable restore pointer even before the foreground storage listener is released',
+      );
+      await page.evaluate(() => window.__timetagRestoreReceiptRace.releaseStorageCallbacks());
+      await assert.doesNotReject(visibleTaskRow(page, restoredTitle).waitFor());
+    } finally {
+      await peer.close();
+    }
+  }, {
+    initScript: (title) => {
+      const state = {
+        deferredStorageCallbacks: 0,
+        receiptCompletionHeld: false,
+        releaseReceipt: () => {},
+        releaseStorageCallbacks: () => {},
+      };
+      window.__timetagRestoreReceiptRace = state;
+
+      const nativeAddEventListener = window.addEventListener.bind(window);
+      const deferred = [];
+      let holdStorageCallbacks = true;
+      window.addEventListener = function addDeferredStorageListener(type, listener, options) {
+        if (type !== 'storage') return nativeAddEventListener(type, listener, options);
+        return nativeAddEventListener(type, function deferStorageListener(event) {
+          if (!holdStorageCallbacks) return listener.call(this, event);
+          state.deferredStorageCallbacks += 1;
+          deferred.push(() => listener.call(this, event));
+        }, options);
+      };
+      state.releaseStorageCallbacks = () => {
+        holdStorageCallbacks = false;
+        deferred.splice(0).forEach((callback) => callback());
+      };
+
+      const nativeTransaction = IDBDatabase.prototype.transaction;
+      let intercepted = false;
+      IDBDatabase.prototype.transaction = function holdVisualReceiptCompletion(storeNames, mode, ...rest) {
+        const transaction = nativeTransaction.call(this, storeNames, mode, ...rest);
+        const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+        if (intercepted || mode !== 'readwrite' || !names.includes('visual-receipts')) return transaction;
+        intercepted = true;
+        let completionHandler = null;
+        let released = false;
+        Object.defineProperty(transaction, 'oncomplete', {
+          configurable: true,
+          get: () => completionHandler,
+          set: (handler) => { completionHandler = handler; },
+        });
+        transaction.addEventListener('complete', (event) => {
+          state.receiptCompletionHeld = true;
+          state.releaseReceipt = () => {
+            if (released) return;
+            released = true;
+            completionHandler?.call(transaction, event);
+          };
+        });
+        return transaction;
+      };
+      const now = new Date().toISOString();
+      localStorage.setItem('timetag-tasks', JSON.stringify({
+        formatVersion: 1,
+        tasks: [{
+          id: 'foreground-timer-regression-task',
+          title,
+          workspace: 'work',
+          status: 'active',
+          timerMode: 'duration',
+          remainingSec: 3,
+          originalDurationSec: 3,
+          timerStatus: 'running',
+          timerControls: { autoStart: true, autoPlay: false, autoReset: false, allowOverdue: false },
+          reminders: [],
+          createdAt: now,
+          updatedAt: now,
+          lastTimerUpdateAt: now,
+        }],
+        reminders: [],
+      }));
+    },
+    initScriptArg: oldTitle,
+  });
 });

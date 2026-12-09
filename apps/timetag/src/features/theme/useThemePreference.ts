@@ -2,6 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { DEFAULT_TIMER_PRESET_SETTINGS, DURATION_PRESETS, normalizeTimerPresetSettings, type TimerPresetSettings } from '@/domain/timer.presets';
+import {
+  onPlannerStorageChange,
+  readPlannerSnapshot,
+  writePlannerValues,
+  type PlannerStoredValues,
+} from '@/features/data/planner-storage';
 
 export const THEME_OPTIONS = [
   { id: 'classic-light', label: 'Classic Light' },
@@ -41,6 +47,17 @@ export const DEFAULT_DURATION_STORAGE_KEY = 'timetag-default-duration-minutes';
 export const AUTO_START_NEW_TASKS_STORAGE_KEY = 'timetag-auto-start-new-tasks';
 export const TIMER_MODE_PREFERENCES_STORAGE_KEY = 'timetag-timer-mode-preferences';
 export const TIMER_PRESET_SETTINGS_STORAGE_KEY = 'timetag-timer-preset-settings';
+
+const THEME_PREFERENCE_KEYS = [
+  APPEARANCE_STORAGE_KEY,
+  DENSITY_STORAGE_KEY,
+  NIGHT_SHIFT_LAMP_STORAGE_KEY,
+  ANIMATIONS_STORAGE_KEY,
+  DEFAULT_DURATION_STORAGE_KEY,
+  AUTO_START_NEW_TASKS_STORAGE_KEY,
+  TIMER_MODE_PREFERENCES_STORAGE_KEY,
+  TIMER_PRESET_SETTINGS_STORAGE_KEY,
+] as const;
 
 const DEFAULT_APPEARANCE: Appearance = 'classic-light';
 const DEFAULT_DENSITY: Density = 'comfortable';
@@ -141,12 +158,10 @@ function resolveTheme(appearance: Appearance, isSystemDark: boolean): ThemeId {
   return isSystemDark ? 'classic-dark' : 'classic-light';
 }
 
-function writePreference(key: string, value: string) {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // The live in-memory preference remains available when browser storage is unavailable.
-  }
+function writePreferences(values: PlannerStoredValues) {
+  void writePlannerValues(values).catch(() => {
+    // The live in-memory preference remains available when safe storage is unavailable.
+  });
 }
 
 /** Restores planner preferences after the deterministic first render. */
@@ -164,141 +179,78 @@ export function useThemePreference() {
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     setSystemDark(media.matches);
-    const applyStoredAppearance = (storage: Storage) => {
-      const storedAppearance = storage.getItem(APPEARANCE_STORAGE_KEY);
-      setAppearance(isAppearance(storedAppearance) ? storedAppearance : DEFAULT_APPEARANCE);
-    };
-    const applyStoredDensity = (storage: Storage) => {
-      const storedDensity = storage.getItem(DENSITY_STORAGE_KEY);
-      setDensity(isDensity(storedDensity) ? storedDensity : DEFAULT_DENSITY);
-    };
-    const applyStoredLamp = (storage: Storage) => {
-      setNightShiftLampOn(parseLamp(storage.getItem(NIGHT_SHIFT_LAMP_STORAGE_KEY)));
-    };
-    const applyStoredAnimations = (storage: Storage) => {
-      try {
-        setAnimations(parseAnimations(storage.getItem(ANIMATIONS_STORAGE_KEY)));
-      } catch {
-        setAnimations(DEFAULT_ANIMATIONS);
-      }
-    };
-    const applyStoredDuration = (storage: Storage) => {
-      setDefaultDurationMin(parseDefaultDuration(storage.getItem(DEFAULT_DURATION_STORAGE_KEY)));
-    };
-    const applyStoredAutoStartNewTasks = (storage: Storage) => {
-      setAutoStartNewTasks(parseAutoStartNewTasks(storage.getItem(AUTO_START_NEW_TASKS_STORAGE_KEY)));
-    };
-    const applyStoredTimerModePreferences = (storage: Storage) => {
-      setTimerModePreferences(parseTimerModePreferences(storage.getItem(TIMER_MODE_PREFERENCES_STORAGE_KEY)));
-    };
-    const applyStoredTimerPresetSettings = (storage: Storage, durationMinutes = parseDefaultDuration(storage.getItem(DEFAULT_DURATION_STORAGE_KEY))) => {
-      setTimerPresetSettings(parseTimerPresetSettings(storage.getItem(TIMER_PRESET_SETTINGS_STORAGE_KEY), durationMinutes));
-    };
-    const applyStoredPreferences = (storage: Storage) => {
-      const storedAppearance = storage.getItem(APPEARANCE_STORAGE_KEY);
-      const storedDensity = storage.getItem(DENSITY_STORAGE_KEY);
-      const storedLamp = storage.getItem(NIGHT_SHIFT_LAMP_STORAGE_KEY);
-      const storedDuration = storage.getItem(DEFAULT_DURATION_STORAGE_KEY);
-      const storedAutoStartNewTasks = storage.getItem(AUTO_START_NEW_TASKS_STORAGE_KEY);
-      const storedTimerModePreferences = storage.getItem(TIMER_MODE_PREFERENCES_STORAGE_KEY);
+    const applyStoredPreferences = () => {
+      const stored = readPlannerSnapshot(THEME_PREFERENCE_KEYS);
+      const storedAppearance = stored[APPEARANCE_STORAGE_KEY];
+      const storedDensity = stored[DENSITY_STORAGE_KEY];
+      const storedLamp = stored[NIGHT_SHIFT_LAMP_STORAGE_KEY];
+      const storedDuration = stored[DEFAULT_DURATION_STORAGE_KEY];
+      const storedAutoStartNewTasks = stored[AUTO_START_NEW_TASKS_STORAGE_KEY];
+      const storedTimerModePreferences = stored[TIMER_MODE_PREFERENCES_STORAGE_KEY];
       setAppearance(isAppearance(storedAppearance) ? storedAppearance : DEFAULT_APPEARANCE);
       setDensity(isDensity(storedDensity) ? storedDensity : DEFAULT_DENSITY);
       setNightShiftLampOn(parseLamp(storedLamp));
       setDefaultDurationMin(parseDefaultDuration(storedDuration));
       setAutoStartNewTasks(parseAutoStartNewTasks(storedAutoStartNewTasks));
       setTimerModePreferences(parseTimerModePreferences(storedTimerModePreferences));
-      setTimerPresetSettings(parseTimerPresetSettings(storage.getItem(TIMER_PRESET_SETTINGS_STORAGE_KEY), parseDefaultDuration(storedDuration)));
-      applyStoredAnimations(storage);
+      setTimerPresetSettings(parseTimerPresetSettings(stored[TIMER_PRESET_SETTINGS_STORAGE_KEY], parseDefaultDuration(storedDuration)));
+      setAnimations(parseAnimations(stored[ANIMATIONS_STORAGE_KEY]));
     };
 
-    try {
-      applyStoredPreferences(window.localStorage);
-    } catch {
-      // Deterministic defaults remain usable in restricted browser contexts.
-    }
+    applyStoredPreferences();
 
     const updateSystemTheme = () => setSystemDark(media.matches);
-    const updateFromPeer = (event: StorageEvent) => {
-      try {
-        const storage = window.localStorage;
-        if (event.storageArea !== storage) return;
-        if (event.key === null) {
-          applyStoredPreferences(storage);
-          return;
-        }
-        if (event.key === APPEARANCE_STORAGE_KEY) {
-          applyStoredAppearance(storage);
-        }
-        if (event.key === DENSITY_STORAGE_KEY) {
-          applyStoredDensity(storage);
-        }
-        if (event.key === NIGHT_SHIFT_LAMP_STORAGE_KEY) {
-          applyStoredLamp(storage);
-        }
-        if (event.key === ANIMATIONS_STORAGE_KEY) {
-          applyStoredAnimations(storage);
-        }
-        if (event.key === DEFAULT_DURATION_STORAGE_KEY) {
-          applyStoredDuration(storage);
-          applyStoredTimerPresetSettings(storage);
-        }
-        if (event.key === AUTO_START_NEW_TASKS_STORAGE_KEY) {
-          applyStoredAutoStartNewTasks(storage);
-        }
-        if (event.key === TIMER_MODE_PREFERENCES_STORAGE_KEY) {
-          applyStoredTimerModePreferences(storage);
-        }
-        if (event.key === TIMER_PRESET_SETTINGS_STORAGE_KEY) applyStoredTimerPresetSettings(storage);
-      } catch {
-        // The current in-memory preferences remain usable when storage reads fail.
-        return;
+    const stopStorageChanges = onPlannerStorageChange((change) => {
+      if (change.keys.length === 0 || change.keys.some((key) => THEME_PREFERENCE_KEYS.includes(key as typeof THEME_PREFERENCE_KEYS[number]))) {
+        applyStoredPreferences();
       }
-    };
+    });
 
     media.addEventListener('change', updateSystemTheme);
-    window.addEventListener('storage', updateFromPeer);
     return () => {
       media.removeEventListener('change', updateSystemTheme);
-      window.removeEventListener('storage', updateFromPeer);
+      stopStorageChanges();
     };
   }, []);
 
   const selectAppearance = useCallback((nextAppearance: Appearance) => {
     setAppearance(nextAppearance);
-    writePreference(APPEARANCE_STORAGE_KEY, nextAppearance);
+    writePreferences({ [APPEARANCE_STORAGE_KEY]: nextAppearance });
   }, []);
   const selectDensity = useCallback((nextDensity: Density) => {
     setDensity(nextDensity);
-    writePreference(DENSITY_STORAGE_KEY, nextDensity);
+    writePreferences({ [DENSITY_STORAGE_KEY]: nextDensity });
   }, []);
   const selectNightShiftLamp = useCallback((enabled: boolean) => {
     setNightShiftLampOn(enabled);
-    writePreference(NIGHT_SHIFT_LAMP_STORAGE_KEY, enabled ? 'on' : 'off');
+    writePreferences({ [NIGHT_SHIFT_LAMP_STORAGE_KEY]: enabled ? 'on' : 'off' });
   }, []);
   const selectAnimations = useCallback((nextAnimations: Animations) => {
     setAnimations(nextAnimations);
-    writePreference(ANIMATIONS_STORAGE_KEY, nextAnimations);
+    writePreferences({ [ANIMATIONS_STORAGE_KEY]: nextAnimations });
   }, []);
   const selectDefaultDuration = useCallback((minutes: number) => {
     if (!SAVED_DURATION_MINUTES.includes(minutes)) return;
     const normalizedPresetSettings = normalizeTimerPresetSettings(timerPresetSettings, minutes);
     setDefaultDurationMin(minutes);
-    writePreference(DEFAULT_DURATION_STORAGE_KEY, String(minutes));
     setTimerPresetSettings(normalizedPresetSettings);
-    writePreference(TIMER_PRESET_SETTINGS_STORAGE_KEY, JSON.stringify(normalizedPresetSettings));
+    writePreferences({
+      [DEFAULT_DURATION_STORAGE_KEY]: String(minutes),
+      [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(normalizedPresetSettings),
+    });
   }, [timerPresetSettings]);
   const selectAutoStartNewTasks = useCallback((enabled: boolean) => {
     setAutoStartNewTasks(enabled);
-    writePreference(AUTO_START_NEW_TASKS_STORAGE_KEY, enabled ? 'on' : 'off');
+    writePreferences({ [AUTO_START_NEW_TASKS_STORAGE_KEY]: enabled ? 'on' : 'off' });
   }, []);
   const selectTimerModePreferences = useCallback((nextPreferences: TimerModePreferences) => {
     setTimerModePreferences(nextPreferences);
-    writePreference(TIMER_MODE_PREFERENCES_STORAGE_KEY, JSON.stringify(nextPreferences));
+    writePreferences({ [TIMER_MODE_PREFERENCES_STORAGE_KEY]: JSON.stringify(nextPreferences) });
   }, []);
   const selectTimerPresetSettings = useCallback((nextSettings: TimerPresetSettings) => {
     const normalized = normalizeTimerPresetSettings(nextSettings, defaultDurationMin);
     setTimerPresetSettings(normalized);
-    writePreference(TIMER_PRESET_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    writePreferences({ [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(normalized) });
   }, [defaultDurationMin]);
 
   return {

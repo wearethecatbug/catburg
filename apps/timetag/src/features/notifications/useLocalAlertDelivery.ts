@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { nextFutureOccurrence, type ReminderRecord, type ReminderSchedule } from '@/domain/reminder.contract';
 import type { Task } from '@/domain/task.types';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
+import { getActivePlannerGenerationStrict, onPlannerStorageChange } from '@/features/data/planner-storage';
 import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation, type LocalAlertEvent } from './notification-events';
 import type { NotificationPreferences } from './useNotificationPreferences';
 
@@ -171,6 +172,11 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   const consumedOnceRef = useRef(new Set<string>());
   const hiddenReminderEventsRef = useRef(new Map<string, QueuedVisualEvent>());
   const hiddenTimerEventsRef = useRef(new Map<string, QueuedVisualEvent>());
+  const deliveryGenerationRef = useRef(0);
+  // This is deliberately an observed generation, not a fresh pointer read at
+  // delivery time. A callback created from the preceding snapshot must not
+  // adopt a replacement that committed before this tab received activation.
+  const observedPlannerGenerationRef = useRef<string | null | undefined>(undefined);
   const flushDeferredRemindersRef = useRef<() => void>(() => {});
   const storageFailureNotifiedRef = useRef(false);
   const focusWorking = tasks.some((task) => task.status === 'active' && task.timerMode === 'pomodoro' && task.timerStatus === 'running' && task.pomodoro?.isBreak === false);
@@ -180,6 +186,35 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     deliveryPolicy.current = { preferences, focusWorking };
     return () => { deliveryPolicy.current = null; };
   }, [preferences, focusWorking]);
+  useEffect(() => {
+    try {
+      observedPlannerGenerationRef.current = getActivePlannerGenerationStrict();
+    } catch {
+      // A denied read is not evidence of the legacy generation. Delivery
+      // callbacks stay fail-closed until a later activation is observed.
+      observedPlannerGenerationRef.current = undefined;
+    }
+    return onPlannerStorageChange((change) => {
+      if (!change.activated) return;
+      observedPlannerGenerationRef.current = change.generation;
+      // A complete import may replace this tab's records with occurrences from
+      // before activation. Keep durable receipts, but discard only tab-local
+      // schedule/hidden-event caches and observe the restored snapshot from now.
+      openedAtRef.current = Date.now();
+      localSchedulesRef.current.clear();
+      hiddenReminderEventsRef.current.clear();
+      hiddenTimerEventsRef.current.clear();
+      deliveryGenerationRef.current += 1;
+    });
+  }, []);
+  const isCurrentDelivery = useCallback((deliveryGeneration: number, plannerGeneration: string | null | undefined) => {
+    if (deliveryGeneration !== deliveryGenerationRef.current || plannerGeneration === undefined) return false;
+    try {
+      return getActivePlannerGenerationStrict() === plannerGeneration;
+    } catch {
+      return false;
+    }
+  }, []);
   const queueTimerVisual = useCallback((event: LocalAlertEvent, claimed: boolean) => {
     const key = event.taskId ?? event.id;
     const queued = hiddenTimerEventsRef.current.get(key);
@@ -196,19 +231,22 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     }
   }, []);
   const deliver = useCallback(async (event: LocalAlertEvent) => {
+    const deliveryGeneration = deliveryGenerationRef.current;
+    const plannerGeneration = observedPlannerGenerationRef.current;
     const setting = preferences.alerts[event.kind];
     if (!setting || (!setting.visual && !setting.sound && !setting.system)) return false;
     const occurredAt = Date.parse(event.occurredAt ?? '');
     const deliveryWindow = event.kind === 'reminder-due' ? TIMELY_REMINDER_WINDOW_MS : RECEIPT_TTL_MS;
     function channelAllowed(channel: 'sound' | 'system') {
+      if (!isCurrentDelivery(deliveryGeneration, plannerGeneration)) return false;
       const current = deliveryPolicy.current;
       if (!current?.preferences.alerts[event.kind][channel]) return false;
       if (current.preferences.focusMode && current.focusWorking && event.kind === 'reminder-due') return false;
       return !Number.isFinite(occurredAt) || Date.now() - occurredAt <= deliveryWindow;
     }
-    if (setting.visual) {
+    if (setting.visual && isCurrentDelivery(deliveryGeneration, plannerGeneration)) {
       void claimVisualAlert(event.id, true).then((claimed) => {
-        if (!claimed) return;
+        if (!claimed || !isCurrentDelivery(deliveryGeneration, plannerGeneration)) return;
         if (document.visibilityState === 'visible') {
           showToast(event.title);
           return;
@@ -233,6 +271,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     // Preparing a local MP3 can await IndexedDB and decoding. Keep that work
     // outside the global receipt lock so unrelated notices keep their window.
     await withDeliveryLock(async () => {
+      if (!isCurrentDelivery(deliveryGeneration, plannerGeneration)) return 'stale';
       const now = Date.now();
       const soundReceipt = `sound:${event.id}`;
       const systemReceipt = `system:${event.id}`;
@@ -241,6 +280,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       const pendingSystemReceipt = `pending:${systemReceipt}`;
       const pendingAudibleReceipt = `pending:${audibleReceipt}`;
       const outcome = await withReceiptDatabase(async (database) => {
+        if (!isCurrentDelivery(deliveryGeneration, plannerGeneration)) return 'stale';
         // Read the legacy bridge only after the native receipt store is open,
         // while the shared lock is held, so older renderers have the best
         // chance to publish their receipt before this renderer decides.
@@ -250,7 +290,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           && channelAllowed('sound')
           && legacy[soundReceipt] === undefined
           && legacy[audibleReceipt] === undefined;
-        const shouldSendSystem = systemRequested && legacy[systemReceipt] === undefined;
+        const shouldSendSystem = systemRequested && channelAllowed('system') && legacy[systemReceipt] === undefined;
         if (!shouldPlayTone && !shouldSendSystem) return 'duplicate';
         const id = `channels:${event.id}`;
         let toneReserved = false;
@@ -264,6 +304,12 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           return { id, at: now, sound: previous?.sound ?? false, system: previous?.system ?? false, pending: true };
         });
         if (!reservation) return 'duplicate';
+        if (!isCurrentDelivery(deliveryGeneration, plannerGeneration)) {
+          try {
+            await updateReceipt(database, id, () => ({ ...reservation, pending: false }));
+          } catch { /* A stale callback must not turn cleanup failure into delivery. */ }
+          return 'stale';
+        }
         const pendingLegacy = {
           ...legacy,
           ...(toneReserved ? { [pendingSoundReceipt]: now } : {}),
@@ -277,7 +323,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           return 'legacy-write-failed';
         }
         let appTonePlayed = false;
-        if (toneReserved && preparedAlert) {
+        if (toneReserved && preparedAlert && channelAllowed('sound')) {
           try { appTonePlayed = preparedAlert(() => channelAllowed('sound')); } catch { /* System delivery remains available. */ }
         }
         let systemDelivered = false;
@@ -317,7 +363,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         return 'delivered';
       });
       if (outcome === null || outcome === 'legacy-write-failed') {
-        if (systemRequested && !storageFailureNotifiedRef.current) {
+        if (systemRequested && channelAllowed('system') && !storageFailureNotifiedRef.current) {
           storageFailureNotifiedRef.current = true;
           showToast('System notifications are temporarily unavailable because browser storage could not be used.');
         }
@@ -325,7 +371,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       }
       if (outcome === 'delivered' || outcome === 'duplicate') storageFailureNotifiedRef.current = false;
     });
-  }, [canPlayAlert, prepareAlert, preferences, queueTimerVisual, showToast]);
+  }, [canPlayAlert, isCurrentDelivery, prepareAlert, preferences, queueTimerVisual, showToast]);
 
   useEffect(() => {
     const previous = previousTasksRef.current;
@@ -369,6 +415,9 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     };
     const flushHiddenReminders = () => {
       if (document.visibilityState !== 'visible') return;
+      const deliveryGeneration = deliveryGenerationRef.current;
+      const plannerGeneration = observedPlannerGenerationRef.current;
+      if (!isCurrentDelivery(deliveryGeneration, plannerGeneration)) return;
       const reminderPending = [...hiddenReminderEventsRef.current.values()]
         .filter(({ event }) => preferences.alerts[event.kind].visual);
       const timerPending = [...hiddenTimerEventsRef.current.values()]
@@ -398,7 +447,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         claimReminders(),
         Promise.all(timerPending.map(async (queued) => ({ queued, claimed: await claimQueuedVisual(queued) }))),
       ]).then(([reminderResults, timerResults]) => {
-        if (document.visibilityState !== 'visible') return;
+        if (document.visibilityState !== 'visible' || !isCurrentDelivery(deliveryGeneration, plannerGeneration)) return;
         const presented = [...reminderResults, ...timerResults].filter(({ queued, claimed }) => {
           const { event } = queued;
           const queue = event.kind === 'reminder-due' ? hiddenReminderEventsRef.current : hiddenTimerEventsRef.current;
@@ -426,7 +475,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       window.removeEventListener('storage', discardPeerVisualReceipt);
       flushDeferredRemindersRef.current = () => {};
     };
-  }, [preferences.alerts, showToast]);
+  }, [isCurrentDelivery, preferences.alerts, showToast]);
 
   useEffect(() => {
     const checkReminders = () => {

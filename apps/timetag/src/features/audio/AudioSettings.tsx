@@ -65,10 +65,13 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
     stopPreview();
   }, [stopPreview]);
 
-  const updatePreference = (action: () => void, failure: string) => {
+  const updatePreference = async (
+    action: () => Promise<void>,
+    failure: string,
+  ) => {
     setError(null);
     setFeedback(null);
-    try { action(); }
+    try { await action(); }
     catch { setError(failure); }
   };
 
@@ -110,7 +113,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
 
   const handleMuteChange = (muted: boolean) => {
     if (muted) previewSequenceRef.current += 1;
-    updatePreference(() => update({ muted }), 'Sound preference could not be saved.');
+    void updatePreference(() => update({ muted }), 'Sound preference could not be saved.');
   };
 
   const handleUseStagedSound = async () => {
@@ -143,7 +146,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
     <section className="timetag-settings-group" aria-labelledby="timetag-audio-controls">
       <h4 id="timetag-audio-controls">TimeTag sounds</h4>
       <label className="timetag-settings-row timetag-settings-toggle"><span>Mute all TimeTag sounds</span><input type="checkbox" checked={preferences.muted} disabled={!ready} onChange={(event) => handleMuteChange(event.target.checked)} /></label>
-      <label className="timetag-settings-row"><span>Volume <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} disabled={!ready} onChange={(event) => updatePreference(() => update({ volume: Number(event.target.value) }), 'Sound preference could not be saved.')} aria-label="TimeTag sound volume" /></label>
+      <label className="timetag-settings-row"><span>Volume <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} disabled={!ready} onChange={(event) => { void updatePreference(() => update({ volume: Number(event.target.value) }), 'Sound preference could not be saved.'); }} aria-label="TimeTag sound volume" /></label>
       <p className="timetag-settings-hint">This controls sounds played inside TimeTag. System notifications use your device settings and may be silent.</p>
     </section>
     <section className="timetag-settings-group" aria-label="Choose sounds for alert events">
@@ -156,7 +159,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
           <legend>{label}</legend>
           <p className={styles.fileNote}>{help}</p>
           <div className={styles.controlRow}>
-            <select aria-label={`${label} sound`} value={selectionValue(selection)} disabled={!ready || isSaving} onChange={(event) => updatePreference(() => selectSound(kind, selectionFromValue(event.target.value)), 'Sound preference could not be saved.')}>
+            <select aria-label={`${label} sound`} value={selectionValue(selection)} disabled={!ready || isSaving} onChange={(event) => { void updatePreference(() => selectSound(kind, selectionFromValue(event.target.value)), 'Sound preference could not be saved.'); }}>
               <option value="none">No sound</option>
               {BUILTIN_SOUNDS.map((sound) => <option key={sound.id} value={`builtin:${sound.id}`}>{sound.label}</option>)}
               {preferences.localSounds.map((sound) => <option key={sound.id} value={`local:${sound.id}`}>{sound.name}</option>)}
