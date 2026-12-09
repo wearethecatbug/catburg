@@ -78,42 +78,47 @@ function openDatabase(dataDir) {
     timeout: 5000,
     defensive: true,
   });
-  database.exec(`
-    PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS accounts (
-      id TEXT PRIMARY KEY,
-      email TEXT NOT NULL UNIQUE,
-      password_salt TEXT NOT NULL,
-      password_hash TEXT NOT NULL,
-      email_verified_at INTEGER,
-      created_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS verification_tokens (
-      id TEXT PRIMARY KEY,
-      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-      token_hash TEXT NOT NULL UNIQUE,
-      expires_at INTEGER NOT NULL,
-      invalidated_at INTEGER,
-      redeemed_at INTEGER,
-      created_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS verification_tokens_account_active ON verification_tokens(account_id, redeemed_at, invalidated_at);
-    CREATE TABLE IF NOT EXISTS sessions (
-      id TEXT PRIMARY KEY,
-      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-      token_hash TEXT NOT NULL UNIQUE,
-      expires_at INTEGER NOT NULL,
-      revoked_at INTEGER,
-      created_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS local_email_outbox (
-      id TEXT PRIMARY KEY,
-      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-      recipient_email TEXT NOT NULL,
-      verification_url TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    ) STRICT;
-  `);
+  try {
+    database.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        password_salt TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        email_verified_at INTEGER,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS verification_tokens (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at INTEGER NOT NULL,
+        invalidated_at INTEGER,
+        redeemed_at INTEGER,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS verification_tokens_account_active ON verification_tokens(account_id, redeemed_at, invalidated_at);
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS local_email_outbox (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        recipient_email TEXT NOT NULL,
+        verification_url TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+    `);
+  } catch (error) {
+    try { database.close(); } catch { /* preserve schema initialization failure */ }
+    throw error;
+  }
   return database;
 }
 
@@ -177,8 +182,9 @@ function createAuthService({ origin, dataDir, now = () => Date.now(), random = r
   function verify({ email, token }) {
     const normalizedEmail = normalizeEmail(email);
     if (!normalizedEmail || typeof token !== 'string' || token.length < 32 || token.length > 128) return { state: 'verification-unavailable' };
-    const timestamp = now();
     return withTransaction((connection) => {
+      // Read time after BEGIN IMMEDIATE so expiry is evaluated at redemption.
+      const timestamp = now();
       const account = connection.prepare('SELECT id, email_verified_at FROM accounts WHERE email = ?').get(normalizedEmail);
       if (!account || account.email_verified_at !== null) return { state: 'verification-unavailable' };
       const claimed = connection.prepare('UPDATE verification_tokens SET redeemed_at = ? WHERE account_id = ? AND token_hash = ? AND redeemed_at IS NULL AND invalidated_at IS NULL AND expires_at > ?').run(timestamp, account.id, digest(token), timestamp);

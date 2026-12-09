@@ -79,6 +79,26 @@ async function runChildScenario() {
   try {
     // Public HTTP path: no login/session exists before verification; duplicate and
     // resend responses remain generic; a cross-account pair cannot verify either.
+  const recoveryDir = directory('schema-recovery');
+  const { DatabaseSync } = require('node:sqlite');
+  const malformedStore = new DatabaseSync(path.join(recoveryDir, 'timetag-auth.sqlite'));
+  try {
+    malformedStore.exec('CREATE TABLE verification_tokens (id TEXT PRIMARY KEY);');
+  } finally {
+    malformedStore.close();
+  }
+  process.env.TIMETAG_AUTH_DATA_DIR = recoveryDir;
+  closeCachedAuthService();
+  const unavailable = await request('/api/account/register', { email: 'recovery@example.test', password });
+  assert.equal(unavailable.status, 503, 'an unusable isolated store is reported as unavailable');
+  assert.deepEqual(unavailable.json, { error: 'auth-unavailable' });
+  fs.rmSync(recoveryDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  fs.mkdirSync(recoveryDir);
+  const recovered = await request('/api/account/register', { email: 'recovery@example.test', password });
+  assert.equal(recovered.status, 202, 'the same private path can be recreated after initialization failure');
+  closeCachedAuthService();
+  process.env.TIMETAG_AUTH_DATA_DIR = root;
+
   const email = 'alpha@example.test';
   const otherEmail = 'beta@example.test';
   const denied = await request('/api/account/register', { email, password }, undefined, { requestOrigin: 'http://127.0.0.1:43198' });
@@ -207,8 +227,8 @@ async function runChildScenario() {
   const expiredEmail = 'expired@example.test';
   await expired.register({ email: expiredEmail, password });
   const expiredLink = linkParts(expired.readLocalOutbox()[0]);
-  expiryNow += constants.TOKEN_TTL_MS + 1;
-  assert.equal(expired.verify(expiredLink).state, 'verification-unavailable');
+  expiryNow += constants.TOKEN_TTL_MS;
+  assert.equal(expired.verify(expiredLink).state, 'verification-unavailable', 'redemption at the exact expiry cutoff is unavailable');
   assert.equal((await expired.login({ email: expiredEmail, password })).state, 'invalid-credentials');
 
   let boundedNow = 3_000_000;

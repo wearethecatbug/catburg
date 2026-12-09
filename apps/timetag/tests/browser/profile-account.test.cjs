@@ -344,6 +344,47 @@ test('Account exposes loading before a delayed authoritative response resolves',
   });
 });
 
+test('signed-out Account focus refresh keeps an in-progress credential draft and focused password field', async () => {
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    let releaseRefresh;
+    let notifyRefreshStarted;
+    let notifyRefreshSettled;
+    const delayedRefresh = new Promise((resolve) => { releaseRefresh = resolve; });
+    const refreshStarted = new Promise((resolve) => { notifyRefreshStarted = resolve; });
+    const refreshSettled = new Promise((resolve) => { notifyRefreshSettled = resolve; });
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      if (currentCalls === 2) {
+        notifyRefreshStarted();
+        await delayedRefresh;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
+      if (currentCalls === 2) notifyRefreshSettled();
+    });
+    const dialog = await openAccount(page);
+    const email = dialog.getByLabel('Email', { exact: true });
+    const password = dialog.getByLabel('Password', { exact: true });
+    await email.fill('fixture-focus@example.test');
+    await password.fill('draft-password-not-submitted');
+    await password.focus();
+
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await refreshStarted;
+    assert.equal(currentCalls, 2, 'the signed-out focus refresh reaches one delayed authoritative current-account read');
+    assert.equal(await email.inputValue(), 'fixture-focus@example.test', 'focus refresh preserves the in-progress email draft');
+    assert.equal(await password.inputValue(), 'draft-password-not-submitted', 'focus refresh preserves the in-progress password draft');
+    assert.equal(await password.evaluate((element) => document.activeElement === element), true, 'focus refresh preserves password-field focus');
+    assert.equal(await dialog.getByRole('group', { name: 'Account access', exact: true }).count(), 1, 'the null authoritative response remains signed out and fabricates no session');
+
+    releaseRefresh();
+    await refreshSettled;
+    assert.equal(await email.inputValue(), 'fixture-focus@example.test', 'the delayed signed-out response still preserves the email draft');
+    assert.equal(await password.inputValue(), 'draft-password-not-submitted', 'the delayed signed-out response still preserves the password draft');
+    assert.equal(await password.evaluate((element) => document.activeElement === element), true, 'the delayed signed-out response still preserves focus');
+  });
+});
+
 test('fixture-only resend reports pending then a bounded source failure', async () => {
   await withPage(async ({ page }) => {
     let releaseRequest;
@@ -393,4 +434,48 @@ test('a delayed stale account response cannot replace a reopened Account panel i
     await assert.doesNotReject(reopenedDialog.getByRole('group', { name: 'Account access', exact: true }).waitFor());
     assert.equal(await reopenedDialog.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('stale@example.test') ?? false), false, 'stale account data does not replace the reopened panel identity');
   }, { expectedFailedRequests: [['GET /api/account/current', 1]] });
+});
+
+test('Verify email replaces a same-document obsolete fragment, posts only the fresh association, and ignores the stale response', async () => {
+  await withPage(async ({ page }) => {
+    let releaseObsolete;
+    let notifyObsoleteRouteSettled;
+    const obsoleteResponse = new Promise((resolve) => { releaseObsolete = resolve; });
+    const obsoleteRouteSettled = new Promise((resolve) => { notifyObsoleteRouteSettled = resolve; });
+    const posted = [];
+    await page.route('**/api/account/verify', async (route) => {
+      const body = route.request().postDataJSON();
+      posted.push(body);
+      if (posted.length === 1) {
+        try {
+          await obsoleteResponse;
+          await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ state: 'verification-unavailable' }) });
+        } finally {
+          notifyObsoleteRouteSettled();
+        }
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: 'verified' }) });
+    });
+
+    await page.goto(`${baseUrl}/verify-email#email=fixture-verify%40example.test&token=obsolete-token`, { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => window.location.hash === '');
+    const verify = page.getByRole('button', { name: 'Verify email', exact: true });
+    await verify.click();
+    await assert.doesNotReject(page.getByRole('button', { name: 'Verifying…', exact: true }).waitFor());
+
+    await page.evaluate(() => {
+      window.location.hash = 'email=fixture-verify%40example.test&token=fresh-token';
+    });
+    await page.waitForFunction(() => window.location.hash === '');
+    await assert.doesNotReject(verify.waitFor({ state: 'visible' }));
+    await verify.click();
+    await assert.doesNotReject(page.getByText('Your email is verified.', { exact: true }).waitFor());
+    assert.equal(posted.length, 2, 'each explicit confirmation produces one observed verify request');
+    assert.equal(posted[0]?.token, 'obsolete-token', 'the initial explicit confirmation posts only the obsolete association');
+    assert.equal(posted[1]?.token, 'fresh-token', 'the replacement fragment posts only the latest association');
+    releaseObsolete();
+    await obsoleteRouteSettled;
+    await assert.doesNotReject(page.getByText('Your email is verified.', { exact: true }).waitFor());
+  }, { expectedFailedRequests: [['POST /api/account/verify', 1]] });
 });

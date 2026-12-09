@@ -55,9 +55,9 @@ export function ProfileSettings({ isOpen }: ProfileSettingsProps) {
   const accountRequestVersionRef = useRef(0);
   const actionAbortRef = useRef<AbortController | null>(null);
 
-  const loadCurrentAccount = useCallback(async (signal?: AbortSignal) => {
+  const loadCurrentAccount = useCallback(async (signal?: AbortSignal, preserveSignedOut = false) => {
     const requestVersion = ++accountRequestVersionRef.current;
-    setAccountState({ kind: 'loading' });
+    setAccountState((current) => current.kind === 'signed-out' && preserveSignedOut ? current : { kind: 'loading' });
     try {
       const response = await fetch(ACCOUNT_CURRENT_URL, { signal, cache: 'no-store' });
       const body = await readJson(response);
@@ -80,7 +80,7 @@ export function ProfileSettings({ isOpen }: ProfileSettingsProps) {
     if (!isOpen) return;
     const controller = new AbortController();
     void loadCurrentAccount(controller.signal);
-    const refreshOnFocus = () => void loadCurrentAccount();
+    const refreshOnFocus = () => void loadCurrentAccount(undefined, true);
     window.addEventListener('focus', refreshOnFocus);
     return () => {
       controller.abort();
