@@ -1819,7 +1819,8 @@ test('Data local deletion keeps the predecessor active when publishing the empty
     await data.restoreFile.setInputFiles({ name: 'active-pointer-predecessor.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
     await data.review.click();
     await data.replace.click();
-    await assert.doesNotReject(visibleTaskRow(page, title).waitFor(), 'the restore fixture creates a committed predecessor generation');
+    await assert.doesNotReject(data.section.getByRole('status').filter({ hasText: /^Planner data was replaced:/ }).waitFor(), 'the restore fixture waits for the durable replacement completion boundary');
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor(), 'the committed predecessor generation is then rendered');
 
     const predecessor = await page.evaluate(() => {
       const generation = localStorage.getItem('timetag-planner-active-generation');
