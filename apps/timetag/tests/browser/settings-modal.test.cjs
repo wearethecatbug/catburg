@@ -472,6 +472,7 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const presets = presetControls(dialog);
     const runtime = runtimeControls(dialog);
     const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
+    const data = dataSettings(dialog);
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
 
@@ -512,6 +513,10 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
       await page.keyboard.press('Tab');
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
     }
+    for (const control of [data.download, data.restore]) {
+      await page.keyboard.press('Tab');
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+    }
     await page.keyboard.press('Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
@@ -524,6 +529,10 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     await page.keyboard.press('Shift+Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
+    for (const control of [data.restore, data.download]) {
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+      await page.keyboard.press('Shift+Tab');
+    }
     for (const control of [...notificationAndAudioStops].reverse()) {
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
       await page.keyboard.press('Shift+Tab');
@@ -583,12 +592,17 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     const presets = presetControls(dialog);
     const runtime = runtimeControls(dialog);
     const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
+    const data = dataSettings(dialog);
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
 
     // The heading uses tabIndex=-1 so removal can announce its result. It is
-    // not part of the normal reverse Tab sequence, whose last controls are Audio then Timer Mode.
+    // not part of the normal reverse Tab sequence, whose last controls are Data, Audio then Timer Mode.
     await page.keyboard.press('Shift+Tab');
+    for (const control of [data.restore, data.download]) {
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+      await page.keyboard.press('Shift+Tab');
+    }
     for (const control of [...notificationAndAudioStops].reverse()) {
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
       await page.keyboard.press('Shift+Tab');
@@ -607,6 +621,10 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     await page.keyboard.press('Tab');
     assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
     for (const control of notificationAndAudioStops) {
+      await page.keyboard.press('Tab');
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+    }
+    for (const control of [data.download, data.restore]) {
       await page.keyboard.press('Tab');
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
     }
@@ -1656,5 +1674,150 @@ test('a durable restore pointer suppresses a pending foreground visual receipt b
       }));
     },
     initScriptArg: oldTitle,
+  });
+});
+
+async function readDownloadedJson(download) {
+  const stream = await download.createReadStream();
+  assert.ok(stream, 'the browser download must provide a readable stream');
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function dataSettings(dialog) {
+  const section = dialog.getByRole('region', { name: 'Data', exact: true });
+  return {
+    section,
+    download: section.getByRole('button', { name: 'Download TimeTag backup (.json)', exact: true }),
+    restore: section.getByRole('button', { name: 'Restore from file', exact: true }),
+    restoreFile: section.locator('input[type="file"]'),
+    review: section.getByRole('button', { name: 'Review backup', exact: true }),
+    replace: section.getByRole('button', { name: 'Replace planner data', exact: true }),
+    cancel: section.getByRole('button', { name: 'Cancel', exact: true }),
+  };
+}
+
+test('Data downloads a portable JSON and replaces a populated planner only after an explicit review', async () => {
+  let exported;
+  const sourceTitle = 'Portable source task';
+  await withPage(async (page) => {
+    await createActiveTask(page, sourceTitle);
+    const { dialog } = await openSettings(page);
+    const data = dataSettings(dialog);
+    await assert.doesNotReject(data.section.waitFor({ state: 'visible' }));
+    const download = page.waitForEvent('download');
+    await data.download.click();
+    const exportedDownload = await download;
+    assert.match(exportedDownload.suggestedFilename(), /^timetag-backup-.*\.json$/, 'download uses a portable JSON filename');
+    exported = await readDownloadedJson(exportedDownload);
+    assert.equal(exported.schemaVersion, 1, 'the Data action exports the supported portable format');
+    assert.ok(
+      exported.planner.tasks.tasks.some((task) => task.title === sourceTitle),
+      'the downloaded backup contains the current planner task',
+    );
+    await assert.doesNotReject(dialog.getByText(/^Last exported\b/).waitFor(), 'last-export status appears only after download handoff');
+    await page.reload({ waitUntil: 'networkidle' });
+    const reloadedDialog = (await openSettings(page)).dialog;
+    await assert.doesNotReject(reloadedDialog.getByText(/^Last exported\b/).waitFor(), 'the last-export date is locally retained after reload');
+  });
+
+  await withPage(async (page) => {
+    const destinationTitle = 'Destination task to replace';
+    await createActiveTask(page, destinationTitle);
+    const { dialog } = await openSettings(page);
+    const data = dataSettings(dialog);
+    assert.equal(await data.restore.count(), 1, 'Data exposes one accessible Restore from file action');
+    const fileChooser = page.waitForEvent('filechooser');
+    await data.restore.click();
+    await (await fileChooser).setFiles({
+      name: 'timetag-portable.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(exported)),
+    });
+    await assert.doesNotReject(data.review.waitFor({ state: 'visible' }));
+    await data.review.click();
+    await assert.doesNotReject(data.replace.waitFor({ state: 'visible' }));
+
+    const manualDownload = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: 'Download current backup', exact: true }).click();
+    const currentCopy = await readDownloadedJson(await manualDownload);
+    assert.ok(
+      currentCopy.planner.tasks.tasks.some((task) => task.title === destinationTitle),
+      'the manual current backup is made before any replacement',
+    );
+    await assert.doesNotReject(data.replace.waitFor({ state: 'visible' }), 'manual download keeps the reviewed candidate available');
+
+    await data.cancel.click();
+    await assert.doesNotReject(visibleTaskRow(page, destinationTitle).waitFor());
+    assert.equal(await visibleTaskRow(page, sourceTitle).count(), 0, 'cancelling review leaves planner data untouched');
+
+    await data.restoreFile.setInputFiles({
+      name: 'timetag-portable.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(exported)),
+    });
+    await data.review.click();
+    await data.replace.click();
+    await assert.doesNotReject(visibleTaskRow(page, sourceTitle).waitFor());
+    assert.equal(await visibleTaskRow(page, destinationTitle).count(), 0, 'confirmed restore replaces, rather than merges, populated planner data');
+    await page.reload({ waitUntil: 'networkidle' });
+    await assert.doesNotReject(visibleTaskRow(page, sourceTitle).waitFor());
+    assert.equal(await visibleTaskRow(page, destinationTitle).count(), 0, 'committed replacement remains selected after reload');
+  });
+});
+
+test('Data rejects a narrow JSON before it can replace planner data', async () => {
+  const destinationTitle = 'Narrow-format destination task';
+  await withPage(async (page) => {
+    await createActiveTask(page, destinationTitle);
+    const { dialog } = await openSettings(page);
+    const data = dataSettings(dialog);
+    await data.restoreFile.setInputFiles({
+      name: 'legacy-narrow.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ schemaVersion: 1, tasks: [] })),
+    });
+    const announcement = data.section.getByRole('alert');
+    await assert.doesNotReject(announcement.waitFor({ state: 'visible' }));
+    assert.match(await announcement.textContent(), /complete TimeTag backup/i, 'the rejected narrow file explains what is required through an assertive announcement');
+    assert.equal(await data.review.count(), 0, 'an incomplete portable file never enters review');
+    assert.equal(await data.replace.count(), 0, 'an incomplete portable file has no replace action');
+    await assert.doesNotReject(visibleTaskRow(page, destinationTitle).waitFor());
+  });
+});
+
+test('Data reports a changed current planner instead of applying a stale reviewed backup', async () => {
+  let exported;
+  await withPage(async (page) => {
+    await createActiveTask(page, 'Conflict source task');
+    const { dialog } = await openSettings(page);
+    const download = page.waitForEvent('download');
+    await dataSettings(dialog).download.click();
+    exported = await readDownloadedJson(await download);
+  });
+
+  await withPage(async (page) => {
+    const destinationTitle = 'Conflict destination task';
+    await createActiveTask(page, destinationTitle);
+    const { dialog } = await openSettings(page);
+    const data = dataSettings(dialog);
+    await data.restoreFile.setInputFiles({
+      name: 'timetag-portable.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(exported)),
+    });
+    await data.review.click();
+    await page.evaluate(() => {
+      const snapshot = JSON.parse(localStorage.getItem('timetag-tasks'));
+      snapshot.tasks[0].title = 'Concurrent planner edit';
+      localStorage.setItem('timetag-tasks', JSON.stringify(snapshot));
+    });
+    await data.replace.click();
+    const announcement = data.section.getByRole('alert');
+    await assert.doesNotReject(announcement.waitFor({ state: 'visible' }));
+    assert.match(await announcement.textContent(), /changed while this backup was open/i, 'the stale review is rejected as a conflict');
+    assert.equal(await visibleTaskRow(page, 'Conflict source task').count(), 0, 'a conflict prevents replacement');
+    await assert.doesNotReject(visibleTaskRow(page, destinationTitle).waitFor());
   });
 });
