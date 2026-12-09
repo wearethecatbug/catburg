@@ -1531,3 +1531,130 @@ test('restore activation discards a hidden timer completion from the replaced sn
     initScriptArg: oldTitle,
   });
 });
+
+test('a durable restore pointer suppresses a pending foreground visual receipt before its storage listener runs', async () => {
+  const oldTitle = 'Foreground receipt before restore';
+  const restoredTitle = 'Foreground receipt after restore';
+  await withPage(async (page) => {
+    const row = visibleTaskRow(page, oldTitle);
+    await assert.doesNotReject(row.waitFor());
+    await assert.doesNotReject(row.getByText('Time is up', { exact: true }).waitFor({ timeout: 10_000 }));
+    await page.waitForFunction(() => window.__timetagRestoreReceiptRace?.receiptCompletionHeld === true);
+
+    const replacement = await page.evaluate((nextTitle) => {
+      const snapshot = JSON.parse(localStorage.getItem('timetag-tasks'));
+      const source = snapshot.tasks[0];
+      const now = new Date().toISOString();
+      return {
+        formatVersion: 1,
+        tasks: [{
+          ...source,
+          id: 'foreground-restored-timer-task',
+          title: nextTitle,
+          remainingSec: 300,
+          originalDurationSec: 300,
+          timerStatus: 'idle',
+          lastTimerUpdateAt: undefined,
+          pausedTimerRemainderMs: undefined,
+          createdAt: now,
+          updatedAt: now,
+        }],
+        reminders: [],
+      };
+    }, restoredTitle);
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      await peer.evaluate((snapshot) => {
+        const generation = 'restore-foreground-receipt-race';
+        localStorage.setItem(`timetag-planner:${generation}:timetag-tasks`, JSON.stringify(snapshot));
+        localStorage.setItem('timetag-planner-active-generation', generation);
+      }, replacement);
+      await page.waitForFunction(() => localStorage.getItem('timetag-planner-active-generation') === 'restore-foreground-receipt-race');
+      await page.waitForFunction(() => window.__timetagRestoreReceiptRace?.deferredStorageCallbacks > 0);
+      await page.evaluate(() => window.__timetagRestoreReceiptRace.releaseReceipt());
+      await page.waitForTimeout(500);
+      assert.equal(
+        await page.locator('.timetag-toast-card').filter({ hasText: `Timer finished: ${oldTitle}` }).count(),
+        0,
+        'a visual receipt must recheck the durable restore pointer even before the foreground storage listener is released',
+      );
+      await page.evaluate(() => window.__timetagRestoreReceiptRace.releaseStorageCallbacks());
+      await assert.doesNotReject(visibleTaskRow(page, restoredTitle).waitFor());
+    } finally {
+      await peer.close();
+    }
+  }, {
+    initScript: (title) => {
+      const state = {
+        deferredStorageCallbacks: 0,
+        receiptCompletionHeld: false,
+        releaseReceipt: () => {},
+        releaseStorageCallbacks: () => {},
+      };
+      window.__timetagRestoreReceiptRace = state;
+
+      const nativeAddEventListener = window.addEventListener.bind(window);
+      const deferred = [];
+      let holdStorageCallbacks = true;
+      window.addEventListener = function addDeferredStorageListener(type, listener, options) {
+        if (type !== 'storage') return nativeAddEventListener(type, listener, options);
+        return nativeAddEventListener(type, function deferStorageListener(event) {
+          if (!holdStorageCallbacks) return listener.call(this, event);
+          state.deferredStorageCallbacks += 1;
+          deferred.push(() => listener.call(this, event));
+        }, options);
+      };
+      state.releaseStorageCallbacks = () => {
+        holdStorageCallbacks = false;
+        deferred.splice(0).forEach((callback) => callback());
+      };
+
+      const nativeTransaction = IDBDatabase.prototype.transaction;
+      let intercepted = false;
+      IDBDatabase.prototype.transaction = function holdVisualReceiptCompletion(storeNames, mode, ...rest) {
+        const transaction = nativeTransaction.call(this, storeNames, mode, ...rest);
+        const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+        if (intercepted || mode !== 'readwrite' || !names.includes('visual-receipts')) return transaction;
+        intercepted = true;
+        let completionHandler = null;
+        let released = false;
+        Object.defineProperty(transaction, 'oncomplete', {
+          configurable: true,
+          get: () => completionHandler,
+          set: (handler) => { completionHandler = handler; },
+        });
+        transaction.addEventListener('complete', (event) => {
+          state.receiptCompletionHeld = true;
+          state.releaseReceipt = () => {
+            if (released) return;
+            released = true;
+            completionHandler?.call(transaction, event);
+          };
+        });
+        return transaction;
+      };
+      const now = new Date().toISOString();
+      localStorage.setItem('timetag-tasks', JSON.stringify({
+        formatVersion: 1,
+        tasks: [{
+          id: 'foreground-timer-regression-task',
+          title,
+          workspace: 'work',
+          status: 'active',
+          timerMode: 'duration',
+          remainingSec: 3,
+          originalDurationSec: 3,
+          timerStatus: 'running',
+          timerControls: { autoStart: true, autoPlay: false, autoReset: false, allowOverdue: false },
+          reminders: [],
+          createdAt: now,
+          updatedAt: now,
+          lastTimerUpdateAt: now,
+        }],
+        reminders: [],
+      }));
+    },
+    initScriptArg: oldTitle,
+  });
+});
