@@ -14,6 +14,7 @@ import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings
 import { NotificationSettings, type NotificationPreferences } from '@/features/notifications';
 import { AudioSettings } from '@/features/audio/AudioSettings';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
+import { DataSettings } from '@/features/data/DataSettings';
 
 interface HeaderProps {
   appearance: Appearance;
@@ -368,6 +369,7 @@ export function Header({
           </section>
           <NotificationSettings preferences={notificationPreferences} onChange={onNotificationPreferencesChange} onConfigureSounds={configureSounds} />
           {isSettingsOpen && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}
+          <DataSettings isOpen={isSettingsOpen} />
           <WorkspaceSettings />
       </dialog>
     </header>

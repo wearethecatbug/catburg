@@ -307,6 +307,7 @@ function normalizeLegacyRunningTasks(tasks: Task[], nowIso: string): { tasks: Ta
 
 export interface TaskPersistenceController {
   persistence: TaskPersistenceStatus;
+  isTaskPersistenceCurrent: () => boolean;
   registerLocalSnapshot: (snapshot: PersistedTaskSnapshot) => void;
   persist: () => void;
   retry: () => void;
@@ -633,5 +634,10 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
     });
   }, [fail, preserveRaw]);
 
-  return { persistence, registerLocalSnapshot, persist, retry, reload, recover };
+  const isTaskPersistenceCurrent = useCallback(
+    () => !blockedRef.current && !intentRef.current && !migrationRef.current,
+    [],
+  );
+
+  return { persistence, isTaskPersistenceCurrent, registerLocalSnapshot, persist, retry, reload, recover };
 }

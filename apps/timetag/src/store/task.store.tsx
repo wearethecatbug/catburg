@@ -1163,6 +1163,7 @@ interface TaskContextValue {
   hasBaseTasks: boolean;
   hasSelection: boolean;
   persistence: TaskPersistenceStatus;
+  isTaskPersistenceCurrent: () => boolean;
   retryPersistence: () => void;
   reloadPersistedTasks: () => void;
   recoverPersistedTasks: () => void;
@@ -1195,6 +1196,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const applyExternal = useCallback((snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => applyExternalRef.current(snapshot, clearSelection, live), []);
   const {
     persistence,
+    isTaskPersistenceCurrent,
     registerLocalSnapshot,
     persist,
     retry: retryPersistence,
@@ -1566,6 +1568,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     hasBaseTasks,
     hasSelection: state.selectedIds.size > 0,
     persistence,
+    isTaskPersistenceCurrent,
     retryPersistence,
     reloadPersistedTasks,
     recoverPersistedTasks,

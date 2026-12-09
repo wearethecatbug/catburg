@@ -472,6 +472,7 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const presets = presetControls(dialog);
     const runtime = runtimeControls(dialog);
     const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
+    const data = dataSettings(dialog);
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
 
@@ -512,6 +513,10 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
       await page.keyboard.press('Tab');
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
     }
+    for (const control of [data.download, data.restore]) {
+      await page.keyboard.press('Tab');
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+    }
     await page.keyboard.press('Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
@@ -524,6 +529,10 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     await page.keyboard.press('Shift+Tab');
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
+    for (const control of [data.restore, data.download]) {
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+      await page.keyboard.press('Shift+Tab');
+    }
     for (const control of [...notificationAndAudioStops].reverse()) {
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
       await page.keyboard.press('Shift+Tab');
@@ -583,12 +592,17 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     const presets = presetControls(dialog);
     const runtime = runtimeControls(dialog);
     const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
+    const data = dataSettings(dialog);
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
 
     // The heading uses tabIndex=-1 so removal can announce its result. It is
-    // not part of the normal reverse Tab sequence, whose last controls are Audio then Timer Mode.
+    // not part of the normal reverse Tab sequence, whose last controls are Data, Audio then Timer Mode.
     await page.keyboard.press('Shift+Tab');
+    for (const control of [data.restore, data.download]) {
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+      await page.keyboard.press('Shift+Tab');
+    }
     for (const control of [...notificationAndAudioStops].reverse()) {
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
       await page.keyboard.press('Shift+Tab');
@@ -607,6 +621,10 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     await page.keyboard.press('Tab');
     assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
     for (const control of notificationAndAudioStops) {
+      await page.keyboard.press('Tab');
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+    }
+    for (const control of [data.download, data.restore]) {
       await page.keyboard.press('Tab');
       assert.equal(await control.evaluate((element) => document.activeElement === element), true);
     }
@@ -1656,5 +1674,420 @@ test('a durable restore pointer suppresses a pending foreground visual receipt b
       }));
     },
     initScriptArg: oldTitle,
+  });
+});
+
+async function readDownloadedJson(download) {
+  const stream = await download.createReadStream();
+  assert.ok(stream, 'the browser download must provide a readable stream');
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function dataSettings(dialog) {
+  const section = dialog.getByRole('region', { name: 'Data', exact: true });
+  return {
+    section,
+    download: section.getByRole('button', { name: 'Download TimeTag backup (.json)', exact: true }),
+    restore: section.getByRole('button', { name: 'Restore from file', exact: true }),
+    restoreFile: section.locator('input[type="file"]'),
+    review: section.getByRole('button', { name: 'Review backup', exact: true }),
+    replace: section.getByRole('button', { name: 'Replace planner data', exact: true }),
+    cancel: section.getByRole('button', { name: 'Cancel', exact: true }),
+  };
+}
+
+test('Data downloads a portable JSON and replaces a populated planner only after an explicit review', async () => {
+  let exported;
+  const sourceTitle = 'Portable source task';
+  await withPage(async (page) => {
+    await createActiveTask(page, sourceTitle);
+    const { dialog } = await openSettings(page);
+    const data = dataSettings(dialog);
+    await assert.doesNotReject(data.section.waitFor({ state: 'visible' }));
+    const download = page.waitForEvent('download');
+    await data.download.click();
+    const exportedDownload = await download;
+    assert.match(exportedDownload.suggestedFilename(), /^timetag-backup-.*\.json$/, 'download uses a portable JSON filename');
+    exported = await readDownloadedJson(exportedDownload);
+    assert.equal(exported.schemaVersion, 1, 'the Data action exports the supported portable format');
+    assert.ok(
+      exported.planner.tasks.tasks.some((task) => task.title === sourceTitle),
+      'the downloaded backup contains the current planner task',
+    );
+    await assert.doesNotReject(dialog.getByText(/^Last exported\b/).waitFor(), 'last-export status appears only after download handoff');
+    await page.reload({ waitUntil: 'networkidle' });
+    const reloadedDialog = (await openSettings(page)).dialog;
+    await assert.doesNotReject(reloadedDialog.getByText(/^Last exported\b/).waitFor(), 'the last-export date is locally retained after reload');
+  });
+
+  await withPage(async (page) => {
+    const destinationTitle = 'Destination task to replace';
+    await createActiveTask(page, destinationTitle);
+    const { dialog } = await openSettings(page);
+    const data = dataSettings(dialog);
+    assert.equal(await data.restore.count(), 1, 'Data exposes one accessible Restore from file action');
+    const fileChooser = page.waitForEvent('filechooser');
+    await data.restore.click();
+    await (await fileChooser).setFiles({
+      name: 'timetag-portable.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(exported)),
+    });
+    await assert.doesNotReject(data.review.waitFor({ state: 'visible' }));
+    await data.review.click();
+    await assert.doesNotReject(data.replace.waitFor({ state: 'visible' }));
+
+    const manualDownload = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: 'Download current backup', exact: true }).click();
+    const currentCopy = await readDownloadedJson(await manualDownload);
+    assert.ok(
+      currentCopy.planner.tasks.tasks.some((task) => task.title === destinationTitle),
+      'the manual current backup is made before any replacement',
+    );
+    await assert.doesNotReject(data.replace.waitFor({ state: 'visible' }), 'manual download keeps the reviewed candidate available');
+
+    await data.cancel.click();
+    await assert.doesNotReject(visibleTaskRow(page, destinationTitle).waitFor());
+    assert.equal(await visibleTaskRow(page, sourceTitle).count(), 0, 'cancelling review leaves planner data untouched');
+
+    await data.restoreFile.setInputFiles({
+      name: 'timetag-portable.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(exported)),
+    });
+    await data.review.click();
+    await data.replace.click();
+    await assert.doesNotReject(visibleTaskRow(page, sourceTitle).waitFor());
+    assert.equal(await visibleTaskRow(page, destinationTitle).count(), 0, 'confirmed restore replaces, rather than merges, populated planner data');
+    await page.reload({ waitUntil: 'networkidle' });
+    await assert.doesNotReject(visibleTaskRow(page, sourceTitle).waitFor());
+    assert.equal(await visibleTaskRow(page, destinationTitle).count(), 0, 'committed replacement remains selected after reload');
+  });
+});
+
+test('Data rejects a narrow JSON before it can replace planner data', async () => {
+  const destinationTitle = 'Narrow-format destination task';
+  await withPage(async (page) => {
+    await createActiveTask(page, destinationTitle);
+    const { dialog } = await openSettings(page);
+    const data = dataSettings(dialog);
+    await data.restoreFile.setInputFiles({
+      name: 'legacy-narrow.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ schemaVersion: 1, tasks: [] })),
+    });
+    const announcement = data.section.getByRole('alert');
+    await assert.doesNotReject(announcement.waitFor({ state: 'visible' }));
+    assert.match(await announcement.textContent(), /complete TimeTag backup/i, 'the rejected narrow file explains what is required through an assertive announcement');
+    assert.equal(await data.review.count(), 0, 'an incomplete portable file never enters review');
+    assert.equal(await data.replace.count(), 0, 'an incomplete portable file has no replace action');
+    await assert.doesNotReject(visibleTaskRow(page, destinationTitle).waitFor());
+  });
+});
+
+test('Data reports a changed current planner instead of applying a stale reviewed backup', async () => {
+  let exported;
+  await withPage(async (page) => {
+    await createActiveTask(page, 'Conflict source task');
+    const { dialog } = await openSettings(page);
+    const download = page.waitForEvent('download');
+    await dataSettings(dialog).download.click();
+    exported = await readDownloadedJson(await download);
+  });
+
+  await withPage(async (page) => {
+    const destinationTitle = 'Conflict destination task';
+    await createActiveTask(page, destinationTitle);
+    const { dialog } = await openSettings(page);
+    const data = dataSettings(dialog);
+    await data.restoreFile.setInputFiles({
+      name: 'timetag-portable.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(exported)),
+    });
+    await data.review.click();
+    await page.evaluate(() => {
+      const snapshot = JSON.parse(localStorage.getItem('timetag-tasks'));
+      snapshot.tasks[0].title = 'Concurrent planner edit';
+      localStorage.setItem('timetag-tasks', JSON.stringify(snapshot));
+    });
+    await data.replace.click();
+    const announcement = data.section.getByRole('alert');
+    await assert.doesNotReject(announcement.waitFor({ state: 'visible' }));
+    assert.match(await announcement.textContent(), /changed while this backup was open/i, 'the stale review is rejected as a conflict');
+    assert.equal(await visibleTaskRow(page, 'Conflict source task').count(), 0, 'a conflict prevents replacement');
+    await assert.doesNotReject(visibleTaskRow(page, destinationTitle).waitFor());
+  });
+});
+
+test('Data refuses both backup downloads while a visible task change is not durably saved', async () => {
+  const storedTitle = 'Stored before backup refusal';
+  const unsavedTitle = 'Visible but unsaved task';
+  await withPage(async (page) => {
+    await createActiveTask(page, storedTitle);
+    let { dialog } = await openSettings(page);
+    let data = dataSettings(dialog);
+    const sourceDownload = page.waitForEvent('download');
+    await data.download.click();
+    const candidate = await readDownloadedJson(await sourceDownload);
+    const lastExportBeforeFailure = await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at'));
+
+    await page.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      let denyTaskWrites = true;
+      Storage.prototype.setItem = function setItemWithTaskWriteFailure(key, value) {
+        if (denyTaskWrites && key === 'timetag-tasks') throw new Error('forced task persistence failure');
+        return original.call(this, key, value);
+      };
+      window.__timetagDataBackupPersistenceProbe = {
+        allowTaskWrites() { denyTaskWrites = false; },
+        restore() { Storage.prototype.setItem = original; },
+      };
+    });
+    await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await createActiveTask(page, unsavedTitle);
+    await assert.doesNotReject(visibleTaskRow(page, unsavedTitle).waitFor(), 'the edited task is visible before persistence reports failure');
+    const persistence = page.locator('.timetag-persistence[role="status"]');
+    await assert.doesNotReject(persistence.waitFor({ state: 'visible' }));
+    assert.match(await persistence.textContent(), /could not be saved|save/i, 'the existing persistence status makes the unsaved change actionable');
+    const storedTasks = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-tasks')).tasks.map((task) => task.title));
+    assert.ok(storedTasks.includes(storedTitle), 'the preceding durable task remains stored');
+    assert.ok(!storedTasks.includes(unsavedTitle), 'the visible unsaved task is absent from durable storage');
+
+    ({ dialog } = await openSettings(page));
+    data = dataSettings(dialog);
+
+    const failure = data.section.getByRole('alert');
+    let refusedDownloads = 0;
+    page.on('download', () => { refusedDownloads += 1; });
+    await data.download.click();
+    await assert.doesNotReject(failure.waitFor({ state: 'visible', timeout: 5_000 }));
+    assert.match(await failure.textContent(), /visible task changes are saved|planner storage message/i, 'the main download refuses a partial current backup');
+    assert.equal(refusedDownloads, 0, 'the refused main download does not leak a partial file');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at')), lastExportBeforeFailure, 'a refused main download keeps the last export date');
+
+    const picker = page.waitForEvent('filechooser');
+    await data.restore.click();
+    await (await picker).setFiles({
+      name: 'candidate-before-save-failure.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(candidate)),
+    });
+    await data.review.click();
+    await data.section.getByRole('button', { name: 'Download current backup', exact: true }).click();
+    await assert.doesNotReject(failure.waitFor({ state: 'visible', timeout: 5_000 }));
+    assert.match(await failure.textContent(), /visible task changes are saved|planner storage message/i, 'the manual safety copy also refuses a partial current backup');
+    assert.equal(refusedDownloads, 0, 'the refused manual safety copy does not leak a partial file');
+    assert.equal(await data.replace.count(), 1, 'the reviewed candidate remains available after the refused safety copy');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at')), lastExportBeforeFailure, 'a refused safety copy keeps the last export date');
+
+    await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await page.evaluate(() => window.__timetagDataBackupPersistenceProbe.allowTaskWrites());
+    await persistence.getByRole('button', { name: 'Retry save', exact: true }).click();
+    await assert.doesNotReject(persistence.waitFor({ state: 'hidden' }));
+    ({ dialog } = await openSettings(page));
+    data = dataSettings(dialog);
+    const recoveredDownload = page.waitForEvent('download');
+    await data.download.click();
+    const recovered = await readDownloadedJson(await recoveredDownload);
+    assert.ok(recovered.planner.tasks.tasks.some((task) => task.title === unsavedTitle), 'a backup after recovery includes the previously unsaved visible task');
+    await page.evaluate(() => window.__timetagDataBackupPersistenceProbe.restore());
+  });
+});
+
+test('Data refuses an export while a task write is queued before the storage failure becomes visible', async () => {
+  const queuedTitle = 'Task queued before backup export';
+  await withPage(async (page) => {
+    await createActiveTask(page, 'Durable task before queued export');
+    const { dialog } = await openSettings(page);
+    const data = dataSettings(dialog);
+    const initialDownload = page.waitForEvent('download');
+    await data.download.click();
+    await readDownloadedJson(await initialDownload);
+    const lastExportBeforePendingWrite = await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at'));
+    await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    await page.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      let denyTaskWrites = false;
+      Storage.prototype.setItem = function setItemAfterQueuedFailure(key, value) {
+        if (denyTaskWrites && key === 'timetag-tasks') throw new Error('forced delayed task persistence failure');
+        return original.call(this, key, value);
+      };
+      window.__timetagDataBackupPendingProbe = {
+        failWrites() { denyTaskWrites = true; },
+        restore() { Storage.prototype.setItem = original; },
+      };
+    });
+    await page.evaluate(() => new Promise((acquired) => {
+      let release;
+      window.__timetagDataBackupPendingProbe.releaseTaskLock = () => release();
+      void navigator.locks.request('timetag-tasks', async () => {
+        acquired();
+        await new Promise((resolve) => { release = resolve; });
+      });
+    }));
+    await createActiveTask(page, queuedTitle);
+    assert.equal(await page.locator('.timetag-persistence[role="status"]').count(), 0, 'the queued write has not reported its later failure yet');
+
+    const pendingDialog = (await openSettings(page)).dialog;
+    const pendingData = dataSettings(pendingDialog);
+    const alert = pendingData.section.getByRole('alert');
+    let downloads = 0;
+    page.on('download', () => { downloads += 1; });
+    await pendingData.download.click();
+
+    await page.evaluate(() => {
+      window.__timetagDataBackupPendingProbe.failWrites();
+      window.__timetagDataBackupPendingProbe.releaseTaskLock();
+    });
+    const persistence = page.locator('.timetag-persistence[role="status"]');
+    await assert.doesNotReject(persistence.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(alert.waitFor({ state: 'visible', timeout: 5_000 }));
+    assert.match(await alert.textContent(), /save|stored|storage/i, 'the export action refuses after the pending task write has failed');
+    assert.equal(downloads, 0, 'the queued write cannot produce a stale download before its failure is known');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at')), lastExportBeforePendingWrite, 'a pending write refusal keeps the last export date');
+    const storedTitles = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-tasks')).tasks.map((task) => task.title));
+    assert.ok(!storedTitles.includes(queuedTitle), 'the later failed write confirms the refused export would have omitted the visible task');
+    await page.evaluate(() => window.__timetagDataBackupPendingProbe.restore());
+  });
+});
+
+test('Data refuses a backup when visible workspace and runtime changes did not persist', async () => {
+  const storedWorkspace = 'Stored workspace before refusal';
+  const visibleWorkspace = 'Visible unsaved workspace';
+  const recoveredWorkspace = 'Workspace reapplied after refusal';
+  await withPage(async (page) => {
+    async function assertCurrentDownloadRefused(data, lastExportedAt, label) {
+      const failure = data.section.getByRole('alert');
+      let downloads = 0;
+      const countDownload = () => { downloads += 1; };
+      page.on('download', countDownload);
+      try {
+        await data.download.click();
+        await assert.doesNotReject(failure.waitFor({ state: 'visible', timeout: 5_000 }));
+        assert.match(await failure.textContent(), /save|stored|storage/i, `${label} explains that a current planner value is not durably saved`);
+        assert.equal(downloads, 0, `${label} cannot download a stale planner snapshot`);
+        assert.equal(await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at')), lastExportedAt, `${label} does not change the last-export date`);
+      } finally {
+        page.off('download', countDownload);
+      }
+    }
+
+    await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
+    await page.getByPlaceholder('Workspace name', { exact: true }).fill(storedWorkspace);
+    await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
+    await assert.doesNotReject(page.getByRole('tab', { name: storedWorkspace, exact: true }).waitFor());
+    await page.waitForFunction((name) => {
+      const raw = localStorage.getItem('timetag-workspaces');
+      return raw !== null && JSON.parse(raw).some((workspace) => workspace.label === name);
+    }, storedWorkspace);
+
+    let { dialog } = await openSettings(page);
+    let data = dataSettings(dialog);
+    const runtime = runtimeControls(dialog);
+    await runtime.one.click();
+    await page.waitForFunction(() => localStorage.getItem('timetag-timer-runtime') === 'one');
+    await runtime.multiple.click();
+    await page.waitForFunction(() => localStorage.getItem('timetag-timer-runtime') === 'multiple');
+    const initialDownload = page.waitForEvent('download');
+    await data.download.click();
+    await readDownloadedJson(await initialDownload);
+    const lastExportBeforeRefusal = await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at'));
+    await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    await page.evaluate(() => {
+      const originalSetItem = Storage.prototype.setItem;
+      const originalConsoleError = console.error;
+      const rejectedKeys = new Set(['timetag-workspaces']);
+      const reportedKeys = [];
+      let rejectWrites = true;
+      Storage.prototype.setItem = function setItemWithPlannerPreferenceFailure(key, value) {
+        if (rejectWrites && rejectedKeys.has(key)) throw new Error(`TIM69 injected persistence denial for ${key}`);
+        return originalSetItem.call(this, key, value);
+      };
+      console.error = (...args) => {
+        const [message, error] = args;
+        const match = typeof message === 'string'
+          && /^Error setting localStorage key "timetag-(workspaces|timer-runtime)":$/.test(message)
+          && error instanceof Error
+          && /^TIM69 injected persistence denial for timetag-(workspaces|timer-runtime)$/.test(error.message);
+        if (match) {
+          reportedKeys.push(message.match(/"(timetag-[^"]+)"/)[1]);
+          return;
+        }
+        originalConsoleError(...args);
+      };
+      window.__timetagOptimisticBackupProbe = {
+        denyOnly(keys) {
+          rejectedKeys.clear();
+          keys.forEach((key) => rejectedKeys.add(key));
+        },
+        reportedKeys() { return [...reportedKeys]; },
+        restore() {
+          Storage.prototype.setItem = originalSetItem;
+          console.error = originalConsoleError;
+        },
+      };
+    });
+
+    await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
+    await page.getByPlaceholder('Workspace name', { exact: true }).fill(visibleWorkspace);
+    await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
+    await assert.doesNotReject(page.getByRole('tab', { name: visibleWorkspace, exact: true }).waitFor(), 'the failed workspace remains visibly selected');
+    ({ dialog } = await openSettings(page));
+    data = dataSettings(dialog);
+    await assert.doesNotReject(page.waitForFunction(() => window.__timetagOptimisticBackupProbe.reportedKeys().length === 1), 'the workspace denial reaches its bounded expected error handler');
+    assert.deepEqual(
+      await page.evaluate(() => window.__timetagOptimisticBackupProbe.reportedKeys()),
+      ['timetag-workspaces'],
+      'the workspace denial reaches its bounded expected error handler',
+    );
+    const afterWorkspaceFailure = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces')));
+    assert.ok(afterWorkspaceFailure.some((workspace) => workspace.label === storedWorkspace), 'the previous workspace remains in durable storage');
+    assert.ok(!afterWorkspaceFailure.some((workspace) => workspace.label === visibleWorkspace), 'the visible workspace is absent from durable storage');
+    await assertCurrentDownloadRefused(data, lastExportBeforeRefusal, 'the workspace-only refusal');
+
+    await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await page.evaluate(() => window.__timetagOptimisticBackupProbe.denyOnly(['timetag-timer-runtime']));
+    await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
+    await page.getByPlaceholder('Workspace name', { exact: true }).fill(recoveredWorkspace);
+    await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
+    await page.waitForFunction((names) => {
+      const workspaces = JSON.parse(localStorage.getItem('timetag-workspaces'));
+      return names.every((name) => workspaces.some((workspace) => workspace.label === name));
+    }, [visibleWorkspace, recoveredWorkspace]);
+    ({ dialog } = await openSettings(page));
+    data = dataSettings(dialog);
+    const recoveredRuntime = runtimeControls(dialog);
+    await recoveredRuntime.one.click();
+    await assert.doesNotReject(page.waitForFunction(() => window.__timetagOptimisticBackupProbe.reportedKeys().length === 2), 'the runtime denial also reaches its bounded expected error handler');
+    assert.deepEqual(
+      await page.evaluate(() => window.__timetagOptimisticBackupProbe.reportedKeys().sort()),
+      ['timetag-timer-runtime', 'timetag-workspaces'],
+      'only the two injected storage denials are suppressed from strict console diagnostics',
+    );
+    assert.equal(await recoveredRuntime.one.isChecked(), true, 'the failed runtime choice remains visible');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-timer-runtime')), 'multiple', 'the visible runtime change has not replaced its durable predecessor');
+    await assertCurrentDownloadRefused(data, lastExportBeforeRefusal, 'the runtime-only refusal');
+
+    await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await page.evaluate(() => window.__timetagOptimisticBackupProbe.denyOnly([]));
+    ({ dialog } = await openSettings(page));
+    data = dataSettings(dialog);
+    const reappliedRuntime = runtimeControls(dialog);
+    await reappliedRuntime.multiple.click();
+    await reappliedRuntime.one.click();
+    await page.waitForFunction(() => localStorage.getItem('timetag-timer-runtime') === 'one');
+    await page.evaluate(() => window.__timetagOptimisticBackupProbe.restore());
+
+    const recoveredDownload = page.waitForEvent('download');
+    await data.download.click();
+    const recovered = await readDownloadedJson(await recoveredDownload);
+    assert.ok(recovered.planner.workspaces.some((workspace) => workspace.label === visibleWorkspace), 'a recovered backup includes the previously visible workspace once it is durably reapplied');
+    assert.ok(recovered.planner.workspaces.some((workspace) => workspace.label === recoveredWorkspace), 'a recovered backup includes the later durable workspace');
+    assert.equal(recovered.planner.timerRuntime, 'one', 'a recovered backup contains the durably reapplied runtime value');
   });
 });

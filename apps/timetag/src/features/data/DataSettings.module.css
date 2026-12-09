@@ -1,0 +1,52 @@
+.section { min-width: 0; }
+
+.intro,
+.note,
+.status,
+.error,
+.ready p,
+.review p { margin: 0; font-size: .75rem; line-height: 1.45; }
+
+.intro,
+.note,
+.status { color: var(--tt-muted); }
+.error { color: var(--tt-danger, #a33); }
+
+.actions,
+.ready,
+.review { display: grid; gap: .625rem; }
+
+.action,
+.review { border: 1px solid var(--tt-line); border-radius: .625rem; padding: .75rem; }
+
+.action { display: grid; gap: .625rem; }
+.action > div { display: grid; gap: .25rem; }
+.action strong { color: var(--tt-text); font-size: .8125rem; }
+.action span { color: var(--tt-muted); font-size: .75rem; line-height: 1.4; }
+
+.primaryButton,
+.secondaryButton,
+.dangerButton,
+.textButton { min-height: 2.5rem; border-radius: .5rem; padding: .4rem .625rem; font: inherit; font-size: .8125rem; font-weight: 600; }
+.primaryButton { border: 1px solid var(--tt-button-accent); background: var(--tt-button-accent); color: var(--tt-on-accent); }
+.secondaryButton { border: 1px solid var(--tt-line); background: var(--tt-soft); color: var(--tt-accent); }
+.dangerButton { border: 1px solid var(--tt-danger, #a33); background: var(--tt-surface); color: var(--tt-danger, #a33); }
+.textButton { justify-self: start; border: 0; background: transparent; color: var(--tt-muted); }
+.primaryButton:disabled,
+.secondaryButton:disabled,
+.dangerButton:disabled,
+.textButton:disabled { cursor: not-allowed; opacity: .58; }
+
+.summary { display: grid; gap: .375rem; margin: 0; }
+.summary > div { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); gap: .625rem; font-size: .75rem; }
+.summary dt { color: var(--tt-muted); }
+.summary dd { min-width: 0; margin: 0; text-align: right; overflow-wrap: anywhere; }
+
+.warning { color: var(--tt-text); }
+.reviewActions { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+@media (hover: hover) {
+  .secondaryButton:hover:not(:disabled) { background: var(--tt-hover); }
+  .dangerButton:hover:not(:disabled) { background: var(--tt-hover); }
+  .textButton:hover:not(:disabled) { color: var(--tt-text); }
+}
