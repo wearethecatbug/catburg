@@ -135,6 +135,19 @@ function parsePreferenceTransactionJournal(raw: string | null): PreferenceTransa
   }
 }
 
+function committedPreferenceResetKeys(raw: string | null, generation: string | null): readonly string[] | null {
+  const journal = parsePreferenceTransactionJournal(raw);
+  if (!journal || journal.phase !== 'committed' || journal.generation !== generation) return null;
+  const hasExactResetKeys = (values: PlannerStoredValues) => {
+    const keys = Object.keys(values);
+    return keys.length === PLANNER_PREFERENCE_RESET_KEYS.length &&
+      PLANNER_PREFERENCE_RESET_KEYS.every((key) => Object.prototype.hasOwnProperty.call(values, key));
+  };
+  return hasExactResetKeys(journal.before) && hasExactResetKeys(journal.after)
+    ? PLANNER_PREFERENCE_RESET_KEYS
+    : null;
+}
+
 export function getActivePlannerGeneration(): string | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -228,11 +241,18 @@ function preferenceRevisionDestination(generation: string | null): string {
 /** A reset-only epoch: ordinary queued preference edits deliberately do not advance it. */
 export function getPlannerPreferenceRevisionStrict(): number {
   if (typeof window === 'undefined') throw new Error('Planner storage is unavailable during server rendering.');
-  const raw = window.localStorage.getItem(preferenceRevisionDestination(getActivePlannerGenerationStrict()));
+  const generation = getActivePlannerGenerationStrict();
+  const journalRaw = window.localStorage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY);
+  const journal = parsePreferenceTransactionJournal(journalRaw);
+  if (journalRaw !== null && journal === null)
+    throw new Error('Planner preference transaction journal is invalid.');
+  const raw = window.localStorage.getItem(preferenceRevisionDestination(generation));
   if (raw === null) return 0;
   const revision = Number(raw);
   if (!Number.isSafeInteger(revision) || revision < 0)
     throw new Error('Planner preference revision is invalid.');
+  if (journal?.generation === generation)
+    return journal.phase === 'committed' ? journal.revision + 1 : journal.revision;
   return revision;
 }
 
@@ -496,6 +516,14 @@ export function onPlannerStorageChange(listener: (change: PlannerStorageChange) 
       // Journal staging alone does not replace the active snapshot. It can be
       // delivered ahead of the pointer event; the changed-generation check
       // above already handles the only case that needs publication.
+      return;
+    }
+    if (event.key === PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY) {
+      // The journal's committed event is the peer-visible preference-reset
+      // commit point. Read its event value rather than current storage: a
+      // synchronous owner may already have removed the cleanup marker.
+      const resetKeys = committedPreferenceResetKeys(event.newValue, generation);
+      if (resetKeys) publish({ keys: resetKeys, generation }, generation);
       return;
     }
     if (event.key === null) {

@@ -19,7 +19,9 @@ const { TIMER_RUNTIME_STORAGE_KEY } = loadTypeScriptModule(
 );
 const {
   PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY,
+  getPlannerPreferenceRevisionStrict,
   onPlannerStorageChange,
+  readPlannerValue,
   recoverPlannerPreferenceTransaction,
   writePlannerValue,
 } = loadTypeScriptModule(path.join(appRoot, 'src/features/data/planner-storage.ts'));
@@ -69,6 +71,7 @@ function installPlatform(initialEntries, { failOnMutation = null } = {}) {
   });
   return {
     storage,
+    browserWindow,
     entries: values,
     mutationCount: () => mutationCount,
     indexedDbOpenCount: () => indexedDbOpenCount,
@@ -79,6 +82,17 @@ function installPlatform(initialEntries, { failOnMutation = null } = {}) {
       else delete globalThis.navigator;
     },
   };
+}
+
+function dispatchPeerStorageEvent(platform, { key, oldValue = null, newValue = null }) {
+  const event = new Event('storage');
+  Object.defineProperties(event, {
+    storageArea: { value: platform.storage },
+    key: { value: key },
+    oldValue: { value: oldValue },
+    newValue: { value: newValue },
+  });
+  platform.browserWindow.dispatchEvent(event);
 }
 
 function createHeldLockManager() {
@@ -248,6 +262,41 @@ test('a mid-transaction durable storage interruption rolls every reset value bac
   }
 });
 
+test('a prepared reset journal projects its prior preference epoch so the next preference save recovers and succeeds', async () => {
+  const fixture = resetFixture(null);
+  let rejectCommitMarker = false;
+  const platform = installPlatform(fixture.values, {
+    failOnMutation({ method, key, value }) {
+      return rejectCommitMarker && method === 'set' && key === PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY &&
+        JSON.parse(value).phase === 'committed';
+    },
+  });
+  const preferenceKey = PLANNER_PREFERENCE_KEYS[0];
+  const taskBefore = platform.storage.getItem('timetag-tasks');
+  try {
+    const expected = capturePreferenceResetExpectation();
+    const priorPreference = expected.values[preferenceKey];
+    const priorRevision = expected.revision;
+    rejectCommitMarker = true;
+
+    assert.deepEqual(await resetPlannerPreferences(expected), { ok: false, reason: 'storage' }, 'failure to make the durable commit marker must not report a reset success');
+    const prepared = JSON.parse(platform.storage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY));
+    assert.equal(prepared.phase, 'prepared', 'the failed commit marker leaves the transaction recoverable as prepared');
+    assert.equal(platform.storage.getItem(preferenceKey), null, 'control: raw reset values and epoch were already written before the marker failure');
+    assert.equal(readPlannerValue(preferenceKey), priorPreference, 'the prepared journal still projects the complete prior preference value');
+    assert.equal(getPlannerPreferenceRevisionStrict(), priorRevision, 'the prepared journal projects the prior epoch that a new preference writer captures');
+
+    rejectCommitMarker = false;
+    await writePlannerValue(preferenceKey, 'saved-after-recovery');
+
+    assert.equal(platform.storage.getItem(preferenceKey), 'saved-after-recovery', 'the first normal preference save recovers prepared state and persists its new value');
+    assert.equal(platform.storage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY), null, 'the successful normal save consumes the prepared recovery journal');
+    assert.equal(platform.storage.getItem('timetag-tasks'), taskBefore, 'recovery and the normal preference save leave task data outside their scope');
+  } finally {
+    platform.restore();
+  }
+});
+
 test('a committed reset survives journal-cleanup failure, publishes once, and recovery never restores task data', async () => {
   const generation = 'cleanup-failure-generation';
   const fixture = resetFixture(generation);
@@ -284,6 +333,68 @@ test('a committed reset survives journal-cleanup failure, publishes once, and re
   } finally {
     stopListening();
     platform.restore();
+  }
+});
+
+test('a peer publishes only the committed preference-reset snapshot after its prepared per-key storage events', () => {
+  for (const generation of [null, 'peer-generation']) {
+    const fixture = resetFixture(generation);
+    const platform = installPlatform(fixture.values);
+    const preferenceKey = PLANNER_PREFERENCE_KEYS[0];
+    const resetKeys = [...PLANNER_PREFERENCE_KEYS, TIMER_RUNTIME_STORAGE_KEY, AUDIO_PREFERENCES_STORAGE_KEY];
+    const before = Object.fromEntries(resetKeys.map((key, index) => [key, key === preferenceKey ? 'night-shift' : `before-${index}`]));
+    const after = Object.fromEntries(resetKeys.map((key, index) => [key, key === preferenceKey ? 'classic-light' : `after-${index}`]));
+    const prepared = JSON.stringify({ version: 1, generation, revision: 4, before, after, phase: 'prepared' });
+    const committed = JSON.stringify({ version: 1, generation, revision: 4, before, after, phase: 'committed' });
+    const changes = [];
+    const observedPreferenceValues = [];
+    const stopListening = onPlannerStorageChange((change) => {
+      changes.push(change);
+      if (change.keys.includes(preferenceKey)) observedPreferenceValues.push(readPlannerValue(preferenceKey));
+    });
+    try {
+      platform.storage.setItem(storageKey(generation, preferenceKey), before[preferenceKey]);
+      const journalBefore = platform.storage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY);
+      platform.storage.setItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY, prepared);
+      dispatchPeerStorageEvent(platform, {
+        key: PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY,
+        oldValue: journalBefore,
+        newValue: prepared,
+      });
+
+      for (const key of resetKeys) {
+        const destination = storageKey(generation, key);
+        const oldValue = platform.storage.getItem(destination);
+        platform.storage.setItem(destination, after[key]);
+        dispatchPeerStorageEvent(platform, { key: destination, oldValue, newValue: after[key] });
+      }
+      assert.deepEqual(observedPreferenceValues, ['night-shift'], `${generation ?? 'legacy'} prepared journal keeps the peer on its complete old preference snapshot`);
+
+      platform.storage.setItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY, committed);
+      dispatchPeerStorageEvent(platform, {
+        key: PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY,
+        oldValue: prepared,
+        newValue: committed,
+      });
+      platform.storage.removeItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY);
+      dispatchPeerStorageEvent(platform, {
+        key: PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY,
+        oldValue: committed,
+        newValue: null,
+      });
+
+      assert.deepEqual(observedPreferenceValues, ['night-shift', 'classic-light'], `${generation ?? 'legacy'} committed journal refreshes the peer with the post-reset preference value exactly once`);
+      const preferenceChanges = changes.filter((change) => change.keys.includes(preferenceKey));
+      assert.equal(preferenceChanges.length, 2, 'only the prepared per-key event and committed journal refresh this preference subscriber');
+      const committedChange = preferenceChanges[1];
+      assert.ok(committedChange, 'the committed journal produces a preference-key notification after cleanup has removed the journal');
+      assert.equal(committedChange.generation, generation, 'the peer remains in the existing planner generation');
+      assert.equal(committedChange.activated, undefined, 'a preference reset does not activate or replace a planner generation');
+      assert.equal(changes.some((change) => change.keys.includes('timetag-tasks') || change.keys.includes('timetag-workspaces')), false, 'task and workspace subscribers are never refreshed by the preference-reset commit');
+    } finally {
+      stopListening();
+      platform.restore();
+    }
   }
 });
 
