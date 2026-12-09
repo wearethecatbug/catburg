@@ -1,0 +1,61 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+
+type VerifyState = 'ready' | 'pending' | 'verified' | 'invalid-link' | 'source-unavailable';
+
+function readVerificationFragment() {
+  const fragment = new URLSearchParams(window.location.hash.slice(1));
+  const email = fragment.get('email') ?? '';
+  const token = fragment.get('token') ?? '';
+  window.history.replaceState(null, '', window.location.pathname);
+  return { email, token };
+}
+
+/** A fragment-held token is consumed only after explicit user confirmation. */
+export default function VerifyEmailPage() {
+  const [credentials, setCredentials] = useState<{ email: string; token: string } | null>(null);
+  const [state, setState] = useState<VerifyState>('ready');
+  const fragmentReadRef = useRef(false);
+
+  useEffect(() => {
+    if (fragmentReadRef.current) return;
+    fragmentReadRef.current = true;
+    setCredentials(readVerificationFragment());
+  }, []);
+
+  const confirmVerification = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!credentials?.email || !credentials.token || state === 'pending') {
+      setState('invalid-link');
+      return;
+    }
+    setState('pending');
+    try {
+      const response = await fetch('/api/account/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify(credentials),
+      });
+      if (response.status === 503) setState('source-unavailable');
+      else if (response.ok && (await response.json() as { state?: unknown }).state === 'verified') setState('verified');
+      else setState('invalid-link');
+    } catch {
+      setState('source-unavailable');
+    }
+  };
+
+  return <main>
+    <h1>Verify email</h1>
+    {state === 'verified' ? <p role="status">Your email is verified.</p> : <form onSubmit={confirmVerification} aria-busy={state === 'pending'}>
+      <p>{credentials?.email && credentials.token ? `Confirm email verification for ${credentials.email}.` : 'This verification link is unavailable.'}</p>
+      {state === 'invalid-link' && <p role="alert">This verification link is invalid or no longer available.</p>}
+      {state === 'source-unavailable' && <p role="alert">The verification source is unavailable. Try again later.</p>}
+      <button type="submit" disabled={state === 'pending' || !credentials?.email || !credentials.token}>{state === 'pending' ? 'Verifying…' : 'Verify email'}</button>
+    </form>}
+    <p><Link href="/#timetag-settings-profile">Back to Settings</Link></p>
+  </main>;
+}
