@@ -1,15 +1,18 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { useTasks } from '@/store';
 import {
   captureRestoreExpectation,
   createPortableBackup,
+  PLANNER_BACKUP_STORAGE_KEYS,
   replacePortableBackup,
   validatePortableBackup,
   type BackupSummary,
   type PortableBackupV1,
   type RestoreExpectation,
 } from './portable-backup';
+import { arePlannerValuesCurrent } from './planner-storage';
 import styles from './DataSettings.module.css';
 
 type Candidate = {
@@ -19,6 +22,8 @@ type Candidate = {
 };
 
 const LAST_EXPORT_STORAGE_KEY = 'timetag-data-last-exported-at';
+const TASK_PERSISTENCE_ERROR = 'TimeTag cannot confirm that all visible task changes are saved. Resolve the planner storage message, then download a backup.';
+const PLANNER_VALUES_ERROR = 'Some planner changes have not been saved. Try the change again or reload to use the saved data, then download a backup.';
 
 function validationMessage(reason: string) {
   if (reason === 'unsupported-version') return 'This file uses a TimeTag backup version that is not supported.';
@@ -48,6 +53,7 @@ function BackupSummaryView({ summary }: { summary: BackupSummary }) {
 
 /** Settings-only file handoff and confirmation around the atomic portable-backup core. */
 export function DataSettings({ isOpen }: { isOpen: boolean }) {
+  const { persistence, isTaskPersistenceCurrent } = useTasks();
   const inputRef = useRef<HTMLInputElement>(null);
   const restoreButtonRef = useRef<HTMLButtonElement>(null);
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -115,6 +121,11 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
 
   const downloadCurrentBackup = async () => {
     if (isExportingRef.current || isReplacingRef.current || isReadingRef.current || !openRef.current) return;
+    if (persistence.kind !== 'ready') {
+      setFeedback(null);
+      setError(TASK_PERSISTENCE_ERROR);
+      return;
+    }
     isExportingRef.current = true;
     setExporting(true);
     setError(null);
@@ -123,6 +134,14 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
     let url: string | null = null;
     try {
       const { backup } = await createPortableBackup();
+      if (!arePlannerValuesCurrent(PLANNER_BACKUP_STORAGE_KEYS)) {
+        setError(PLANNER_VALUES_ERROR);
+        return;
+      }
+      if (!isTaskPersistenceCurrent()) {
+        setError(TASK_PERSISTENCE_ERROR);
+        return;
+      }
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
       url = URL.createObjectURL(blob);
       anchor = document.createElement('a');

@@ -28,6 +28,16 @@ export type PlannerStorageChange = {
   activated?: boolean;
 };
 
+type PlannerWriteIntent = {
+  /** `undefined` means that the active-generation read itself was denied. */
+  generation: string | null | undefined;
+};
+
+// Optimistic owners deliberately keep their local UI state if a durable write
+// fails. Keep that fact in memory only: it is a handoff guard for exports, not
+// a new persisted storage format or a second source of truth.
+const latestPlannerWriteIntent = new Map<string, PlannerWriteIntent>();
+
 function scopedKey(generation: string, key: string): string {
   return `timetag-planner:${generation}:${key}`;
 }
@@ -86,6 +96,26 @@ export function getActivePlannerGenerationStrict(): string | null {
   if (typeof window === 'undefined') throw new Error('Planner storage is unavailable during server rendering.');
   const generation = window.localStorage.getItem(PLANNER_ACTIVE_GENERATION_KEY);
   return generation && generation.length > 0 ? generation : null;
+}
+
+/**
+ * Returns false while the supplied portable-data keys have a newer pending or
+ * failed optimistic write. A denied generation read is never treated as
+ * current; a restored generation ignores intents tied to its predecessor.
+ */
+export function arePlannerValuesCurrent(keys: readonly string[]): boolean {
+  let generation: string | null;
+  try {
+    generation = getActivePlannerGenerationStrict();
+  } catch {
+    return false;
+  }
+  return keys.every((key) => {
+    const intent = latestPlannerWriteIntent.get(key);
+    if (!intent) return true;
+    if (intent.generation === undefined) return false;
+    return intent.generation !== generation;
+  });
 }
 
 export function readPlannerValue(key: string): string | null {
@@ -197,11 +227,18 @@ function writeValuesAtomically(storage: Storage, generation: string | null, valu
 
 export async function writePlannerValues(values: PlannerStoredValues): Promise<void> {
   if (typeof window === 'undefined') return;
-  // Capture the intended generation before queueing. A restore that publishes
-  // first must reject this stale write instead of reviving predecessor state.
-  const expectedGeneration = getActivePlannerGenerationStrict();
-  await withPlannerWriteForGeneration(expectedGeneration, () => {
+  // Register before reading the pointer so either a read or write failure
+  // leaves the owner's optimistic values ineligible for export.
+  const intent: PlannerWriteIntent = { generation: undefined };
+  const keys = Object.keys(values);
+  keys.forEach((key) => latestPlannerWriteIntent.set(key, intent));
+  const generation = getActivePlannerGenerationStrict();
+  intent.generation = generation;
+  await withPlannerWriteForGeneration(generation, () => {
     writePlannerValuesUnderLock(values);
+  });
+  keys.forEach((key) => {
+    if (latestPlannerWriteIntent.get(key) === intent) latestPlannerWriteIntent.delete(key);
   });
 }
 
@@ -308,6 +345,7 @@ export function commitPlannerGenerationUnderLock(
   beginPlannerGenerationUnderLock(generation, Object.keys(values));
   writeValues(storage, generation, values);
   storage.setItem(PLANNER_ACTIVE_GENERATION_KEY, generation);
+  latestPlannerWriteIntent.clear();
   // Pointer publication is the commit point. Keep the journal until the
   // portable owner also removes the unreachable generation's IndexedDB data.
   try { emit({ keys: Object.keys(values), generation, activated: true }); } catch { /* local listeners never affect durability */ }
