@@ -172,6 +172,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   const consumedOnceRef = useRef(new Set<string>());
   const hiddenReminderEventsRef = useRef(new Map<string, QueuedVisualEvent>());
   const hiddenTimerEventsRef = useRef(new Map<string, QueuedVisualEvent>());
+  const deliveryGenerationRef = useRef(0);
   const flushDeferredRemindersRef = useRef<() => void>(() => {});
   const storageFailureNotifiedRef = useRef(false);
   const focusWorking = tasks.some((task) => task.status === 'active' && task.timerMode === 'pomodoro' && task.timerStatus === 'running' && task.pomodoro?.isBreak === false);
@@ -189,6 +190,8 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     openedAtRef.current = Date.now();
     localSchedulesRef.current.clear();
     hiddenReminderEventsRef.current.clear();
+    hiddenTimerEventsRef.current.clear();
+    deliveryGenerationRef.current += 1;
   }), []);
   const queueTimerVisual = useCallback((event: LocalAlertEvent, claimed: boolean) => {
     const key = event.taskId ?? event.id;
@@ -206,11 +209,13 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     }
   }, []);
   const deliver = useCallback(async (event: LocalAlertEvent) => {
+    const deliveryGeneration = deliveryGenerationRef.current;
     const setting = preferences.alerts[event.kind];
     if (!setting || (!setting.visual && !setting.sound && !setting.system)) return false;
     const occurredAt = Date.parse(event.occurredAt ?? '');
     const deliveryWindow = event.kind === 'reminder-due' ? TIMELY_REMINDER_WINDOW_MS : RECEIPT_TTL_MS;
     function channelAllowed(channel: 'sound' | 'system') {
+      if (deliveryGeneration !== deliveryGenerationRef.current) return false;
       const current = deliveryPolicy.current;
       if (!current?.preferences.alerts[event.kind][channel]) return false;
       if (current.preferences.focusMode && current.focusWorking && event.kind === 'reminder-due') return false;
@@ -218,7 +223,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     }
     if (setting.visual) {
       void claimVisualAlert(event.id, true).then((claimed) => {
-        if (!claimed) return;
+        if (!claimed || deliveryGeneration !== deliveryGenerationRef.current) return;
         if (document.visibilityState === 'visible') {
           showToast(event.title);
           return;
@@ -260,7 +265,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           && channelAllowed('sound')
           && legacy[soundReceipt] === undefined
           && legacy[audibleReceipt] === undefined;
-        const shouldSendSystem = systemRequested && legacy[systemReceipt] === undefined;
+        const shouldSendSystem = systemRequested && channelAllowed('system') && legacy[systemReceipt] === undefined;
         if (!shouldPlayTone && !shouldSendSystem) return 'duplicate';
         const id = `channels:${event.id}`;
         let toneReserved = false;
@@ -327,7 +332,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         return 'delivered';
       });
       if (outcome === null || outcome === 'legacy-write-failed') {
-        if (systemRequested && !storageFailureNotifiedRef.current) {
+        if (systemRequested && channelAllowed('system') && !storageFailureNotifiedRef.current) {
           storageFailureNotifiedRef.current = true;
           showToast('System notifications are temporarily unavailable because browser storage could not be used.');
         }

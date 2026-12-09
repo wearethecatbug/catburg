@@ -1256,7 +1256,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       // An ordinary task write must not reapply workspace state. A committed
       // generation activation replaces every planner value, while other
       // updates are relevant only when they name the workspace registry.
-      if (!change.activated && !change.keys.includes(WORKSPACE_STORAGE_KEY)) return;
+      if (!change.activated && change.keys.length > 0 && !change.keys.includes(WORKSPACE_STORAGE_KEY)) return;
       applyWorkspaceStorage(false);
     });
   }, [applyAction, parseWorkspaceEntries]);

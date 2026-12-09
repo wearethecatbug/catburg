@@ -221,8 +221,16 @@ export function writePlannerValuesUnderLock(values: PlannerStoredValues): void {
 export function onPlannerStorageChange(listener: (change: PlannerStorageChange) => void): () => void {
   if (typeof window === 'undefined') return () => {};
   let observedGeneration = getActivePlannerGeneration();
-  const publish = (change: PlannerStorageChange) => {
-    const generation = getActivePlannerGeneration();
+  const publish = (change: PlannerStorageChange, generation?: string | null) => {
+    if (generation === undefined) {
+      try {
+        generation = getActivePlannerGenerationStrict();
+      } catch {
+        // A denied pointer read cannot mean that the active generation was
+        // cleared. Keep the last observation until storage is readable again.
+        return;
+      }
+    }
     // A pointer can become visible before its own storage event. Emit the
     // activation only once per subscriber so the later pointer notification
     // cannot reset newly-created local lifecycle state.
@@ -233,31 +241,41 @@ export function onPlannerStorageChange(listener: (change: PlannerStorageChange) 
   const onCustom = (event: Event) => publish((event as CustomEvent<PlannerStorageChange>).detail);
   const onStorage = (event: StorageEvent) => {
     if (event.storageArea !== window.localStorage) return;
-    const generation = getActivePlannerGeneration();
+    let generation: string | null;
+    try {
+      generation = getActivePlannerGenerationStrict();
+    } catch {
+      // See publish: do not report a failed pointer read as a replacement.
+      return;
+    }
+    // A browser can deliver a staged value before the pointer event. The
+    // generation itself is the commit signal, so surface it once before
+    // filtering the key that happened to reveal it.
+    if (generation !== observedGeneration) {
+      publish({ keys: [], generation }, generation);
+      return;
+    }
     if (event.key === PLANNER_ACTIVE_GENERATION_KEY) {
-      publish({ keys: [], generation, activated: true });
+      publish({ keys: [], generation }, generation);
       return;
     }
     if (event.key === PLANNER_RESTORE_JOURNAL_KEY) {
       // Journal staging alone does not replace the active snapshot. It can be
-      // delivered ahead of the pointer event; only surface it if that pointer
-      // was already observed as changed by this listener.
-      if (generation === observedGeneration) return;
-      const journal = parseJournal(event.newValue);
-      publish({ keys: journal?.keys ?? [], generation });
+      // delivered ahead of the pointer event; the changed-generation check
+      // above already handles the only case that needs publication.
       return;
     }
     if (event.key === null) {
-      publish({ keys: [], generation });
+      publish({ keys: [], generation }, generation);
       return;
     }
     if (generation === null) {
-      publish({ keys: [event.key], generation });
+      publish({ keys: [event.key], generation }, generation);
       return;
     }
     const prefix = `timetag-planner:${generation}:`;
     if (event.key.startsWith(prefix))
-      publish({ keys: [event.key.slice(prefix.length)], generation });
+      publish({ keys: [event.key.slice(prefix.length)], generation }, generation);
   };
   window.addEventListener(PLANNER_STORAGE_EVENT, onCustom);
   window.addEventListener('storage', onStorage);

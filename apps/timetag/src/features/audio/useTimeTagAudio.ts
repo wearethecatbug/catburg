@@ -25,6 +25,7 @@ import {
   onPlannerStorageChange,
   readPlannerValueStrict,
   writePlannerValuesUnderLock,
+  withPlannerWrite,
   withPlannerWriteForGeneration,
 } from '@/features/data/planner-storage';
 export type {
@@ -310,11 +311,16 @@ export function useTimeTagAudio(): TimeTagAudio {
         if (stored)
           try {
             // Delete only the exact stage that this attempt created. A newer
-            // replacement wins over best-effort cleanup.
-            await withPlannerWriteForGeneration(
-              generation,
-              () => deleteLocalSound(id, generation),
-            );
+            // replacement owns a different namespace, so it must not prevent
+            // cleanup of this unreferenced unique ID. Keep the deletion under
+            // the shared lock when it is available; legacy pointerless
+            // browsers have no lock and can safely target this exact record.
+            const lockManager = typeof navigator === 'undefined'
+              ? undefined
+              : (navigator as Navigator & { locks?: { request?: unknown } }).locks;
+            if (lockManager && typeof lockManager.request === 'function')
+              await withPlannerWrite(() => deleteLocalSound(id, generation));
+            else await deleteLocalSound(id, generation);
           } catch {
             /* best effort cleanup of the failed generation write */
           }
@@ -533,13 +539,15 @@ export function useTimeTagAudio(): TimeTagAudio {
     async (
       audio: AudioContext,
       blob: Blob,
-      volume: number,
+      latestVolume: () => number | null,
       preview: boolean,
       kind: AlertEventKind | undefined,
       fresh: () => boolean,
       startAt = audio.currentTime,
     ) => {
       const buffer = await audio.decodeAudioData(await blob.arrayBuffer());
+      const volume = latestVolume();
+      if (volume === null) return false;
       return startBuffer(
         audio,
         buffer,
@@ -639,7 +647,15 @@ export function useTimeTagAudio(): TimeTagAudio {
           const result = await local(
             audio,
             blob,
-            current.volume,
+            () => permitted(
+              kind,
+              selection,
+              epoch,
+              generation,
+              request,
+              allowed,
+              temporary === undefined,
+            )?.volume ?? null,
             preview,
             kind,
             fresh,

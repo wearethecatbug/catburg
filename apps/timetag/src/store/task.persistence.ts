@@ -510,13 +510,13 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
     };
     window.addEventListener('storage', onStorage);
     const unsubscribe = onPlannerStorageChange((change) => {
-      if (change.keys.length > 0 && !change.keys.includes(TASK_STORAGE_KEY)) return;
       // A pointer activation replaces the planner snapshot. It clears stale
       // selection/undo state but never replays historical timer boundaries.
       if (change.activated === true) {
         readLive(true, false);
         return;
       }
+      if (change.keys.length > 0 && !change.keys.includes(TASK_STORAGE_KEY)) return;
       // writePlannerValuesUnderLock emits to this tab after a successful local
       // write. Re-reading that exact generation/raw snapshot republishes it as
       // an external replacement and discards lifecycle undo history.

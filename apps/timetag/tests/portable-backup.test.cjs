@@ -16,6 +16,7 @@ const {
 const plannerStoragePath = path.join(appRoot, 'src', 'features', 'data', 'planner-storage.ts');
 const {
   getActivePlannerGenerationStrict,
+  onPlannerStorageChange,
   PLANNER_RESTORE_JOURNAL_KEY,
   writePlannerValues,
 } = loadTypeScriptModule(plannerStoragePath);
@@ -221,6 +222,47 @@ function installIsolatedRestorePlatform({ failSetItem } = {}) {
       else delete globalThis.window;
       if (priorNavigator) Object.defineProperty(globalThis, 'navigator', priorNavigator);
       else delete globalThis.navigator;
+    },
+  };
+}
+
+function installPlannerStorageEventPlatform(initialValues = {}) {
+  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const values = new Map(Object.entries(initialValues));
+  let failActivePointerRead = false;
+  const storage = {
+    getItem(key) {
+      if (failActivePointerRead && key === 'timetag-planner-active-generation')
+        throw new Error('forced active pointer read failure');
+      return values.has(key) ? values.get(key) : null;
+    },
+    setItem(key, value) { values.set(String(key), String(value)); },
+    removeItem(key) { values.delete(String(key)); },
+  };
+  const events = new EventTarget();
+  const browserWindow = {
+    localStorage: storage,
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    dispatchEvent: events.dispatchEvent.bind(events),
+  };
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: browserWindow });
+
+  return {
+    storage,
+    failActivePointerRead(value) { failActivePointerRead = value; },
+    dispatchStorage(key, newValue = null) {
+      const event = new Event('storage');
+      Object.defineProperties(event, {
+        key: { value: key },
+        newValue: { value: newValue },
+        storageArea: { value: storage },
+      });
+      browserWindow.dispatchEvent(event);
+    },
+    restore() {
+      if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow);
+      else delete globalThis.window;
     },
   };
 }
@@ -490,6 +532,43 @@ test('a failed legacy shared-preferences write restores both linked raw values',
     assert.equal(platform.storage.getItem(defaultDurationKey), '25', 'the first linked preference is rolled back');
     assert.equal(platform.storage.getItem(presetSettingsKey), '{"defaultId":"25"}', 'the failed linked preference retains its original raw value');
   } finally {
+    platform.restore();
+  }
+});
+
+test('planner storage subscribers surface a real replacement once without treating pointer-read failure or clear as a replacement', () => {
+  const pointerKey = 'timetag-planner-active-generation';
+  const platform = installPlannerStorageEventPlatform({ [pointerKey]: 'generation-a' });
+  const changes = [];
+  const unsubscribe = onPlannerStorageChange((change) => changes.push(change));
+  try {
+    platform.failActivePointerRead(true);
+    platform.dispatchStorage(pointerKey, 'generation-a');
+    assert.equal(changes.some((change) => change.activated), false, 'an unreadable pointer must not impersonate a replacement');
+
+    platform.failActivePointerRead(false);
+    platform.storage.setItem(pointerKey, 'generation-b');
+    platform.dispatchStorage('unrelated-preference', 'changed');
+    assert.deepEqual(changes.at(-1), {
+      keys: [],
+      generation: 'generation-b',
+      activated: true,
+    }, 'the first event after an observed pointer replacement must notify every subscriber');
+
+    platform.dispatchStorage(pointerKey, 'generation-b');
+    assert.equal(
+      changes.filter((change) => change.activated).length,
+      1,
+      'the later pointer event for the same replacement cannot reset consumers twice',
+    );
+
+    platform.dispatchStorage(null);
+    assert.deepEqual(changes.at(-1), {
+      keys: [],
+      generation: 'generation-b',
+    }, 'an ordinary storage clear remains a peer event after the replacement is already observed');
+  } finally {
+    unsubscribe();
     platform.restore();
   }
 });

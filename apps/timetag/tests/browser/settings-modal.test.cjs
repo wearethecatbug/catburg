@@ -1430,3 +1430,104 @@ test('a pointerless concurrent volume edit survives a held local MP3 import', as
     },
   });
 });
+
+function hiddenTimerSeedScript(title) {
+  let visibility = 'visible';
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => visibility !== 'visible' });
+  window.__setTimeTagTestVisibility = (next) => {
+    visibility = next;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  const now = new Date().toISOString();
+  localStorage.setItem('timetag-tasks', JSON.stringify({
+    formatVersion: 1,
+    tasks: [{
+      id: 'hidden-timer-regression-task',
+      title,
+      workspace: 'work',
+      status: 'active',
+      timerMode: 'duration',
+      remainingSec: 3,
+      originalDurationSec: 3,
+      timerStatus: 'running',
+      timerControls: { autoStart: true, autoPlay: false, autoReset: false, allowOverdue: false },
+      reminders: [],
+      createdAt: now,
+      updatedAt: now,
+      lastTimerUpdateAt: now,
+    }],
+    reminders: [],
+  }));
+}
+
+async function waitForHiddenTimerExpiry(page, title) {
+  const row = visibleTaskRow(page, title);
+  await assert.doesNotReject(row.waitFor());
+  await page.evaluate(() => window.__setTimeTagTestVisibility('hidden'));
+  await assert.doesNotReject(row.getByText('Time is up', { exact: true }).waitFor({ timeout: 10_000 }));
+  // The browser-visible expiry establishes the queued event's source state;
+  // alert receipt work is asynchronous and needs one turn before restoration.
+  await page.waitForTimeout(300);
+}
+
+test('a hidden tab flushes a reached timer completion when it becomes visible', async () => {
+  const title = 'Hidden completion control';
+  await withPage(async (page) => {
+    await waitForHiddenTimerExpiry(page, title);
+    await page.evaluate(() => window.__setTimeTagTestVisibility('visible'));
+    await assert.doesNotReject(page.locator('.timetag-toast-card').filter({ hasText: `Timer finished: ${title}` }).waitFor());
+  }, {
+    initScript: hiddenTimerSeedScript,
+    initScriptArg: title,
+  });
+});
+
+test('restore activation discards a hidden timer completion from the replaced snapshot', async () => {
+  const oldTitle = 'Pre-restore hidden completion';
+  const restoredTitle = 'Restored task is current';
+  await withPage(async (page) => {
+    await waitForHiddenTimerExpiry(page, oldTitle);
+
+    const replacement = await page.evaluate((nextTitle) => {
+      const snapshot = JSON.parse(localStorage.getItem('timetag-tasks'));
+      const source = snapshot.tasks[0];
+      const now = new Date().toISOString();
+      return {
+        formatVersion: 1,
+        tasks: [{
+          ...source,
+          id: 'restored-timer-notification-task',
+          title: nextTitle,
+          remainingSec: 300,
+          originalDurationSec: 300,
+          timerStatus: 'idle',
+          lastTimerUpdateAt: undefined,
+          pausedTimerRemainderMs: undefined,
+          createdAt: now,
+          updatedAt: now,
+        }],
+        reminders: [],
+      };
+    }, restoredTitle);
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      await peer.evaluate((snapshot) => {
+        const generation = 'restore-hidden-timer-regression';
+        localStorage.setItem(`timetag-planner:${generation}:timetag-tasks`, JSON.stringify(snapshot));
+        localStorage.setItem('timetag-planner-active-generation', generation);
+      }, replacement);
+      await assert.doesNotReject(visibleTaskRow(page, restoredTitle).waitFor());
+      assert.equal(await visibleTaskRow(page, oldTitle).count(), 0, 'the activated generation replaces the old task before foreground delivery');
+      await page.evaluate(() => window.__setTimeTagTestVisibility('visible'));
+      await page.waitForTimeout(500);
+      assert.equal(await page.locator('.timetag-toast-card').filter({ hasText: `Timer finished: ${oldTitle}` }).count(), 0, 'a completion queued before restore must not leak from the replaced snapshot');
+    } finally {
+      await peer.close();
+    }
+  }, {
+    initScript: hiddenTimerSeedScript,
+    initScriptArg: oldTitle,
+  });
+});
