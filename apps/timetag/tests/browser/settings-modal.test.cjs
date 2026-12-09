@@ -15,7 +15,9 @@ const faviconUrl = new URL('/favicon.ico', baseUrl).href;
 // It is supplied to Chromium in memory; no fixture file is generated in the checkout.
 const AUDIO_RACE_MP3 = Buffer.from('SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAyAAAAAAAAAAAAAAD/+0DAAAAAAAAAAAAAAAAAAAAAAABYaW5nAAAADwAAAAYAAAUwAJubm5ubm5ubm5ubm5ubm5uvr6+vr6+vr6+vr6+vr6+vr8PDw8PDw8PDw8PDw8PDw8PX19fX19fX19fX19fX19fX1+vr6+vr6+vr6+vr6+vr6+vr/////////////////////wAAAABMYXZjNjMuMS4AAAAAAAAAAAAAAAAkBBQAAAAAAAAFMOeJw3wAAAAAAP/7sMQAAAOoIV20MAApCAyrvzLQAAAQAE9eAAAA7u7ucRwMDAwMDFnmQABwmOHj/8AAEeDYENnAHAIAOBQAAAAAAHSYlpWXJuJbIU9fw7mKIYUDYlAic6QHWE/oTUFd8J6O4Yb8LsSI9Rw/5kXi8ia/CQNFVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQD4cH7QAAAAmZmAEi8dKh6sLwGxSDZWtFN4AABfggCKykxBTUUzLjEwMKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAAgA8AAAAAAVeBcJKinwKBFaTEFNRTMuMTAwqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqgAI4PAAAAAACWWBcElQAH4NAAAp92Gg7tVMQU1FMy4xMDBVVVVVVVUAx2B7wAAAAP96BBKEwEOwNiQlnyehUjy4EJm4A4AoAoAAAAAGlU6xIXSyi0Ii5wwGIQKYDZcUG1pMYqTY/Aucy7/QhWgAkAcGcEYFUJQQAAAAAABLechgymAv8wYszZwKES5v+FBLGIYbH/gaVMBiiaJew4ILSg2gomKHBs+H7hsgntaLJeIVFzDQG8Lj1K/Jw4WUi8a//m4YGjFMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxOaCwyQncdzAgCgdA264ApyFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDE3wPBnBt1wB0kqBODboADpJVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EMTigMGwG3XAFORoKoOuOAWklFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxPgAAuQlbdSwACixhet7MnAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDE/4AK+J9b+aoQCAAANIOAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQ==', 'base64');
 
-async function withPage(run, { fixedTime, clock = false, initScript, initScriptArg } = {}) {
+// Settings regressions are auth-independent: default to a signed-out fixture so
+// optional local auth configuration cannot alter unrelated keyboard assertions.
+async function withPage(run, { fixedTime, clock = false, initScript, initScriptArg, accountFixture = null } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
@@ -41,6 +43,13 @@ async function withPage(run, { fixedTime, clock = false, initScript, initScriptA
 
   try {
     if (initScript) await page.addInitScript(initScript, initScriptArg);
+    if (accountFixture !== undefined) {
+      await page.route('**/api/account/current', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ account: accountFixture }),
+      }));
+    }
     if (clock) await page.clock.install({ time: fixedTime ?? new Date('2035-01-01T00:00:00Z') });
     if (fixedTime !== undefined && !clock) await page.clock.setFixedTime(fixedTime);
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
@@ -62,6 +71,23 @@ async function openSettings(page) {
   const dialog = page.locator('#timetag-settings-panel');
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
   return { dialog, trigger };
+}
+
+async function profileTabStops(dialog) {
+  const tabs = dialog.getByRole('tablist', { name: 'Profile settings', exact: true });
+  const account = tabs.getByRole('tab', { name: 'Account', exact: true });
+  const security = tabs.getByRole('tab', { name: 'Security', exact: true });
+  await assert.doesNotReject(dialog.getByRole('group', { name: 'Account access', exact: true }).waitFor());
+  const access = dialog.getByRole('group', { name: 'Account access', exact: true });
+  return [
+    account,
+    access.getByRole('button', { name: 'Sign in', exact: true }),
+    access.getByRole('button', { name: 'Register', exact: true }),
+    dialog.getByLabel('Email', { exact: true }),
+    dialog.getByLabel('Password', { exact: true }),
+    dialog.getByRole('button', { name: 'Sign in', exact: true }).last(),
+    security,
+  ];
 }
 
 async function afterAnimationFrames(page) {
@@ -476,6 +502,15 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     const reset = data.reset;
     const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
     const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
+    const [...profile] = await profileTabStops(dialog);
+    const securityTab = profile.pop();
+    const [accountTab, signInMode, registerMode, profileEmail, profilePassword, signInSubmit] = profile;
+
+    await accountTab.focus();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await securityTab.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await accountTab.evaluate((element) => document.activeElement === element), true);
 
     await close.focus();
     await page.keyboard.press('Tab');
@@ -526,9 +561,19 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
+    for (const control of [accountTab, signInMode, registerMode, profileEmail, profilePassword, signInSubmit]) {
+      await page.keyboard.press('Tab');
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+    }
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
 
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await signInSubmit.evaluate((element) => document.activeElement === element), true);
+    for (const control of [profilePassword, profileEmail, registerMode, signInMode, accountTab]) {
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+    }
     await page.keyboard.press('Shift+Tab');
     assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
@@ -579,7 +624,7 @@ test('Settings keeps Tab and Shift+Tab within its first and last controls', asyn
     assert.equal(await theme.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
-  });
+  }, { accountFixture: null });
 });
 
 test('Settings wraps focus after workspace removal leaves only its heading', async () => {
@@ -603,11 +648,31 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
     const data = dataSettings(dialog);
     const reset = data.reset;
+    const [...profile] = await profileTabStops(dialog);
+    const securityTab = profile.pop();
+    const [accountTab, signInMode, registerMode, profileEmail, profilePassword, signInSubmit] = profile;
+    await accountTab.focus();
+    await page.keyboard.press('End');
+    assert.equal(await securityTab.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Home');
+    assert.equal(await accountTab.evaluate((element) => document.activeElement === element), true);
+    await workspaces.focus();
+    assert.equal(await workspaces.evaluate((element) => document.activeElement === element), true);
+    for (const control of [accountTab, signInMode, registerMode, profileEmail, profilePassword, signInSubmit]) {
+      await page.keyboard.press('Tab');
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+    }
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
 
     // The heading uses tabIndex=-1 so removal can announce its result. It is
     // not part of the normal reverse Tab sequence, whose last controls are Data, Audio then Timer Mode.
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await signInSubmit.evaluate((element) => document.activeElement === element), true);
+    for (const control of [profilePassword, profileEmail, registerMode, signInMode, accountTab]) {
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+    }
     await page.keyboard.press('Shift+Tab');
     assert.equal(await data.deleteLocal.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
@@ -646,9 +711,13 @@ test('Settings wraps focus after workspace removal leaves only its heading', asy
     assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Tab');
     assert.equal(await data.deleteLocal.evaluate((element) => document.activeElement === element), true);
+    for (const control of [accountTab, signInMode, registerMode, profileEmail, profilePassword, signInSubmit]) {
+      await page.keyboard.press('Tab');
+      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+    }
     await page.keyboard.press('Tab');
     assert.equal(await close.evaluate((element) => document.activeElement === element), true);
-  });
+  }, { accountFixture: null });
 });
 
 test('Timer Presets protects defaults, keeps mode visibility independent, and shares Duration default storage', async () => {

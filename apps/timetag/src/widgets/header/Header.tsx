@@ -15,6 +15,7 @@ import { NotificationSettings, type NotificationPreferences } from '@/features/n
 import { AudioSettings } from '@/features/audio/AudioSettings';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { DataSettings } from '@/features/data/DataSettings';
+import { ProfileSettings } from '@/features/profile';
 
 interface HeaderProps {
   appearance: Appearance;
@@ -161,6 +162,20 @@ export function Header({
     setSettingsOpen(false);
     setArrivedFromAlerts(false);
   };
+
+  useEffect(() => {
+    const openProfileFromHash = () => {
+      if (window.location.hash !== '#timetag-settings-profile') return;
+      const dialog = settingsRef.current;
+      if (!dialog || dialog.open) return;
+      setThemeMenuOpen(false);
+      dialog.showModal();
+      setSettingsOpen(true);
+    };
+    openProfileFromHash();
+    window.addEventListener('hashchange', openProfileFromHash);
+    return () => window.removeEventListener('hashchange', openProfileFromHash);
+  }, []);
 
   const reconcileNativeSettingsClose = () => {
     // A close event can arrive after the dialog has already reopened.
@@ -375,6 +390,7 @@ export function Header({
           {isSettingsOpen && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}
           <DataSettings isOpen={isSettingsOpen} />
           <WorkspaceSettings />
+          <ProfileSettings isOpen={isSettingsOpen} />
       </dialog>
     </header>
   );
