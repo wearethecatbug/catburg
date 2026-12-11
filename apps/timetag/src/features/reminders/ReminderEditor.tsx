@@ -8,10 +8,11 @@ import { ThemedSelect, type ThemedSelectOption } from '@/shared/ui';
 import { DateTimePicker } from '@/shared/ui/date-time/DateTimePicker';
 import { reminderText } from '@/features/language/reminderResources';
 import { buildReminderDraft } from './reminder-editor.model';
-import { futureReminderDefaults, normalizeReminderTime } from './reminder-date-time';
+import { formatReminderDateInput, futureReminderDefaults, normalizeReminderTime, parseReminderDateInput } from './reminder-date-time';
 import styles from './Reminders.module.css';
 
 export interface ReminderTaskOption { id: string; title: string; }
+interface ReminderDateDraft { value: string; language: string; }
 
 interface Props {
   reminder?: ReminderRecord;
@@ -41,7 +42,8 @@ function isKnownTimeZone(value: string) { return timeZones.includes(value as (ty
 
 export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onClose, variant = 'inline', composerModeControl, formId, taskLinkLocked = false }: Props) {
   const { i18n } = useTranslation();
-  const text = reminderText(i18n.resolvedLanguage ?? i18n.language);
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const text = reminderText(language);
   const initial = reminder?.kind === 'scheduled' ? reminder : undefined;
   const isComposer = variant === 'composer';
   const initialHasFixedCalendarAnchor = initial?.schedule.cadence === 'monthly' || initial?.schedule.cadence === 'yearly';
@@ -51,6 +53,7 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
   const [title, setTitle] = useState(initial?.title ?? taskTitle ?? '');
   const [selectedTaskId, setSelectedTaskId] = useState(initial?.taskId ?? taskId ?? '');
   const [date, setDate] = useState(initialAnchorDate ?? newReminderDefaults?.date ?? todayInZone(defaultZone));
+  const [dateDraft, setDateDraft] = useState<ReminderDateDraft | null>(null);
   const [time, setTime] = useState(initial?.schedule.localTime ?? newReminderDefaults?.time ?? '');
   const [timeZone, setTimeZone] = useState(defaultZone);
   const [zoneChoice, setZoneChoice] = useState(isKnownTimeZone(defaultZone) ? defaultZone : 'custom');
@@ -94,11 +97,17 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
     { value: 'skip', label: cadence === 'yearly' ? text.reminder.skipMissingYear : text.reminder.skipMissingMonth },
     { value: 'last-day', label: cadence === 'yearly' ? text.reminder.useFebruary28 : text.reminder.useLastDay },
   ], [cadence, text]);
-  const selectedDay = Number(date.slice(8, 10));
-  const needsMissingDatePolicy = (cadence === 'monthly' && selectedDay >= 29) || (cadence === 'yearly' && date.slice(5) === '02-29');
-  const preservesExistingCalendarOccurrence = initialHasFixedCalendarAnchor && cadence === initial?.schedule.cadence && date === initialAnchorDate;
-  const scheduleLocalDate = preservesExistingCalendarOccurrence ? initial.schedule.localDate : date;
-  const scheduleAnchorDate = cadence === 'monthly' || cadence === 'yearly' ? date : undefined;
+  const parsedDraftDate = dateDraft && parseReminderDateInput(dateDraft.value, dateDraft.language);
+  const displayedDate = dateDraft
+    ? parsedDraftDate && dateDraft.language !== language ? formatReminderDateInput(parsedDraftDate, language) : dateDraft.value
+    : formatReminderDateInput(date, language);
+  const normalizedInputDate = dateDraft === null ? date : parsedDraftDate;
+  const pickerDate = normalizedInputDate ?? date;
+  const selectedDay = Number(normalizedInputDate?.slice(8, 10));
+  const needsMissingDatePolicy = (cadence === 'monthly' && selectedDay >= 29) || (cadence === 'yearly' && normalizedInputDate?.slice(5) === '02-29');
+  const preservesExistingCalendarOccurrence = initialHasFixedCalendarAnchor && cadence === initial?.schedule.cadence && normalizedInputDate === initialAnchorDate;
+  const scheduleLocalDate = normalizedInputDate && (preservesExistingCalendarOccurrence ? initial.schedule.localDate : normalizedInputDate);
+  const scheduleAnchorDate = normalizedInputDate && (cadence === 'monthly' || cadence === 'yearly') ? normalizedInputDate : undefined;
   const preview = useMemo(() => {
     if (!scheduleLocalDate || !time || !timeZone) return [];
     try {
@@ -111,7 +120,7 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
   const submit = () => {
     setFormError(null); setTitleError(null); setDateError(null); setTimeError(null); setZoneError(null);
     if (!title.trim()) { setTitleError(text.reminder.missingTitle); titleRef.current?.focus(); return; }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { setDateError(text.reminder.invalidDate); dateRef.current?.focus(); return; }
+    if (!scheduleLocalDate) { setDateError(text.reminder.invalidDate); dateRef.current?.focus(); return; }
     const normalizedTime = normalizeReminderTime(time);
     if (!normalizedTime) { setTimeError(text.reminder.invalidTime); timeRef.current?.focus(); return; }
     if (normalizedTime !== time) setTime(normalizedTime);
@@ -142,8 +151,8 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
       </div> : <label htmlFor={titleId}>{text.reminder.title}<input id={titleId} ref={titleRef} name="reminder-title" value={title} onChange={(event) => { setTitle(event.target.value); setTitleError(null); }} required aria-invalid={titleError ? true : undefined} aria-describedby={titleError ? `${titleId}-error` : undefined} /></label>}
       {titleError && <p id={`${titleId}-error`} className={styles.error} role="alert">{titleError}</p>}
       <div className={styles.dateTimeFields}>
-        <div className={styles.dateField}><label htmlFor={dateId}>{text.reminder.date}<input id={dateId} name="reminder-date" ref={dateRef} type="text" inputMode="numeric" placeholder="YYYY-MM-DD" value={date} onChange={(event) => { setDate(event.target.value); setDateError(null); }} required aria-invalid={dateError ? true : undefined} aria-describedby={dateError ? `${dateId}-error` : undefined} /></label>
-          <div className={styles.themedPicker}><DateTimePicker id={`${dateId}-picker`} label={text.picker.chooseDate} value={date ? `${date}T${normalizeReminderTime(time) ?? '00:00'}` : ''} inputRef={pickerRef} invalid={Boolean(dateError)} timeZone={timeZone} precision="minute" dateOnly applyLabel={text.picker.apply} labels={text.picker} onChange={(value) => { setDate(value.slice(0, 10)); setDateError(null); }} /></div>
+        <div className={styles.dateField}><label htmlFor={dateId}>{text.reminder.date}<input id={dateId} name="reminder-date" ref={dateRef} type="text" inputMode="numeric" placeholder={language.toLowerCase().startsWith('ru') ? 'ДД.ММ.ГГГГ' : 'YYYY-MM-DD'} value={displayedDate} onBlur={() => { if (normalizedInputDate) { setDate(normalizedInputDate); setDateDraft(null); } }} onChange={(event) => { setDateDraft({ value: event.target.value, language }); setDateError(null); }} required aria-invalid={dateError ? true : undefined} aria-describedby={dateError ? `${dateId}-error` : undefined} /></label>
+          <div className={styles.themedPicker}><DateTimePicker id={`${dateId}-picker`} label={text.picker.chooseDate} value={pickerDate ? `${pickerDate}T${normalizeReminderTime(time) ?? '00:00'}` : ''} inputRef={pickerRef} invalid={Boolean(dateError)} timeZone={timeZone} precision="minute" dateOnly applyLabel={text.picker.apply} labels={text.picker} onChange={(value) => { setDate(value.slice(0, 10)); setDateDraft(null); setDateError(null); }} /></div>
         </div>
         <label htmlFor={timeId}>{text.reminder.time}<input id={timeId} name="reminder-time" ref={timeRef} type="text" inputMode="numeric" placeholder="HH:MM" value={time} onFocus={(event) => event.currentTarget.select()} onBlur={() => { const normalized = normalizeReminderTime(time); if (normalized) setTime(normalized); }} onChange={(event) => { setTime(event.target.value); setTimeError(null); }} required aria-invalid={timeError ? true : undefined} aria-describedby={timeError ? `${timeId}-error` : undefined} /></label>
       </div>

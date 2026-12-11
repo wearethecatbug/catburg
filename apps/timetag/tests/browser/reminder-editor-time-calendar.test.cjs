@@ -13,9 +13,9 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.por
 // 23:53 in Asia/Tashkent, so the intended default crosses local midnight.
 const NOW = '2035-01-01T18:53:00.000Z';
 
-async function withPage(run, { viewport = { width: 1280, height: 800 }, clockTime = NOW, initScript, initScriptArg } = {}) {
+async function withPage(run, { viewport = { width: 1280, height: 800 }, clockTime = NOW, initScript, initScriptArg, language = 'en' } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const context = await browser.newContext({ viewport, locale: 'en-US', timezoneId: 'Asia/Tashkent' });
+  const context = await browser.newContext({ viewport, locale: language === 'ru' ? 'ru-RU' : 'en-US', timezoneId: 'Asia/Tashkent' });
   const page = await context.newPage();
   const pageErrors = [];
   const responseErrors = [];
@@ -25,6 +25,7 @@ async function withPage(run, { viewport = { width: 1280, height: 800 }, clockTim
     if (response.status() >= 400 && url.pathname !== '/favicon.ico') responseErrors.push(`${response.status()} ${url.pathname}`);
   });
   try {
+    if (language === 'ru') await page.addInitScript(() => localStorage.setItem('timetag-language', 'ru'));
     if (initScript) await page.addInitScript(initScript, initScriptArg);
     await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
     await page.clock.install({ time: new Date(clockTime) });
@@ -149,6 +150,102 @@ test('the reminder calendar changes only the date and keeps the time editor auth
     assert.equal(await date.inputValue(), '2035-01-03', 'cancelling a calendar draft leaves the form date unchanged');
     assert.equal(await time.inputValue(), '09:30', 'cancelling a calendar draft also leaves its independent time intact');
   });
+});
+
+test('Russian reminder dates accept DD.MM.YYYY, keep that format through the calendar, and reject impossible dates', async () => {
+  await withPage(async (page) => {
+    await page.getByRole('button', { name: 'Напоминания', exact: true }).click();
+    await page.getByRole('main', { name: 'Напоминания', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Новое напоминание', exact: true }).click();
+    const editor = page.getByRole('form', { name: 'Новое напоминание', exact: true });
+    const date = editor.getByLabel('Дата', { exact: true });
+    const time = editor.getByLabel('Время', { exact: true });
+    await editor.getByLabel('О чём напомнить?', { exact: true }).fill('Проверить формат даты');
+    await time.fill('09:30');
+
+    await date.fill('31.11.2026');
+    await editor.getByRole('button', { name: 'Сохранить напоминание', exact: true }).click();
+    const error = editor.getByRole('alert');
+    await error.waitFor();
+    assert.equal(await date.inputValue(), '31.11.2026', 'an impossible Russian calendar date remains available for correction');
+    assert.equal(await date.getAttribute('aria-invalid'), 'true', 'the Date field owns the visible invalid-date error');
+
+    await date.fill('31.12.2026');
+    await editor.getByRole('button', { name: 'Выберите дату', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Выберите дату', exact: true });
+    await picker.getByRole('gridcell', { name: '30', exact: true }).click();
+    await picker.getByRole('button', { name: 'Применить', exact: true }).click();
+    assert.equal(await date.inputValue(), '30.12.2026', 'calendar Apply keeps the Russian date-field format');
+    assert.equal(await time.inputValue(), '09:30', 'calendar Apply does not change the direct time entry');
+
+    await date.fill('31.12.2026');
+    await editor.getByRole('button', { name: 'Сохранить напоминание', exact: true }).click();
+    await page.getByRole('heading', { name: 'Проверить формат даты', exact: true }).waitFor();
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'Напоминания', exact: true }).click();
+    const item = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Проверить формат даты', exact: true }) });
+    await item.getByRole('button', { name: 'Изменить напоминание: Проверить формат даты', exact: true }).click();
+    const reopened = page.getByRole('form', { name: 'Изменить напоминание', exact: true });
+    assert.equal(await reopened.getByLabel('Дата', { exact: true }).inputValue(), '31.12.2026', 'saved records reopen in the manual Russian date format');
+  }, { language: 'ru', clockTime: '2026-12-11T07:00:00.000Z' });
+});
+
+test('a peer language change converts an unfinished Russian date while preserving the reminder draft', async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'ru-RU', timezoneId: 'Asia/Tashkent' });
+  const first = await context.newPage();
+  const second = await context.newPage();
+  const errors = [];
+  const responses = [];
+  for (const page of [first, second]) {
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('response', (response) => {
+      const url = new URL(response.url());
+      if (response.status() >= 400 && url.pathname !== '/favicon.ico') responses.push(response.status() + ' ' + url.pathname);
+    });
+  }
+  try {
+    await context.addInitScript(() => localStorage.setItem('timetag-language', 'ru'));
+    await context.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
+    await first.clock.install({ time: new Date('2026-12-11T07:00:00.000Z') });
+    await second.clock.install({ time: new Date('2026-12-11T07:00:00.000Z') });
+    await first.goto(baseUrl, { waitUntil: 'networkidle' });
+    await second.goto(baseUrl, { waitUntil: 'networkidle' });
+
+    await first.getByRole('button', { name: 'Напоминания', exact: true }).click();
+    await first.getByRole('button', { name: 'Новое напоминание', exact: true }).click();
+    const russianEditor = first.getByRole('form', { name: 'Новое напоминание', exact: true });
+    const russianDate = russianEditor.getByLabel('Дата', { exact: true });
+    await russianEditor.getByLabel('О чём напомнить?', { exact: true }).fill('Сменить язык без потери даты');
+    await russianEditor.getByLabel('Время', { exact: true }).fill('09:30');
+    const recurrence = russianEditor.getByRole('combobox', { name: 'Повтор', exact: true });
+    await recurrence.click();
+    await first.getByRole('option', { name: 'Каждый день', exact: true }).click();
+    await first.waitForFunction((element) => document.activeElement === element, await recurrence.elementHandle());
+    await russianDate.fill('31.12.2026');
+    assert.equal(await russianDate.evaluate((element) => document.activeElement === element), true, 'the unfinished Russian date remains focused before the peer language change');
+
+    const peerLanguage = second.getByRole('combobox', { name: 'Язык интерфейса', exact: true });
+    await peerLanguage.click();
+    await second.getByRole('option', { name: 'Английский', exact: true }).click();
+    await first.waitForFunction(() => document.documentElement.lang === 'en');
+
+    const englishEditor = first.getByRole('form', { name: 'New reminder', exact: true });
+    const englishDate = englishEditor.getByLabel('Date', { exact: true });
+    assert.equal(await englishDate.inputValue(), '2026-12-31', 'an unfinished valid Russian date converts to the English ISO presentation');
+    assert.equal(await englishDate.evaluate((element) => document.activeElement === element), true, 'the date field stays focused across the peer language update');
+    assert.equal(await englishEditor.getByLabel('What would you like to remember?', { exact: true }).inputValue(), 'Сменить язык без потери даты');
+    assert.equal(await englishEditor.getByLabel('Time', { exact: true }).inputValue(), '09:30');
+    assert.equal(await englishEditor.locator('ol li').count(), 3, 'the recurrence preview survives the presentation-only locale change');
+
+    await englishEditor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+    await first.getByRole('heading', { name: 'Сменить язык без потери даты', exact: true }).waitFor();
+    assert.deepEqual(errors, [], 'unexpected page errors: ' + errors.join('\\n'));
+    assert.deepEqual(responses, [], 'unexpected HTTP responses: ' + responses.join('\\n'));
+  } finally {
+    await context.close();
+    await browser.close();
+  }
 });
 
 test('the compact calendar remains fully reachable on a narrow, short reminder editor', async () => {

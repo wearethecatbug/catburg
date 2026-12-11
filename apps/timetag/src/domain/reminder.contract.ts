@@ -53,7 +53,7 @@ function localInstant(date: string, time: string, timeZone: string): number | nu
 }
 function addCalendarDays(date: string, days: number): string { const [year, month, day] = date.split('-').map(Number); const result = new Date(Date.UTC(year, month - 1, day + days)); return result.toISOString().slice(0, 10); }
 
-function parseCalendarDate(date: string): { year: number; month: number; day: number } | null {
+export function parseCalendarDate(date: string): { year: number; month: number; day: number } | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   if (!match) return null;
   const [, yearText, monthText, dayText] = match;
