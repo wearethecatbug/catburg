@@ -1,0 +1,116 @@
+/**
+ * Copy owned by the reminder and local-delivery surfaces.  Keeping this small
+ * catalogue separate lets those surfaces choose an explicit application
+ * language instead of silently formatting in the browser's locale.
+ */
+export const reminderResources = {
+  en: {
+    reminder: {
+      once: 'Once', daily: "Daily", weekly: "Weekly", monthly: "Monthly", yearly: "Yearly",
+      lastDayOfMonth: "On the last day of every month", ifDateMissing: 'If this date is missing', ifDateMissingMonth: 'If this date is missing this month', ifDateMissingYear: 'If this date is missing this year',
+      skipMissingDate: 'Skip this month or year', skipMissingMonth: 'Skip this month', skipMissingYear: 'Skip this year', useLastDay: "Remind me on the last day of the month", useFebruary28: "Remind me on February 28",
+      nextOccurrences: "Upcoming reminders", newReminder: 'New reminder', editReminder: 'Edit reminder',
+      timeZone: 'Time zone', repeat: 'Repeat', standalone: "Reminder without a task", linkedTask: 'Linked task',
+      title: 'What would you like to remember?', missingTitle: 'Enter a reminder.', linkedTaskOptional: "Link to a task (optional)", noLinkedTask: 'No linked task',
+      date: 'Date', time: 'Time', customTimeZone: "Custom time zone",
+      saveReminder: 'Save reminder', closeEditor: 'Close reminder editor', dateTime: 'Date and time', options: 'Options',
+      timeZoneHelp: "Enter an IANA time zone such as Asia/Tashkent.",
+      invalidDate: 'Choose a valid date.', invalidTime: 'Choose a valid time.',
+      missingTimeZone: 'Enter an IANA time zone.', invalidTimeZone: 'Enter a valid IANA time zone, for example Asia/Tashkent.',
+      invalidFuture: "Choose a future date and time that exists in this time zone.", saveFailed: "Couldn’t save the reminder on this device.",
+      cancellationSaveFailed: 'Cancellation could not be saved locally. Check the reminder and try again.',
+      screenTitle: 'Reminders', screenDescription: 'Create standalone reminders or schedule one for a task.',
+      backToTasks: 'Back to tasks', noReminders: 'No reminders yet.', listLabel: 'Reminders list', today: 'Today', tomorrow: 'Tomorrow', on: 'On', off: 'Off', openTabFootnote: 'Reminders are delivered while this tab is open.',
+      edit: 'Edit reminder', cancel: 'Cancel reminder', linkedTaskFallback: 'Linked task',
+      delete: 'Delete reminder', enable: 'Enable reminder', disable: 'Disable reminder', snooze: 'Snooze 10 min', snoozeFor: 'Snooze for 10 minutes',
+      noScheduledDelivery: "No delivery scheduled", scheduleCancelled: "Schedule canceled", alreadyDelivered: "Reminder already delivered",
+      deliveryUpdateFailed: "Couldn’t update delivery", cancellationAwaiting: "Awaiting cancellation confirmation",
+      estimatedNext: "Estimated next reminder", restorationAwaiting: 'Restoration awaiting confirmation',
+      awaitingScheduleUpdate: 'Awaiting server schedule update', awaitingConfirmation: 'Awaiting server confirmation',
+      statusLegacy: "Saved reminder marker", statusCancellationPending: 'Cancellation pending',
+      statusRestorationPending: 'Restoration pending server confirmation', statusSavedLocally: "Saved on this device. Waiting for server confirmation.",
+      statusConfirmed: 'Confirmed', statusCancelled: 'Cancelled', statusFailed: 'Failed',
+      scheduledFor: 'Reminder: {{time}}', noFutureForTask: 'No upcoming reminders', inspectTaskReminders: 'Inspect reminders for {{title}}',
+      taskReminderPanel: 'Reminders for {{title}}', addAnother: 'Add another reminder', editTaskReminder: 'Edit reminder: {{title}}',
+    },
+    notification: {
+      title: 'Notifications', alerts: "Alert options", deliveryHint: "Choose how to receive alerts while the tab is open. Alerts when the tab is closed require server support for Web Push.",
+      timerEnds: "Timer ends", pomodoroBreakEnds: "Pomodoro break ends", reminderDue: 'Reminder due',
+      inAppMessage: 'In-app message', inAppSound: 'In-app sound', systemNotification: 'System notification',
+      permission: 'System permission: {{permission}}.', unsupported: 'not supported', enableSystem: 'Enable system notifications', configureSounds: 'Configure sounds',
+      focusMode: 'Focus Mode', quietReminders: 'Quiet ordinary reminders during Pomodoro work',
+      focusHint: 'Visual alerts stay available. The end of a Pomodoro work phase and Duration timers keep their normal behavior.',
+      storageUnavailable: 'System notifications are temporarily unavailable because browser storage could not be used.',
+      reminderForTask: (title: string) => `Reminder: ${title}`,
+      reminderTitle: (title: string) => `Reminder: ${title}`,
+      missedReminders: (count: number) => `Missed ${count} reminder${count === 1 ? '' : 's'}`,
+      timerFinished: (title: string) => `Time is up · ${title}`,
+      focusSessionEnded: (title: string) => `Focus session ended · ${title}`,
+      breakEnded: (title: string) => `Break ended · ${title}`,
+    },
+    picker: {
+      chooseDateTime: 'Choose date and time', chooseDate: 'Choose date', previousMonth: 'Previous month', nextMonth: 'Next month', time: 'Time',
+      hour: 'Hour', minute: 'Minute', second: 'Second', enterLocalDateTime: "Date and time in your time zone",
+      clear: 'Clear', cancel: 'Cancel', today: 'Today', apply: 'Apply', applyDeadline: "Set deadline",
+      weekdays: ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'],
+    },
+  },
+  ru: {
+    reminder: {
+      once: 'Один раз', daily: "Каждый день", weekly: "Каждую неделю", monthly: "Каждый месяц", yearly: "Каждый год",
+      lastDayOfMonth: "В последний день каждого месяца", ifDateMissing: 'Если такой даты нет', ifDateMissingMonth: 'Если такой даты нет в этом месяце', ifDateMissingYear: 'Если такой даты нет в этом году',
+      skipMissingDate: 'Пропустить этот месяц или год', skipMissingMonth: 'Пропустить этот месяц', skipMissingYear: 'Пропустить этот год', useLastDay: "Напомнить в последний день месяца", useFebruary28: "Напомнить 28 февраля",
+      nextOccurrences: "Ближайшие напоминания", newReminder: 'Новое напоминание', editReminder: 'Изменить напоминание',
+      timeZone: 'Часовой пояс', repeat: 'Повтор', standalone: "Напоминание без задачи", linkedTask: 'Связанная задача',
+      title: 'О чём напомнить?', missingTitle: 'Введите текст напоминания.', linkedTaskOptional: "Привязать к задаче (необязательно)", noLinkedTask: 'Без задачи',
+      date: 'Дата', time: 'Время', customTimeZone: "Другой часовой пояс",
+      saveReminder: 'Сохранить напоминание', closeEditor: 'Закрыть редактор напоминания', dateTime: 'Дата и время', options: 'Параметры',
+      timeZoneHelp: "Укажите часовой пояс в формате IANA, например Asia/Tashkent.",
+      invalidDate: 'Выберите корректную дату.', invalidTime: 'Выберите корректное время.',
+      missingTimeZone: 'Укажите часовой пояс IANA.', invalidTimeZone: 'Укажите корректный часовой пояс IANA, например Asia/Tashkent.',
+      invalidFuture: "Выберите будущее время, которое существует в указанном часовом поясе.", saveFailed: "Не удалось сохранить напоминание на этом устройстве.",
+      cancellationSaveFailed: 'Не удалось сохранить отмену локально. Проверьте напоминание и повторите попытку.',
+      screenTitle: 'Напоминания', screenDescription: 'Создавайте отдельные напоминания или добавляйте их к задачам.',
+      backToTasks: 'К задачам', noReminders: 'Напоминаний пока нет.', listLabel: 'Список напоминаний', today: 'Сегодня', tomorrow: 'Завтра', on: 'Вкл.', off: 'Выкл.', openTabFootnote: 'Напоминания доставляются, пока эта вкладка открыта.',
+      edit: 'Изменить напоминание', cancel: 'Отменить напоминание', linkedTaskFallback: 'Связанная задача',
+      delete: 'Удалить напоминание', enable: 'Включить напоминание', disable: 'Выключить напоминание', snooze: 'Отложить на 10 мин', snoozeFor: 'Отложить на 10 минут',
+      noScheduledDelivery: "Отправка не запланирована", scheduleCancelled: "Расписание отменено", alreadyDelivered: "Напоминание уже доставлено",
+      deliveryUpdateFailed: "Не удалось обновить параметры доставки", cancellationAwaiting: "Ждём подтверждения отмены",
+      estimatedNext: "Следующее напоминание (предварительно)", restorationAwaiting: 'Ожидается подтверждение восстановления',
+      awaitingScheduleUpdate: 'Ожидается обновление расписания на сервере', awaitingConfirmation: 'Ожидается подтверждение сервера',
+      statusLegacy: "Сохранённая отметка о напоминании", statusCancellationPending: 'Ожидается отмена',
+      statusRestorationPending: 'Ожидается подтверждение восстановления на сервере', statusSavedLocally: "Сохранено на устройстве. Ждём подтверждения сервера.",
+      statusConfirmed: 'Подтверждено', statusCancelled: 'Отменено', statusFailed: 'Не удалось выполнить',
+      scheduledFor: 'Напоминание: {{time}}', noFutureForTask: 'Нет предстоящих напоминаний', inspectTaskReminders: 'Проверить напоминания для «{{title}}»',
+      taskReminderPanel: 'Напоминания для «{{title}}»', addAnother: 'Добавить ещё напоминание', editTaskReminder: 'Изменить напоминание: {{title}}',
+    },
+    notification: {
+      title: 'Уведомления', alerts: "Как уведомлять", deliveryHint: "Выберите, как получать уведомления при открытой вкладке. Для уведомлений при закрытой вкладке требуется поддержка Web Push на сервере.",
+      timerEnds: "Конец таймера", pomodoroBreakEnds: "Конец перерыва", reminderDue: 'Напоминание',
+      inAppMessage: 'Сообщение в приложении', inAppSound: 'Звук в приложении', systemNotification: 'Системное уведомление',
+      permission: 'Системное разрешение: {{permission}}.', unsupported: 'не поддерживается', enableSystem: 'Включить системные уведомления', configureSounds: 'Настроить звуки',
+      focusMode: 'Режим фокуса', quietReminders: 'Не показывать обычные напоминания во время работы Pomodoro',
+      focusHint: 'Визуальные оповещения остаются доступны. Конец фазы работы Pomodoro и таймеры длительности работают как обычно.',
+      storageUnavailable: 'Системные уведомления временно недоступны: браузерное хранилище нельзя использовать.',
+      reminderForTask: (title: string) => `Напоминание: ${title}`,
+      reminderTitle: (title: string) => `Напоминание: ${title}`,
+      missedReminders: (count: number) => `Пропущено напоминаний: ${count}`,
+      timerFinished: (title: string) => `Время вышло · ${title}`,
+      focusSessionEnded: (title: string) => `Рабочий интервал закончился · ${title}`,
+      breakEnded: (title: string) => `Перерыв закончился · ${title}`,
+    },
+    picker: {
+      chooseDateTime: 'Выберите дату и время', chooseDate: 'Выберите дату', previousMonth: 'Предыдущий месяц', nextMonth: 'Следующий месяц', time: 'Время',
+      hour: 'Час', minute: 'Минута', second: 'Секунда', enterLocalDateTime: "Дата и время в вашем часовом поясе",
+      clear: 'Очистить', cancel: 'Отмена', today: 'Сегодня', apply: 'Применить', applyDeadline: "Установить срок",
+      weekdays: ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'],
+    },
+  },
+} as const;
+
+export type ReminderLanguage = keyof typeof reminderResources;
+
+/** Normalise i18next's resolved language to the two supported TimeTag locales. */
+export function reminderText(language: string | undefined): (typeof reminderResources)[ReminderLanguage] {
+  return reminderResources[language?.toLowerCase().startsWith('ru') ? 'ru' : 'en'];
+}

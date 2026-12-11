@@ -11,6 +11,7 @@ const AUTO_START_NEW_TASKS_STORAGE_KEY = 'timetag-auto-start-new-tasks';
 const TIMER_MODE_PREFERENCES_STORAGE_KEY = 'timetag-timer-mode-preferences';
 const TIMER_PRESET_SETTINGS_STORAGE_KEY = 'timetag-timer-preset-settings';
 const NOTIFICATION_PREFERENCES_STORAGE_KEY = 'timetag-notification-preferences';
+export const LANGUAGE_STORAGE_KEY = 'timetag-language';
 
 export const PLANNER_PREFERENCE_KEYS = [
   APPEARANCE_STORAGE_KEY,
@@ -22,6 +23,7 @@ export const PLANNER_PREFERENCE_KEYS = [
   TIMER_MODE_PREFERENCES_STORAGE_KEY,
   TIMER_PRESET_SETTINGS_STORAGE_KEY,
   NOTIFICATION_PREFERENCES_STORAGE_KEY,
+  LANGUAGE_STORAGE_KEY,
 ] as const;
 
 /** The only keys a confirmed planner-preferences reset may replace. */
@@ -33,6 +35,7 @@ export const PLANNER_PREFERENCE_RESET_KEYS = [
 
 export type PlannerPreferenceKey = (typeof PLANNER_PREFERENCE_KEYS)[number];
 export type PortablePlannerPreferences = Record<PlannerPreferenceKey, string | null>;
+const LEGACY_PLANNER_PREFERENCE_KEYS = PLANNER_PREFERENCE_KEYS.filter((key) => key !== LANGUAGE_STORAGE_KEY);
 
 const appearances = new Set(['system', 'classic-light', 'classic-dark', 'airy-pink', 'night-shift']);
 const densities = new Set(['comfortable', 'compact']);
@@ -88,13 +91,18 @@ function isUniqueSubset(value: unknown, allowed: ReadonlySet<unknown>): boolean 
 }
 
 function isTimerPresetSettings(value: unknown, durationMinutes: number): boolean {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['hiddenDurationMinutes', 'pomodoro', 'deadline'])) return false;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['hiddenDurationMinutes', 'customDurationPresets', 'hiddenCustomDurationIds', 'pomodoro', 'deadline'])) return false;
   if (!isUniqueSubset(value.hiddenDurationMinutes, durationNumbers) ||
     !Array.isArray(value.hiddenDurationMinutes) ||
     value.hiddenDurationMinutes.includes(durationMinutes) ||
     !isRecord(value.pomodoro) ||
     !isRecord(value.deadline)) return false;
 
+  const customDurationPresets = value.customDurationPresets;
+  const hiddenCustomDurationIds = value.hiddenCustomDurationIds;
+  if (customDurationPresets !== undefined && (!Array.isArray(customDurationPresets) || customDurationPresets.some((preset) => !isRecord(preset) || !hasOnlyKeys(preset, ['id', 'label', 'minutes']) || typeof preset.id !== 'string' || !preset.id || typeof preset.label !== 'string' || !preset.label.trim() || typeof preset.minutes !== 'number' || !Number.isFinite(preset.minutes) || preset.minutes <= 0 || preset.minutes > 525_600 || durationNumbers.has(preset.minutes) || Math.abs(preset.minutes * 10 - Math.round(preset.minutes * 10)) > 1e-8) || new Set(customDurationPresets.map((preset) => (preset as { id: string }).id)).size !== customDurationPresets.length || new Set(customDurationPresets.map((preset) => (preset as { minutes: number }).minutes)).size !== customDurationPresets.length)) return false;
+  const customIds = new Set((customDurationPresets ?? []).map((preset) => (preset as { id: string }).id));
+  if (hiddenCustomDurationIds !== undefined && !isUniqueSubset(hiddenCustomDurationIds, customIds)) return false;
   const pomodoro = value.pomodoro;
   const deadline = value.deadline;
   if (!hasOnlyKeys(pomodoro, ['defaultId', 'hiddenIds']) ||
@@ -135,14 +143,19 @@ function isRawPreference(value: unknown): value is string | null {
  * Missing keys are represented by null and preserve the owners' established
  * default-on-hydration behavior.
  */
-export function validatePlannerPreferences(value: unknown): value is PortablePlannerPreferences {
-  if (!isRecord(value) || !hasOnlyKeys(value, PLANNER_PREFERENCE_KEYS) ||
-    !PLANNER_PREFERENCE_KEYS.every((key) => isRawPreference(value[key]))) return false;
-  const raw = value as Record<PlannerPreferenceKey, string | null>;
+export function normalizePlannerPreferences(value: unknown): PortablePlannerPreferences | null {
+  if (!isRecord(value)) return null;
+  const keys = Object.keys(value);
+  const recognizedKeys = keys.every((key) => PLANNER_PREFERENCE_KEYS.includes(key as PlannerPreferenceKey));
+  const hasCurrentShape = PLANNER_PREFERENCE_KEYS.every((key) => isRawPreference(value[key]));
+  const hasLegacyShape = LEGACY_PLANNER_PREFERENCE_KEYS.every((key) => isRawPreference(value[key])) &&
+    !Object.prototype.hasOwnProperty.call(value, LANGUAGE_STORAGE_KEY);
+  if (!recognizedKeys || (!hasCurrentShape && !hasLegacyShape)) return null;
+  const raw = Object.fromEntries(PLANNER_PREFERENCE_KEYS.map((key) => [key, value[key] ?? null])) as PortablePlannerPreferences;
 
   const duration = raw[DEFAULT_DURATION_STORAGE_KEY];
-  const durationMinutes = duration === null ? 25 : durationValues.has(duration) ? Number(duration) : null;
-  if (durationMinutes === null) return false;
+  const durationMinutes = duration === null ? 30 : durationValues.has(duration) ? Number(duration) : null;
+  if (durationMinutes === null) return null;
 
   const appearance = raw[APPEARANCE_STORAGE_KEY];
   const density = raw[DENSITY_STORAGE_KEY];
@@ -152,13 +165,20 @@ export function validatePlannerPreferences(value: unknown): value is PortablePla
   const timerMode = raw[TIMER_MODE_PREFERENCES_STORAGE_KEY];
   const timerPresets = raw[TIMER_PRESET_SETTINGS_STORAGE_KEY];
   const notifications = raw[NOTIFICATION_PREFERENCES_STORAGE_KEY];
+  const language = raw[LANGUAGE_STORAGE_KEY];
 
-  return (appearance === null || appearances.has(appearance)) &&
+  const valid = (appearance === null || appearances.has(appearance)) &&
     (density === null || densities.has(density)) &&
     (lamp === null || toggles.has(lamp)) &&
     (animations === null || toggles.has(animations)) &&
     (autoStart === null || toggles.has(autoStart)) &&
     (timerMode === null || isTimerModePreferences(parseJson(timerMode))) &&
     (timerPresets === null || isTimerPresetSettings(parseJson(timerPresets), durationMinutes)) &&
-    (notifications === null || isNotificationPreferences(parseJson(notifications)));
+    (notifications === null || isNotificationPreferences(parseJson(notifications))) &&
+    (language === null || language === 'en' || language === 'ru');
+  return valid ? raw : null;
+}
+
+export function validatePlannerPreferences(value: unknown): value is PortablePlannerPreferences {
+  return normalizePlannerPreferences(value) !== null;
 }

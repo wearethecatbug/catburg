@@ -1,0 +1,18 @@
+export const composerResources = {
+  en: {
+    composer: {
+      taskOptions: 'Task options', closeOptions: "Hide options", alertWhenTimeUp: "Play a sound when time is up",
+      continuePastZero: "Keep counting after 00:00", showOverdue: "Show time overdue", autoStart: "Start immediately",
+      titleRequired: 'Enter a task title.', chooseDateTime: 'Choose date and time', previousMonth: 'Previous month', nextMonth: 'Next month',
+      time: 'Time', hour: 'Hour', minute: 'Minute', second: 'Second', enterLocalDateTime: 'Date and time', invalidLocal: "Check the date and time in your time zone.", clear: 'Clear', today: 'Today', apply: 'Apply', reminderMode: 'Reminder',
+    },
+  },
+  ru: {
+    composer: {
+      taskOptions: 'Параметры задачи', closeOptions: "Свернуть параметры", alertWhenTimeUp: "Звук по окончании",
+      continuePastZero: "Продолжать отсчёт после 00:00", showOverdue: "Показывать время просрочки", autoStart: "Запускать сразу",
+      titleRequired: 'Введите название задачи.', chooseDateTime: 'Выберите дату и время', previousMonth: 'Предыдущий месяц', nextMonth: 'Следующий месяц',
+      time: 'Время', hour: 'Час', minute: 'Минута', second: 'Секунда', enterLocalDateTime: 'Дата и время', invalidLocal: "Проверьте дату и время в вашем часовом поясе.", clear: 'Очистить', today: 'Сегодня', apply: 'Применить', reminderMode: 'Напоминание',
+    },
+  },
+} as const;

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { AlertEventKind } from '@/features/notifications/notification-events';
 import { BUILTIN_SOUNDS, isBuiltinSoundId } from './audio-catalog';
 import type { AudioSelection } from './audio-preferences';
@@ -36,6 +37,8 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
   arrivedFromAlerts: boolean;
   onReturnToAlerts: () => void;
 }) {
+  const { t } = useTranslation();
+  const text = (key: string, options?: Record<string, string>) => t(`settingsText.audio.${key}`, options);
   const { preferences, ready, previewing, update, selectSound, validateImport, saveImportedSound, preview, stopPreview } = audio;
   const [stagedImport, setStagedImport] = useState<StagedImport | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -113,7 +116,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
 
   const handleMuteChange = (muted: boolean) => {
     if (muted) previewSequenceRef.current += 1;
-    void updatePreference(() => update({ muted }), 'Sound preference could not be saved.');
+    void updatePreference(() => update({ muted }), text('preferenceFailed'));
   };
 
   const handleUseStagedSound = async () => {
@@ -141,15 +144,14 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
     onReturnToAlerts();
   };
 
-  return <section className={`timetag-settings-section ${styles.audioSection}`} aria-labelledby="timetag-settings-audio">
-    <h3 id="timetag-settings-audio" tabIndex={-1}>Audio</h3>
+  return <section className={`timetag-settings-section ${styles.audioSection}`}>
     <section className="timetag-settings-group" aria-labelledby="timetag-audio-controls">
-      <h4 id="timetag-audio-controls">TimeTag sounds</h4>
-      <label className="timetag-settings-row timetag-settings-toggle"><span>Mute all TimeTag sounds</span><input type="checkbox" checked={preferences.muted} disabled={!ready} onChange={(event) => handleMuteChange(event.target.checked)} /></label>
-      <label className="timetag-settings-row"><span>Volume <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} disabled={!ready} onChange={(event) => { void updatePreference(() => update({ volume: Number(event.target.value) }), 'Sound preference could not be saved.'); }} aria-label="TimeTag sound volume" /></label>
-      <p className="timetag-settings-hint">This controls sounds played inside TimeTag. System notifications use your device settings and may be silent.</p>
+      <h4 id="timetag-audio-controls">{text('controls')}</h4>
+      <label className="timetag-settings-row timetag-settings-toggle"><span>{text('mute')}</span><input type="checkbox" checked={preferences.muted} disabled={!ready} onChange={(event) => handleMuteChange(event.target.checked)} /></label>
+      <label className="timetag-settings-row"><span>{text('volume')} <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} disabled={!ready} onChange={(event) => { void updatePreference(() => update({ volume: Number(event.target.value) }), text('preferenceFailed')); }} aria-label={text('volumeLabel')} /></label>
+      <p className="timetag-settings-hint">{text('volumeHelp')}</p>
     </section>
-    <section className="timetag-settings-group" aria-label="Choose sounds for alert events">
+    <section className="timetag-settings-group" aria-label={text('choose')}>
       {EVENT_ROWS.map(({ kind, label, help }) => {
         const selection = preferences.selections[kind];
         const isPreviewing = previewing === kind;
@@ -160,25 +162,25 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
           <p className={styles.fileNote}>{help}</p>
           <div className={styles.controlRow}>
             <select aria-label={`${label} sound`} value={selectionValue(selection)} disabled={!ready || isSaving} onChange={(event) => { void updatePreference(() => selectSound(kind, selectionFromValue(event.target.value)), 'Sound preference could not be saved.'); }}>
-              <option value="none">No sound</option>
+              <option value="none">{text('noSound')}</option>
               {BUILTIN_SOUNDS.map((sound) => <option key={sound.id} value={`builtin:${sound.id}`}>{sound.label}</option>)}
               {preferences.localSounds.map((sound) => <option key={sound.id} value={`local:${sound.id}`}>{sound.name}</option>)}
-              {missingLocalId && <option value={`local:${missingLocalId}`}>Unavailable local sound</option>}
+              {missingLocalId && <option value={`local:${missingLocalId}`}>{text('unavailableLocalSound')}</option>}
             </select>
-            <button type="button" className={styles.previewButton} disabled={!ready || (!staged && selection.kind === 'none') || (preferences.muted && !isPreviewing)} onClick={() => { if (isPreviewing) handleStopPreview(); else void handlePreview(kind); }} aria-label={`${isPreviewing ? 'Stop preview' : 'Preview'} ${label} sound`} aria-describedby={feedbackId}>
-              {isPreviewing ? 'Stop' : '▶ Preview'}
+            <button type="button" className={styles.previewButton} disabled={!ready || (!staged && selection.kind === 'none') || (preferences.muted && !isPreviewing)} onClick={() => { if (isPreviewing) handleStopPreview(); else void handlePreview(kind); }} aria-label={isPreviewing ? text('stopPreview') : text('previewSound', { label })} aria-describedby={feedbackId}>
+              {isPreviewing ? text('stop') : `▶ ${text('preview')}`}
             </button>
           </div>
-          <label className={styles.fileNote}>Add your sound… <input className={styles.fileInput} type="file" accept="audio/mpeg,.mp3" disabled={!ready || isSaving} aria-label={`Add an MP3 sound for ${label}`} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void handleImport(kind, file); }} /></label>
-          <p className={styles.fileNote}>Sound is saved on this device.</p>
+          <label className={styles.fileNote}>{text('addSound')} <input className={styles.fileInput} type="file" accept="audio/mpeg,.mp3" disabled={!ready || isSaving} aria-label={text('addMp3', { label })} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void handleImport(kind, file); }} /></label>
+          <p className={styles.fileNote}>{text('savedOnDevice')}</p>
           {staged && <div className={styles.importActions}>
-            <button type="button" className={styles.primaryButton} disabled={isSaving} onClick={() => void handleUseStagedSound()}>{isSaving ? 'Saving…' : 'Use this sound'}</button>
-            <button type="button" className={styles.secondaryButton} disabled={isSaving} onClick={clearTransientState}>Cancel</button>
+            <button type="button" className={styles.primaryButton} disabled={isSaving} onClick={() => void handleUseStagedSound()}>{isSaving ? text('saving') : text('useThisSound')}</button>
+            <button type="button" className={styles.secondaryButton} disabled={isSaving} onClick={clearTransientState}>{t('common.cancel')}</button>
           </div>}
         </fieldset>;
       })}
     </section>
     <p id={feedbackId} className={error ? styles.error : styles.status} role="status" aria-live="polite">{error ?? feedback}</p>
-    {arrivedFromAlerts && <div className={styles.returnRow}><button type="button" className={styles.secondaryButton} onClick={handleReturn}>Back to Alerts</button></div>}
+    {arrivedFromAlerts && <div className={styles.returnRow}><button type="button" className={styles.secondaryButton} onClick={handleReturn}>{text('backToAlerts')}</button></div>}
   </section>;
 }

@@ -28,6 +28,13 @@ is `${origin}/verify-email#email=...&token=...`; fragments are not transmitted
 to the server. The page must make the explicit same-origin POST to
 `/api/account/verify` with `{ email, token }`, then clear the fragment.
 
+Registration accepts `{ email, password, name? }`. `name`, when present, is a
+trimmed 1–80 character display name saved only for a newly created account.
+Older clients may omit it. A verified `/current` response includes `name` only
+for accounts that have one, so accounts created before this addition preserve
+their existing response shape. The SQLite migration adds a nullable column and
+does not overwrite a name on duplicate registration.
+
 Links expire after 15 minutes. Resend is limited to one per 60 seconds and
 three per rolling 15 minutes; issuing a replacement invalidates the prior
 link. Verification is an immediate SQLite transaction with a conditional token

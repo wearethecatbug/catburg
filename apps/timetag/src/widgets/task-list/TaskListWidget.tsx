@@ -69,6 +69,7 @@ export function TaskListWidget() {
   const [isExplicitlySelecting, setIsExplicitlySelecting] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [screen, setScreen] = useState<'tasks' | 'reminders'>('tasks');
+  const [isSettingsOpen, setSettingsOpen] = useState(false);
   const [reminderSession, setReminderSession] = useState<{ reminder?: ReminderRecord; taskId?: string; trigger: HTMLButtonElement | null } | null>(null);
   const [reminderActionError, setReminderActionError] = useState<string | null>(null);
   const remindersNavRef = useRef<HTMLButtonElement>(null);
@@ -504,7 +505,7 @@ export function TaskListWidget() {
   };
 
   return (
-    <div ref={shellRef} className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme} data-density={density} data-motion={animations === 'off' ? 'reduced' : undefined}>
+    <div ref={shellRef} className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme} data-density={density} data-motion={animations === 'off' ? 'reduced' : undefined} data-settings-open={isSettingsOpen || undefined}>
       <Header
         audio={audio}
         appearance={appearance}
@@ -528,6 +529,7 @@ export function TaskListWidget() {
         onAnimationsChange={selectAnimations}
         onNightShiftLampChange={selectNightShiftLamp}
         onNotificationPreferencesChange={updateNotificationPreferences}
+        onSettingsVisibilityChange={setSettingsOpen}
       >
         <nav className="timetag-navigation-shell" aria-label="Task navigation">
           <section className="timetag-navigation-reminders" aria-label="Planner sections">
@@ -552,7 +554,7 @@ export function TaskListWidget() {
           </section>}
         </nav>
       </Header>
-      <div ref={contentRef} className="timetag-content">
+      <div ref={contentRef} className="timetag-content" hidden={isSettingsOpen} aria-hidden={isSettingsOpen} inert={isSettingsOpen}>
         {persistence.kind !== 'ready' && (
           <section className="timetag-persistence mx-auto mt-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950" role="status" aria-live="polite">
           <p>{persistence.message}</p>

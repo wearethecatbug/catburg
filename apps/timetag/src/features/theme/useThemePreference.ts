@@ -62,7 +62,7 @@ const THEME_PREFERENCE_KEYS = [
 const DEFAULT_APPEARANCE: Appearance = 'classic-light';
 const DEFAULT_DENSITY: Density = 'comfortable';
 const DEFAULT_ANIMATIONS: Animations = 'on';
-const DEFAULT_DURATION_MIN = 25;
+const DEFAULT_DURATION_MIN = 30;
 const DEFAULT_AUTO_START_NEW_TASKS = true;
 const SAVED_DURATION_MINUTES = DURATION_PRESETS.map((preset) => preset.minutes);
 const DEFAULT_TIMER_MODE_PREFERENCES: TimerModePreferences = {

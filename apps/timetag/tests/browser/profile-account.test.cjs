@@ -52,7 +52,7 @@ function responseKey(response) {
 
 async function withPage(run, options = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US' });
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
@@ -127,17 +127,56 @@ function verificationMessage() {
   throw new Error('Disposable mailbox did not contain a verification link for the test account.');
 }
 
-async function openAccount(page) {
-  await page.goto(baseUrl, { waitUntil: 'networkidle' });
+async function waitForHeaderHydration(page) {
+  await page.waitForFunction(() => Boolean(document.querySelector('time.timetag-header-date')?.getAttribute('datetime')));
+}
+
+async function openProfileInSettings(page) {
+  await waitForHeaderHydration(page);
   const settings = page.getByRole('button', { name: 'Settings', exact: true });
-  await settings.click();
   const dialog = page.locator('#timetag-settings-panel');
+  // Navigation reaches the server-rendered control before client handlers can
+  // be attached. Retry only while the dialog remains closed so this helper
+  // observes the user action rather than treating an unhydrated click as one.
+  for (let attempt = 0; attempt < 3 && !await dialog.isVisible(); attempt += 1) {
+    await settings.click();
+    await dialog.waitFor({ state: 'visible', timeout: 1000 }).catch(() => undefined);
+  }
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
-  await assert.doesNotReject(dialog.getByRole('heading', { name: 'Profile', exact: true }).waitFor());
-  const tabs = dialog.getByRole('tablist', { name: 'Profile settings', exact: true });
+  await dialog.getByRole('navigation', { name: 'Settings sections', exact: true })
+    .getByRole('button', { name: 'Profile', exact: true }).click();
+  await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: 'Profile' }).waitFor());
+  const tabs = dialog.getByRole('tablist', { name: 'Profile', exact: true });
   await assert.doesNotReject(tabs.getByRole('tab', { name: 'Account', exact: true }).waitFor());
   await assert.doesNotReject(tabs.getByRole('tab', { name: 'Security', exact: true }).waitFor());
   await tabs.getByRole('tab', { name: 'Account', exact: true }).click();
+  return dialog;
+}
+
+async function openAccount(page) {
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  return openProfileInSettings(page);
+}
+
+async function openAccountModal(page) {
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await waitForHeaderHydration(page);
+  const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
+  await assert.doesNotReject(launcher.waitFor());
+  await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
+  await launcher.click();
+  const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
+  await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+  return { dialog, launcher };
+}
+
+async function openReadyProfileFromHeader(page) {
+  const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+  await assert.doesNotReject(launcher.waitFor());
+  await launcher.click();
+  const dialog = page.locator('#timetag-settings-panel');
+  await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+  await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: 'Profile' }).waitFor());
   return dialog;
 }
 
@@ -145,6 +184,8 @@ async function reopenAccount(page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const dialog = page.locator('#timetag-settings-panel');
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+  await dialog.getByRole('navigation', { name: 'Settings sections', exact: true })
+    .getByRole('button', { name: 'Profile', exact: true }).click();
   return dialog;
 }
 
@@ -164,17 +205,19 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
   let registeredAccountId;
   let outboxCountAfterVerificationRequest;
   await withPage(async ({ page, context }) => {
-    const dialog = await openAccount(page);
-    const access = dialog.getByRole('group', { name: 'Account access', exact: true });
-    await access.getByRole('button', { name: 'Register', exact: true }).click();
+    const { dialog, launcher } = await openAccountModal(page);
+    const access = dialog.getByRole('tablist', { name: 'Open profile', exact: true });
+    assert.equal(await access.getByRole('tab', { name: 'Sign in', exact: true }).getAttribute('aria-selected'), 'true', 'the account menu starts with sign-in selected');
+    await access.getByRole('tab', { name: 'Sign up', exact: true }).click();
+    await dialog.getByLabel('Name', { exact: true }).fill('Browser account');
     await dialog.getByLabel('Email', { exact: true }).fill(account.email);
     await dialog.getByLabel('Password', { exact: true }).fill(account.password);
     const firstRegistration = page.waitForResponse((response) => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/account/register'
       && response.status() === 202);
-    await dialog.getByRole('button', { name: 'Register', exact: true }).last().click();
+    await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
     await firstRegistration;
-    await assert.doesNotReject(dialog.getByText(/verification message is available/i).waitFor());
+    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
     const firstMessage = verificationMessage();
     registeredAccountId = firstMessage.accountId;
     assert.equal(trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length, 1, 'first registration emits exactly one private message');
@@ -182,9 +225,9 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
     const duplicateRegistration = page.waitForResponse((response) => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/account/register'
       && response.status() === 202);
-    await dialog.getByRole('button', { name: 'Register', exact: true }).last().click();
+    await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
     await duplicateRegistration;
-    await assert.doesNotReject(dialog.getByText(/verification message is available/i).waitFor());
+    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
     assert.equal(
       trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length,
       1,
@@ -193,23 +236,26 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
     const verificationRequest = page.waitForResponse((response) => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/account/verification/request'
       && response.status() === 202);
-    await dialog.getByRole('button', { name: 'Request verification', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Request verification email', exact: true }).click();
     await verificationRequest;
-    await assert.doesNotReject(dialog.getByText(/message was requested/i).waitFor());
+    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
     outboxCountAfterVerificationRequest = trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length;
-    await page.waitForLoadState('networkidle');
 
+    // The exact 202 response, rendered status, and disposable outbox receipt
+    // establish the resend boundary; Next dev/HMR activity is not test state.
     const link = verificationMessage();
     assert.equal(link.accountId, firstMessage.accountId, 'resend retains the original account identity');
     const verificationPage = await context.newPage();
-    await verificationPage.goto(link.verificationUrl, { waitUntil: 'networkidle' });
+    await verificationPage.goto(link.verificationUrl, { waitUntil: 'domcontentloaded' });
     await verificationPage.getByRole('button', { name: 'Verify email', exact: true }).click();
-    await assert.doesNotReject(verificationPage.getByText(/email is verified/i).waitFor());
+    await assert.doesNotReject(verificationPage.getByText('Email address verified.', { exact: true }).waitFor());
     await verificationPage.close();
+    await dialog.getByRole('button', { name: 'Close account dialog', exact: true }).click();
+    assert.equal(await launcher.evaluate((element) => document.activeElement === element), true, 'closing the account menu restores its round launcher');
   });
 
   await withPage(async ({ page }) => {
-    const dialog = await openAccount(page);
+    const { dialog } = await openAccountModal(page);
     await dialog.getByLabel('Email', { exact: true }).fill(account.email);
     await dialog.getByLabel('Password', { exact: true }).fill(crypto.randomBytes(24).toString('base64url'));
     await dialog.getByRole('button', { name: 'Sign in', exact: true }).last().click();
@@ -217,12 +263,14 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
     const firstSignedInId = await signInAndReadAccountId(page, dialog, account.password);
     assert.equal(firstSignedInId, registeredAccountId, 'the first sign-in resolves the verified registration account');
     assert.equal(trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length, outboxCountAfterVerificationRequest, 'sign-in does not issue a verification message');
-    await assert.equal(await dialog.locator('#timetag-profile-account-panel').evaluate((panel, email) => panel.textContent?.includes(email) ?? false, account.email), true, 'the authoritative account email is rendered');
-    await assert.doesNotReject(dialog.getByText('Email verified.', { exact: true }).waitFor());
-    const tabs = dialog.getByRole('tablist', { name: 'Profile settings', exact: true });
+    const profile = await openReadyProfileFromHeader(page);
+    await assert.equal(await profile.locator('#timetag-profile-account-panel').evaluate((panel, email) => panel.textContent?.includes(email) ?? false, account.email), true, 'the authoritative account email is rendered in Settings');
+    await assert.doesNotReject(profile.getByText('Email verified', { exact: true }).waitFor());
+    await assert.doesNotReject(profile.getByText('Name: Browser account', { exact: true }).waitFor());
+    const tabs = profile.getByRole('tablist', { name: 'Profile', exact: true });
     assert.equal(await tabs.getByRole('tab').count(), 2, 'Profile has exactly Account and Security tabs');
     await tabs.getByRole('tab', { name: 'Security', exact: true }).click();
-    const security = dialog.locator('#timetag-profile-security-panel');
+    const security = profile.locator('#timetag-profile-security-panel');
     await assert.doesNotReject(security.waitFor({ state: 'visible' }));
     assert.equal(await security.getByRole('button').count(), 0, 'Security exposes no unapproved controls');
   }, {
@@ -231,12 +279,13 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
   });
 
   await withPage(async ({ page }) => {
-    const dialog = await openAccount(page);
+    const { dialog } = await openAccountModal(page);
     const secondSignedInId = await signInAndReadAccountId(page, dialog, account.password);
     assert.equal(secondSignedInId, registeredAccountId, 'the second fresh sign-in resolves the same verified account');
     assert.equal(trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length, outboxCountAfterVerificationRequest, 'repeat sign-in does not issue a verification message');
-    await assert.equal(await dialog.locator('#timetag-profile-account-panel').evaluate((panel, email) => panel.textContent?.includes(email) ?? false, account.email), true, 'the same account email is rendered after a fresh sign-in');
-    await assert.doesNotReject(dialog.getByText('Email verified.', { exact: true }).waitFor());
+    const profile = await openReadyProfileFromHeader(page);
+    await assert.equal(await profile.locator('#timetag-profile-account-panel').evaluate((panel, email) => panel.textContent?.includes(email) ?? false, account.email), true, 'the same account email is rendered after a fresh sign-in');
+    await assert.doesNotReject(profile.getByText('Email verified', { exact: true }).waitFor());
   });
 });
 
@@ -251,13 +300,13 @@ test('Account renders fixture-only unavailable, unverified, and signed-out sourc
     });
 
     const dialog = await openAccount(page);
-    await assert.doesNotReject(dialog.getByText('Email verification is pending.', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('Email not yet verified', { exact: true }).waitFor());
     assert.equal(await dialog.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('Email: unverified@example.test') ?? false), true, 'fixture unverified email is rendered with its status');
     await page.reload({ waitUntil: 'networkidle' });
-    const unavailableDialog = await openAccount(page);
+    const unavailableDialog = await openProfileInSettings(page);
     await assert.doesNotReject(unavailableDialog.getByRole('button', { name: 'Try again', exact: true }).waitFor());
     await unavailableDialog.getByRole('button', { name: 'Try again', exact: true }).click();
-    await assert.doesNotReject(unavailableDialog.getByRole('group', { name: 'Account access', exact: true }).waitFor());
+    await assert.doesNotReject(unavailableDialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
   }, {
     expectedResponses: [['GET /api/account/current 503', 1]],
     expectedConsoleErrors: [['/api/account/current 503', 1]],
@@ -268,7 +317,7 @@ test('Profile tabs retain both controlled panels, one visible panel, and keyboar
   await withPage(async ({ page }) => {
     await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
     const dialog = await openAccount(page);
-    const tabs = dialog.getByRole('tablist', { name: 'Profile settings', exact: true });
+    const tabs = dialog.getByRole('tablist', { name: 'Profile', exact: true });
     const accountTab = tabs.getByRole('tab', { name: 'Account', exact: true });
     const securityTab = tabs.getByRole('tab', { name: 'Security', exact: true });
     const accountPanel = dialog.locator('#timetag-profile-account-panel');
@@ -311,18 +360,19 @@ test('too-short registration password stays client-side, focuses correction, and
       resolveValidRegistration();
     });
     const dialog = await openAccount(page);
-    await dialog.getByRole('group', { name: 'Account access', exact: true }).getByRole('button', { name: 'Register', exact: true }).click();
+    await dialog.getByRole('tablist', { name: 'Open profile', exact: true }).getByRole('tab', { name: 'Sign up', exact: true }).click();
     const password = dialog.getByLabel('Password', { exact: true });
+    await dialog.getByLabel('Name', { exact: true }).fill('Browser fixture');
     await dialog.getByLabel('Email', { exact: true }).fill('fixture-password@example.test');
     await password.fill('short');
-    await dialog.getByRole('button', { name: 'Register', exact: true }).last().click();
+    await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
     assert.equal(await password.getAttribute('minlength'), '12', 'registration password declares the approved minimum length');
     assert.equal(await password.evaluate((element) => element instanceof HTMLInputElement && element.validity.tooShort), true, 'too-short password exposes a native validation failure');
     assert.notEqual(await password.evaluate((element) => element instanceof HTMLInputElement ? element.validationMessage : ''), '', 'too-short password has an accessible browser validation message');
     assert.equal(await password.evaluate((element) => document.activeElement === element), true, 'too-short password returns focus for correction');
     assert.equal(registerPosts, 0, 'too-short password does not issue a registration POST');
     await password.fill('corrected-password');
-    await dialog.getByRole('button', { name: 'Register', exact: true }).last().click();
+    await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
     await validRegistration;
     assert.equal(registerPosts, 1, 'valid password remains a registration control');
   });
@@ -336,11 +386,9 @@ test('Account exposes loading before a delayed authoritative response resolves',
       await delayedCurrent;
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
     });
-    const navigation = page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-    await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await assert.doesNotReject(page.getByText('Loading account status…', { exact: true }).waitFor());
+    const dialog = await openAccount(page);
+    await assert.doesNotReject(dialog.getByText('Checking your account…', { exact: true }).waitFor());
     releaseCurrent();
-    await navigation;
   });
 });
 
@@ -363,6 +411,8 @@ test('signed-out Account focus refresh keeps an in-progress credential draft and
       if (currentCalls === 2) notifyRefreshSettled();
     });
     const dialog = await openAccount(page);
+    await assert.doesNotReject(dialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
+    assert.equal(currentCalls, 1, 'opening a fresh Profile uses the initial header account read instead of refetching');
     const email = dialog.getByLabel('Email', { exact: true });
     const password = dialog.getByLabel('Password', { exact: true });
     await email.fill('fixture-focus@example.test');
@@ -375,7 +425,7 @@ test('signed-out Account focus refresh keeps an in-progress credential draft and
     assert.equal(await email.inputValue(), 'fixture-focus@example.test', 'focus refresh preserves the in-progress email draft');
     assert.equal(await password.inputValue(), 'draft-password-not-submitted', 'focus refresh preserves the in-progress password draft');
     assert.equal(await password.evaluate((element) => document.activeElement === element), true, 'focus refresh preserves password-field focus');
-    assert.equal(await dialog.getByRole('group', { name: 'Account access', exact: true }).count(), 1, 'the null authoritative response remains signed out and fabricates no session');
+    assert.equal(await dialog.getByRole('tablist', { name: 'Open profile', exact: true }).count(), 1, 'the null authoritative response remains signed out and fabricates no session');
 
     releaseRefresh();
     await refreshSettled;
@@ -385,27 +435,55 @@ test('signed-out Account focus refresh keeps an in-progress credential draft and
   });
 });
 
-test('fixture-only resend reports pending then a bounded source failure', async () => {
+test('fixture-only resend recovers from one bounded source failure without another registration or password submission', async () => {
   await withPage(async ({ page }) => {
     let releaseRequest;
+    let notifyRequestStarted;
+    let registerPosts = 0;
+    const resendPayloads = [];
     const delayedRequest = new Promise((resolve) => { releaseRequest = resolve; });
+    const requestStarted = new Promise((resolve) => { notifyRequestStarted = resolve; });
     await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
+    await page.route('**/api/account/register', (route) => {
+      registerPosts += 1;
+      return route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ state: 'verification-required' }) });
+    });
     await page.route('**/api/account/verification/request', async (route) => {
+      resendPayloads.push(route.request().postDataJSON());
+      notifyRequestStarted();
       await delayedRequest;
-      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'auth-unavailable' }) });
+      if (resendPayloads.length === 1) {
+        await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'auth-unavailable' }) });
+        return;
+      }
+      await route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ state: 'verification-required' }) });
     });
     const dialog = await openAccount(page);
-    await dialog.getByRole('group', { name: 'Account access', exact: true }).getByRole('button', { name: 'Register', exact: true }).click();
+    await dialog.getByRole('tablist', { name: 'Open profile', exact: true }).getByRole('tab', { name: 'Sign up', exact: true }).click();
+    await dialog.getByLabel('Name', { exact: true }).fill('Fixture resend');
     await dialog.getByLabel('Email', { exact: true }).fill('fixture-unverified@example.test');
-    await dialog.getByRole('button', { name: 'Request verification', exact: true }).click();
-    await assert.doesNotReject(dialog.getByRole('button', { name: 'Requesting…', exact: true }).waitFor());
-    assert.equal(await dialog.getByRole('button', { name: 'Requesting…', exact: true }).isDisabled(), true, 'resend remains visibly busy while its request is deferred');
-    assert.equal(await dialog.getByRole('button', { name: 'Requesting…', exact: true }).getAttribute('aria-busy'), 'true', 'resend exposes its pending state semantically');
+    await dialog.getByLabel('Password', { exact: true }).fill('fixture-resend-password');
+    await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
+    await assert.doesNotReject(dialog.getByRole('button', { name: 'Request verification email', exact: true }).waitFor());
+    await dialog.getByRole('button', { name: 'Request verification email', exact: true }).click();
+    await requestStarted;
+    assert.equal(await dialog.getByRole('button', { name: 'Request verification email', exact: true }).count(), 0, 'resend is unavailable while its request is deferred');
     releaseRequest();
     await assert.doesNotReject(dialog.locator('#timetag-profile-error').waitFor());
-    await assert.doesNotReject(dialog.getByRole('button', { name: 'Request verification', exact: true }).waitFor());
-    assert.equal(await dialog.getByRole('button', { name: 'Request verification', exact: true }).isDisabled(), false, 'resend clears busy state after its error');
-    assert.equal(await dialog.getByRole('button', { name: 'Request verification', exact: true }).getAttribute('aria-busy'), 'false', 'resend clears its semantic busy state after its error');
+    const retry = dialog.getByRole('button', { name: 'Request verification email', exact: true });
+    await assert.doesNotReject(retry.waitFor());
+    assert.equal(await retry.isDisabled(), false, 'a bounded resend error leaves a direct retry available');
+    const retryResponse = page.waitForResponse((response) => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/account/verification/request'
+      && response.status() === 202);
+    await retry.click();
+    await retryResponse;
+    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
+    assert.equal(registerPosts, 1, 'retrying verification does not submit registration again');
+    assert.deepEqual(resendPayloads, [
+      { email: 'fixture-unverified@example.test' },
+      { email: 'fixture-unverified@example.test' },
+    ], 'each resend sends only the same email and never the password or unrelated fields');
   }, {
     expectedResponses: [['POST /api/account/verification/request 503', 1]],
     expectedConsoleErrors: [['/api/account/verification/request 503', 1]],
@@ -426,17 +504,20 @@ test('a delayed stale account response cannot replace a reopened Account panel i
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
     });
     const dialog = await openAccount(page);
-    await assert.doesNotReject(dialog.getByText('Loading account status…', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('Checking your account…', { exact: true }).waitFor());
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
     await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
-    releaseStale();
     const reopenedDialog = await reopenAccount(page);
-    await assert.doesNotReject(reopenedDialog.getByRole('group', { name: 'Account access', exact: true }).waitFor());
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await assert.doesNotReject(reopenedDialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
+    assert.equal(currentCalls, 2, 'the reopened panel receives one newer focus refresh before the stale startup response settles');
+    releaseStale();
+    await page.waitForTimeout(50);
     assert.equal(await reopenedDialog.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('stale@example.test') ?? false), false, 'stale account data does not replace the reopened panel identity');
-  }, { expectedFailedRequests: [['GET /api/account/current', 1]] });
+  });
 });
 
-test('Verify email replaces a same-document obsolete fragment, posts only the fresh association, and ignores the stale response', async () => {
+test('Email verification replaces a same-document obsolete fragment, posts only the fresh association, and ignores the stale response', async () => {
   await withPage(async ({ page }) => {
     let releaseObsolete;
     let notifyObsoleteRouteSettled;
@@ -470,12 +551,12 @@ test('Verify email replaces a same-document obsolete fragment, posts only the fr
     await page.waitForFunction(() => window.location.hash === '');
     await assert.doesNotReject(verify.waitFor({ state: 'visible' }));
     await verify.click();
-    await assert.doesNotReject(page.getByText('Your email is verified.', { exact: true }).waitFor());
+    await assert.doesNotReject(page.getByText('Email address verified.', { exact: true }).waitFor());
     assert.equal(posted.length, 2, 'each explicit confirmation produces one observed verify request');
     assert.equal(posted[0]?.token, 'obsolete-token', 'the initial explicit confirmation posts only the obsolete association');
     assert.equal(posted[1]?.token, 'fresh-token', 'the replacement fragment posts only the latest association');
     releaseObsolete();
     await obsoleteRouteSettled;
-    await assert.doesNotReject(page.getByText('Your email is verified.', { exact: true }).waitFor());
+    await assert.doesNotReject(page.getByText('Email address verified.', { exact: true }).waitFor());
   }, { expectedFailedRequests: [['POST /api/account/verify', 1]] });
 });

@@ -1,0 +1,57 @@
+.matrixWrap {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.matrix {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .8125rem;
+}
+
+.matrix th,
+.matrix td {
+  padding: .5rem .375rem;
+  border-bottom: 1px solid var(--tt-line);
+  text-align: center;
+  vertical-align: middle;
+}
+
+.matrix thead th {
+  color: var(--tt-muted);
+  font-size: .6875rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.matrix :is(th:first-child, tbody th) {
+  width: 46%;
+  color: var(--tt-text);
+  text-align: left;
+}
+
+.toggleLabel {
+  display: inline-flex;
+  min-width: 2.5rem;
+  min-height: 2.5rem;
+  align-items: center;
+  justify-content: center;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 420px) {
+  .matrix th,
+  .matrix td { padding-inline: .1875rem; }
+  .matrix thead th { font-size: .625rem; }
+}

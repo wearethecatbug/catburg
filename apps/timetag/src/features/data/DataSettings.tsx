@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { createPortal } from 'react-dom';
 import { useTasks } from '@/store';
 import {
@@ -25,6 +27,7 @@ import {
   recoverPendingLocalDeletion,
 } from './delete-local-data';
 import styles from './DataSettings.module.css';
+import { dataFeedbackFor, type DataFeedbackKey } from './dataFeedbackResources';
 
 type Candidate = {
   backup: PortableBackupV1;
@@ -34,43 +37,54 @@ type Candidate = {
 
 type LocalDeletionConfirmation = Awaited<ReturnType<typeof captureLocalDeletionConfirmation>>;
 type ExportFeedback = {
-  feedback: (message: string) => void;
-  error: (message: string) => void;
+  feedback: (message: DisplayMessage | null) => void;
+  error: (message: DisplayMessage | null) => void;
 };
+type DisplayMessage = { key: DataFeedbackKey } | { taskCounts: BackupSummary['tasks'] };
+type DataTab = 'backup' | 'sync';
+
+const DATA_TABS: readonly DataTab[] = ['backup', 'sync'];
 
 const LAST_EXPORT_STORAGE_KEY = 'timetag-data-last-exported-at';
-const TASK_PERSISTENCE_ERROR = 'TimeTag cannot confirm that all visible task changes are saved. Resolve the planner storage message, then download a backup.';
-const PLANNER_VALUES_ERROR = 'Some planner changes have not been saved. Try the change again or reload to use the saved data, then download a backup.';
-
-function validationMessage(reason: string) {
-  if (reason === 'unsupported-version') return 'This file uses a TimeTag backup version that is not supported.';
-  return 'This file is not a complete TimeTag backup. Choose a full .json backup created by TimeTag.';
+function validationMessage(reason: string): DataFeedbackKey {
+  if (reason === 'unsupported-version') return 'unsupportedVersion';
+  return 'incompleteBackup';
 }
 
 function backupFilename(createdAt: string) {
   return `timetag-backup-${createdAt.replace(/[:.]/g, '-').replace(/Z$/, '')}.json`;
 }
 
-function summaryLabel(summary: BackupSummary) {
-  return `${summary.tasks.active} active, ${summary.tasks.done} done, and ${summary.tasks.archived} archived tasks`;
+function summaryLabel(summary: BackupSummary, t: TFunction) {
+  return t('settingsText.data.activeDoneArchived', summary.tasks);
 }
 
 function BackupSummaryView({ summary }: { summary: BackupSummary }) {
+  const { t } = useTranslation();
+  const text = (key: string, options?: Record<string, unknown>) => t(`settingsText.data.${key}`, options);
   return (
-    <dl className={styles.summary} aria-label="Backup contents">
-      <div><dt>Tasks</dt><dd>{summaryLabel(summary)}</dd></div>
-      <div><dt>Workspaces</dt><dd>{summary.workspaces}</dd></div>
-      <div><dt>Reminders</dt><dd>{summary.reminders.linked} linked and {summary.reminders.standalone} standalone</dd></div>
-      <div><dt>Timer presets</dt><dd>{summary.presets} saved configuration{summary.presets === 1 ? '' : 's'}{summary.presets === 0 ? ' · TimeTag defaults apply' : ''}</dd></div>
-      <div><dt>Planner settings</dt><dd>{summary.settings} saved value{summary.settings === 1 ? '' : 's'} · defaults apply where absent</dd></div>
-      <div><dt>Local MP3 sounds</dt><dd>{summary.audio.assets} registered file{summary.audio.assets === 1 ? '' : 's'}, {summary.audio.assignments} event assignment{summary.audio.assignments === 1 ? '' : 's'}</dd></div>
+    <dl className={styles.summary} aria-label={text('backupContents')}>
+      <div><dt>{text('tasks')}</dt><dd>{summaryLabel(summary, t)}</dd></div>
+      <div><dt>{text('workspaces')}</dt><dd>{summary.workspaces}</dd></div>
+      <div><dt>{text('reminders')}</dt><dd>{text('linkedStandalone', summary.reminders)}</dd></div>
+      <div><dt>{text('timerPresets')}</dt><dd>{summary.presets === 1 ? text('savedConfiguration', { count: summary.presets }) : text('savedConfigurations', { count: summary.presets })}{summary.presets === 0 ? ` · ${text('defaultsApply')}` : ''}</dd></div>
+      <div><dt>{text('plannerSettings')}</dt><dd>{summary.settings === 1 ? text('savedValue', { count: summary.settings }) : text('savedValues', { count: summary.settings })} · {text('defaultsWhereAbsent')}</dd></div>
+      <div><dt>{text('localSounds')}</dt><dd>{summary.audio.assets === 1 ? text('registeredFile', { count: summary.audio.assets }) : text('registeredFiles', { count: summary.audio.assets })}, {summary.audio.assignments === 1 ? text('eventAssignment', { count: summary.audio.assignments }) : text('eventAssignments', { count: summary.audio.assignments })}</dd></div>
     </dl>
   );
 }
 
 /** Settings-only file handoff and confirmation around the atomic portable-backup core. */
 export function DataSettings({ isOpen }: { isOpen: boolean }) {
+  const { t, i18n } = useTranslation();
+  const text = (key: string) => t(`settingsText.data.${key}`);
+  const feedbackCopy = dataFeedbackFor(i18n.resolvedLanguage ?? i18n.language);
+  const copyMessage = (key: DataFeedbackKey): DisplayMessage => ({ key });
+  const renderMessage = (message: DisplayMessage | null) => message
+    ? ('key' in message ? feedbackCopy[message.key] : t('settingsText.data.activeDoneArchived', message.taskCounts))
+    : '';
   const { persistence, isTaskPersistenceCurrent } = useTasks();
+  const [activeTab, setActiveTab] = useState<DataTab>('backup');
   const inputRef = useRef<HTMLInputElement>(null);
   const restoreButtonRef = useRef<HTMLButtonElement>(null);
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -98,16 +112,16 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
   const [isReplacing, setReplacing] = useState(false);
   const [resetExpectation, setResetExpectation] = useState<PreferenceResetExpectation | null>(null);
   const [isResetting, setResetting] = useState(false);
-  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetError, setResetError] = useState<DisplayMessage | null>(null);
   const [deletionConfirmation, setDeletionConfirmation] = useState<LocalDeletionConfirmation | null>(null);
   const [isCapturingDeletion, setCapturingDeletion] = useState(false);
   const [isDeleting, setDeleting] = useState(false);
   const [deletionCleanupPending, setDeletionCleanupPending] = useState(false);
-  const [deletionFeedback, setDeletionFeedback] = useState<string | null>(null);
-  const [deletionError, setDeletionError] = useState<string | null>(null);
+  const [deletionFeedback, setDeletionFeedback] = useState<DisplayMessage | null>(null);
+  const [deletionError, setDeletionError] = useState<DisplayMessage | null>(null);
   const [lastExportedAt, setLastExportedAt] = useState<Date | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<DisplayMessage | null>(null);
+  const [error, setError] = useState<DisplayMessage | null>(null);
 
   const returnToRestoreEntry = (interactionGeneration: number, focusedSource: Element | null, force = false) => {
     requestAnimationFrame(() => {
@@ -184,17 +198,17 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
     void recoverPendingLocalDeletion().then((result) => {
       if (!current || !openRef.current) return;
       if (result.status === 'cleanup-pending') {
-        setError('Предыдущее удаление ещё завершается. Данные не объявлены удалёнными; перезагрузите страницу или повторите проверку позже.');
+        setError(copyMessage('previousCleanupPending'));
       } else if (result.status === 'deleted') {
-        setFeedback('Незавершённая очистка локальных данных TimeTag завершена.');
+        setFeedback(copyMessage('previousCleanupCompleted'));
       } else if (result.status === 'aborted') {
-        setError('Предыдущее удаление было безопасно отменено до фиксации. Локальные данные сохранены; для удаления потребуется новое подтверждение.');
+        setError(copyMessage('previousDeletionAborted'));
       } else if (result.status !== 'not-pending') {
-        setError('TimeTag не смог завершить предыдущую очистку локальных данных. Ничего не объявлено успешно; повторите проверку позже.');
+        setError(copyMessage('previousCleanupFailed'));
       }
     }).catch(() => {
       if (current && openRef.current)
-        setError('TimeTag не смог проверить незавершённую очистку локальных данных. Ничего не удалено.');
+        setError(copyMessage('previousCleanupCheckFailed'));
     });
     return () => { current = false; };
   }, [isOpen]);
@@ -211,19 +225,19 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
   const downloadCurrentBackup = async (reported?: ExportFeedback) => {
     if (isExportingRef.current || isReplacingRef.current || isReadingRef.current || isDeletingRef.current || !openRef.current) return;
     const report = reported ?? { feedback: setFeedback, error: setError };
-    const exportTaskError = reported ? 'TimeTag не может подтвердить сохранение всех видимых изменений. Устраните ошибку хранения и повторите выгрузку.' : TASK_PERSISTENCE_ERROR;
-    const exportPlannerError = reported ? 'Некоторые изменения планнера ещё не сохранены. Повторите изменение или перезагрузите страницу, затем скачайте копию.' : PLANNER_VALUES_ERROR;
-    const exportFailure = reported ? 'TimeTag не смог подготовить текущую копию. Данные планнера не изменены.' : 'TimeTag could not prepare the current data for download. Your planner data is unchanged.';
-    const exportSuccess = reported ? 'Скачивание копии начато.' : 'Backup download started.';
+    const exportTaskError = copyMessage('persistenceError');
+    const exportPlannerError = copyMessage('plannerValuesError');
+    const exportFailure = copyMessage('exportFailed');
+    const exportSuccess = copyMessage('backupDownloadStarted');
     if (persistence.kind !== 'ready') {
-      report.feedback('');
+      report.feedback(null);
       report.error(exportTaskError);
       return;
     }
     isExportingRef.current = true;
     setExporting(true);
-    report.error('');
-    report.feedback('');
+    report.error(null);
+    report.feedback(null);
     setResetError(null);
     let anchor: HTMLAnchorElement | null = null;
     let url: string | null = null;
@@ -274,20 +288,20 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       const validation = await validatePortableBackup(parsed);
       if (sequence !== selectionSequenceRef.current) return;
       if (!validation.ok) {
-        setError(validationMessage(validation.reason));
+        setError(copyMessage(validationMessage(validation.reason)));
         return;
       }
       let expectation: RestoreExpectation;
       try {
         expectation = captureRestoreExpectation();
       } catch {
-        setError('TimeTag could not safely read the current data for this restore. Choose the file again.');
+        setError(copyMessage('restoreCurrentReadFailed'));
         return;
       }
       setCandidate({ backup: validation.backup, expectation, summary: validation.summary });
-      setFeedback('Backup validated. Review its contents before replacing planner data.');
+      setFeedback(copyMessage('backupValidated'));
     } catch {
-      if (sequence === selectionSequenceRef.current) setError('TimeTag could not read that JSON file. Choose a complete TimeTag backup.');
+      if (sequence === selectionSequenceRef.current) setError(copyMessage('backupReadFailed'));
     } finally {
       if (sequence === selectionSequenceRef.current) {
         isReadingRef.current = false;
@@ -308,18 +322,18 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       const result = await replacePortableBackup(candidate.backup, candidate.expectation);
       if (result.ok) {
         clearCandidate();
-        setFeedback(`Planner data was replaced: ${summaryLabel(result.summary)}.`);
+        setFeedback({ taskCounts: result.summary.tasks });
         returnToRestoreEntry(interactionGeneration, focusedSource);
         return;
       }
       clearCandidate();
       setError(result.reason === 'conflict'
-        ? 'Current planner data changed while this backup was open. Choose the file again to review the latest replacement.'
-        : 'TimeTag could not replace planner data. Your previous data remains available. Choose the file again to retry.');
+        ? copyMessage('restoreConflict')
+        : copyMessage('restoreFailed'));
       returnToRestoreEntry(interactionGeneration, focusedSource);
     } catch {
       clearCandidate();
-      setError('TimeTag could not replace planner data. Your previous data remains available. Choose the file again to retry.');
+      setError(copyMessage('restoreFailed'));
       returnToRestoreEntry(interactionGeneration, focusedSource);
     } finally {
       isReplacingRef.current = false;
@@ -334,7 +348,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
     try {
       setResetExpectation(capturePreferenceResetExpectation());
     } catch {
-      setError('TimeTag could not safely read the current settings. No settings were changed.');
+      setError(copyMessage('settingsReadFailed'));
     }
   };
 
@@ -350,7 +364,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       const confirmation = await captureLocalDeletionConfirmation();
       if (openRef.current && interactionGeneration === interactionGenerationRef.current) setDeletionConfirmation(confirmation);
     } catch {
-      if (openRef.current && interactionGeneration === interactionGenerationRef.current) setError('TimeTag не смог безопасно прочитать текущие локальные данные. Ничего не удалено.');
+      if (openRef.current && interactionGeneration === interactionGenerationRef.current) setError(copyMessage('localDataReadFailed'));
     } finally {
       if (openRef.current && interactionGeneration === interactionGenerationRef.current) setCapturingDeletion(false);
     }
@@ -370,7 +384,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
     await downloadCurrentBackup({ feedback: setDeletionFeedback, error: setDeletionError });
   };
 
-  const recaptureDeletionConfirmation = async (message: string) => {
+  const recaptureDeletionConfirmation = async (message: DisplayMessage) => {
     try {
       const confirmation = await captureLocalDeletionConfirmation();
       if (!openRef.current) return;
@@ -379,7 +393,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       setDeletionError(message);
     } catch {
       if (openRef.current)
-        setDeletionError('TimeTag не смог заново прочитать локальные данные. Ничего не объявлено успешно; закройте диалог и повторите попытку.');
+        setDeletionError(copyMessage('localDataRereadFailed'));
     }
   };
 
@@ -394,20 +408,20 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       if (result.status === 'deleted') {
         setDeletionConfirmation(null);
         setDeletionCleanupPending(false);
-        setFeedback('Локальные данные TimeTag удалены с этого устройства.');
+        setFeedback(copyMessage('localDataDeleted'));
         requestAnimationFrame(() => deleteButtonRef.current?.focus());
       } else if (result.status === 'cleanup-pending') {
-        setDeletionError('Удаление зафиксировано, но очистка прежних локальных данных ещё не завершена. Повторите очистку позже.');
+        setDeletionError(copyMessage('cleanupPending'));
       } else if (result.status === 'aborted') {
-        await recaptureDeletionConfirmation('Предыдущее удаление не было завершено. Проверьте обновлённые числа и подтвердите удаление ещё раз.');
+        await recaptureDeletionConfirmation(copyMessage('deleteAborted'));
       } else if (result.status === 'not-pending') {
         setDeletionCleanupPending(false);
-        setDeletionError('Незавершённая очистка больше не ожидается. Закройте диалог и проверьте текущие данные перед новой операцией.');
+        setDeletionError(copyMessage('cleanupNotPending'));
       } else {
-        setDeletionError('Очистка локальных данных не завершилась. Данные не объявлены удалёнными; повторите очистку позже.');
+        setDeletionError(copyMessage('cleanupFailed'));
       }
     } catch {
-      if (openRef.current) setDeletionError('TimeTag не смог завершить очистку локальных данных. Данные не объявлены удалёнными; повторите очистку позже.');
+      if (openRef.current) setDeletionError(copyMessage('cleanupFailed'));
     } finally {
       isDeletingRef.current = false;
       setDeleting(false);
@@ -429,24 +443,24 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       if (!openRef.current) return;
       if (result.status === 'deleted') {
         setDeletionConfirmation(null);
-        setFeedback('Локальные данные TimeTag удалены с этого устройства.');
+        setFeedback(copyMessage('localDataDeleted'));
         requestAnimationFrame(() => deleteButtonRef.current?.focus());
         return;
       }
       if (result.status === 'conflict') {
         setDeletionConfirmation(result.confirmation);
         setDeletionCleanupPending(false);
-        setDeletionError('Локальные данные изменились. Проверьте обновлённые числа и подтвердите удаление ещё раз.');
+        setDeletionError(copyMessage('localDataChanged'));
         return;
       }
       if (result.status === 'storage-error') {
-        await recaptureDeletionConfirmation('Удаление не было зафиксировано. Проверьте обновлённые числа и подтвердите удаление ещё раз.');
+        await recaptureDeletionConfirmation(copyMessage('deleteNotRecorded'));
         return;
       }
       setDeletionCleanupPending(true);
-      setDeletionError('Удаление зафиксировано, но очистка прежних локальных данных ещё не завершена. Повторите очистку позже.');
+      setDeletionError(copyMessage('cleanupPending'));
     } catch {
-      setDeletionError('TimeTag не смог удалить все локальные данные. Ничего не объявлено успешно; проверьте состояние и повторите попытку.');
+      setDeletionError(copyMessage('deleteFailed'));
     } finally {
       isDeletingRef.current = false;
       setDeleting(false);
@@ -472,21 +486,21 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       if (result.ok) {
         closeDialog = true;
         setResetExpectation(null);
-        setFeedback('Настройки сброшены. Задачи, рабочие пространства и запущенные таймеры сохранены.');
+        setFeedback(copyMessage('preferencesReset'));
       } else {
         if (result.reason === 'conflict') {
           try {
             setResetExpectation(capturePreferenceResetExpectation());
-            setResetError('Настройки или данные планнера изменились. Проверьте подтверждение и нажмите «Сбросить настройки» ещё раз.');
+            setResetError(copyMessage('preferencesChanged'));
           } catch {
-            setResetError('Настройки или данные планнера изменились. Ничего не сброшено.');
+            setResetError(copyMessage('preferencesChangedNoReset'));
           }
         } else {
-          setResetError('TimeTag не смог сбросить настройки. Ничего не сброшено.');
+          setResetError(copyMessage('preferencesResetFailed'));
         }
       }
     } catch {
-      setResetError('TimeTag не смог сбросить настройки. Ничего не сброшено.');
+      setResetError(copyMessage('preferencesResetFailed'));
     } finally {
       isResettingRef.current = false;
       setResetting(false);
@@ -502,19 +516,32 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
   const deletePortalTarget = typeof document === 'undefined'
     ? null
     : deleteButtonRef.current?.closest('.timetag-shell') ?? document.body;
+  const tabLabel = (tab: DataTab) => text(tab === 'backup' ? 'backupTab' : 'syncTab');
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const index = DATA_TABS.indexOf(activeTab);
+    const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? DATA_TABS.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + DATA_TABS.length) % DATA_TABS.length;
+    const next = DATA_TABS[nextIndex] ?? 'backup';
+    setActiveTab(next);
+    requestAnimationFrame(() => document.getElementById(`timetag-data-${next}-tab`)?.focus());
+  };
 
   return (
-    <section className={`timetag-settings-section ${styles.section}`} aria-labelledby="timetag-settings-data">
-      <h3 id="timetag-settings-data">Data</h3>
-      <p className={styles.intro}>Create a portable TimeTag backup or review a backup before replacing this planner.</p>
+    <section className={`timetag-settings-section ${styles.section}`}>
+      <p className={styles.intro}>{text('intro')}</p>
+      <div className={styles.tabs} role="tablist" aria-label={text('tabsLabel')} onKeyDown={onTabKeyDown}>
+        {DATA_TABS.map((tab) => <button key={tab} id={`timetag-data-${tab}-tab`} type="button" role="tab" aria-selected={activeTab === tab} aria-controls={`timetag-data-${tab}-panel`} tabIndex={activeTab === tab ? 0 : -1} onClick={() => setActiveTab(tab)}>{tabLabel(tab)}</button>)}
+      </div>
+      <section id="timetag-data-backup-panel" role="tabpanel" aria-labelledby="timetag-data-backup-tab" hidden={activeTab !== 'backup'}>
       <div className={styles.actions}>
         <div className={styles.action}>
-          <div><strong>Portable backup</strong><span>Includes planner data and registered local MP3 sounds.</span></div>
-          <button type="button" className={styles.primaryButton} onClick={() => void downloadCurrentBackup()} disabled={busy}>Download TimeTag backup (.json)</button>
+          <div><strong>{text('portableBackup')}</strong><span>{text('backupIncludes')}</span></div>
+          <button type="button" className={styles.primaryButton} onClick={() => void downloadCurrentBackup()} disabled={busy}>{text('downloadBackup')}</button>
         </div>
         <div className={styles.action}>
-          <div><strong>Restore from a file</strong><span>The file is checked before anything in this planner changes.</span></div>
-          <button ref={restoreButtonRef} type="button" className={styles.secondaryButton} onClick={() => inputRef.current?.click()} disabled={busy}>Restore from file</button>
+          <div><strong>{text('restoreTitle')}</strong><span>{text('restoreHelp')}</span></div>
+          <button ref={restoreButtonRef} type="button" className={styles.secondaryButton} onClick={() => inputRef.current?.click()} disabled={busy}>{text('chooseFile')}</button>
           <input ref={inputRef} hidden type="file" accept="application/json,.json" onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = '';
@@ -522,50 +549,55 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
           }} />
         </div>
       </div>
-      {formattedLastExport && <p className={styles.note}>Last exported {formattedLastExport}. This records the download handoff, not whether the file is still on this device.</p>}
+      {formattedLastExport && <p className={styles.note}>{t('dataStatus.lastExported', { date: formattedLastExport })}</p>}
       {candidate && !isReviewing && (
         <div className={styles.ready}>
-          <p>Compatible TimeTag backup v1 selected.</p>
+          <p>{text('compatibleBackup')}</p>
           <button type="button" className={styles.secondaryButton} onClick={() => {
             const interactionGeneration = interactionGenerationRef.current;
             const focusedSource = document.activeElement;
             setReviewing(true);
             focusReviewHeading(interactionGeneration, focusedSource);
-          }} disabled={busy}>Review backup</button>
+          }} disabled={busy}>{text('review')}</button>
           <button type="button" className={styles.textButton} onClick={() => {
             const interactionGeneration = interactionGenerationRef.current;
             clearCandidate();
             returnToRestoreEntry(interactionGeneration, document.activeElement, true);
-          }} disabled={busy}>Cancel</button>
+          }} disabled={busy}>{t('common.cancel')}</button>
         </div>
       )}
       {candidate && isReviewing && (
         <section className={styles.review} aria-labelledby="timetag-backup-review">
-          <h4 ref={reviewHeadingRef} id="timetag-backup-review" tabIndex={-1}>Review backup</h4>
-          <p>Compatible TimeTag backup v1. This will replace this planner’s tasks, workspaces, reminders, timer configuration, settings, and local sound library.</p>
+          <h4 ref={reviewHeadingRef} id="timetag-backup-review" tabIndex={-1}>{text('reviewTitle')}</h4>
+          <p>{text('reviewDescription')}</p>
           <BackupSummaryView summary={candidate.summary} />
-          <p className={styles.warning}>Your account and browser permissions stay on this device. TimeTag will not request permissions, subscribe, or replay remote delivery while restoring.</p>
+          <p className={styles.warning}>{text('restoreWarning')}</p>
           <div className={styles.reviewActions}>
-            <button type="button" className={styles.secondaryButton} onClick={() => void downloadCurrentBackup()} disabled={busy}>Download current backup</button>
-            <button type="button" className={styles.dangerButton} onClick={() => void replaceCurrentData()} disabled={busy}>Replace planner data</button>
+            <button type="button" className={styles.secondaryButton} onClick={() => void downloadCurrentBackup()} disabled={busy}>{text('downloadCurrent')}</button>
+            <button type="button" className={styles.dangerButton} onClick={() => void replaceCurrentData()} disabled={busy}>{text('restoreThis')}</button>
             <button type="button" className={styles.textButton} onClick={() => {
               const interactionGeneration = interactionGenerationRef.current;
               clearCandidate();
               returnToRestoreEntry(interactionGeneration, document.activeElement, true);
-            }} disabled={busy}>Cancel</button>
+            }} disabled={busy}>{t('common.cancel')}</button>
           </div>
         </section>
       )}
-      {isReading && <p className={styles.note} aria-live="polite">Checking backup…</p>}
-      <p className={styles.status} role="status" aria-atomic="true">{feedback}</p>
-      <p className={styles.error} role="alert" aria-atomic="true">{error}</p>
+      {isReading && <p className={styles.note} aria-live="polite">{text('checking')}</p>}
+      <p className={styles.status} role="status" aria-atomic="true">{renderMessage(feedback)}</p>
+      <p className={styles.error} role="alert" aria-atomic="true">{renderMessage(error)}</p>
       <section className={styles.reset} aria-labelledby="timetag-settings-reset">
-        <div><h4 id="timetag-settings-reset">Сброс и удаление</h4><p>Верните локальные настройки планнера к исходным значениям.</p></div>
-        <button ref={resetButtonRef} type="button" className={styles.dangerButton} onClick={openResetConfirmation} disabled={busy}>Сбросить настройки</button>
+        <div><h4 id="timetag-settings-reset">{text('resetDeleteTitle')}</h4><p>{text('resetDeleteHelp')}</p></div>
+        <button ref={resetButtonRef} type="button" className={styles.dangerButton} onClick={openResetConfirmation} disabled={busy}>{text('resetSettings')}</button>
         <div className={styles.deleteAction}>
-          <span>Удаляет локальные задачи, рабочие пространства, настройки, напоминания и загруженные звуки только из этого браузерного профиля.</span>
-          <button ref={deleteButtonRef} type="button" className={styles.dangerButton} onClick={() => void openDeletionConfirmation()} disabled={busy}>Удалить данные TimeTag с этого устройства</button>
+          <span>{text('deleteLocalHelp')}</span>
+          <button ref={deleteButtonRef} type="button" className={styles.dangerButton} onClick={() => void openDeletionConfirmation()} disabled={busy}>{text('deleteDeviceData')}</button>
         </div>
+      </section>
+      </section>
+      <section id="timetag-data-sync-panel" role="tabpanel" aria-labelledby="timetag-data-sync-tab" hidden={activeTab !== 'sync'} className={styles.sync}>
+        <div><h4>{text('syncTitle')}</h4><p>{text('syncDetail')}</p></div>
+        <output className={styles.syncState}>{text('syncState')}</output>
       </section>
       {resetExpectation && resetPortalTarget && createPortal(
         <dialog ref={resetDialogRef} className={styles.resetDialog} aria-labelledby="timetag-reset-preferences-title" onCancel={(event) => {
@@ -590,12 +622,12 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
             cancel.focus();
           }
         }} onPointerDown={(event) => event.stopPropagation()}>
-          <h4 id="timetag-reset-preferences-title">Вернуть настройки по умолчанию?</h4>
-          <p>Задачи, рабочие пространства и запущенные таймеры сохранятся</p>
-          <p className={styles.error} role="alert" aria-atomic="true">{resetError}</p>
+          <h4 id="timetag-reset-preferences-title">{text('resetConfirmTitle')}</h4>
+          <p>{text('resetConfirmHelp')}</p>
+          <p className={styles.error} role="alert" aria-atomic="true">{renderMessage(resetError)}</p>
           <div className={styles.reviewActions}>
-            <button ref={resetCancelRef} type="button" className={styles.secondaryButton} onClick={cancelReset} aria-disabled={isResetting}>Отмена</button>
-            <button ref={resetConfirmRef} type="button" className={styles.dangerButton} onClick={() => void resetCurrentPreferences()} aria-disabled={isResetting}>Сбросить настройки</button>
+            <button ref={resetCancelRef} type="button" className={styles.secondaryButton} onClick={cancelReset} aria-disabled={isResetting}>{t('common.cancel')}</button>
+            <button ref={resetConfirmRef} type="button" className={styles.dangerButton} onClick={() => void resetCurrentPreferences()} aria-disabled={isResetting}>{text('resetSettings')}</button>
           </div>
         </dialog>,
         resetPortalTarget,
@@ -625,19 +657,19 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
             controls[0]?.focus();
           }
         }} onPointerDown={(event) => event.stopPropagation()}>
-          <h4 id="timetag-delete-local-data-title">Удалить данные TimeTag с этого устройства?</h4>
-          <dl className={styles.summary} aria-label="Локальные данные для удаления">
-            <div><dt>Локальные задачи, включая завершённые и архивные</dt><dd>{deletionConfirmation.counts.tasks}</dd></div>
-            <div><dt>Рабочие пространства</dt><dd>{deletionConfirmation.counts.workspaces}</dd></div>
+          <h4 id="timetag-delete-local-data-title">{text('deleteConfirmTitle')}</h4>
+          <dl className={styles.summary} aria-label={text('deleteSummary')}>
+            <div><dt>{text('localTasks')}</dt><dd>{deletionConfirmation.counts.tasks}</dd></div>
+            <div><dt>{text('workspaces')}</dt><dd>{deletionConfirmation.counts.workspaces}</dd></div>
           </dl>
-          <p>Также будут удалены локальные настройки планнера, самостоятельные и привязанные напоминания, загруженные в TimeTag звуки и их назначения.</p>
-          <p className={styles.warning}>Отменить удаление нельзя. Восстановить данные можно из заранее скачанной копии</p>
-          <p className={styles.status} role="status" aria-atomic="true">{deletionFeedback}</p>
-          <p className={styles.error} role="alert" aria-atomic="true">{deletionError}</p>
+          <p>{text('deleteAlso')}</p>
+          <p className={styles.warning}>{text('deleteWarning')}</p>
+          <p className={styles.status} role="status" aria-atomic="true">{renderMessage(deletionFeedback)}</p>
+          <p className={styles.error} role="alert" aria-atomic="true">{renderMessage(deletionError)}</p>
           <div className={styles.reviewActions}>
-            <button ref={deleteDownloadRef} type="button" className={styles.secondaryButton} onClick={() => void downloadDeletionBackup()} aria-disabled={isDeleting || isExporting}>Скачать копию</button>
-            <button ref={deleteCancelRef} type="button" className={styles.secondaryButton} onClick={cancelDeletion} aria-disabled={isDeleting || isExporting}>Отмена</button>
-            <button ref={deleteConfirmRef} type="button" className={styles.dangerButton} onClick={() => void confirmDeletion()} aria-disabled={isDeleting || isExporting}>{deletionCleanupPending ? 'Повторить очистку' : 'Удалить данные'}</button>
+            <button ref={deleteDownloadRef} type="button" className={styles.secondaryButton} onClick={() => void downloadDeletionBackup()} aria-disabled={isDeleting || isExporting}>{text('downloadCopy')}</button>
+            <button ref={deleteCancelRef} type="button" className={styles.secondaryButton} onClick={cancelDeletion} aria-disabled={isDeleting || isExporting}>{t('common.cancel')}</button>
+            <button ref={deleteConfirmRef} type="button" className={styles.dangerButton} onClick={() => void confirmDeletion()} aria-disabled={isDeleting || isExporting}>{deletionCleanupPending ? text('retryCleanup') : text('deleteData')}</button>
           </div>
         </dialog>,
         deletePortalTarget,

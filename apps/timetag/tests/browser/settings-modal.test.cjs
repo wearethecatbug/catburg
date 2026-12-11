@@ -19,7 +19,7 @@ const AUDIO_RACE_MP3 = Buffer.from('SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAy
 // optional local auth configuration cannot alter unrelated keyboard assertions.
 async function withPage(run, { fixedTime, clock = false, initScript, initScriptArg, accountFixture = null } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US' });
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
@@ -65,20 +65,37 @@ async function withPage(run, { fixedTime, clock = false, initScript, initScriptA
   }
 }
 
-async function openSettings(page) {
-  const trigger = page.getByRole('button', { name: 'Settings' });
+async function openSettings(page, { section, timerTab } = {}) {
+  const trigger = page.getByRole('button', { name: 'Settings', exact: true });
   await trigger.click();
-  const dialog = page.locator('#timetag-settings-panel');
+  const dialog = page.locator('section#timetag-settings-panel[aria-label="Settings"]');
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+  if (section) await selectSettingsSection(dialog, section);
+  if (timerTab) await selectTimerSettingsTab(dialog, timerTab);
   return { dialog, trigger };
+}
+
+async function selectSettingsSection(dialog, name) {
+  const navigation = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
+  if (await navigation.isVisible()) {
+    await navigation.getByRole('button', { name, exact: true }).click();
+    return;
+  }
+  await dialog.getByRole('combobox', { name: 'Settings section', exact: true }).selectOption({ label: name });
+}
+
+async function selectTimerSettingsTab(dialog, name) {
+  await selectSettingsSection(dialog, 'Timers');
+  await dialog.getByRole('tablist', { name: 'Timer settings', exact: true })
+    .getByRole('tab', { name, exact: true }).click();
 }
 
 async function profileTabStops(dialog) {
   const tabs = dialog.getByRole('tablist', { name: 'Profile settings', exact: true });
   const account = tabs.getByRole('tab', { name: 'Account', exact: true });
   const security = tabs.getByRole('tab', { name: 'Security', exact: true });
-  await assert.doesNotReject(dialog.getByRole('group', { name: 'Account access', exact: true }).waitFor());
-  const access = dialog.getByRole('group', { name: 'Account access', exact: true });
+  await assert.doesNotReject(dialog.getByRole('group', { name: 'Open profile', exact: true }).waitFor());
+  const access = dialog.getByRole('group', { name: 'Open profile', exact: true });
   return [
     account,
     access.getByRole('button', { name: 'Sign in', exact: true }),
@@ -96,28 +113,32 @@ async function afterAnimationFrames(page) {
   }));
 }
 
-function appearanceThemeControl(dialog) {
-  return dialog.getByRole('combobox', { name: 'Theme', exact: true });
+function appearanceThemeControl(dialog, name) {
+  return dialog.getByRole('radio', { name, exact: true });
 }
 
-function taskSpacingControl(dialog) {
-  return dialog.getByRole('combobox', { name: 'Task spacing', exact: true });
+function taskSpacingControl(dialog, name) {
+  return dialog.getByRole('radio', { name, exact: true });
 }
 
 function animationsControl(dialog) {
-  return dialog.getByRole('checkbox', { name: 'Animations', exact: true });
+  return dialog.getByRole('checkbox', { name: /Subtle animations/ });
+}
+
+async function chooseSettingsRadio(radio) {
+  await radio.locator('xpath=ancestor::label[1]').click();
 }
 
 function doneStatusControl(page) {
-  return page.locator('.timetag-status-filters button').filter({ hasText: /^Done/ });
+  return page.getByRole('button', { name: /^Completed\b/ });
 }
 
 function completionReceipt(page, title) {
-  return page.locator('.timetag-toast-card').filter({ hasText: new RegExp(`${title}.*moved to Done`) });
+  return page.locator('.timetag-toast-card').filter({ hasText: new RegExp(`${title}.*moved to Completed`) });
 }
 
 async function createActiveTask(page, title) {
-  await page.getByLabel('Add a new task', { exact: true }).fill(title);
+  await composerTaskTitleControl(page).fill(title);
   await page.getByRole('button', { name: 'Add task', exact: true }).click();
   const row = visibleTaskRow(page, title);
   await assert.doesNotReject(row.waitFor());
@@ -125,7 +146,7 @@ async function createActiveTask(page, title) {
 }
 
 function generalAutoStartControl(dialog) {
-  return dialog.getByLabel('Auto Start', { exact: true });
+  return dialog.getByRole('checkbox', { name: /Start new timers automatically/ });
 }
 
 function runtimeControls(dialog) {
@@ -177,33 +198,35 @@ async function notificationAndAudioTabStops(dialog) {
 }
 
 function presetControls(dialog) {
-  const durationGroup = dialog.getByRole('group', { name: /^Visible duration presets$/i });
-  const pomodoroGroup = dialog.getByRole('group', { name: /^Visible pomodoro presets$/i });
-  const deadlineGroup = dialog.getByRole('group', { name: /^Visible deadline presets$/i });
+  const durationGroup = dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true });
+  const pomodoroGroup = dialog.getByRole('group', { name: 'Presets shown in the Pomodoro menu', exact: true });
+  const deadlineGroup = dialog.getByRole('group', { name: 'Quick deadline options', exact: true });
   return [
-    dialog.getByRole('combobox', { name: 'Default Duration preset', exact: true }),
+    dialog.getByRole('tabpanel', { name: 'Presets', exact: true }).getByLabel('Default timer duration', { exact: true }),
     ...['5 min', '10 min', '15 min', '30 min', '45 min', '1 hour', '1 day', '5 days'].map((label) => durationGroup.getByLabel(`${label} visible`, { exact: true })),
     dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }),
     ...['Classic (1×25)', 'Focus (2×25)', 'Quick (3×15)'].map((label) => pomodoroGroup.getByLabel(`${label} visible`, { exact: true })),
-    dialog.getByRole('combobox', { name: 'Default Deadline preset', exact: true }),
+    dialog.getByRole('combobox', { name: 'Default deadline', exact: true }),
     ...['2 days', '5 days', '10 days'].map((label) => deadlineGroup.getByLabel(`${label} visible`, { exact: true })),
   ];
 }
 
 function composerAutoStartControl(page) {
-  return page.getByLabel('Auto start timer when task is created', { exact: true });
+  return page.getByRole('region', { name: 'Task options', exact: true }).getByRole('checkbox', { name: 'Start immediately', exact: true });
+}
+
+function composerTaskTitleControl(page) {
+  return page.getByRole('textbox', { name: 'Add a new task', exact: true });
 }
 
 async function openComposerTimerControls(page) {
-  const trigger = page.getByLabel('Show calendar, workspace, and optional date');
+  const trigger = page.getByRole('button', { name: 'Show options', exact: true });
   if (await trigger.count()) await trigger.click();
   await assert.doesNotReject(composerAutoStartControl(page).waitFor());
 }
 
-async function closeSettingsByBackdrop(page, dialog) {
-  const box = await dialog.boundingBox();
-  assert.ok(box, 'settings dialog needs a rendered box');
-  await page.mouse.click(Math.max(2, box.x - 4), Math.max(2, box.y - 4));
+async function closeSettingsByBack(dialog) {
+  await dialog.getByRole('button', { name: 'Back to tasks', exact: true }).click();
   await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
 }
 
@@ -234,11 +257,12 @@ function visibleTaskRow(page, title) {
 
 async function createDeadlineTask(page, title) {
   await selectComposerMode(page, 'Deadline');
-  if (await page.getByLabel('Deadline date and time', { exact: true }).count() === 0) {
-    await page.getByLabel('Show calendar, workspace, and optional date', { exact: true }).click();
+  if (await page.getByLabel('Due date and time', { exact: true }).count() === 0) {
+    const showOptions = page.getByRole('button', { name: 'Show options', exact: true });
+    if (await showOptions.count()) await showOptions.click();
   }
   await assert.equal(await composerAutoStartControl(page).count(), 0, 'Deadline has no inapplicable Auto Start control');
-  await page.getByLabel('Add a new task', { exact: true }).fill(title);
+  await composerTaskTitleControl(page).fill(title);
   await page.getByRole('button', { name: 'Add task', exact: true }).click();
   const row = visibleTaskRow(page, title);
   await assert.doesNotReject(row.waitFor());
@@ -251,96 +275,142 @@ function localDateTimeValue(instant) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-test('Settings is a centered native modal with retained controls', async () => {
+test('Settings is a planner view below the live header with one navigable section at a time', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page);
 
-    const modalState = await dialog.evaluate((element) => ({
-      isNativeDialog: element instanceof HTMLDialogElement,
-      isOpen: element.open,
-      isModal: element.matches(':modal'),
-      accessibleName: element.getAttribute('aria-label'),
-    }));
-    assert.equal(modalState.isNativeDialog, true);
-    assert.equal(modalState.isOpen, true);
-    assert.equal(modalState.isModal, true);
-    assert.equal(modalState.accessibleName, 'Planner settings');
-
     await assert.doesNotReject(dialog.getByRole('heading', { name: 'Settings' }).waitFor());
-    await assert.doesNotReject(dialog.getByRole('button', { name: 'Close settings' }).waitFor());
-    await assert.doesNotReject(dialog.getByRole('heading', { name: 'Appearance' }).waitFor());
-    await assert.doesNotReject(dialog.getByRole('heading', { name: 'Theme' }).waitFor());
-    await assert.doesNotReject(dialog.getByRole('heading', { name: 'List view' }).waitFor());
-    await assert.doesNotReject(taskSpacingControl(dialog).waitFor());
-    await assert.doesNotReject(animationsControl(dialog).waitFor());
-    await assert.doesNotReject(dialog.getByLabel('Default duration', { exact: true }).waitFor());
-    await assert.doesNotReject(dialog.getByRole('heading', { name: 'Workspaces' }).waitFor());
-
-    const geometry = await dialog.evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        centerDeltaX: Math.abs(rect.left + (rect.width / 2) - (window.innerWidth / 2)),
-        centerDeltaY: Math.abs(rect.top + (rect.height / 2) - (window.innerHeight / 2)),
-        fitsViewport: rect.top >= 0 && rect.left >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
-      };
-    });
-    assert.ok(geometry.centerDeltaX < 4, 'dialog must be horizontally centered, delta ' + geometry.centerDeltaX);
-    assert.ok(geometry.centerDeltaY < 4, 'dialog must be vertically centered, delta ' + geometry.centerDeltaY);
-    assert.equal(geometry.fitsViewport, true);
+    await assert.doesNotReject(dialog.getByRole('button', { name: 'Back to tasks', exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByRole('button', { name: 'Close settings', exact: true }).waitFor());
+    assert.equal(await page.locator('.timetag-header').isVisible(), true, 'the live header remains above Settings');
+    assert.equal(await page.getByRole('textbox', { name: 'Add a new task', exact: true }).isVisible(), false, 'the planner work area is replaced instead of obscured by a modal');
+    await assert.doesNotReject(dialog.getByRole('tabpanel', { name: 'Behavior', exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByRole('radio', { name: 'Multiple timers', exact: true }).waitFor());
+    const navigation = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
+    assert.equal(await navigation.getByRole('button').count(), 8, 'each Settings area is reached through one stable sidebar');
+    assert.equal(await dialog.getByRole('heading', { name: 'Lists' }).count(), 0, 'unselected sections do not create the former mixed long scroll');
+    await selectSettingsSection(dialog, 'Lists');
+    await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: 'Lists' }).waitFor());
+    await selectTimerSettingsTab(dialog, 'Timer');
+    await assert.doesNotReject(dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true }).waitFor());
   });
 });
 
 test('Appearance shares theme choice with the Header and follows the system color scheme', async () => {
   await withPage(async (page) => {
-    const { dialog } = await openSettings(page);
+    const { dialog } = await openSettings(page, { section: 'Appearance' });
     const shell = page.locator('.timetag-shell');
-    const theme = appearanceThemeControl(dialog);
-
-    for (const value of ['classic-light', 'classic-dark', 'airy-pink', 'night-shift']) {
-      await theme.selectOption(value);
+    const themeNames = [
+      ['Classic Light', 'classic-light'],
+      ['Classic Dark', 'classic-dark'],
+      ['Airy Pink', 'airy-pink'],
+      ['Night Shift', 'night-shift'],
+    ];
+    assert.equal(await dialog.getByRole('group', { name: 'Color theme', exact: true }).getByRole('radio').count(), 4, 'the four selectable themes are grouped by the semantic Color theme fieldset');
+    assert.equal(await dialog.getByRole('combobox', { name: 'Theme', exact: true }).count(), 0, 'the old Theme select is not retained alongside cards');
+    for (const [name, value] of themeNames) {
+      const theme = appearanceThemeControl(dialog, name);
+      await chooseSettingsRadio(theme);
       assert.equal(await shell.getAttribute('data-theme'), value);
-      assert.equal(await theme.inputValue(), value);
+      assert.equal(await theme.isChecked(), true);
     }
 
-    await theme.selectOption('system');
+    const followDevice = dialog.getByRole('checkbox', { name: /Use device theme/ });
+    await followDevice.check();
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.waitForFunction(() => document.querySelector('.timetag-shell')?.getAttribute('data-theme') === 'classic-dark');
-    assert.equal(await theme.inputValue(), 'system');
+    assert.equal(await followDevice.isChecked(), true);
     await page.emulateMedia({ colorScheme: 'light' });
     await page.waitForFunction(() => document.querySelector('.timetag-shell')?.getAttribute('data-theme') === 'classic-light');
 
-    await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: /Change theme/ }).click();
-    await page.getByRole('menuitemradio', { name: /Airy Pink/ }).click();
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+    const settingsAgain = await openSettings(page, { section: 'Appearance' });
+    await chooseSettingsRadio(appearanceThemeControl(settingsAgain.dialog, 'Airy Pink'));
     assert.equal(await shell.getAttribute('data-theme'), 'airy-pink');
-    const restoredDialog = (await openSettings(page)).dialog;
-    assert.equal(await appearanceThemeControl(restoredDialog).inputValue(), 'airy-pink');
+    const restoredDialog = settingsAgain.dialog;
+    assert.equal(await appearanceThemeControl(restoredDialog, 'Airy Pink').isChecked(), true);
+  });
+});
+
+test('Header theme menu exposes all saved styles, preserves the planner, and is keyboard-operable', async () => {
+  await withPage(async (page) => {
+    const shell = page.locator('.timetag-shell');
+    const task = page.getByRole('textbox', { name: 'Add a new task', exact: true });
+    await task.fill('Theme menu keeps this draft');
+    const trigger = page.getByRole('button', { name: /^Change theme\. Current theme:/ });
+    await trigger.click();
+    const menu = page.getByRole('menu', { name: 'Choose planner style', exact: true });
+    await menu.waitFor();
+    const names = ['Device theme', 'Classic Light', 'Classic Dark', 'Airy Pink', 'Night Shift'];
+    assert.equal(await menu.getByRole('menuitemradio').count(), names.length, 'the quick header menu contains the device choice and every real palette');
+    for (const name of names) assert.equal(await menu.getByRole('menuitemradio', { name, exact: true }).count(), 1, `${name} has one named radio action`);
+    assert.equal(await menu.getByRole('menuitemradio', { name: 'Classic Light', exact: true }).getAttribute('aria-checked'), 'true', 'the current saved palette is announced as selected');
+
+    await menu.getByRole('menuitemradio', { name: 'Airy Pink', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('.timetag-shell')?.getAttribute('data-theme') === 'airy-pink');
+    assert.equal(await task.inputValue(), 'Theme menu keeps this draft', 'choosing a palette does not reset a pending task draft');
+    assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, 'selection returns focus to the header theme launcher');
+
+    await trigger.focus();
+    await trigger.press('ArrowDown');
+    await menu.waitFor();
+    await page.keyboard.press('End');
+    assert.equal(await menu.getByRole('menuitemradio', { name: 'Night Shift', exact: true }).evaluate((element) => document.activeElement === element), true, 'End reaches the final palette');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('.timetag-shell')?.getAttribute('data-theme') === 'night-shift');
+    assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, 'keyboard selection also restores launcher focus');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    assert.equal(await shell.getAttribute('data-theme'), 'night-shift', 'the existing appearance preference persists a header selection across reload');
+
+    await page.setViewportSize({ width: 320, height: 740 });
+    await trigger.click();
+    await menu.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'the full theme menu stays within a narrow viewport');
+    const menuBox = await menu.boundingBox();
+    assert.ok(menuBox && menuBox.x >= 8 && menuBox.x + menuBox.width <= 312, 'the open theme menu itself keeps at least 8px gutters inside a 320px viewport');
+    await page.keyboard.press('Escape');
+    assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, 'Escape closes the menu and restores focus');
+  });
+});
+
+test('Header theme menu uses the selected interface language for its public choices', async () => {
+  await withPage(async (page) => {
+    const trigger = page.getByRole('button', { name: /^Изменить тему\. Текущая тема:/ });
+    await trigger.click();
+    const menu = page.getByRole('menu', { name: 'Выбрать стиль планировщика', exact: true });
+    await menu.waitFor();
+    for (const name of ['Как на устройстве', 'Классическая светлая', 'Классическая тёмная', 'Воздушная розовая', 'Ночная смена']) {
+      assert.equal(await menu.getByRole('menuitemradio', { name, exact: true }).count(), 1, `Russian menu exposes ${name}`);
+    }
+  }, {
+    initScript: () => localStorage.setItem('timetag-language', 'ru'),
   });
 });
 
 test('Appearance keeps local theme, spacing, and the two Night Shift lamp entry points synchronized', async () => {
   await withPage(async (page) => {
-    const { dialog } = await openSettings(page);
+    const { dialog } = await openSettings(page, { section: 'Appearance' });
     const shell = page.locator('.timetag-shell');
-    const theme = appearanceThemeControl(dialog);
-    const spacing = taskSpacingControl(dialog);
+    const theme = appearanceThemeControl(dialog, 'Night Shift');
+    const spacing = taskSpacingControl(dialog, 'Compact');
 
-    await theme.selectOption('night-shift');
+    await chooseSettingsRadio(theme);
     const settingsLamp = dialog.getByLabel('Night Shift lamp');
     const headerLamp = page.getByRole('button', { name: /Night Shift lamp/ });
     await settingsLamp.check();
-    await page.keyboard.press('Escape');
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
     assert.equal(await headerLamp.getAttribute('aria-pressed'), 'true');
     await headerLamp.click();
-    const afterHeaderDialog = (await openSettings(page)).dialog;
+    const afterHeaderDialog = (await openSettings(page, { section: 'Appearance' })).dialog;
     assert.equal(await afterHeaderDialog.getByLabel('Night Shift lamp').isChecked(), false);
 
-    await taskSpacingControl(afterHeaderDialog).selectOption('compact');
+    await chooseSettingsRadio(taskSpacingControl(afterHeaderDialog, 'Compact'));
     assert.equal(await shell.getAttribute('data-density'), 'compact');
     await page.reload({ waitUntil: 'networkidle' });
-    const restoredDialog = (await openSettings(page)).dialog;
-    assert.equal(await appearanceThemeControl(restoredDialog).inputValue(), 'night-shift');
-    assert.equal(await taskSpacingControl(restoredDialog).inputValue(), 'compact');
+    const restoredDialog = (await openSettings(page, { section: 'Appearance' })).dialog;
+    assert.equal(await appearanceThemeControl(restoredDialog, 'Night Shift').isChecked(), true);
+    assert.equal(await taskSpacingControl(restoredDialog, 'Compact').isChecked(), true);
     assert.equal(await restoredDialog.getByLabel('Night Shift lamp').isChecked(), false);
 
     await page.evaluate(() => {
@@ -348,46 +418,42 @@ test('Appearance keeps local theme, spacing, and the two Night Shift lamp entry 
       localStorage.setItem('timetag-density', 'oversized');
     });
     await page.reload({ waitUntil: 'networkidle' });
-    const fallbackDialog = (await openSettings(page)).dialog;
-    assert.equal(await appearanceThemeControl(fallbackDialog).inputValue(), 'classic-light');
-    assert.equal(await taskSpacingControl(fallbackDialog).inputValue(), 'comfortable');
+    const fallbackDialog = (await openSettings(page, { section: 'Appearance' })).dialog;
+    assert.equal(await appearanceThemeControl(fallbackDialog, 'Classic Light').isChecked(), true);
+    assert.equal(await taskSpacingControl(fallbackDialog, 'Comfortable').isChecked(), true);
   });
 });
 
 test('Appearance previews real theme tokens and makes compact spacing visibly smaller', async () => {
   await withPage(async (page) => {
     const title = 'Density evidence task';
-    const composer = page.getByLabel('Add a new task');
+    const composer = composerTaskTitleControl(page);
     await composer.fill(title);
     await composer.press('Enter');
     const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[contains(@class, "TaskRow_row")]');
     await assert.doesNotReject(row.waitFor());
+    const comfortableHeight = await row.evaluate((element) => element.getBoundingClientRect().height);
 
-    const { dialog } = await openSettings(page);
+    const { dialog } = await openSettings(page, { section: 'Appearance' });
     const shell = page.locator('.timetag-shell');
-    const theme = appearanceThemeControl(dialog);
-    const spacing = taskSpacingControl(dialog);
-    const themePreview = dialog.getByRole('group', { name: 'Theme preview' });
+    const theme = appearanceThemeControl(dialog, 'Classic Dark');
+    const spacing = taskSpacingControl(dialog, 'Compact');
     const densityPreview = dialog.getByRole('group', { name: /^List density preview:/ });
 
-    await theme.selectOption('classic-dark');
-    await assert.doesNotReject(themePreview.getByText('Plan weekly review').waitFor());
-    await assert.doesNotReject(themePreview.getByText('25m').waitFor());
-    const previewAction = themePreview.getByRole('button', { name: 'Start' });
-    await assert.doesNotReject(previewAction.waitFor());
-    assert.equal(await previewAction.isDisabled(), true);
-    assert.equal(await themePreview.evaluate((element) => getComputedStyle(element).color), await shell.evaluate((element) => getComputedStyle(element).color));
+    await chooseSettingsRadio(theme);
+    assert.equal(await shell.getAttribute('data-theme'), 'classic-dark');
+    assert.equal(await dialog.locator('[data-theme-card]').count(), 4, 'each theme card contains its own visual preview');
 
     assert.equal(await densityPreview.count(), 1);
     await assert.doesNotReject(dialog.getByText('Prepare sprint update').waitFor());
     await assert.doesNotReject(dialog.getByText('Review design notes').waitFor());
     const comfortableSampleHeight = await densityPreview.evaluate((element) => element.getBoundingClientRect().height);
 
-    const comfortableHeight = await row.evaluate((element) => element.getBoundingClientRect().height);
-    await spacing.selectOption('compact');
+    await chooseSettingsRadio(spacing);
     const compactSampleHeight = await densityPreview.evaluate((element) => element.getBoundingClientRect().height);
-    const compactHeight = await row.evaluate((element) => element.getBoundingClientRect().height);
     assert.ok(compactSampleHeight < comfortableSampleHeight, `compact sample ${compactSampleHeight}px must be shorter than comfortable ${comfortableSampleHeight}px`);
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+    const compactHeight = await row.evaluate((element) => element.getBoundingClientRect().height);
     assert.ok(compactHeight < comfortableHeight, `compact row ${compactHeight}px must be shorter than comfortable ${comfortableHeight}px`);
   });
 });
@@ -396,369 +462,266 @@ test('Appearance stays reachable at narrow and desktop widths without duplicate 
   await withPage(async (page) => {
     for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1468, height: 900 }]) {
       await page.setViewportSize(viewport);
-      const { dialog, trigger } = await openSettings(page);
-      assert.equal(await appearanceThemeControl(dialog).count(), 1);
-      assert.equal(await taskSpacingControl(dialog).count(), 1);
+      const { dialog, trigger } = await openSettings(page, { section: 'Appearance' });
+      assert.equal(await dialog.getByRole('radio', { name: /Classic (Light|Dark)|Airy Pink|Night Shift/ }).count(), 4);
+      assert.equal(await taskSpacingControl(dialog, 'Comfortable').count(), 1);
       assert.equal(await animationsControl(dialog).count(), 1);
-      await dialog.getByRole('button', { name: 'Close settings' }).focus();
-      await page.keyboard.press('Tab');
-      assert.equal(await appearanceThemeControl(dialog).evaluate((element) => document.activeElement === element), true);
-      await page.keyboard.press('Tab');
-      assert.equal(await taskSpacingControl(dialog).evaluate((element) => document.activeElement === element), true);
-      await page.keyboard.press('Escape');
+      const desktopNavigation = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
+      const mobilePicker = dialog.getByRole('combobox', { name: 'Settings section', exact: true });
+      if (viewport.width <= 640) {
+        assert.equal(await mobilePicker.isVisible(), true, 'mobile uses the compact section picker');
+        await selectSettingsSection(dialog, 'Data & backup');
+        await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: 'Data & backup' }).waitFor());
+      } else {
+        assert.equal(await desktopNavigation.isVisible(), true, 'desktop keeps the sidebar navigation');
+      }
+      await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
       await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
       assert.equal(await trigger.evaluate((element) => document.activeElement === element), true);
     }
   });
 });
 
-test('Settings dismissal restores trigger and protects the planner shortcuts', async () => {
+test('Settings Back and close return focus to their caller and preserve planner drafts', async () => {
   await withPage(async (page) => {
-    const taskInput = page.getByLabel('Add a new task');
+    const taskInput = composerTaskTitleControl(page);
     const searchInput = page.getByLabel('Search tasks');
     await taskInput.fill('Draft preserved by Settings');
     await searchInput.fill('Search preserved by Settings');
 
     const { dialog, trigger } = await openSettings(page);
 
-    await page.keyboard.press('Control+k');
-    assert.equal(await dialog.evaluate((element) => element.contains(document.activeElement)), true);
-    assert.equal(await searchInput.evaluate((element) => document.activeElement === element), false);
-    assert.equal(await searchInput.inputValue(), 'Search preserved by Settings');
-    assert.equal(await taskInput.inputValue(), 'Draft preserved by Settings');
-
-    await page.keyboard.press('Control+n');
-    assert.equal(await dialog.evaluate((element) => element.contains(document.activeElement)), true);
-    assert.equal(await taskInput.evaluate((element) => document.activeElement === element), false);
-    assert.equal(await searchInput.inputValue(), 'Search preserved by Settings');
-    assert.equal(await taskInput.inputValue(), 'Draft preserved by Settings');
-
-    await page.keyboard.press('Escape');
+    await dialog.getByRole('button', { name: 'Back to tasks', exact: true }).click();
     await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
-    assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
     assert.equal(await trigger.evaluate((element) => document.activeElement === element), true);
+    assert.equal(await searchInput.inputValue(), 'Search preserved by Settings');
+    assert.equal(await taskInput.inputValue(), 'Draft preserved by Settings');
 
     await page.keyboard.press('Control+k');
     assert.equal(await searchInput.evaluate((element) => document.activeElement === element), true);
     await page.keyboard.press('Control+n');
     assert.equal(await taskInput.evaluate((element) => document.activeElement === element), true);
+
+    const reopened = await openSettings(page);
+    await reopened.dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await assert.doesNotReject(reopened.dialog.waitFor({ state: 'hidden' }));
+    assert.equal(await reopened.trigger.evaluate((element) => document.activeElement === element), true, 'the close X has the same return-focus contract');
   });
 });
 
-test('Settings does not let queued focus restore overwrite a newer caller focus', async () => {
+test('Settings section controls keep their own keyboard navigation without a modal focus trap', async () => {
   await withPage(async (page) => {
-    const focusedSettingsControl = await page.evaluate(() => {
-      const trigger = document.querySelector('button[aria-controls="timetag-settings-panel"]');
-      const spacing = document.querySelector('select[aria-label="Task spacing"]');
-      if (!(trigger instanceof HTMLButtonElement) || !(spacing instanceof HTMLSelectElement)) return false;
-      trigger.click();
-      spacing.focus();
-      return document.activeElement === spacing;
-    });
-    assert.equal(focusedSettingsControl, true);
-
-    const dialog = page.locator('#timetag-settings-panel');
-    const spacing = taskSpacingControl(dialog);
-    await afterAnimationFrames(page);
-    assert.equal(await spacing.evaluate((element) => document.activeElement === element), true);
-
-    const focusedSearch = await page.evaluate(() => {
-      const close = document.querySelector('#timetag-settings-panel [aria-label="Close settings"]');
-      const search = document.querySelector('input[aria-label="Search tasks"]');
-      if (!(close instanceof HTMLButtonElement) || !(search instanceof HTMLInputElement)) return false;
-      close.click();
-      search.focus();
-      return document.activeElement === search;
-    });
-    assert.equal(focusedSearch, true);
-    await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
-    const search = page.getByLabel('Search tasks');
-    await afterAnimationFrames(page);
-    assert.equal(await search.evaluate((element) => document.activeElement === element), true);
+    const { dialog } = await openSettings(page, { section: 'Appearance' });
+    const sections = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
+    const appearance = sections.getByRole('button', { name: 'Appearance', exact: true });
+    await appearance.focus();
+    await appearance.press('End');
+    const profile = sections.getByRole('button', { name: 'Profile', exact: true });
+    assert.equal(await profile.evaluate((element) => document.activeElement === element), true);
+    await profile.press('Home');
+    const general = sections.getByRole('button', { name: 'General', exact: true });
+    assert.equal(await general.evaluate((element) => document.activeElement === element), true);
   });
 });
 
-test('Settings keeps Tab and Shift+Tab within its first and last controls', async () => {
+test('General has no blank spacer before its settings workspace at desktop or mobile widths', async () => {
+  await withPage(async (page) => {
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      const { dialog } = await openSettings(page, { section: 'General' });
+      await assert.doesNotReject(dialog.getByRole('heading', { name: 'Preferences', exact: true }).waitFor());
+      await assert.doesNotReject(dialog.getByRole('combobox', { name: 'Interface language', exact: true }).waitFor());
+      await assert.doesNotReject(dialog.getByRole('button', { name: 'Manage lists', exact: true }).waitFor());
+      const geometry = await dialog.evaluate((panel) => {
+        const back = [...panel.querySelectorAll('button')].find((button) => button.textContent?.includes('Back to tasks'))?.getBoundingClientRect();
+        const layout = panel.querySelector('[class*="layout"]')?.getBoundingClientRect();
+        return back && layout ? layout.top - back.bottom : Number.POSITIVE_INFINITY;
+      });
+      assert.ok(geometry <= 4, `General starts directly below Back at ${viewport.width}px (gap ${geometry}px)`);
+      await closeSettingsByBack(dialog);
+    }
+  });
+});
+
+test('Every Settings section fits the mobile workspace without a visible closed-portal spacer', async () => {
+  await withPage(async (page) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { dialog } = await openSettings(page, { section: 'General' });
+    for (const section of ['General', 'Timers', 'Notifications', 'Appearance', 'Data & backup', 'Audio', 'Lists', 'Profile']) {
+      await selectSettingsSection(dialog, section);
+      await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: section }).waitFor());
+      const layout = await dialog.evaluate((panel) => ({
+        overflowX: panel.scrollWidth > panel.clientWidth + 1,
+        visibleNativeDialogs: [...document.querySelectorAll('dialog')].filter((node) => node.open && node.getClientRects().length > 0).length,
+      }));
+      assert.equal(layout.overflowX, false, `${section} does not create a horizontal mobile spacer`);
+      assert.equal(layout.visibleNativeDialogs, 0, `${section} leaves no active portal/dialog behind`);
+    }
+  }, { accountFixture: null });
+});
+
+test('Settings exposes all sections and keeps settings-local controls reachable', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page);
-    const close = dialog.getByRole('button', { name: 'Close settings' });
-    const theme = appearanceThemeControl(dialog);
-    const spacing = taskSpacingControl(dialog);
+    const theme = appearanceThemeControl(dialog, 'Classic Light');
+    const spacing = taskSpacingControl(dialog, 'Comfortable');
     const animations = animationsControl(dialog);
-    const autoStart = generalAutoStartControl(dialog);
-    const duration = dialog.getByLabel('Default duration', { exact: true });
-    const continuePastZero = dialog.getByLabel('Continue counting past zero');
-    const focusDuration = dialog.getByLabel('Focus duration in minutes');
-    const shortBreakDuration = dialog.getByLabel('Short break duration in minutes');
-    const longBreakDuration = dialog.getByLabel('Long break duration in minutes');
-    const workSessions = dialog.getByLabel('Work sessions per timer');
-    const autoStartBreak = dialog.getByLabel('Automatically start break after focus');
-    const autoStartFocus = dialog.getByLabel('Automatically start next focus after break');
-    const showOverdue = dialog.getByLabel('Show overdue time');
-    const presets = presetControls(dialog);
-    const runtime = runtimeControls(dialog);
-    const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
-    const data = dataSettings(dialog);
-    const reset = data.reset;
-    const removeWork = dialog.getByRole('button', { name: 'Remove workspace Work' });
-    const removeHome = dialog.getByRole('button', { name: 'Remove workspace Home' });
-    const [...profile] = await profileTabStops(dialog);
-    const securityTab = profile.pop();
-    const [accountTab, signInMode, registerMode, profileEmail, profilePassword, signInSubmit] = profile;
+    const sections = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
+    const appearance = sections.getByRole('button', { name: 'Appearance', exact: true });
+    await appearance.press('End');
+    const profile = sections.getByRole('button', { name: 'Profile', exact: true });
+    assert.equal(await profile.evaluate((element) => document.activeElement === element), true);
+    await profile.press('Home');
+    const general = sections.getByRole('button', { name: 'General', exact: true });
+    assert.equal(await general.evaluate((element) => document.activeElement === element), true);
 
-    await accountTab.focus();
-    await page.keyboard.press('ArrowRight');
-    assert.equal(await securityTab.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('ArrowLeft');
-    assert.equal(await accountTab.evaluate((element) => document.activeElement === element), true);
-
-    await close.focus();
-    await page.keyboard.press('Tab');
+    await appearance.click();
+    await theme.focus();
     assert.equal(await theme.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
+    await spacing.focus();
     assert.equal(await spacing.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
+    await animations.focus();
     assert.equal(await animations.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await autoStart.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await continuePastZero.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await focusDuration.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await shortBreakDuration.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await longBreakDuration.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await workSessions.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await autoStartBreak.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await autoStartFocus.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await showOverdue.evaluate((element) => document.activeElement === element), true);
-    for (const preset of presets) {
-      await page.keyboard.press('Tab');
-      assert.equal(await preset.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Tab');
-    assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
-    for (const control of notificationAndAudioStops) {
-      await page.keyboard.press('Tab');
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-    }
-    for (const control of [data.download, data.restore]) {
-      await page.keyboard.press('Tab');
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Tab');
-    assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await data.deleteLocal.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
-    for (const control of [accountTab, signInMode, registerMode, profileEmail, profilePassword, signInSubmit]) {
-      await page.keyboard.press('Tab');
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Tab');
-    assert.equal(await close.evaluate((element) => document.activeElement === element), true);
-
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await signInSubmit.evaluate((element) => document.activeElement === element), true);
-    for (const control of [profilePassword, profileEmail, registerMode, signInMode, accountTab]) {
-      await page.keyboard.press('Shift+Tab');
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await removeHome.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await removeWork.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await data.deleteLocal.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    for (const control of [data.restore, data.download]) {
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-      await page.keyboard.press('Shift+Tab');
-    }
-    for (const control of [...notificationAndAudioStops].reverse()) {
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-      await page.keyboard.press('Shift+Tab');
-    }
-    assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
-    for (const preset of [...presets].reverse()) {
-      await page.keyboard.press('Shift+Tab');
-      assert.equal(await preset.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await showOverdue.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await autoStartFocus.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await autoStartBreak.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await workSessions.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await longBreakDuration.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await shortBreakDuration.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await focusDuration.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await continuePastZero.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await duration.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await autoStart.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await animations.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await spacing.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await theme.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await close.evaluate((element) => document.activeElement === element), true);
   }, { accountFixture: null });
 });
 
-test('Settings wraps focus after workspace removal leaves only its heading', async () => {
+test('List settings remain reachable after removals leave only its heading', async () => {
   await withPage(async (page) => {
-    const { dialog } = await openSettings(page);
-    const workspaces = dialog.getByRole('heading', { name: 'Workspaces' });
+    const { dialog } = await openSettings(page, { section: 'Lists' });
+    const workspaces = dialog.locator('#timetag-settings-page-title');
 
     page.once('dialog', (confirmation) => confirmation.accept());
-    await dialog.getByRole('button', { name: 'Remove workspace Work' }).click();
-    await page.waitForFunction((heading) => document.activeElement === document.getElementById(heading), 'timetag-settings-workspaces');
+    await dialog.getByRole('button', { name: 'Remove the “Work” list', exact: true }).click();
+    await page.waitForFunction((heading) => document.activeElement === document.getElementById(heading), 'timetag-settings-page-title');
 
     page.once('dialog', (confirmation) => confirmation.accept());
-    await dialog.getByRole('button', { name: 'Remove workspace Home' }).click();
-    await page.waitForFunction((heading) => document.activeElement === document.getElementById(heading), 'timetag-settings-workspaces');
+    await dialog.getByRole('button', { name: 'Remove the “Home” list', exact: true }).click();
+    await page.waitForFunction((heading) => document.activeElement === document.getElementById(heading), 'timetag-settings-page-title');
     assert.equal(await workspaces.evaluate((element) => document.activeElement === element), true);
 
-    const close = dialog.getByRole('button', { name: 'Close settings' });
-    const showOverdue = dialog.getByLabel('Show overdue time');
-    const presets = presetControls(dialog);
-    const runtime = runtimeControls(dialog);
-    const notificationAndAudioStops = await notificationAndAudioTabStops(dialog);
-    const data = dataSettings(dialog);
-    const reset = data.reset;
-    const [...profile] = await profileTabStops(dialog);
-    const securityTab = profile.pop();
-    const [accountTab, signInMode, registerMode, profileEmail, profilePassword, signInSubmit] = profile;
-    await accountTab.focus();
-    await page.keyboard.press('End');
-    assert.equal(await securityTab.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Home');
-    assert.equal(await accountTab.evaluate((element) => document.activeElement === element), true);
-    await workspaces.focus();
-    assert.equal(await workspaces.evaluate((element) => document.activeElement === element), true);
-    for (const control of [accountTab, signInMode, registerMode, profileEmail, profilePassword, signInSubmit]) {
-      await page.keyboard.press('Tab');
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Tab');
-    assert.equal(await close.evaluate((element) => document.activeElement === element), true);
-
-    // The heading uses tabIndex=-1 so removal can announce its result. It is
-    // not part of the normal reverse Tab sequence, whose last controls are Data, Audio then Timer Mode.
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await signInSubmit.evaluate((element) => document.activeElement === element), true);
-    for (const control of [profilePassword, profileEmail, registerMode, signInMode, accountTab]) {
-      await page.keyboard.press('Shift+Tab');
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await data.deleteLocal.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Shift+Tab');
-    for (const control of [data.restore, data.download]) {
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-      await page.keyboard.press('Shift+Tab');
-    }
-    for (const control of [...notificationAndAudioStops].reverse()) {
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-      await page.keyboard.press('Shift+Tab');
-    }
-    assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
-    for (const preset of [...presets].reverse()) {
-      await page.keyboard.press('Shift+Tab');
-      assert.equal(await preset.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await showOverdue.evaluate((element) => document.activeElement === element), true);
-    for (const preset of presets) {
-      await page.keyboard.press('Tab');
-      assert.equal(await preset.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Tab');
-    assert.equal(await runtime.multiple.evaluate((element) => document.activeElement === element), true);
-    for (const control of notificationAndAudioStops) {
-      await page.keyboard.press('Tab');
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-    }
-    for (const control of [data.download, data.restore]) {
-      await page.keyboard.press('Tab');
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Tab');
-    assert.equal(await reset.evaluate((element) => document.activeElement === element), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await data.deleteLocal.evaluate((element) => document.activeElement === element), true);
-    for (const control of [accountTab, signInMode, registerMode, profileEmail, profilePassword, signInSubmit]) {
-      await page.keyboard.press('Tab');
-      assert.equal(await control.evaluate((element) => document.activeElement === element), true);
-    }
-    await page.keyboard.press('Tab');
-    assert.equal(await close.evaluate((element) => document.activeElement === element), true);
+    await closeSettingsByBack(dialog);
+    await assert.doesNotReject(page.getByRole('button', { name: 'Settings', exact: true }).waitFor());
   }, { accountFixture: null });
 });
 
-test('Timer Presets protects defaults, keeps mode visibility independent, and shares Duration default storage', async () => {
+test('Timer separates Behavior, Timer, Pomodoro, and Deadline while retaining saved defaults', async () => {
   await withPage(async (page) => {
-    let { dialog } = await openSettings(page);
-    const durationGroup = dialog.getByRole('group', { name: /^Visible duration presets$/i });
-    const pomodoroGroup = dialog.getByRole('group', { name: /^Visible pomodoro presets$/i });
-    const deadlineGroup = dialog.getByRole('group', { name: /^Visible deadline presets$/i });
-    const modeDuration = dialog.getByLabel('Default duration', { exact: true });
-    const presetDuration = dialog.getByRole('combobox', { name: 'Default Duration preset', exact: true });
-    const default25 = durationGroup.getByLabel('25 min visible', { exact: true });
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Behavior' });
+    const tabs = dialog.getByRole('tablist', { name: 'Timer settings', exact: true });
+    assert.deepEqual(await tabs.getByRole('tab').allTextContents(), ['Behavior', 'Timer', 'Pomodoro', 'Deadline']);
+    assert.equal(await tabs.getByRole('tab', { name: 'Behavior', exact: true }).getAttribute('aria-selected'), 'true');
 
-    assert.equal(await default25.isChecked(), true);
-    assert.equal(await default25.isDisabled(), true);
-    assert.equal(await default25.getAttribute('tabindex'), '-1');
-    await modeDuration.selectOption('10');
-    assert.equal(await presetDuration.inputValue(), '10');
-    await presetDuration.selectOption('30');
-    assert.equal(await modeDuration.inputValue(), '30');
+    const behavior = dialog.getByRole('tabpanel', { name: 'Behavior', exact: true });
+    const oneTimer = behavior.getByRole('radio', { name: 'One timer', exact: true });
+    await oneTimer.check();
+    assert.equal(await oneTimer.isChecked(), true, 'Behavior applies its current runtime choice immediately');
 
-    const formerDefault = durationGroup.getByLabel('10 min visible', { exact: true });
+    await tabs.getByRole('tab', { name: 'Timer', exact: true }).click();
+    const duration = dialog.getByRole('tabpanel', { name: 'Timer', exact: true });
+    await assert.doesNotReject(duration.getByLabel('Default timer duration', { exact: true }).waitFor());
+    await assert.doesNotReject(duration.getByLabel('Keep counting after 00:00', { exact: true }).waitFor());
+    await duration.getByLabel('Default timer duration', { exact: true }).selectOption('30');
+
+    await tabs.getByRole('tab', { name: 'Pomodoro', exact: true }).click();
+    const pomodoro = dialog.getByRole('tabpanel', { name: 'Pomodoro', exact: true });
+    await assert.doesNotReject(pomodoro.getByLabel('Focus time in minutes', { exact: true }).waitFor());
+    await assert.doesNotReject(pomodoro.getByLabel('Start breaks automatically after focus sessions', { exact: true }).waitFor());
+    await assert.doesNotReject(pomodoro.getByLabel('Start focus sessions automatically after breaks', { exact: true }).waitFor());
+
+    await tabs.getByRole('tab', { name: 'Deadline', exact: true }).click();
+    const deadline = dialog.getByRole('tabpanel', { name: 'Deadline', exact: true });
+    await assert.doesNotReject(deadline.getByLabel('Show time overdue', { exact: true }).waitFor());
+    await tabs.getByRole('tab', { name: 'Deadline', exact: true }).press('Home');
+    assert.equal(await tabs.getByRole('tab', { name: 'Behavior', exact: true }).getAttribute('aria-selected'), 'true', 'Timer tabs support keyboard return to the first category');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Timer' })).dialog;
+    assert.equal(await dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true }).inputValue(), '30', 'the changed timer default survives reload');
+    await selectTimerSettingsTab(dialog, 'Behavior');
+    assert.equal(await runtimeControls(dialog).one.isChecked(), true, 'the changed Behavior choice survives reload');
+  });
+});
+
+test('Notifications keeps the full delivery matrix and its Sounds panel keyboard reachable', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page, { section: 'Notifications' });
+    const tabs = dialog.getByRole('tablist', { name: 'Notifications', exact: true });
+    assert.deepEqual(await tabs.getByRole('tab').allTextContents(), ['Notification channels', 'Sounds']);
+    const delivery = dialog.getByRole('tabpanel', { name: 'Notification channels', exact: true });
+    const matrix = delivery.getByRole('table', { name: 'Alert options', exact: true });
+    for (const eventName of ['Timer ends', 'Pomodoro break ends', 'Reminder due']) {
+      const row = matrix.getByRole('row', { name: new RegExp(`^${eventName}`) });
+      assert.equal(await row.getByRole('checkbox').count(), 3, `${eventName} retains message, sound, and system delivery choices`);
+      for (const deliveryName of ['In-app message', 'In-app sound', 'System notification']) {
+        await assert.doesNotReject(row.getByRole('checkbox', { name: `${eventName}: ${deliveryName}`, exact: true }).waitFor());
+      }
+    }
+    await assert.doesNotReject(delivery.getByRole('button', { name: 'Enable system notifications', exact: true }).waitFor());
+    await tabs.getByRole('tab', { name: 'Sounds', exact: true }).click();
+    await assert.doesNotReject(dialog.getByRole('tabpanel', { name: 'Sounds', exact: true }).waitFor());
+    await tabs.getByRole('tab', { name: 'Sounds', exact: true }).press('Home');
+    assert.equal(await tabs.getByRole('tab', { name: 'Notification channels', exact: true }).getAttribute('aria-selected'), 'true');
+  });
+});
+
+test('Data states that sync is local-only and rejects a non-backup before restore is offered', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page, { section: 'Data & backup' });
+    const views = dialog.getByRole('tablist', { name: 'Data views', exact: true });
+    assert.deepEqual(await views.getByRole('tab').allTextContents(), ['Backup', 'Sync']);
+    await views.getByRole('tab', { name: 'Sync', exact: true }).click();
+    const sync = dialog.getByRole('tabpanel', { name: 'Sync', exact: true });
+    await assert.doesNotReject(sync.getByText('On this device only', { exact: true }).waitFor());
+    assert.match(await sync.innerText(), /stored in this browser/i);
+
+    await views.getByRole('tab', { name: 'Backup', exact: true }).click();
+    const backup = dialog.getByRole('tabpanel', { name: 'Backup', exact: true });
+    await assert.doesNotReject(backup.getByRole('button', { name: 'Download TimeTag backup (.json)', exact: true }).waitFor());
+    await backup.getByRole('button', { name: 'Choose file', exact: true }).click();
+    const input = backup.locator('input[type="file"]');
+    await input.setInputFiles({ name: 'not-a-timetag-backup.json', mimeType: 'application/json', buffer: Buffer.from('{"tasks":[]}') });
+    await assert.doesNotReject(backup.getByRole('alert').waitFor());
+    assert.equal(await backup.getByRole('button', { name: 'Restore from this backup', exact: true }).count(), 0, 'an unreviewed or invalid file cannot expose the destructive restore action');
+  });
+});
+
+test('Timer Presets protects defaults, keeps mode visibility independent, and shares timer default storage', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
+    const durationGroup = dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true });
+    const duration = dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true });
     const currentDefault = durationGroup.getByLabel('30 min visible', { exact: true });
-    await formerDefault.uncheck();
-    assert.equal(await formerDefault.isChecked(), false);
+    assert.equal(await duration.inputValue(), '30', 'a clean profile uses the approved 30-minute Duration default');
     assert.equal(await currentDefault.isChecked(), true);
     assert.equal(await currentDefault.isDisabled(), true);
+    assert.equal(await currentDefault.getAttribute('tabindex'), '-1');
 
+    await duration.selectOption('10');
+    assert.equal(await duration.inputValue(), '10');
+    const formerDefault = durationGroup.getByLabel('30 min visible', { exact: true });
+    const selectedDefault = durationGroup.getByLabel('10 min visible', { exact: true });
+    await formerDefault.uncheck();
+    assert.equal(await formerDefault.isChecked(), false);
+    assert.equal(await selectedDefault.isChecked(), true);
+    assert.equal(await selectedDefault.isDisabled(), true);
+
+    await selectTimerSettingsTab(dialog, 'Pomodoro');
+    const pomodoroGroup = dialog.getByRole('group', { name: 'Presets shown in the Pomodoro menu', exact: true });
     for (const label of ['Classic (1×25) visible', 'Focus (2×25) visible', 'Quick (3×15) visible']) {
       assert.equal(await pomodoroGroup.getByLabel(label, { exact: true }).isChecked(), true);
     }
     assert.equal(await pomodoroGroup.getByLabel('Extended (4×25) visible', { exact: true }).isDisabled(), true);
+    await selectTimerSettingsTab(dialog, 'Deadline');
+    const deadlineGroup = dialog.getByRole('group', { name: 'Quick deadline options', exact: true });
     for (const label of ['1 day visible', '2 days visible', '5 days visible', '10 days visible']) {
       assert.equal(await deadlineGroup.getByLabel(label, { exact: true }).isChecked(), true);
     }
 
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page)).dialog;
-    const restoredDurationGroup = dialog.getByRole('group', { name: /^Visible duration presets$/i });
-    assert.equal(await dialog.getByLabel('Default duration', { exact: true }).inputValue(), '30');
-    assert.equal(await dialog.getByRole('combobox', { name: 'Default Duration preset', exact: true }).inputValue(), '30');
-    const restoredFormerDefault = restoredDurationGroup.getByLabel('10 min visible', { exact: true });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Timer' })).dialog;
+    const restoredDurationGroup = dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true });
+    assert.equal(await dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true }).inputValue(), '10');
+    const restoredFormerDefault = restoredDurationGroup.getByLabel('30 min visible', { exact: true });
     assert.equal(await restoredFormerDefault.isChecked(), false);
     await restoredFormerDefault.check();
     assert.equal(await restoredFormerDefault.isChecked(), true);
@@ -768,112 +731,115 @@ test('Timer Presets protects defaults, keeps mode visibility independent, and sh
 test('Timer Presets snapshots a titled composer until submission, then seeds the next draft', async () => {
   const fixedTime = new Date('2031-04-05T09:30:00.000Z');
   await withPage(async (page) => {
-    const title = page.getByLabel('Add a new task', { exact: true });
+    const title = composerTaskTitleControl(page);
     const selectMode = async (mode) => {
       await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
       await page.getByRole('menuitem', { name: mode, exact: true }).click();
     };
-    const durationTrigger = () => page.getByRole('button', { name: /^Choose duration:/ });
+    const durationTrigger = () => page.getByRole('button', { name: /^Change timer duration \(/ });
+    const pomodoroTrigger = () => page.getByRole('button', { name: /Pomodoro:/ });
+    const deadlineTrigger = () => page.getByRole('button', { name: /^Deadline:/ });
     const expectDurationMenu = async (showFiveMinutes) => {
       await durationTrigger().click();
-      const picker = page.getByRole('dialog', { name: 'Duration', exact: true });
+      const picker = page.getByRole('dialog', { name: 'Set timer duration', exact: true });
       assert.equal(await picker.getByRole('button', { name: '5 min', exact: true }).count(), showFiveMinutes ? 1 : 0);
       await picker.getByRole('button', { name: 'Close duration picker', exact: true }).click();
     };
-    const expectMenuItem = async (trigger, label, shouldExist) => {
+    const expectPreset = async (trigger, dialogName, label, shouldExist) => {
       await trigger.click();
-      const menu = page.getByRole('menu');
-      assert.equal(await menu.getByRole('menuitem', { name: label, exact: true }).count(), shouldExist ? 1 : 0);
+      const popup = page.getByRole('dialog', { name: dialogName, exact: true });
+      assert.equal(await popup.getByRole('button', { name: label, exact: true }).count(), shouldExist ? 1 : 0);
+      await page.keyboard.press('Escape');
+    };
+    const expectSelectedPreset = async (trigger, dialogName, label) => {
+      await trigger.click();
+      const popup = page.getByRole('dialog', { name: dialogName, exact: true });
+      assert.equal(await popup.getByRole('button', { name: label, exact: true }).getAttribute('aria-pressed'), 'true');
       await page.keyboard.press('Escape');
     };
 
     // A title, not a manual timer choice, establishes the per-draft snapshot.
     await title.fill('Preset snapshot survives Settings');
-    assert.match(await durationTrigger().innerText(), /25 min/);
+    assert.match(await durationTrigger().innerText(), /30 min/);
     await expectDurationMenu(true);
 
     await selectMode('Pomodoro');
-    assert.match(await page.getByRole('button', { name: /^Pomodoro preset:/ }).innerText(), /Extended \(4×25\)/);
-    await expectMenuItem(page.getByRole('button', { name: /^Pomodoro preset:/ }), 'Focus (2×25)', true);
+    assert.match(await pomodoroTrigger().innerText(), /Extended.*25 min/);
+    await expectPreset(pomodoroTrigger(), 'Pomodoro', 'Focus (2×25)', true);
 
     await selectMode('Deadline');
-    const calendar = page.getByLabel('Show calendar, workspace, and optional date', { exact: true });
-    await calendar.click();
-    const originalDeadline = await page.getByLabel('Deadline date and time', { exact: true }).inputValue();
-    const expectedDeadline = async (days) => page.evaluate((count) => {
-      const date = new Date();
-      date.setDate(date.getDate() + count);
-      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}T${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-    }, days);
-    assert.equal(originalDeadline, await expectedDeadline(1));
-    assert.match(await page.getByRole('button', { name: /^Deadline preset:/ }).innerText(), /1 day/);
-    await expectMenuItem(page.getByRole('button', { name: /^Deadline preset:/ }), '2 days', true);
+    await expectSelectedPreset(deadlineTrigger(), 'Deadline', '1 day');
+    await expectPreset(deadlineTrigger(), 'Deadline', '2 days', true);
 
-    const { dialog } = await openSettings(page);
-    await dialog.getByRole('combobox', { name: 'Default Duration preset', exact: true }).selectOption('45');
-    await dialog.getByRole('group', { name: /^Visible duration presets$/i }).getByLabel('5 min visible', { exact: true }).uncheck();
+    const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
+    await dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true }).selectOption('45');
+    await dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true }).getByLabel('5 min visible', { exact: true }).uncheck();
+    await selectTimerSettingsTab(dialog, 'Pomodoro');
     await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).selectOption('quick');
-    await dialog.getByRole('group', { name: /^Visible pomodoro presets$/i }).getByLabel('Focus (2×25) visible', { exact: true }).uncheck();
-    await dialog.getByRole('combobox', { name: 'Default Deadline preset', exact: true }).selectOption('10d');
-    await dialog.getByRole('group', { name: /^Visible deadline presets$/i }).getByLabel('2 days visible', { exact: true }).uncheck();
+    await dialog.getByRole('group', { name: 'Presets shown in the Pomodoro menu', exact: true }).getByLabel('Focus (2×25) visible', { exact: true }).uncheck();
+    await selectTimerSettingsTab(dialog, 'Deadline');
+    await dialog.getByRole('combobox', { name: 'Default deadline', exact: true }).selectOption('10d');
+    await dialog.getByRole('group', { name: 'Quick deadline options', exact: true }).getByLabel('2 days visible', { exact: true }).uncheck();
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
 
     // Switching modes inside the begun draft must keep the original defaults and menus.
-    await selectMode('Duration');
-    assert.match(await durationTrigger().innerText(), /25 min/);
+    await selectMode('Timer');
+    assert.match(await durationTrigger().innerText(), /30 min/);
     await expectDurationMenu(true);
     await selectMode('Pomodoro');
-    assert.match(await page.getByRole('button', { name: /^Pomodoro preset:/ }).innerText(), /Extended \(4×25\)/);
-    await expectMenuItem(page.getByRole('button', { name: /^Pomodoro preset:/ }), 'Focus (2×25)', true);
+    assert.match(await pomodoroTrigger().innerText(), /Extended.*25 min/);
+    await expectPreset(pomodoroTrigger(), 'Pomodoro', 'Focus (2×25)', true);
     await selectMode('Deadline');
-    assert.match(await page.getByRole('button', { name: /^Deadline preset:/ }).innerText(), /1 day/);
-    assert.equal(await page.getByLabel('Deadline date and time', { exact: true }).inputValue(), originalDeadline);
-    await expectMenuItem(page.getByRole('button', { name: /^Deadline preset:/ }), '2 days', true);
+    await expectSelectedPreset(deadlineTrigger(), 'Deadline', '1 day');
+    await expectPreset(deadlineTrigger(), 'Deadline', '2 days', true);
 
-    await selectMode('Duration');
+    await selectMode('Timer');
     await page.getByRole('button', { name: 'Add task', exact: true }).click();
 
     // A successful submit ends the snapshot: the next untouched draft adopts Settings.
     assert.match(await durationTrigger().innerText(), /45 min/);
     await expectDurationMenu(false);
     await selectMode('Pomodoro');
-    assert.match(await page.getByRole('button', { name: /^Pomodoro preset:/ }).innerText(), /Quick \(3×15\)/);
-    await expectMenuItem(page.getByRole('button', { name: /^Pomodoro preset:/ }), 'Focus (2×25)', false);
+    assert.match(await pomodoroTrigger().innerText(), /Quick.*15 min/);
+    await expectPreset(pomodoroTrigger(), 'Pomodoro', 'Focus (2×25)', false);
     await selectMode('Deadline');
-    assert.match(await page.getByRole('button', { name: /^Deadline preset:/ }).innerText(), /10 days/);
-    assert.equal(await page.getByLabel('Deadline date and time', { exact: true }).inputValue(), await expectedDeadline(10));
-    await expectMenuItem(page.getByRole('button', { name: /^Deadline preset:/ }), '2 days', false);
+    await expectSelectedPreset(deadlineTrigger(), 'Deadline', '10 days');
+    await expectPreset(deadlineTrigger(), 'Deadline', '2 days', false);
   }, { fixedTime });
 });
 
 test('Timer Presets exposes a custom Pomodoro default and restores a selected preset', async () => {
   await withPage(async (page) => {
-    let { dialog } = await openSettings(page);
-    const focusDuration = dialog.getByLabel('Focus duration in minutes', { exact: true });
-    const pomodoroDefault = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
-
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
+    const focusDuration = dialog.getByLabel('Focus time in minutes', { exact: true });
     await focusDuration.fill('30');
     await focusDuration.blur();
+    const pomodoroDefault = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
     assert.equal(await pomodoroDefault.locator('option:checked').innerText(), 'Custom', 'manually changing Mode presents Custom as the Pomodoro default');
-    const extendedVisible = dialog.getByRole('group', { name: /^Visible pomodoro presets$/i }).getByLabel('Extended (4×25) visible', { exact: true });
+    const extendedVisible = dialog.getByRole('group', { name: 'Presets shown in the Pomodoro menu', exact: true }).getByLabel('Extended (4×25) visible', { exact: true });
     assert.equal(await extendedVisible.isChecked(), true, 'the last explicitly named Pomodoro default stays visible while Custom is selected');
     assert.equal(await extendedVisible.isDisabled(), true, 'the last explicitly named Pomodoro default stays protected while Custom is selected');
 
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
     await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Pomodoro', exact: true }).click();
-    assert.match(await page.getByRole('button', { name: /^Pomodoro preset:/ }).innerText(), /Custom/);
-    await page.getByRole('button', { name: /Pomodoro · 30 min work/ }).click();
-    assert.equal(await page.getByLabel('Work duration in minutes', { exact: true }).inputValue(), '30', 'a fresh Pomodoro composer adopts the custom Mode default');
+    const pomodoro = page.getByRole('button', { name: /Custom Pomodoro/ });
+    assert.match(await pomodoro.innerText(), /30/, 'a fresh Pomodoro composer adopts the custom Mode default');
+    await pomodoro.click();
+    const pomodoroPicker = page.getByRole('dialog', { name: 'Pomodoro', exact: true });
+    await pomodoroPicker.getByRole('button', { name: 'Custom', exact: true }).click();
+    assert.equal(await pomodoroPicker.getByRole('spinbutton', { name: 'Focus time', exact: true }).inputValue(), '30', 'the compact Custom editor starts from the custom Mode default');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
 
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
     await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).selectOption('extended');
-    await page.waitForFunction(() => document.querySelector('input[aria-label="Focus duration in minutes"]')?.value === '25');
-    assert.equal(await dialog.getByLabel('Focus duration in minutes', { exact: true }).inputValue(), '25');
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '25');
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '25');
     assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '5');
     assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '15');
-    assert.equal(await dialog.getByLabel('Work sessions per timer', { exact: true }).inputValue(), '4');
-    const extendedVisibleAfterRestore = dialog.getByRole('group', { name: /^Visible pomodoro presets$/i }).getByLabel('Extended (4×25) visible', { exact: true });
+    assert.equal(await dialog.getByLabel('Number of focus sessions', { exact: true }).inputValue(), '4');
+    const extendedVisibleAfterRestore = dialog.getByRole('group', { name: 'Presets shown in the Pomodoro menu', exact: true }).getByLabel('Extended (4×25) visible', { exact: true });
     assert.equal(await extendedVisibleAfterRestore.isChecked(), true, 'the selected Pomodoro default remains visible');
     assert.equal(await extendedVisibleAfterRestore.isDisabled(), true, 'the selected Pomodoro default cannot be hidden');
   });
@@ -881,109 +847,104 @@ test('Timer Presets exposes a custom Pomodoro default and restores a selected pr
 
 test('Timer Presets restores an untouched Deadline default after submission', async () => {
   await withPage(async (page) => {
-    const title = page.getByLabel('Add a new task', { exact: true });
+    const title = composerTaskTitleControl(page);
     const selectDeadline = async () => {
       await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
       await page.getByRole('menuitem', { name: 'Deadline', exact: true }).click();
     };
 
     await selectDeadline();
-    await page.getByLabel('Show calendar, workspace, and optional date', { exact: true }).click();
-    const deadline = page.getByLabel('Deadline date and time', { exact: true });
-    const preset = page.getByRole('button', { name: /^Deadline preset:/ });
-    assert.match(await deadline.inputValue(), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'a new Deadline draft receives a local calendar date');
-    assert.match(await preset.innerText(), /1 day/, 'the initial Deadline default is selected');
+    const preset = page.getByRole('button', { name: /^Deadline:/ });
+    await preset.click();
+    const initialPicker = page.getByRole('dialog', { name: 'Deadline', exact: true });
+    assert.equal(await initialPicker.getByRole('button', { name: '1 day', exact: true }).getAttribute('aria-pressed'), 'true', 'the initial Deadline default is selected');
+    await page.keyboard.press('Escape');
 
     await title.fill('Deadline default survives submission');
     await page.getByRole('button', { name: 'Add task', exact: true }).click();
     await assert.doesNotReject(page.getByText('Deadline default survives submission', { exact: true }).waitFor());
     assert.equal(await title.inputValue(), '', 'successful submission resets the composer draft');
 
-    assert.match(await deadline.inputValue(), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'the next untouched Deadline draft restores its default date');
-    assert.match(await preset.innerText(), /1 day/, 'submission does not change the selected Deadline preset');
+    await preset.click();
+    const restoredPicker = page.getByRole('dialog', { name: 'Deadline', exact: true });
+    assert.equal(await restoredPicker.getByRole('button', { name: '1 day', exact: true }).getAttribute('aria-pressed'), 'true', 'submission does not change the selected Deadline preset');
   });
 });
 
-test('Settings ignores inside clicks and only accepts a completed backdrop gesture', async () => {
+test('Settings is a view, so pointer activity outside its content cannot dismiss it', async () => {
   await withPage(async (page) => {
-    const { dialog } = await openSettings(page);
-    const spacing = taskSpacingControl(dialog);
-    await spacing.click();
+    const { dialog } = await openSettings(page, { section: 'Appearance' });
+    const spacing = taskSpacingControl(dialog, 'Comfortable');
+    await chooseSettingsRadio(spacing);
     assert.equal(await dialog.isVisible(), true);
 
-    const box = await dialog.boundingBox();
-    assert.ok(box, 'settings dialog needs a rendered box');
-    await page.mouse.move(2, 2);
-    await page.mouse.down();
-    await page.mouse.move(box.x + (box.width / 2), box.y + (box.height / 2));
-    await page.mouse.up();
+    await page.locator('.timetag-header').click({ position: { x: 4, y: 4 } });
     assert.equal(await dialog.isVisible(), true);
-
-    await page.mouse.click(2, 2);
-    await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
   });
 });
 
 test('General Behavior Auto Start persists immediately through reload and every Settings dismissal', async () => {
   await withPage(async (page) => {
-    let { dialog } = await openSettings(page);
-    await assert.doesNotReject(dialog.getByRole('heading', { name: 'General', exact: true }).waitFor());
-    await assert.doesNotReject(dialog.getByRole('heading', { name: 'Behavior', exact: true }).waitFor());
+    let { dialog } = await openSettings(page, { section: 'General' });
+    await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').waitFor());
+    await assert.doesNotReject(dialog.getByRole('heading', { name: 'Preferences', exact: true }).waitFor());
     const setting = generalAutoStartControl(dialog);
     assert.equal(await setting.isChecked(), true, 'a clean profile defaults General Auto Start to On');
 
     await setting.uncheck();
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'General' })).dialog;
     assert.equal(await generalAutoStartControl(dialog).isChecked(), false, 'Off is saved before Settings closes');
 
     await generalAutoStartControl(dialog).check();
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'General' })).dialog;
     assert.equal(await generalAutoStartControl(dialog).isChecked(), true, 'On is saved before Settings closes');
 
     await generalAutoStartControl(dialog).uncheck();
-    await dialog.getByRole('button', { name: 'Close settings' }).click();
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
     await openComposerTimerControls(page);
     assert.equal(await composerAutoStartControl(page).isChecked(), false, 'X dismissal retains Off for the current new-task form');
 
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'General' })).dialog;
     await generalAutoStartControl(dialog).check();
-    await page.keyboard.press('Escape');
-    await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
-    assert.equal(await composerAutoStartControl(page).isChecked(), true, 'Escape dismissal retains On for the current new-task form');
+    await closeSettingsByBack(dialog);
+    assert.equal(await composerAutoStartControl(page).isChecked(), true, 'Back retains On for the current new-task form');
 
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'General' })).dialog;
     await generalAutoStartControl(dialog).uncheck();
-    await closeSettingsByBackdrop(page, dialog);
-    assert.equal(await composerAutoStartControl(page).isChecked(), false, 'backdrop dismissal retains Off for the current new-task form');
+    await closeSettingsByBack(dialog);
+    assert.equal(await composerAutoStartControl(page).isChecked(), false, 'Back retains Off for the current new-task form');
 
     await page.evaluate(() => localStorage.setItem('timetag-auto-start-new-tasks', 'malformed'));
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'General' })).dialog;
     assert.equal(await generalAutoStartControl(dialog).isChecked(), true, 'an unknown persisted Auto Start value falls back to the approved On default');
   });
 });
 
 test('General Auto Start is a per-task default and changing it does not stop an existing timer', async () => {
   await withPage(async (page) => {
-    await openComposerTimerControls(page);
-    assert.equal(await composerAutoStartControl(page).isChecked(), true, 'the first form receives the default On setting');
-    await composerAutoStartControl(page).uncheck();
-    await page.getByLabel('Add a new task').fill('One-time Auto Start override');
-    await page.getByLabel('Add task').click();
+    const autoStart = page.getByLabel('Start immediately', { exact: true });
+    const showOptions = page.getByRole('button', { name: 'Show options', exact: true });
+    await showOptions.click();
+    await assert.doesNotReject(autoStart.waitFor());
+    assert.equal(await autoStart.isChecked(), true, 'the first form receives the default On setting');
+    await autoStart.uncheck();
+    await composerTaskTitleControl(page).fill('One-time Auto Start override');
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
     const overriddenTask = taskRow(page, 'One-time Auto Start override');
     await assert.doesNotReject(overriddenTask.getByRole('button', { name: 'Start timer' }).waitFor());
 
-    assert.equal(await composerAutoStartControl(page).isChecked(), true, 'the next form restores General rather than reusing the one-task override');
-    await page.getByLabel('Add a new task').fill('Default Auto Start task');
-    await page.getByLabel('Add task').click();
+    assert.equal(await autoStart.isChecked(), true, 'the next form restores General rather than reusing the one-task override');
+    await composerTaskTitleControl(page).fill('Default Auto Start task');
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
     const runningTask = taskRow(page, 'Default Auto Start task');
     await assert.doesNotReject(runningTask.getByRole('button', { name: 'Pause timer' }).waitFor());
 
     const timer = runningTask.getByText(/^\d+:\d\d$/);
     const before = await timer.innerText();
-    const { dialog } = await openSettings(page);
+    const { dialog } = await openSettings(page, { section: 'General' });
     await generalAutoStartControl(dialog).uncheck();
     await page.keyboard.press('Escape');
     await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
@@ -995,12 +956,12 @@ test('General Auto Start is a per-task default and changing it does not stop an 
 
 test('Pomodoro Mode number fields retain invalid drafts without replacing the saved integer', async () => {
   await withPage(async (page) => {
-    let { dialog } = await openSettings(page);
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
     const cases = [
-      { label: 'Focus duration in minutes', key: 'workDurationMin', valid: 18, outOfRange: 61 },
+      { label: 'Focus time in minutes', key: 'workDurationMin', valid: 18, outOfRange: 61 },
       { label: 'Short break duration in minutes', key: 'shortBreakMin', valid: 7, outOfRange: 31 },
       { label: 'Long break duration in minutes', key: 'longBreakMin', valid: 22, outOfRange: 61 },
-      { label: 'Work sessions per timer', key: 'cycles', valid: 3, outOfRange: 11 },
+      { label: 'Number of focus sessions', key: 'cycles', valid: 3, outOfRange: 11 },
     ];
     const savedPomodoro = async () => {
       const raw = await page.evaluate(() => window.localStorage.getItem('timetag-timer-mode-preferences'));
@@ -1030,12 +991,12 @@ test('Pomodoro Mode number fields retain invalid drafts without replacing the sa
         assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} does not persist invalid ${raw}`);
       }
 
-      await dialog.getByRole('button', { name: 'Close settings' }).focus();
+      await dialog.getByRole('button', { name: 'Close settings', exact: true }).focus();
       assert.equal(await field.inputValue(), String(setting.valid), `${setting.label} restores its last valid value on blur`);
     }
 
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
     for (const setting of cases) {
       assert.equal(
         await dialog.getByLabel(setting.label, { exact: true }).inputValue(),
@@ -1048,7 +1009,7 @@ test('Pomodoro Mode number fields retain invalid drafts without replacing the sa
 
 test('Timer Runtime defaults to Multiple timers and persists an explicit One timer choice', async () => {
   await withPage(async (page) => {
-    let { dialog } = await openSettings(page);
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Behavior' });
     let runtime = runtimeControls(dialog);
     assert.equal(await runtime.multiple.isChecked(), true, 'an empty profile defaults to Multiple timers');
     assert.equal(await runtime.one.isChecked(), false);
@@ -1056,7 +1017,7 @@ test('Timer Runtime defaults to Multiple timers and persists an explicit One tim
     await runtime.one.check();
     assert.equal(await runtime.one.isChecked(), true);
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Behavior' })).dialog;
     runtime = runtimeControls(dialog);
     assert.equal(await runtime.one.isChecked(), true, 'Runtime is one preference across a reload');
     assert.equal(await runtime.multiple.isChecked(), false);
@@ -1065,24 +1026,26 @@ test('Timer Runtime defaults to Multiple timers and persists an explicit One tim
 
 test('One timer blocks mixed selected Start accessibly until only one working task remains', async () => {
   await withPage(async (page) => {
-    await openComposerTimerControls(page);
-    await composerAutoStartControl(page).uncheck();
-    await page.getByLabel('Add a new task', { exact: true }).fill('One timer working candidate');
+    const autoStart = page.getByLabel('Start immediately', { exact: true });
+    await page.getByRole('button', { name: 'Show options', exact: true }).click();
+    await assert.doesNotReject(autoStart.waitFor());
+    await autoStart.uncheck();
+    await composerTaskTitleControl(page).fill('One timer working candidate');
     await page.getByRole('button', { name: 'Add task', exact: true }).click();
     const working = visibleTaskRow(page, 'One timer working candidate');
     await assert.doesNotReject(working.waitFor());
     await createDeadlineTask(page, 'One timer absolute deadline');
 
-    const { dialog } = await openSettings(page);
+    const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Behavior' });
     await runtimeControls(dialog).one.check();
     await page.getByRole('button', { name: 'Close settings', exact: true }).click();
     await page.getByRole('button', { name: 'Select', exact: true }).click();
     await page.getByLabel('Select One timer working candidate', { exact: true }).check();
     await page.getByLabel('Select One timer absolute deadline', { exact: true }).check();
 
-    const selection = page.getByRole('group', { name: 'Selection actions', exact: true });
+    const selection = page.getByRole('group', { name: 'Selected task actions', exact: true });
     const start = selection.getByRole('button', { name: 'Start', exact: true });
-    const hint = 'Чтобы запустить таймер, оставьте выбранной одну задачу';
+    const hint = 'To start a timer, leave only one task selected';
     assert.equal(await start.getAttribute('aria-disabled'), 'true');
     const tooltip = selection.locator('[role="tooltip"]');
     assert.equal(await tooltip.textContent(), hint, 'hint is exposed before pointer-only presentation');
@@ -1112,7 +1075,7 @@ test('Deadline has wall-clock-only controls and persists only an explicit valid 
     const pinned = page.locator('#timetag-pinned-panel');
     await assert.doesNotReject(pinned.waitFor({ state: 'visible' }));
     await assert.doesNotReject(pinned.getByRole('heading', { name: 'Editable absolute deadline', exact: true }).waitFor());
-    await assert.doesNotReject(pinned.getByRole('button', { name: 'Done', exact: true }).waitFor());
+    await assert.doesNotReject(pinned.getByRole('button', { name: 'Mark as done', exact: true }).waitFor());
     await assert.doesNotReject(pinned.getByRole('button', { name: /^Details/ }).waitFor());
     assert.equal(await pinned.getByRole('button', { name: /Start|Pause|Restart|Reset/ }).count(), 0, 'Deadline pinned card has no direct timer control');
 
@@ -1185,7 +1148,7 @@ test('Deadline editor keeps a future draft while Running timers filters an expir
     await assert.doesNotReject(editor.waitFor({ state: 'hidden' }));
 
     await page.getByRole('button', { name: 'Filter', exact: true }).click();
-    await page.getByLabel('Running timers', { exact: true }).check();
+    await page.getByRole('checkbox', { name: 'Running timers', exact: true }).check();
     await assert.doesNotReject(visibleTaskRow(page, title).waitFor());
 
     row = visibleTaskRow(page, title);
@@ -1207,7 +1170,8 @@ test('Deadline editor keeps a future draft while Running timers filters an expir
     const restored = visibleTaskRow(page, title);
     await assert.doesNotReject(restored.waitFor());
     const restoredOptions = restored.getByRole('button', { name: 'Task options', exact: true });
-    const taskList = page.getByLabel('Task list results', { exact: true });
+    await page.waitForTimeout(0);
+    const taskList = page.getByLabel('Matching tasks', { exact: true });
     const focusRestored = await restoredOptions.evaluate((element) => document.activeElement === element)
       || await taskList.evaluate((element) => document.activeElement === element);
     assert.equal(
@@ -1223,9 +1187,9 @@ test('Deadline editor keeps a future draft while Running timers filters an expir
 
 test('Appearance owns one immediate Animations preference with valid-or-On restoration', async () => {
   await withPage(async (page) => {
-    let { dialog } = await openSettings(page);
+    let { dialog } = await openSettings(page, { section: 'Appearance' });
     const animations = animationsControl(dialog);
-    assert.equal(await page.getByRole('checkbox', { name: 'Animations', exact: true }).count(), 1, 'Animations has one control in the product');
+    assert.equal(await page.getByRole('checkbox', { name: /Subtle animations/ }).count(), 1, 'Animations has one control in the product');
     assert.equal(await animations.isChecked(), true, 'a clean profile defaults Animations to On');
     assert.equal(await dialog.getByRole('heading', { name: 'List view', exact: true }).count(), 1);
 
@@ -1234,7 +1198,7 @@ test('Appearance owns one immediate Animations preference with valid-or-On resto
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-animations')), 'off');
 
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'Appearance' })).dialog;
     assert.equal(await animationsControl(dialog).isChecked(), false, 'valid Off restores after reload');
 
     await animationsControl(dialog).check();
@@ -1245,7 +1209,7 @@ test('Appearance owns one immediate Animations preference with valid-or-On resto
       localStorage.setItem('timetag-animations', 'malformed');
     });
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'Appearance' })).dialog;
     assert.equal(await animationsControl(dialog).isChecked(), true, 'malformed storage falls back to On');
 
     await page.evaluate(() => {
@@ -1263,7 +1227,7 @@ test('Appearance owns one immediate Animations preference with valid-or-On resto
 
 test('Animations remains usable when its local storage read or write is denied', async () => {
   await withPage(async (page) => {
-    const { dialog } = await openSettings(page);
+    const { dialog } = await openSettings(page, { section: 'Appearance' });
     const animations = animationsControl(dialog);
     assert.equal(await animations.isChecked(), true, 'a denied read uses deterministic On');
     await animations.uncheck();
@@ -1274,7 +1238,7 @@ test('Animations remains usable when its local storage read or write is denied',
       storageArea: localStorage,
     })));
     await page.waitForFunction(() => [...document.querySelectorAll('input[type="checkbox"]')]
-      .some((input) => input.closest('label')?.textContent?.includes('Animations') && input.checked));
+      .some((input) => input.closest('label')?.textContent?.includes('Subtle animations') && input.checked));
     assert.equal(await animations.isChecked(), true, 'a peer event whose animation-key read is denied returns the effective preference to deterministic On');
   }, {
     initScript: () => {
@@ -1328,7 +1292,7 @@ test('Animations chooses the approved completion receipt interval without delayi
       await page.clock.pauseAt(await page.evaluate(() => Date.now()));
       await row.getByRole('button', { name: 'Mark as done', exact: true }).evaluate((button) => button.click());
 
-      assert.match(await doneStatusControl(page).innerText(), /1/, `${scenario.name}: task is Done immediately`);
+      assert.match(await doneStatusControl(page).innerText(), /1/, `${scenario.name}: task is completed immediately`);
       const receipt = completionReceipt(page, title);
       assert.equal(await receipt.count(), 0, `${scenario.name}: first receipt is not immediate`);
       await page.clock.runFor(scenario.delay - 1);
@@ -1359,13 +1323,17 @@ test('a pending completion captures its delay while a subsequent completion uses
     const secondTitle = 'New reduced motion completion';
     const first = await createActiveTask(page, firstTitle);
     const second = await createActiveTask(page, secondTitle);
-    await page.clock.pauseAt(await page.evaluate(() => Date.now()));
+    // Navigation and hydration may advance an installed fake clock by a few
+    // milliseconds. Pause at a bounded future instant instead of sampling an
+    // already-past value between the two protocol calls.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 60_000));
     await first.getByRole('button', { name: 'Mark as done', exact: true }).evaluate((button) => button.click());
 
-    const { dialog } = await openSettings(page);
+    const { dialog } = await openSettings(page, { section: 'Appearance' });
     await animationsControl(dialog).evaluate((input) => input.click());
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.keyboard.press('Escape');
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
 
     const firstReceipt = completionReceipt(page, firstTitle);
     await page.clock.runFor(150);
@@ -1430,7 +1398,7 @@ test('pointerless ordinary Audio preferences persist without Web Locks', async (
     assert.equal(await page.evaluate(() => navigator.locks), undefined, 'the legacy profile has no Web Locks');
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-planner-active-generation')), null, 'ordinary preferences start without a replacement generation');
 
-    let { dialog } = await openSettings(page);
+    let { dialog } = await openSettings(page, { section: 'Audio' });
     const mute = dialog.getByLabel('Mute all TimeTag sounds', { exact: true });
     const volume = dialog.getByLabel('TimeTag sound volume', { exact: true });
     const timerEndedSound = dialog.getByLabel('Timer ends sound', { exact: true });
@@ -1460,7 +1428,7 @@ test('pointerless ordinary Audio preferences persist without Web Locks', async (
     });
 
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page)).dialog;
+    dialog = (await openSettings(page, { section: 'Audio' })).dialog;
     assert.equal(await dialog.getByLabel('Mute all TimeTag sounds', { exact: true }).isChecked(), true, 'mute restores from the legacy pointerless store');
     assert.equal(await dialog.getByLabel('TimeTag sound volume', { exact: true }).inputValue(), '31', 'volume restores from the legacy pointerless store');
     assert.equal(await dialog.getByLabel('Timer ends sound', { exact: true }).inputValue(), 'builtin:tap', 'selection restores from the legacy pointerless store');
@@ -1472,7 +1440,7 @@ test('pointerless ordinary Audio preferences persist without Web Locks', async (
 
 test('a pointerless concurrent volume edit survives a held local MP3 import', async () => {
   await withPage(async (page) => {
-    const { dialog } = await openSettings(page);
+    const { dialog } = await openSettings(page, { section: 'Audio' });
     const importInput = dialog.getByLabel('Add an MP3 sound for Timer ends', { exact: true });
     await importInput.setInputFiles({
       name: 'race-proof.mp3',
@@ -1560,12 +1528,15 @@ function hiddenTimerSeedScript(title) {
       timerMode: 'duration',
       remainingSec: 3,
       originalDurationSec: 3,
-      timerStatus: 'running',
+      // The real timer begins only after the app has hydrated and the test
+      // deliberately backgrounds the page. Seeding it as running lets a
+      // slow browser consume the three seconds during bootstrap instead.
+      timerStatus: 'idle',
       timerControls: { autoStart: true, autoPlay: false, autoReset: false, allowOverdue: false },
       reminders: [],
       createdAt: now,
       updatedAt: now,
-      lastTimerUpdateAt: now,
+      lastTimerUpdateAt: undefined,
     }],
     reminders: [],
   }));
@@ -1574,6 +1545,7 @@ function hiddenTimerSeedScript(title) {
 async function waitForHiddenTimerExpiry(page, title) {
   const row = visibleTaskRow(page, title);
   await assert.doesNotReject(row.waitFor());
+  await row.getByRole('button', { name: 'Start timer', exact: true }).click();
   await page.evaluate(() => window.__setTimeTagTestVisibility('hidden'));
   await assert.doesNotReject(row.getByText('Time is up', { exact: true }).waitFor({ timeout: 10_000 }));
   // The browser-visible expiry establishes the queued event's source state;
@@ -1586,7 +1558,7 @@ test('a hidden tab flushes a reached timer completion when it becomes visible', 
   await withPage(async (page) => {
     await waitForHiddenTimerExpiry(page, title);
     await page.evaluate(() => window.__setTimeTagTestVisibility('visible'));
-    await assert.doesNotReject(page.locator('.timetag-toast-card').filter({ hasText: `Timer finished: ${title}` }).waitFor());
+    await assert.doesNotReject(page.locator('.timetag-toast-card').filter({ hasText: `Time is up · ${title}` }).waitFor());
   }, {
     initScript: hiddenTimerSeedScript,
     initScriptArg: title,
@@ -1632,7 +1604,7 @@ test('restore activation discards a hidden timer completion from the replaced sn
       assert.equal(await visibleTaskRow(page, oldTitle).count(), 0, 'the activated generation replaces the old task before foreground delivery');
       await page.evaluate(() => window.__setTimeTagTestVisibility('visible'));
       await page.waitForTimeout(500);
-      assert.equal(await page.locator('.timetag-toast-card').filter({ hasText: `Timer finished: ${oldTitle}` }).count(), 0, 'a completion queued before restore must not leak from the replaced snapshot');
+      assert.equal(await page.locator('.timetag-toast-card').filter({ hasText: `Time is up · ${oldTitle}` }).count(), 0, 'a completion queued before restore must not leak from the replaced snapshot');
     } finally {
       await peer.close();
     }
@@ -1685,7 +1657,7 @@ test('a durable restore pointer suppresses a pending foreground visual receipt b
       await page.evaluate(() => window.__timetagRestoreReceiptRace.releaseReceipt());
       await page.waitForTimeout(500);
       assert.equal(
-        await page.locator('.timetag-toast-card').filter({ hasText: `Timer finished: ${oldTitle}` }).count(),
+        await page.locator('.timetag-toast-card').filter({ hasText: `Time is up · ${oldTitle}` }).count(),
         0,
         'a visual receipt must recheck the durable restore pointer even before the foreground storage listener is released',
       );
@@ -1777,46 +1749,69 @@ async function readDownloadedJson(download) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-function dataSettings(dialog) {
-  const section = dialog.getByRole('region', { name: 'Data', exact: true });
+async function dataSettings(dialog) {
+  await selectSettingsSection(dialog, 'Data & backup');
+  const download = dialog.getByRole('button', { name: 'Download TimeTag backup (.json)', exact: true });
+  // Settings is now a dedicated view. Data no longer has the retired outer
+  // region role. Its controls have unique accessible names within Settings.
+  const section = dialog;
   return {
     section,
-    download: section.getByRole('button', { name: 'Download TimeTag backup (.json)', exact: true }),
-    restore: section.getByRole('button', { name: 'Restore from file', exact: true }),
-    restoreFile: section.locator('input[type="file"]'),
-    reset: section.getByRole('button', { name: 'Сбросить настройки', exact: true }),
-    deleteLocal: section.getByRole('button', { name: 'Удалить данные TimeTag с этого устройства', exact: true }),
+    download,
+    restore: section.getByRole('button', { name: 'Choose file', exact: true }),
+    restoreFile: section.locator('input[type="file"][accept="application/json,.json"]'),
+    reset: section.getByRole('button', { name: 'Reset settings', exact: true }),
+    deleteLocal: section.getByRole('button', { name: 'Delete TimeTag data from this device', exact: true }),
     review: section.getByRole('button', { name: 'Review backup', exact: true }),
-    replace: section.getByRole('button', { name: 'Replace planner data', exact: true }),
+    replace: section.getByRole('button', { name: 'Restore from this backup', exact: true }),
     cancel: section.getByRole('button', { name: 'Cancel', exact: true }),
   };
 }
 
+async function createDataActiveTask(page, title) {
+  await composerTaskTitleControl(page).fill(title);
+  await composerTaskTitleControl(page).press('Enter');
+  const row = visibleTaskRow(page, title);
+  await assert.doesNotReject(row.waitFor());
+  return row;
+}
+
+async function createDataWorkspace(page, name) {
+  await page.getByRole('button', { name: 'Add list', exact: true }).click();
+  const row = page.getByRole('group', { name: 'List name', exact: true });
+  await row.getByRole('textbox', { name: 'List name', exact: true }).fill(name);
+  await row.getByRole('button', { name: 'Create', exact: true }).click();
+  await assert.doesNotReject(page.getByRole('tab', { name, exact: true }).waitFor());
+}
+
+async function selectDataRuntimeSettings(dialog) {
+  await selectSettingsSection(dialog, 'Timers');
+  await dialog.getByRole('tablist', { name: 'Timer settings', exact: true })
+    .getByRole('tab', { name: 'Behavior', exact: true }).click();
+}
+
 function localDataDeletionDialog(page) {
-  const dialog = page.getByRole('dialog', { name: 'Удалить данные TimeTag с этого устройства?', exact: true });
-  const counts = dialog.locator('dl[aria-label="Локальные данные для удаления"]');
+  const dialog = page.getByRole('dialog', { name: 'Delete TimeTag data from this device?', exact: true });
+  const counts = dialog.locator('dl[aria-label="What will be deleted from this device"]');
   const count = (label) => counts.locator('dt', { hasText: label }).locator('xpath=following-sibling::dd[1]');
   return {
     dialog,
-    taskCount: count('Локальные задачи, включая завершённые и архивные'),
-    workspaceCount: count('Рабочие пространства'),
-    download: dialog.getByRole('button', { name: 'Скачать копию', exact: true }),
-    cancel: dialog.getByRole('button', { name: 'Отмена', exact: true }),
-    confirm: dialog.getByRole('button', { name: 'Удалить данные', exact: true }),
+    taskCount: count('Tasks on this device, including completed and archived tasks'),
+    workspaceCount: count('Lists'),
+    download: dialog.getByRole('button', { name: 'Download backup', exact: true }),
+    cancel: dialog.getByRole('button', { name: 'Cancel', exact: true }),
+    confirm: dialog.getByRole('button', { name: 'Delete data', exact: true }),
   };
 }
 
 test('Data local deletion dialog counts the full current set and Escape preserves it', async () => {
   await withPage(async (page) => {
-    await createActiveTask(page, 'Delete dialog active task');
-    await createActiveTask(page, 'Delete dialog second task');
-    await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
-    await page.getByPlaceholder('Workspace name', { exact: true }).fill('Delete dialog workspace');
-    await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
-    await assert.doesNotReject(page.getByRole('tab', { name: 'Delete dialog workspace', exact: true }).waitFor());
+    await createDataActiveTask(page, 'Delete dialog active task');
+    await createDataActiveTask(page, 'Delete dialog second task');
+    await createDataWorkspace(page, 'Delete dialog workspace');
 
     const { dialog: settings } = await openSettings(page);
-    const trigger = dataSettings(settings).deleteLocal;
+    const trigger = (await dataSettings(settings)).deleteLocal;
     await trigger.click();
     const deletion = localDataDeletionDialog(page);
     await assert.doesNotReject(deletion.dialog.waitFor({ state: 'visible' }));
@@ -1824,9 +1819,9 @@ test('Data local deletion dialog counts the full current set and Escape preserve
     assert.equal(await deletion.cancel.evaluate((element) => document.activeElement === element), true, 'the destructive confirmation initially focuses Cancel');
     assert.equal(await deletion.taskCount.innerText(), '2', 'the dialog reports every current task rather than an example count');
     assert.equal(await deletion.workspaceCount.innerText(), '3', 'the dialog counts real workspaces and excludes the virtual All filter');
-    assert.match(await deletion.dialog.innerText(), /самостоятельные и привязанные напоминания/i, 'the deletion scope names standalone and linked local reminders');
-    assert.match(await deletion.dialog.innerText(), /(?:uploaded.*sounds|загруженн.*звуки)/i, 'the deletion scope names uploaded sounds and assignments');
-    assert.match(await deletion.dialog.innerText(), /Отменить удаление нельзя\. Восстановить данные можно из заранее скачанной копии/, 'the irreversible warning is exact');
+    assert.match(await deletion.dialog.innerText(), /standalone and linked reminders/i, 'the deletion scope names standalone and linked local reminders');
+    assert.match(await deletion.dialog.innerText(), /sounds uploaded.*assignments/i, 'the deletion scope names uploaded sounds and assignments');
+    assert.match(await deletion.dialog.innerText(), /Deletion cannot be undone\. You can restore data from a backup downloaded earlier\./, 'the irreversible warning is exact');
 
     await page.keyboard.press('Escape');
     await assert.doesNotReject(deletion.dialog.waitFor({ state: 'hidden' }));
@@ -1843,14 +1838,11 @@ test('Data local deletion dialog counts the full current set and Escape preserve
 test('Data local deletion requires its final confirmation and leaves an intentionally empty workspace registry', async () => {
   await withPage(async (page) => {
     const title = 'Delete final confirmation source';
-    await createActiveTask(page, title);
-    await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
-    await page.getByPlaceholder('Workspace name', { exact: true }).fill('Delete final confirmation workspace');
-    await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
-    await assert.doesNotReject(page.getByRole('tab', { name: 'Delete final confirmation workspace', exact: true }).waitFor());
+    await createDataActiveTask(page, title);
+    await createDataWorkspace(page, 'Delete final confirmation workspace');
 
     const { dialog: settings } = await openSettings(page);
-    const trigger = dataSettings(settings).deleteLocal;
+    const trigger = (await dataSettings(settings)).deleteLocal;
     await trigger.click();
     const deletion = localDataDeletionDialog(page);
     await deletion.cancel.click();
@@ -1861,7 +1853,7 @@ test('Data local deletion requires its final confirmation and leaves an intentio
     await assert.doesNotReject(visibleTaskRow(page, title).waitFor(), 'Cancel does not become confirmation');
 
     const reopenedSettings = (await openSettings(page)).dialog;
-    await dataSettings(reopenedSettings).deleteLocal.click();
+    await (await dataSettings(reopenedSettings)).deleteLocal.click();
     await deletion.confirm.click();
     await assert.doesNotReject(deletion.dialog.waitFor({ state: 'hidden' }));
     await page.reload({ waitUntil: 'networkidle' });
@@ -1869,7 +1861,7 @@ test('Data local deletion requires its final confirmation and leaves an intentio
     assert.equal(await page.getByRole('tab', { name: 'Delete final confirmation workspace', exact: true }).count(), 0, 'the confirmed deletion removes real workspace records');
     assert.equal(await page.getByRole('tab', { name: 'All', exact: true }).count(), 1, 'the virtual All filter remains available without recreating a workspace');
     const reloadedSettings = (await openSettings(page)).dialog;
-    await dataSettings(reloadedSettings).deleteLocal.click();
+    await (await dataSettings(reloadedSettings)).deleteLocal.click();
     assert.equal(await localDataDeletionDialog(page).taskCount.innerText(), '0', 'the next confirmation reads the durable empty task registry');
     assert.equal(await localDataDeletionDialog(page).workspaceCount.innerText(), '0', 'the next confirmation reads the durable empty workspace registry');
   });
@@ -1878,9 +1870,9 @@ test('Data local deletion requires its final confirmation and leaves an intentio
 test('Data local deletion keeps the predecessor active when publishing the empty generation is denied', async () => {
   await withPage(async (page) => {
     const title = 'Active pointer denial predecessor';
-    await createActiveTask(page, title);
-    const { dialog: settings } = await openSettings(page);
-    const data = dataSettings(settings);
+    await createDataActiveTask(page, title);
+    let { dialog: settings } = await openSettings(page);
+    let data = await dataSettings(settings);
 
     const download = page.waitForEvent('download');
     await data.download.click();
@@ -1888,8 +1880,11 @@ test('Data local deletion keeps the predecessor active when publishing the empty
     await data.restoreFile.setInputFiles({ name: 'active-pointer-predecessor.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
     await data.review.click();
     await data.replace.click();
-    await assert.doesNotReject(data.section.getByRole('status').filter({ hasText: /^Planner data was replaced:/ }).waitFor(), 'the restore fixture waits for the durable replacement completion boundary');
-    await assert.doesNotReject(visibleTaskRow(page, title).waitFor(), 'the committed predecessor generation is then rendered');
+    await closeSettingsByBack(settings);
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor(), 'the committed predecessor generation is rendered only after the restore completes');
+
+    settings = (await openSettings(page)).dialog;
+    data = await dataSettings(settings);
 
     const predecessor = await page.evaluate(() => {
       const generation = localStorage.getItem('timetag-planner-active-generation');
@@ -1923,9 +1918,9 @@ test('Data local deletion keeps the predecessor active when publishing the empty
     await page.waitForFunction(() => [...document.querySelectorAll('dialog[open] [role="alert"]')]
       .some((alert) => (alert.textContent ?? '').trim().length > 0));
     assert.ok(await page.evaluate(() => window.__timetagActivePointerDenial.deniedWrites() > 0), 'the fixture denied the actual active-pointer write');
-    assert.match(await deletion.dialog.getByRole('alert').innerText(), /не было зафиксировано|не смог удалить|не объявлено успешно/i, 'the user receives a pre-commit failure rather than a success claim');
-    assert.doesNotMatch(await deletion.dialog.innerText(), /Удаление зафиксировано/i, 'a rejected pointer write is never presented as committed deletion');
-    assert.equal(await page.getByRole('button', { name: 'Повторить очистку', exact: true }).count(), 0, 'pre-commit failure does not offer post-commit cleanup retry');
+    assert.match(await deletion.dialog.getByRole('alert').innerText(), /not recorded|could not delete|not been reported as deleted/i, 'the user receives a pre-commit failure rather than a success claim');
+    assert.doesNotMatch(await deletion.dialog.innerText(), /Deletion was recorded/i, 'a rejected pointer write is never presented as committed deletion');
+    assert.equal(await page.getByRole('button', { name: 'Retry cleanup', exact: true }).count(), 0, 'pre-commit failure does not offer post-commit cleanup retry');
     const rejected = await page.evaluate(() => {
       const generation = localStorage.getItem('timetag-planner-active-generation');
       const raw = generation === null
@@ -1937,21 +1932,27 @@ test('Data local deletion keeps the predecessor active when publishing the empty
     await page.evaluate(() => window.__timetagActivePointerDenial.restore());
 
     await afterAnimationFrames(page);
-    await assert.doesNotReject(visibleTaskRow(page, title).waitFor(), 'lifting the injected denial alone cannot delete the predecessor');
+    assert.match(await page.evaluate(() => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      return localStorage.getItem(`timetag-planner:${generation}:timetag-tasks`) ?? '';
+    }), new RegExp(title), 'lifting the injected denial alone cannot delete the predecessor');
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-planner-active-generation')), predecessor.generation, 'no recovery action replaces the predecessor before another explicit click');
     assert.equal(await deletion.confirm.count(), 1, 'a fresh explicit confirmation remains available after the rejected activation');
     await deletion.confirm.click();
     await assert.doesNotReject(deletion.dialog.waitFor({ state: 'hidden' }));
-    assert.equal(await visibleTaskRow(page, title).count(), 0, 'the separate fresh confirmation may commit deletion after the denial is lifted');
+    assert.doesNotMatch(await page.evaluate(() => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      return localStorage.getItem(`timetag-planner:${generation}:timetag-tasks`) ?? '';
+    }), new RegExp(title), 'the separate fresh confirmation may commit deletion after the denial is lifted');
   });
 });
 
 test('Data local deletion download delegates once to the portable backup and never confirms deletion', async () => {
   await withPage(async (page) => {
     const title = 'Delete dialog download source';
-    await createActiveTask(page, title);
+    await createDataActiveTask(page, title);
     const { dialog: settings } = await openSettings(page);
-    const trigger = dataSettings(settings).deleteLocal;
+    const trigger = (await dataSettings(settings)).deleteLocal;
     await trigger.click();
     const deletion = localDataDeletionDialog(page);
     const download = page.waitForEvent('download');
@@ -1960,9 +1961,13 @@ test('Data local deletion download delegates once to the portable backup and nev
     assert.equal(exported.schemaVersion, 1, 'the destructive dialog uses the shared complete portable-backup provider');
     assert.ok(exported.planner.tasks.tasks.some((task) => task.title === title), 'the shared download includes the current task');
     await assert.doesNotReject(deletion.dialog.waitFor({ state: 'visible' }), 'a successful download leaves the final confirmation pending');
-    await assert.doesNotReject(visibleTaskRow(page, title).waitFor());
     assert.equal(await deletion.confirm.isVisible(), true, 'download does not substitute for explicit Delete data confirmation');
-    assert.equal(await settings.getByText(/^Last exported\b/).count(), 1, 'only the successful browser handoff updates the shared export metadata');
+    await deletion.cancel.click();
+    await assert.doesNotReject(deletion.dialog.waitFor({ state: 'hidden' }), 'the pending destructive action can be dismissed without deleting data');
+    await closeSettingsByBack(settings);
+    await assert.doesNotReject(visibleTaskRow(page, title).waitFor());
+    const reopenedData = await dataSettings((await openSettings(page)).dialog);
+    assert.equal(await reopenedData.section.getByText(/^Last download requested\b/).count(), 1, 'only the successful browser handoff updates the shared export metadata');
   });
 });
 
@@ -1970,8 +1975,9 @@ test('Data local deletion backup restores assigned and unassigned MP3 bytes into
   let exported;
   await withPage(async (page) => {
     const sourceTitle = 'Delete dialog portable audio source';
-    await createActiveTask(page, sourceTitle);
+    await createDataActiveTask(page, sourceTitle);
     const { dialog: settings } = await openSettings(page);
+    await selectSettingsSection(settings, 'Audio');
     const assignedInput = settings.getByLabel('Add an MP3 sound for Timer ends', { exact: true });
     await assignedInput.setInputFiles({ name: 'assigned-delete-proof.mp3', mimeType: 'audio/mpeg', buffer: AUDIO_RACE_MP3 });
     await settings.getByRole('button', { name: 'Use this sound', exact: true }).click();
@@ -1989,7 +1995,7 @@ test('Data local deletion backup restores assigned and unassigned MP3 bytes into
     });
     await settings.getByLabel('Pomodoro break ends sound', { exact: true }).selectOption('builtin:tap');
 
-    const trigger = dataSettings(settings).deleteLocal;
+    const trigger = (await dataSettings(settings)).deleteLocal;
     await trigger.click();
     const deletion = localDataDeletionDialog(page);
     const download = page.waitForEvent('download');
@@ -2008,10 +2014,11 @@ test('Data local deletion backup restores assigned and unassigned MP3 bytes into
   await withPage(async (page) => {
     assert.equal(await visibleTaskRow(page, 'Delete dialog portable audio source').count(), 0, 'a fresh browser context starts without the source task');
     const { dialog } = await openSettings(page);
-    const data = dataSettings(dialog);
+    const data = await dataSettings(dialog);
     await data.restoreFile.setInputFiles({ name: 'delete-dialog-portable.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(exported)) });
     await data.review.click();
     await data.replace.click();
+    await closeSettingsByBack(dialog);
     await assert.doesNotReject(visibleTaskRow(page, 'Delete dialog portable audio source').waitFor());
     const restored = await page.evaluate(async () => {
       const generation = localStorage.getItem('timetag-planner-active-generation');
@@ -2044,12 +2051,12 @@ test('Data local deletion backup restores assigned and unassigned MP3 bytes into
 test('Data reset confirmation keeps keyboard focus in its dialog and restores the Settings trigger on Escape', async () => {
   await withPage(async (page) => {
     const { dialog: settings } = await openSettings(page);
-    const reset = dataSettings(settings).reset;
+    const reset = (await dataSettings(settings)).reset;
     await reset.click();
 
-    const confirmation = page.getByRole('dialog', { name: 'Вернуть настройки по умолчанию?', exact: true });
-    const cancel = confirmation.getByRole('button', { name: 'Отмена', exact: true });
-    const confirm = confirmation.getByRole('button', { name: 'Сбросить настройки', exact: true });
+    const confirmation = page.getByRole('dialog', { name: 'Restore default settings?', exact: true });
+    const cancel = confirmation.getByRole('button', { name: 'Cancel', exact: true });
+    const confirm = confirmation.getByRole('button', { name: 'Reset settings', exact: true });
     await assert.doesNotReject(confirmation.waitFor({ state: 'visible' }));
     await afterAnimationFrames(page);
     assert.equal(await cancel.evaluate((element) => document.activeElement === element), true, 'the confirmation initially focuses Cancel');
@@ -2070,9 +2077,9 @@ test('Data downloads a portable JSON and replaces a populated planner only after
   let exported;
   const sourceTitle = 'Portable source task';
   await withPage(async (page) => {
-    await createActiveTask(page, sourceTitle);
+    await createDataActiveTask(page, sourceTitle);
     const { dialog } = await openSettings(page);
-    const data = dataSettings(dialog);
+    const data = await dataSettings(dialog);
     await assert.doesNotReject(data.section.waitFor({ state: 'visible' }));
     const download = page.waitForEvent('download');
     await data.download.click();
@@ -2084,18 +2091,19 @@ test('Data downloads a portable JSON and replaces a populated planner only after
       exported.planner.tasks.tasks.some((task) => task.title === sourceTitle),
       'the downloaded backup contains the current planner task',
     );
-    await assert.doesNotReject(dialog.getByText(/^Last exported\b/).waitFor(), 'last-export status appears only after download handoff');
+    await assert.doesNotReject(dialog.getByText(/^Last download requested\b/).waitFor(), 'last-export status appears only after download handoff');
     await page.reload({ waitUntil: 'networkidle' });
     const reloadedDialog = (await openSettings(page)).dialog;
-    await assert.doesNotReject(reloadedDialog.getByText(/^Last exported\b/).waitFor(), 'the last-export date is locally retained after reload');
+    const reloadedData = await dataSettings(reloadedDialog);
+    await assert.doesNotReject(reloadedData.section.getByText(/^Last download requested\b/).waitFor(), 'the last-export date is locally retained after reload');
   });
 
   await withPage(async (page) => {
     const destinationTitle = 'Destination task to replace';
-    await createActiveTask(page, destinationTitle);
+    await createDataActiveTask(page, destinationTitle);
     const { dialog } = await openSettings(page);
-    const data = dataSettings(dialog);
-    assert.equal(await data.restore.count(), 1, 'Data exposes one accessible Restore from file action');
+    const data = await dataSettings(dialog);
+    assert.equal(await data.restore.count(), 1, 'Data exposes one accessible Choose file action');
     const fileChooser = page.waitForEvent('filechooser');
     await data.restore.click();
     await (await fileChooser).setFiles({
@@ -2117,16 +2125,20 @@ test('Data downloads a portable JSON and replaces a populated planner only after
     await assert.doesNotReject(data.replace.waitFor({ state: 'visible' }), 'manual download keeps the reviewed candidate available');
 
     await data.cancel.click();
+    await closeSettingsByBack(dialog);
     await assert.doesNotReject(visibleTaskRow(page, destinationTitle).waitFor());
     assert.equal(await visibleTaskRow(page, sourceTitle).count(), 0, 'cancelling review leaves planner data untouched');
 
-    await data.restoreFile.setInputFiles({
+    const resumedDialog = (await openSettings(page)).dialog;
+    const resumedData = await dataSettings(resumedDialog);
+    await resumedData.restoreFile.setInputFiles({
       name: 'timetag-portable.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify(exported)),
     });
-    await data.review.click();
-    await data.replace.click();
+    await resumedData.review.click();
+    await resumedData.replace.click();
+    await closeSettingsByBack(resumedDialog);
     await assert.doesNotReject(visibleTaskRow(page, sourceTitle).waitFor());
     assert.equal(await visibleTaskRow(page, destinationTitle).count(), 0, 'confirmed restore replaces, rather than merges, populated planner data');
     await page.reload({ waitUntil: 'networkidle' });
@@ -2138,9 +2150,9 @@ test('Data downloads a portable JSON and replaces a populated planner only after
 test('Data rejects a narrow JSON before it can replace planner data', async () => {
   const destinationTitle = 'Narrow-format destination task';
   await withPage(async (page) => {
-    await createActiveTask(page, destinationTitle);
+    await createDataActiveTask(page, destinationTitle);
     const { dialog } = await openSettings(page);
-    const data = dataSettings(dialog);
+    const data = await dataSettings(dialog);
     await data.restoreFile.setInputFiles({
       name: 'legacy-narrow.json',
       mimeType: 'application/json',
@@ -2151,6 +2163,7 @@ test('Data rejects a narrow JSON before it can replace planner data', async () =
     assert.match(await announcement.textContent(), /complete TimeTag backup/i, 'the rejected narrow file explains what is required through an assertive announcement');
     assert.equal(await data.review.count(), 0, 'an incomplete portable file never enters review');
     assert.equal(await data.replace.count(), 0, 'an incomplete portable file has no replace action');
+    await closeSettingsByBack(dialog);
     await assert.doesNotReject(visibleTaskRow(page, destinationTitle).waitFor());
   });
 });
@@ -2158,18 +2171,18 @@ test('Data rejects a narrow JSON before it can replace planner data', async () =
 test('Data reports a changed current planner instead of applying a stale reviewed backup', async () => {
   let exported;
   await withPage(async (page) => {
-    await createActiveTask(page, 'Conflict source task');
+    await createDataActiveTask(page, 'Conflict source task');
     const { dialog } = await openSettings(page);
     const download = page.waitForEvent('download');
-    await dataSettings(dialog).download.click();
+    await (await dataSettings(dialog)).download.click();
     exported = await readDownloadedJson(await download);
   });
 
   await withPage(async (page) => {
     const destinationTitle = 'Conflict destination task';
-    await createActiveTask(page, destinationTitle);
+    await createDataActiveTask(page, destinationTitle);
     const { dialog } = await openSettings(page);
-    const data = dataSettings(dialog);
+    const data = await dataSettings(dialog);
     await data.restoreFile.setInputFiles({
       name: 'timetag-portable.json',
       mimeType: 'application/json',
@@ -2185,6 +2198,7 @@ test('Data reports a changed current planner instead of applying a stale reviewe
     const announcement = data.section.getByRole('alert');
     await assert.doesNotReject(announcement.waitFor({ state: 'visible' }));
     assert.match(await announcement.textContent(), /changed while this backup was open/i, 'the stale review is rejected as a conflict');
+    await closeSettingsByBack(dialog);
     assert.equal(await visibleTaskRow(page, 'Conflict source task').count(), 0, 'a conflict prevents replacement');
     await assert.doesNotReject(visibleTaskRow(page, destinationTitle).waitFor());
   });
@@ -2194,9 +2208,9 @@ test('Data refuses both backup downloads while a visible task change is not dura
   const storedTitle = 'Stored before backup refusal';
   const unsavedTitle = 'Visible but unsaved task';
   await withPage(async (page) => {
-    await createActiveTask(page, storedTitle);
+    await createDataActiveTask(page, storedTitle);
     let { dialog } = await openSettings(page);
-    let data = dataSettings(dialog);
+    let data = await dataSettings(dialog);
     const sourceDownload = page.waitForEvent('download');
     await data.download.click();
     const candidate = await readDownloadedJson(await sourceDownload);
@@ -2215,7 +2229,7 @@ test('Data refuses both backup downloads while a visible task change is not dura
       };
     });
     await page.getByRole('button', { name: 'Close settings', exact: true }).click();
-    await createActiveTask(page, unsavedTitle);
+    await createDataActiveTask(page, unsavedTitle);
     await assert.doesNotReject(visibleTaskRow(page, unsavedTitle).waitFor(), 'the edited task is visible before persistence reports failure');
     const persistence = page.locator('.timetag-persistence[role="status"]');
     await assert.doesNotReject(persistence.waitFor({ state: 'visible' }));
@@ -2225,7 +2239,7 @@ test('Data refuses both backup downloads while a visible task change is not dura
     assert.ok(!storedTasks.includes(unsavedTitle), 'the visible unsaved task is absent from durable storage');
 
     ({ dialog } = await openSettings(page));
-    data = dataSettings(dialog);
+    data = await dataSettings(dialog);
 
     const failure = data.section.getByRole('alert');
     let refusedDownloads = 0;
@@ -2256,7 +2270,7 @@ test('Data refuses both backup downloads while a visible task change is not dura
     await persistence.getByRole('button', { name: 'Retry save', exact: true }).click();
     await assert.doesNotReject(persistence.waitFor({ state: 'hidden' }));
     ({ dialog } = await openSettings(page));
-    data = dataSettings(dialog);
+    data = await dataSettings(dialog);
     const recoveredDownload = page.waitForEvent('download');
     await data.download.click();
     const recovered = await readDownloadedJson(await recoveredDownload);
@@ -2268,9 +2282,9 @@ test('Data refuses both backup downloads while a visible task change is not dura
 test('Data refuses an export while a task write is queued before the storage failure becomes visible', async () => {
   const queuedTitle = 'Task queued before backup export';
   await withPage(async (page) => {
-    await createActiveTask(page, 'Durable task before queued export');
+    await createDataActiveTask(page, 'Durable task before queued export');
     const { dialog } = await openSettings(page);
-    const data = dataSettings(dialog);
+    const data = await dataSettings(dialog);
     const initialDownload = page.waitForEvent('download');
     await data.download.click();
     await readDownloadedJson(await initialDownload);
@@ -2297,11 +2311,11 @@ test('Data refuses an export while a task write is queued before the storage fai
         await new Promise((resolve) => { release = resolve; });
       });
     }));
-    await createActiveTask(page, queuedTitle);
+    await createDataActiveTask(page, queuedTitle);
     assert.equal(await page.locator('.timetag-persistence[role="status"]').count(), 0, 'the queued write has not reported its later failure yet');
 
     const pendingDialog = (await openSettings(page)).dialog;
-    const pendingData = dataSettings(pendingDialog);
+    const pendingData = await dataSettings(pendingDialog);
     const alert = pendingData.section.getByRole('alert');
     let downloads = 0;
     page.on('download', () => { downloads += 1; });
@@ -2312,9 +2326,10 @@ test('Data refuses an export while a task write is queued before the storage fai
       window.__timetagDataBackupPendingProbe.releaseTaskLock();
     });
     const persistence = page.locator('.timetag-persistence[role="status"]');
-    await assert.doesNotReject(persistence.waitFor({ state: 'visible' }));
     await assert.doesNotReject(alert.waitFor({ state: 'visible', timeout: 5_000 }));
     assert.match(await alert.textContent(), /save|stored|storage/i, 'the export action refuses after the pending task write has failed');
+    await closeSettingsByBack(pendingDialog);
+    await assert.doesNotReject(persistence.waitFor({ state: 'visible' }));
     assert.equal(downloads, 0, 'the queued write cannot produce a stale download before its failure is known');
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at')), lastExportBeforePendingWrite, 'a pending write refusal keeps the last export date');
     const storedTitles = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-tasks')).tasks.map((task) => task.title));
@@ -2344,22 +2359,21 @@ test('Data refuses a backup when visible workspace and runtime changes did not p
       }
     }
 
-    await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
-    await page.getByPlaceholder('Workspace name', { exact: true }).fill(storedWorkspace);
-    await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
-    await assert.doesNotReject(page.getByRole('tab', { name: storedWorkspace, exact: true }).waitFor());
+    await createDataWorkspace(page, storedWorkspace);
     await page.waitForFunction((name) => {
       const raw = localStorage.getItem('timetag-workspaces');
       return raw !== null && JSON.parse(raw).some((workspace) => workspace.label === name);
     }, storedWorkspace);
 
     let { dialog } = await openSettings(page);
-    let data = dataSettings(dialog);
+    let data = await dataSettings(dialog);
+    await selectDataRuntimeSettings(dialog);
     const runtime = runtimeControls(dialog);
     await runtime.one.click();
     await page.waitForFunction(() => localStorage.getItem('timetag-timer-runtime') === 'one');
     await runtime.multiple.click();
     await page.waitForFunction(() => localStorage.getItem('timetag-timer-runtime') === 'multiple');
+    data = await dataSettings(dialog);
     const initialDownload = page.waitForEvent('download');
     await data.download.click();
     await readDownloadedJson(await initialDownload);
@@ -2401,12 +2415,9 @@ test('Data refuses a backup when visible workspace and runtime changes did not p
       };
     });
 
-    await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
-    await page.getByPlaceholder('Workspace name', { exact: true }).fill(visibleWorkspace);
-    await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
-    await assert.doesNotReject(page.getByRole('tab', { name: visibleWorkspace, exact: true }).waitFor(), 'the failed workspace remains visibly selected');
+    await createDataWorkspace(page, visibleWorkspace);
     ({ dialog } = await openSettings(page));
-    data = dataSettings(dialog);
+    data = await dataSettings(dialog);
     await assert.doesNotReject(page.waitForFunction(() => window.__timetagOptimisticBackupProbe.reportedKeys().length === 1), 'the workspace denial reaches its bounded expected error handler');
     assert.deepEqual(
       await page.evaluate(() => window.__timetagOptimisticBackupProbe.reportedKeys()),
@@ -2420,15 +2431,14 @@ test('Data refuses a backup when visible workspace and runtime changes did not p
 
     await page.getByRole('button', { name: 'Close settings', exact: true }).click();
     await page.evaluate(() => window.__timetagOptimisticBackupProbe.denyOnly(['timetag-timer-runtime']));
-    await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
-    await page.getByPlaceholder('Workspace name', { exact: true }).fill(recoveredWorkspace);
-    await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
+    await createDataWorkspace(page, recoveredWorkspace);
     await page.waitForFunction((names) => {
       const workspaces = JSON.parse(localStorage.getItem('timetag-workspaces'));
       return names.every((name) => workspaces.some((workspace) => workspace.label === name));
     }, [visibleWorkspace, recoveredWorkspace]);
     ({ dialog } = await openSettings(page));
-    data = dataSettings(dialog);
+    data = await dataSettings(dialog);
+    await selectDataRuntimeSettings(dialog);
     const recoveredRuntime = runtimeControls(dialog);
     await recoveredRuntime.one.click();
     await assert.doesNotReject(page.waitForFunction(() => window.__timetagOptimisticBackupProbe.reportedKeys().length === 2), 'the runtime denial also reaches its bounded expected error handler');
@@ -2439,17 +2449,20 @@ test('Data refuses a backup when visible workspace and runtime changes did not p
     );
     assert.equal(await recoveredRuntime.one.isChecked(), true, 'the failed runtime choice remains visible');
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-timer-runtime')), 'multiple', 'the visible runtime change has not replaced its durable predecessor');
+    data = await dataSettings(dialog);
     await assertCurrentDownloadRefused(data, lastExportBeforeRefusal, 'the runtime-only refusal');
 
     await page.getByRole('button', { name: 'Close settings', exact: true }).click();
     await page.evaluate(() => window.__timetagOptimisticBackupProbe.denyOnly([]));
     ({ dialog } = await openSettings(page));
-    data = dataSettings(dialog);
+    data = await dataSettings(dialog);
+    await selectDataRuntimeSettings(dialog);
     const reappliedRuntime = runtimeControls(dialog);
     await reappliedRuntime.multiple.click();
     await reappliedRuntime.one.click();
     await page.waitForFunction(() => localStorage.getItem('timetag-timer-runtime') === 'one');
     await page.evaluate(() => window.__timetagOptimisticBackupProbe.restore());
+    data = await dataSettings(dialog);
 
     const recoveredDownload = page.waitForEvent('download');
     await data.download.click();

@@ -1,7 +1,9 @@
 'use client';
 
 import type { Animations, Appearance, Density, ThemeId } from './useThemePreference';
-import { APPEARANCE_OPTIONS } from './useThemePreference';
+import { THEME_OPTIONS } from './useThemePreference';
+import { useTranslation } from 'react-i18next';
+import styles from './AppearanceSettings.module.css';
 
 interface AppearanceSettingsProps {
   appearance: Appearance;
@@ -27,48 +29,103 @@ export function AppearanceSettings({
   onAnimationsChange,
   onNightShiftLampChange,
 }: AppearanceSettingsProps) {
-  return (
-    <section className="timetag-settings-section timetag-appearance-settings" aria-labelledby="timetag-settings-appearance">
-      <h3 id="timetag-settings-appearance">Appearance</h3>
+  const { t } = useTranslation();
+  const text = (key: string, options?: Record<string, string>) => t(`settingsText.appearance.${key}`, options);
+  const themeCopyKey = (id: ThemeId) => id.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+  const isFollowingDevice = appearance === 'system';
 
-      <section className="timetag-appearance-group" aria-labelledby="timetag-settings-theme">
-        <h4 id="timetag-settings-theme">Theme</h4>
-        <label className="timetag-settings-row">
-          <span>Theme</span>
-          <select aria-label="Theme" value={appearance} onChange={(event) => onAppearanceChange(event.target.value as Appearance)}>
-            {APPEARANCE_OPTIONS.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-          </select>
+  return (
+    <section className={styles.appearance} aria-label={text('title')}>
+      <section className={styles.group} aria-labelledby="timetag-settings-theme">
+        <h3 id="timetag-settings-theme">{text('colorTheme')}</h3>
+        <p className={styles.help}>{text('themeHelp')}</p>
+        <fieldset className={styles.themeFieldset}>
+          <legend className="sr-only">{text('colorTheme')}</legend>
+          <div className={styles.themeGrid}>
+            {THEME_OPTIONS.map((option) => {
+              const copyKey = themeCopyKey(option.id);
+              const titleId = `timetag-theme-${option.id}-title`;
+              const descriptionId = `timetag-theme-${option.id}-description`;
+              return (
+                <label className={styles.themeCard} data-theme-card={option.id} key={option.id}>
+                  <span className={styles.themeCardBody}>
+                    <span className={styles.thumbnail} aria-hidden="true">
+                      <span className={styles.thumbnailRail} />
+                      <span className={styles.thumbnailContent}>
+                        <span className={styles.thumbnailTitle} />
+                        <span className={styles.thumbnailRow} />
+                        <span className={styles.thumbnailRow} />
+                        <span className={styles.thumbnailButton} />
+                      </span>
+                    </span>
+                    <input
+                      className={styles.themeRadio}
+                      type="radio"
+                      name="timetag-appearance-theme"
+                      value={option.id}
+                      checked={appearance === option.id}
+                      onChange={() => onAppearanceChange(option.id)}
+                      aria-labelledby={titleId}
+                      aria-describedby={descriptionId}
+                    />
+                    <span className={styles.themeCopy}>
+                      <strong id={titleId}>{text(`themes.${copyKey}.name`)}</strong>
+                      <span id={descriptionId}>{text(`themes.${copyKey}.description`)}</span>
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+        <label className={styles.switchRow}>
+          <span className={styles.switchCopy}>
+            <strong>{text('followDevice')}</strong>
+            <span>{text('followDeviceHelp')}</span>
+          </span>
+          <input
+            className={styles.switch}
+            type="checkbox"
+            checked={isFollowingDevice}
+            onChange={(event) => onAppearanceChange(event.target.checked ? 'system' : theme)}
+          />
         </label>
         {theme === 'night-shift' && (
-          <label className="timetag-settings-row timetag-settings-toggle">
-            <span>Desk lamp</span>
-            <input type="checkbox" checked={nightShiftLampOn} onChange={(event) => onNightShiftLampChange(event.target.checked)} aria-label="Night Shift lamp" />
+          <label className={styles.switchRow}>
+            <span className={styles.switchCopy}>
+              <strong>{text('deskLamp')}</strong>
+              <span>{text('nightShiftLampHelp')}</span>
+            </span>
+            <input className={styles.switch} type="checkbox" checked={nightShiftLampOn} onChange={(event) => onNightShiftLampChange(event.target.checked)} aria-label={text('nightShiftLamp')} />
           </label>
         )}
-        <div className="timetag-appearance-preview" role="group" aria-label="Theme preview">
-          <span className="timetag-appearance-preview-task">Plan weekly review</span>
-          <time className="timetag-appearance-preview-timer" dateTime="PT25M">25m</time>
-          <button type="button" className="timetag-appearance-preview-action" disabled>Start</button>
-        </div>
       </section>
 
-      <section className="timetag-appearance-group" aria-labelledby="timetag-settings-list-view">
-        <h4 id="timetag-settings-list-view">List view</h4>
-        <label className="timetag-settings-row">
-          <span>Task spacing</span>
-          <select aria-label="Task spacing" value={density} onChange={(event) => onDensityChange(event.target.value as Density)}>
-            <option value="comfortable">Comfortable</option>
-            <option value="compact">Compact</option>
-          </select>
-        </label>
-        <label className="timetag-settings-row timetag-settings-toggle">
-          <span>Animations</span>
-          <input type="checkbox" checked={animations === 'on'} onChange={(event) => onAnimationsChange(event.target.checked ? 'on' : 'off')} />
-        </label>
-        <div className={`timetag-density-sample timetag-density-sample--${density}`} role="group" aria-label={`List density preview: ${density === 'compact' ? 'Compact' : 'Comfortable'} task spacing`}>
-          <div><span>Prepare sprint update</span><time dateTime="PT15M">15m</time></div>
-          <div><span>Review design notes</span><time dateTime="PT30M">30m</time></div>
+      <section className={styles.group} aria-labelledby="timetag-settings-list-view">
+        <h3 id="timetag-settings-list-view">{text('listView')}</h3>
+        <div className={styles.layoutHeading}>
+          <strong>{text('taskSpacing')}</strong>
+          <fieldset className={styles.segmentedControl}>
+            <legend className="sr-only">{text('taskSpacing')}</legend>
+            {(['comfortable', 'compact'] as const).map((option) => (
+              <label key={option}>
+                <input type="radio" name="timetag-density" value={option} checked={density === option} onChange={() => onDensityChange(option)} />
+                <span>{text(option)}</span>
+              </label>
+            ))}
+          </fieldset>
         </div>
+        <div className={`${styles.densityPreview} ${density === 'compact' ? styles.compact : ''}`} role="group" aria-label={text('densityPreview', { density: density === 'compact' ? text('compact') : text('comfortable') })}>
+          <div><span>{text('sampleSprintUpdate')}</span><time dateTime="PT15M">15m</time></div>
+          <div><span>{text('sampleDesignNotes')}</span><time dateTime="PT30M">30m</time></div>
+        </div>
+        <label className={styles.switchRow}>
+          <span className={styles.switchCopy}>
+            <strong>{text('subtleAnimations')}</strong>
+            <span>{text('animationsHelp')}</span>
+          </span>
+          <input className={styles.switch} type="checkbox" checked={animations === 'on'} onChange={(event) => onAnimationsChange(event.target.checked ? 'on' : 'off')} />
+        </label>
       </section>
     </section>
   );

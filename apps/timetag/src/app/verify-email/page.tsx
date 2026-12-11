@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 
 type VerifyState = 'ready' | 'pending' | 'verified' | 'invalid-link' | 'source-unavailable';
 
@@ -16,6 +17,8 @@ function readVerificationFragment() {
 
 /** A fragment-held token is consumed only after explicit user confirmation. */
 export default function VerifyEmailPage() {
+  const { t } = useTranslation();
+  const text = (key: string, options?: Record<string, string>) => t(`settingsText.verify.${key}`, options);
   const [credentials, setCredentials] = useState<{ email: string; token: string } | null>(null);
   const [state, setState] = useState<VerifyState>('ready');
   const fragmentReadRef = useRef(false);
@@ -80,13 +83,13 @@ export default function VerifyEmailPage() {
   };
 
   return <main>
-    <h1>Verify email</h1>
-    {state === 'verified' ? <p role="status">Your email is verified.</p> : <form onSubmit={confirmVerification} aria-busy={state === 'pending'}>
-      <p>{credentials?.email && credentials.token ? `Confirm email verification for ${credentials.email}.` : 'This verification link is unavailable.'}</p>
-      {state === 'invalid-link' && <p role="alert">This verification link is invalid or no longer available.</p>}
-      {state === 'source-unavailable' && <p role="alert">The verification source is unavailable. Try again later.</p>}
-      <button type="submit" disabled={state === 'pending' || !credentials?.email || !credentials.token}>{state === 'pending' ? 'Verifying…' : 'Verify email'}</button>
+    <h1>{text('title')}</h1>
+    {state === 'verified' ? <p role="status">{text('verified')}</p> : <form onSubmit={confirmVerification} aria-busy={state === 'pending'}>
+      <p>{credentials?.email && credentials.token ? text('confirm', { email: credentials.email }) : text('linkUnavailable')}</p>
+      {state === 'invalid-link' && <p role="alert">{text('invalid')}</p>}
+      {state === 'source-unavailable' && <p role="alert">{text('unavailable')}</p>}
+      <button type="submit" disabled={state === 'pending' || !credentials?.email || !credentials.token}>{state === 'pending' ? text('verifying') : text('verify')}</button>
     </form>}
-    <p><Link href="/#timetag-settings-profile">Back to Settings</Link></p>
+    <p><Link href="/#timetag-settings-profile">{text('back')}</Link></p>
   </main>;
 }

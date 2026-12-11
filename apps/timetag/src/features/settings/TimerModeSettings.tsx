@@ -1,10 +1,12 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { TimerModePreferences } from '@/features/theme/useThemePreference';
 import styles from './TimerModeSettings.module.css';
 
 interface TimerModeSettingsProps {
   preferences: TimerModePreferences;
   onChange: (preferences: TimerModePreferences) => void;
+  section?: 'duration' | 'pomodoro' | 'deadline';
 }
 
 const POMODORO_LIMITS = {
@@ -21,7 +23,9 @@ interface PomodoroNumberDraft {
   value: string;
 }
 
-export function TimerModeSettings({ preferences, onChange }: TimerModeSettingsProps) {
+export function TimerModeSettings({ preferences, onChange, section }: TimerModeSettingsProps) {
+  const { t } = useTranslation();
+  const text = (key: string) => t(`settingsText.mode.${key}`);
   const [pomodoroNumberDraft, setPomodoroNumberDraft] = useState<PomodoroNumberDraft | null>(null);
 
   const getPomodoroNumberValue = (key: PomodoroNumberKey) => (
@@ -54,62 +58,61 @@ export function TimerModeSettings({ preferences, onChange }: TimerModeSettingsPr
   });
 
   return (
-    <section className="timetag-settings-group" aria-labelledby="timetag-settings-timer-mode">
-      <h4 id="timetag-settings-timer-mode">Mode</h4>
-      <section className="timetag-settings-group" aria-labelledby="timetag-settings-duration-mode">
-        <h5 className={styles.subheading} id="timetag-settings-duration-mode">Duration</h5>
+    <section className="timetag-settings-group" aria-label={section ? text(section) : text('title')}>
+      {(section === undefined || section === 'duration') && <section className="timetag-settings-group" aria-labelledby="timetag-settings-duration-mode">
+        <h5 className={styles.subheading} id="timetag-settings-duration-mode">{text('duration')}</h5>
         <label className="timetag-settings-row timetag-settings-toggle">
           <span>
-            Continue counting past zero
-            <small>{preferences.durationAllowOverdue ? 'Shows overtime after the original duration.' : 'Stops at 00:00.'}</small>
+            {text('continuePastZero')}
+            <small>{preferences.durationAllowOverdue ? text('durationOverdue') : text('stopsAtZero')}</small>
           </span>
           <input
             type="checkbox"
-            aria-label="Continue counting past zero"
+            aria-label={text('continuePastZero')}
             checked={preferences.durationAllowOverdue}
             onChange={(event) => onChange({ ...preferences, durationAllowOverdue: event.target.checked })}
           />
         </label>
-      </section>
+      </section>}
 
-      <section className="timetag-settings-group" aria-labelledby="timetag-settings-pomodoro-mode">
-        <h5 className={styles.subheading} id="timetag-settings-pomodoro-mode">Pomodoro</h5>
+      {(section === undefined || section === 'pomodoro') && <section className="timetag-settings-group" aria-labelledby="timetag-settings-pomodoro-mode">
+        <h5 className={styles.subheading} id="timetag-settings-pomodoro-mode">{text('pomodoro')}</h5>
         <label className="timetag-settings-row">
-          <span>Focus duration</span>
-          <input className={styles.numberInput} type="number" min={1} max={60} step={1} value={getPomodoroNumberValue('workDurationMin')} aria-label="Focus duration in minutes" onFocus={() => startPomodoroNumberEdit('workDurationMin')} onChange={(event) => updatePomodoroNumber('workDurationMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
+          <span>{text('focusDuration')}</span>
+          <input className={styles.numberInput} type="number" min={1} max={60} step={1} value={getPomodoroNumberValue('workDurationMin')} aria-label={text('focusDurationMinutes')} onFocus={() => startPomodoroNumberEdit('workDurationMin')} onChange={(event) => updatePomodoroNumber('workDurationMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
         </label>
         <label className="timetag-settings-row">
-          <span>Short break duration</span>
-          <input className={styles.numberInput} type="number" min={1} max={30} step={1} value={getPomodoroNumberValue('shortBreakMin')} aria-label="Short break duration in minutes" onFocus={() => startPomodoroNumberEdit('shortBreakMin')} onChange={(event) => updatePomodoroNumber('shortBreakMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
+          <span>{text('shortBreakDuration')}</span>
+          <input className={styles.numberInput} type="number" min={1} max={30} step={1} value={getPomodoroNumberValue('shortBreakMin')} aria-label={text('shortBreakDurationMinutes')} onFocus={() => startPomodoroNumberEdit('shortBreakMin')} onChange={(event) => updatePomodoroNumber('shortBreakMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
         </label>
         <label className="timetag-settings-row">
-          <span>Long break duration</span>
-          <input className={styles.numberInput} type="number" min={1} max={60} step={1} value={getPomodoroNumberValue('longBreakMin')} aria-label="Long break duration in minutes" onFocus={() => startPomodoroNumberEdit('longBreakMin')} onChange={(event) => updatePomodoroNumber('longBreakMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
+          <span>{text('longBreakDuration')}</span>
+          <input className={styles.numberInput} type="number" min={1} max={60} step={1} value={getPomodoroNumberValue('longBreakMin')} aria-label={text('longBreakDurationMinutes')} onFocus={() => startPomodoroNumberEdit('longBreakMin')} onChange={(event) => updatePomodoroNumber('longBreakMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
         </label>
         <label className="timetag-settings-row">
-          <span>Work sessions</span>
-          <input className={styles.numberInput} type="number" min={1} max={10} step={1} value={getPomodoroNumberValue('cycles')} aria-label="Work sessions per timer" onFocus={() => startPomodoroNumberEdit('cycles')} onChange={(event) => updatePomodoroNumber('cycles', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
+          <span>{text('workSessions')}</span>
+          <input className={styles.numberInput} type="number" min={1} max={10} step={1} value={getPomodoroNumberValue('cycles')} aria-label={text('workSessionsPerTimer')} onFocus={() => startPomodoroNumberEdit('cycles')} onChange={(event) => updatePomodoroNumber('cycles', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
         </label>
         <label className="timetag-settings-row timetag-settings-toggle">
-          <span>Automatically start break after focus</span>
-          <input type="checkbox" aria-label="Automatically start break after focus" checked={preferences.pomodoro.autoStartBreakAfterFocus} onChange={(event) => updatePomodoroBoolean('autoStartBreakAfterFocus', event.target.checked)} />
+          <span>{text('autoStartBreak')}</span>
+          <input type="checkbox" aria-label={text('autoStartBreak')} checked={preferences.pomodoro.autoStartBreakAfterFocus} onChange={(event) => updatePomodoroBoolean('autoStartBreakAfterFocus', event.target.checked)} />
         </label>
         <label className="timetag-settings-row timetag-settings-toggle">
-          <span>Automatically start next focus after break</span>
-          <input type="checkbox" aria-label="Automatically start next focus after break" checked={preferences.pomodoro.autoStartFocusAfterBreak} onChange={(event) => updatePomodoroBoolean('autoStartFocusAfterBreak', event.target.checked)} />
+          <span>{text('autoStartFocus')}</span>
+          <input type="checkbox" aria-label={text('autoStartFocus')} checked={preferences.pomodoro.autoStartFocusAfterBreak} onChange={(event) => updatePomodoroBoolean('autoStartFocusAfterBreak', event.target.checked)} />
         </label>
-      </section>
+      </section>}
 
-      <section className="timetag-settings-group" aria-labelledby="timetag-settings-deadline-mode">
-        <h5 className={styles.subheading} id="timetag-settings-deadline-mode">Deadline</h5>
+      {(section === undefined || section === 'deadline') && <section className="timetag-settings-group" aria-labelledby="timetag-settings-deadline-mode">
+        <h5 className={styles.subheading} id="timetag-settings-deadline-mode">{text('deadline')}</h5>
         <label className="timetag-settings-row timetag-settings-toggle">
           <span>
-            Show overdue time
-            <small>{preferences.deadlineAllowOverdue ? 'Shows how far past the deadline an active task is.' : 'Stops at 00:00.'}</small>
+            {text('showOverdue')}
+            <small>{preferences.deadlineAllowOverdue ? text('deadlineOverdue') : text('stopsAtZero')}</small>
           </span>
-          <input type="checkbox" aria-label="Show overdue time" checked={preferences.deadlineAllowOverdue} onChange={(event) => onChange({ ...preferences, deadlineAllowOverdue: event.target.checked })} />
+          <input type="checkbox" aria-label={text('showOverdue')} checked={preferences.deadlineAllowOverdue} onChange={(event) => onChange({ ...preferences, deadlineAllowOverdue: event.target.checked })} />
         </label>
-      </section>
+      </section>}
     </section>
   );
 }

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title>TimeTag</title>
+  <rect width="64" height="64" rx="14" fill="#293730"/>
+  <g fill="none" stroke="#eef1e7">
+    <path d="M50.4 25.8A22 22 0 1 1 38.3 10.6" stroke-width="5.8" stroke-linecap="butt"/>
+    <path d="M32 32 49 15" stroke-width="5.2" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -1,0 +1,344 @@
+.appearance {
+  color: var(--tt-text, #303a34);
+  display: grid;
+  gap: 28px;
+  max-width: 620px;
+}
+
+.group {
+  display: grid;
+  gap: 12px;
+}
+
+.group h3,
+.group p {
+  margin: 0;
+}
+
+.group h3,
+.layoutHeading > strong,
+.switchCopy strong {
+  font-size: 0.875rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.help,
+.switchCopy span {
+  color: var(--tt-muted, #647167);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.themeFieldset,
+.segmentedControl {
+  border: 0;
+  margin: 0;
+  min-inline-size: 0;
+  padding: 0;
+}
+
+.themeGrid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.themeCard {
+  --card-background: #f7f6f2;
+  --card-surface: #fffefa;
+  --card-rail: #eef1e9;
+  --card-line: #dddeda;
+  --card-accent: #343b35;
+  --card-muted: #5e685f;
+  cursor: pointer;
+  display: block;
+  min-width: 0;
+}
+
+.themeCard[data-theme-card='classic-dark'] {
+  --card-background: #202024;
+  --card-surface: #29292e;
+  --card-rail: #242229;
+  --card-line: #45404b;
+  --card-accent: #b6a2ca;
+  --card-muted: #b6b0bf;
+}
+
+.themeCard[data-theme-card='airy-pink'] {
+  --card-background: #fbf4f3;
+  --card-surface: #fffafb;
+  --card-rail: #f5e9ed;
+  --card-line: #e5d5dc;
+  --card-accent: #8a4d64;
+  --card-muted: #725661;
+}
+
+.themeCard[data-theme-card='night-shift'] {
+  --card-background: #111518;
+  --card-surface: #1d2326;
+  --card-rail: #20251e;
+  --card-line: #3c443a;
+  --card-accent: #dcb070;
+  --card-muted: #a7b0ad;
+}
+
+.themeCardBody {
+  background: var(--tt-surface, #fffefa);
+  border: 1px solid var(--tt-line, #d8ded6);
+  border-radius: 10px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 18px minmax(0, 1fr);
+  grid-template-rows: 84px auto;
+  padding: 12px;
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+
+.themeCard:has(.themeRadio:checked) .themeCardBody {
+  background: var(--tt-soft, #e7eee4);
+  border-color: var(--tt-accent, #3e684f);
+}
+
+.themeCard:has(.themeRadio:focus-visible) .themeCardBody,
+.switch:focus-visible,
+.segmentedControl input:focus-visible + span {
+  outline: 2px solid var(--tt-accent, #3e684f);
+  outline-offset: 2px;
+}
+
+.themeCard:hover .themeCardBody {
+  transform: translateY(-1px);
+}
+
+.thumbnail {
+  background: var(--card-background);
+  border-radius: 4px;
+  display: grid;
+  grid-template-columns: 23% 1fr;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  height: 84px;
+  overflow: hidden;
+}
+
+.thumbnailRail {
+  background: var(--card-rail);
+  border-inline-end: 1px solid var(--card-line);
+}
+
+.thumbnailContent {
+  display: block;
+  padding: 10px 12px;
+}
+
+.thumbnailTitle {
+  background: var(--card-muted);
+  border-radius: 999px;
+  block-size: 4px;
+  display: block;
+  inline-size: 44%;
+}
+
+.thumbnailRow {
+  background: var(--card-surface);
+  border: 1px solid var(--card-line);
+  border-radius: 3px;
+  block-size: 12px;
+  display: block;
+  margin-top: 6px;
+}
+
+.thumbnailButton {
+  background: var(--card-accent);
+  border-radius: 2px;
+  block-size: 7px;
+  display: block;
+  inline-size: 34%;
+  justify-self: end;
+  margin: 7px 0 0 auto;
+}
+
+.themeRadio {
+  accent-color: var(--tt-accent, #3e684f);
+  block-size: 18px;
+  grid-column: 1;
+  grid-row: 2;
+  inline-size: 18px;
+  margin: 2px 0 0;
+}
+
+.themeCopy {
+  display: grid;
+  gap: 1px;
+  grid-column: 2;
+  grid-row: 2;
+  line-height: 1.25;
+  min-width: 0;
+}
+
+.themeCopy strong {
+  color: var(--tt-text, #303a34);
+  font-size: 0.75rem;
+}
+
+.themeCopy span {
+  color: var(--tt-muted, #647167);
+  font-size: 0.6875rem;
+}
+
+.switchRow {
+  align-items: center;
+  border-top: 1px solid var(--tt-line, #d8ded6);
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  padding-top: 13px;
+}
+
+.switchCopy {
+  display: grid;
+  gap: 2px;
+}
+
+.switch {
+  appearance: none;
+  background: #cbd3c8;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  cursor: pointer;
+  flex: 0 0 auto;
+  height: 22px;
+  margin: 0;
+  position: relative;
+  width: 38px;
+}
+
+.switch::after {
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgb(21 35 26 / 22%);
+  content: '';
+  height: 16px;
+  left: 2px;
+  position: absolute;
+  top: 2px;
+  transition: transform 140ms ease;
+  width: 16px;
+}
+
+.switch:checked {
+  background: var(--tt-accent, #3e684f);
+}
+
+.switch:checked::after {
+  transform: translateX(16px);
+}
+
+.layoutHeading {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+}
+
+.segmentedControl {
+  background: var(--tt-soft, #e7eee4);
+  border-radius: 7px;
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+}
+
+.segmentedControl label {
+  cursor: pointer;
+  position: relative;
+}
+
+.segmentedControl input {
+  block-size: 1px;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  inline-size: 1px;
+  margin: -1px;
+  overflow: hidden;
+  position: absolute;
+}
+
+.segmentedControl span {
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--tt-muted, #647167);
+  display: block;
+  font-size: 0.75rem;
+  padding: 6px 9px;
+}
+
+.segmentedControl input:checked + span {
+  background: var(--tt-surface, #fffefa);
+  border-color: var(--tt-line, #d8ded6);
+  color: var(--tt-text, #303a34);
+  font-weight: 600;
+}
+
+.densityPreview {
+  border: 1px solid var(--tt-line, #d8ded6);
+  border-radius: 8px;
+  display: grid;
+  overflow: hidden;
+}
+
+.densityPreview > div {
+  align-items: center;
+  display: flex;
+  font-size: 0.75rem;
+  justify-content: space-between;
+  min-height: 43px;
+  padding: 8px 10px;
+}
+
+.densityPreview > div + div {
+  border-top: 1px solid var(--tt-line, #d8ded6);
+}
+
+.densityPreview time {
+  color: var(--tt-muted, #647167);
+  font-size: 0.6875rem;
+}
+
+.compact > div {
+  min-height: 31px;
+  padding-block: 4px;
+}
+
+@media (max-width: 389px) {
+  .layoutHeading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .themeCardBody,
+  .switch::after {
+    transition: none;
+  }
+
+  .themeCard:hover .themeCardBody {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .themeCardBody,
+  .densityPreview,
+  .switchRow {
+    border-color: CanvasText;
+  }
+
+  .thumbnail,
+  .switch,
+  .segmentedControl {
+    forced-color-adjust: auto;
+  }
+}
