@@ -10,7 +10,7 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.por
   throw new Error('TIMETAG_E2E_URL must be an isolated loopback origin and cannot target the normal :3003 development server.');
 }
 
-async function withPage(run, { viewport = { width: 1280, height: 800 }, language = 'en-US' } = {}) {
+async function withPage(run, { viewport = { width: 1280, height: 800 }, language = 'en-US', initScript } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport, locale: language });
   const page = await context.newPage();
@@ -25,6 +25,7 @@ async function withPage(run, { viewport = { width: 1280, height: 800 }, language
     const url = new URL(response.url());
     if (response.status() >= 400 && url.pathname !== '/favicon.ico') responseErrors.push(`${response.status()} ${url.pathname}`);
   });
+  if (initScript) await page.addInitScript(initScript);
   await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
   try {
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
@@ -250,6 +251,136 @@ test('a failed newest locked language choice stays optimistic, reports its failu
     await page.evaluate(() => window.__timetagLanguageRace.peerEnglish());
     await error.waitFor({ state: 'hidden' });
     assert.equal(await page.evaluate(() => document.documentElement.lang), 'en', 'a later durable peer confirmation clears only the legitimate failure');
+  });
+});
+
+test('a later rejected language choice survives a delayed notification from an already committed reset', async () => {
+  await withPage(async (page) => {
+    const settings = await openSettings(page);
+    await openSettingsSection(settings, 'Data & backup');
+    await settings.getByRole('button', { name: 'Reset settings', exact: true }).click();
+    const reset = page.getByRole('dialog', { name: 'Restore default settings?', exact: true });
+    await reset.getByRole('button', { name: 'Reset settings', exact: true }).click();
+    await page.waitForFunction(() => localStorage.getItem('timetag-language') === null);
+    await page.waitForFunction(() => window.__timetagDelayedReset.events().length > 0);
+
+    await openSettingsSection(settings, 'General');
+    await settings.getByRole('combobox', { name: 'Interface language', exact: true }).click();
+    await page.getByRole('option', { name: 'Russian', exact: true }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'ru');
+    const error = settings.getByRole('status').filter({ hasText: 'Не удалось сохранить выбор языка.' });
+    await error.waitFor({ state: 'visible' });
+
+    await page.evaluate(() => window.__timetagDelayedReset.release());
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'ru', 'a reset notification that predates the rejected selection cannot replace its optimistic locale');
+    assert.equal(await error.isVisible(), true, 'the rejected later selection remains visibly unsaved after the stale reset notification');
+  }, {
+    initScript: () => {
+      const nativeDispatch = window.dispatchEvent.bind(window);
+      const delayed = [];
+      let holdResetNotifications = true;
+      window.dispatchEvent = (event) => {
+        if (holdResetNotifications && event.type === 'timetag-planner-storage-change') {
+          delayed.push(event);
+          return true;
+        }
+        return nativeDispatch(event);
+      };
+      const storage = Object.getPrototypeOf(window.localStorage);
+      const setItem = storage.setItem;
+      storage.setItem = function(key, value) {
+        if (key === 'timetag-language' && value === 'ru')
+          throw new DOMException('blocked Russian write', 'QuotaExceededError');
+        return setItem.call(this, key, value);
+      };
+      window.__timetagDelayedReset = {
+        events: () => delayed,
+        release: () => {
+          holdResetNotifications = false;
+          delayed.splice(0).forEach((event) => nativeDispatch(event));
+        },
+      };
+    },
+  });
+});
+
+test('only a matching peer save clears a rejected language export block', async () => {
+  await withPage(async (page) => {
+    await page.evaluate(() => new Promise((acquired) => {
+      let release;
+      window.__timetagLanguagePeerExport = { release: () => release(), storageEvents: 0 };
+      window.addEventListener('storage', (event) => {
+        if (event.key === 'timetag-language') window.__timetagLanguagePeerExport.storageEvents += 1;
+      });
+      void navigator.locks.request('timetag-tasks', async () => {
+        acquired();
+        await new Promise((resolve) => { release = resolve; });
+      });
+    }));
+
+    const settings = await openSettings(page);
+    await openSettingsSection(settings, 'General');
+    await settings.getByRole('combobox', { name: 'Interface language', exact: true }).click();
+    await page.getByRole('option', { name: 'Russian', exact: true }).click();
+    await settings.getByRole('combobox', { name: 'Язык интерфейса', exact: true }).click();
+    await page.getByRole('option', { name: 'Английский', exact: true }).click();
+    await page.evaluate(() => window.__timetagLanguagePeerExport.release());
+    await settings.getByRole('status').filter({ hasText: 'Your language choice couldn’t be saved.' }).waitFor({ state: 'visible' });
+
+    await openSettingsSection(settings, 'Data & backup');
+    const backup = () => settings.getByRole('button', { name: /Download TimeTag backup|Скачать резервную копию/ });
+    const exportError = settings.getByRole('alert');
+    let downloads = 0;
+    const countDownload = () => { downloads += 1; };
+    page.on('download', countDownload);
+    try {
+      await backup().click();
+      await exportError.waitFor({ state: 'visible' });
+      assert.equal(downloads, 0, 'a rejected local language choice makes export fail closed');
+
+      // Seed the peer's initial locale without delivering a same-document
+      // storage event: the next peer save must be the first observable
+      // competing intent in this tab.
+      await page.evaluate(() => localStorage.setItem('timetag-language', 'en'));
+      const peer = await page.context().newPage();
+      try {
+        await peer.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
+        await peer.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+        const peerSettings = await openSettings(peer);
+        await openSettingsSection(peerSettings, 'General');
+        await peerSettings.getByRole('combobox', { name: 'Interface language', exact: true }).click();
+        await peer.getByRole('option', { name: 'Russian', exact: true }).click();
+        await page.waitForFunction(() => window.__timetagLanguagePeerExport.storageEvents === 1);
+        await backup().click();
+        await exportError.waitFor({ state: 'visible' });
+        assert.equal(downloads, 0, 'a different peer language does not clear the rejected English write intent');
+
+        await peerSettings.getByRole('combobox', { name: 'Язык интерфейса', exact: true }).click();
+        await peer.getByRole('option', { name: 'Английский', exact: true }).click();
+        await page.waitForFunction(() => window.__timetagLanguagePeerExport.storageEvents === 2);
+        const download = page.waitForEvent('download', { timeout: 5_000 });
+        await backup().click();
+        await download;
+        assert.ok(downloads >= 1, 'the matching durable peer save makes the current backup eligible again');
+      } finally {
+        await peer.close();
+      }
+    } finally {
+      page.off('download', countDownload);
+    }
+  }, {
+    initScript: () => {
+      const storage = Object.getPrototypeOf(window.localStorage);
+      const setItem = storage.setItem;
+      let failEnglish = true;
+      storage.setItem = function(key, value) {
+        if (key === 'timetag-language' && value === 'en' && failEnglish) {
+          failEnglish = false;
+          throw new DOMException('blocked English write', 'QuotaExceededError');
+        }
+        return setItem.call(this, key, value);
+      };
+    },
   });
 });
 

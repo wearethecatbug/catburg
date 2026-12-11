@@ -4,7 +4,16 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { I18nextProvider } from 'react-i18next';
 import i18n from './i18n';
 import { PLANNER_PREFERENCE_RESET_KEYS } from '@/features/data/backup-preferences';
-import { onPlannerStorageChange, readPlannerValue, writePlannerValue } from '@/features/data/planner-storage';
+import {
+  capturePlannerWriteIntent,
+  getActivePlannerGenerationStrict,
+  getPlannerPreferenceRevisionStrict,
+  onPlannerStorageChange,
+  readPlannerValue,
+  reconcilePlannerWriteIntent,
+  writePlannerValue,
+  type PlannerWriteIntentSnapshot,
+} from '@/features/data/planner-storage';
 import { supportedLanguages, type TimeTagLanguage } from './translations';
 
 export const LANGUAGE_STORAGE_KEY = 'timetag-language';
@@ -21,8 +30,24 @@ function browserLanguage(): TimeTagLanguage {
 
 const LanguageContext = createContext<{ language: TimeTagLanguage; selectLanguage: (language: TimeTagLanguage) => void; storageError: boolean } | null>(null);
 
+type PendingLanguageRequest = {
+  language: TimeTagLanguage;
+  intent: PlannerWriteIntentSnapshot | null;
+  failed: boolean;
+};
+
 function isAuthoritativePlannerReplacement(change: { keys: readonly string[]; activated?: boolean }): boolean {
   return change.activated === true || change.keys.length === 0 || PLANNER_PREFERENCE_RESET_KEYS.every((key) => change.keys.includes(key));
+}
+
+function isCurrentOrOlderReplacement(change: { generation: string | null }, request: PendingLanguageRequest): boolean {
+  if (!request.intent || request.intent.generation !== change.generation || request.intent.preferenceRevision === undefined) return false;
+  try {
+    return getActivePlannerGenerationStrict() === request.intent.generation &&
+      getPlannerPreferenceRevisionStrict() <= request.intent.preferenceRevision;
+  } catch {
+    return false;
+  }
 }
 
 export function localeFor(language: string): string {
@@ -32,7 +57,7 @@ export function localeFor(language: string): string {
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [language, setLanguage] = useState<TimeTagLanguage>('en');
   const [storageError, setStorageError] = useState(false);
-  const pendingLanguageRef = useRef<symbol | null>(null);
+  const pendingLanguageRef = useRef<PendingLanguageRequest | null>(null);
 
   useEffect(() => {
     const apply = (value: TimeTagLanguage) => {
@@ -47,9 +72,19 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
         // A local older write emits after it has committed. While a newer
         // language choice is still writing, it is not an authoritative peer
         // decision and must not replace that newer optimistic choice.
-        if (pendingLanguageRef.current !== null && !isAuthoritativePlannerReplacement(change)) return;
         const next = readPlannerValue(LANGUAGE_STORAGE_KEY);
-        apply(isLanguage(next) ? next : browserLanguage());
+        const resolved = isLanguage(next) ? next : browserLanguage();
+        const pending = pendingLanguageRef.current;
+        const authoritative = isAuthoritativePlannerReplacement(change);
+        if (pending && authoritative && isCurrentOrOlderReplacement(change, pending)) return;
+        if (pending && !authoritative) {
+          if (!pending.failed) return;
+          if (resolved !== pending.language || !pending.intent || !reconcilePlannerWriteIntent(LANGUAGE_STORAGE_KEY, pending.intent, resolved)) {
+            apply(resolved);
+            return;
+          }
+        }
+        apply(resolved);
         pendingLanguageRef.current = null;
         setStorageError(false);
       }
@@ -57,12 +92,14 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(() => ({ language, selectLanguage: (next: TimeTagLanguage) => {
-    const request = Symbol('language-selection');
+    const request: PendingLanguageRequest = { language: next, intent: null, failed: false };
     pendingLanguageRef.current = request;
     setLanguage(next);
     void i18n.changeLanguage(next);
     document.documentElement.lang = next;
-    void writePlannerValue(LANGUAGE_STORAGE_KEY, next)
+    const write = writePlannerValue(LANGUAGE_STORAGE_KEY, next);
+    request.intent = capturePlannerWriteIntent(LANGUAGE_STORAGE_KEY);
+    void write
       .then(() => {
         if (pendingLanguageRef.current === request) {
           pendingLanguageRef.current = null;
@@ -71,7 +108,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {
         if (pendingLanguageRef.current === request) {
-          pendingLanguageRef.current = null;
+          request.failed = true;
           setStorageError(true);
         }
       });
