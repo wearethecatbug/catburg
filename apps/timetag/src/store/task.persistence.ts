@@ -27,16 +27,25 @@ export interface DecodedTasks { tasks: Task[]; reminders: ReminderRecord[]; migr
 export interface PersistedTaskSnapshot { formatVersion: 1; tasks: Task[]; reminders: ReminderRecord[]; }
 export interface PortableReminderRecord {
   id: string;
+  title?: string;
   taskId?: string;
   /** Retains cancelled history after its task has been deleted. */
   detached?: boolean;
   enabled: boolean;
+  snoozedUntil?: string;
+  lastFiredOccurrenceId?: string;
+  lastFiredAt?: string;
+  snoozedForOccurrenceId?: string;
+  snoozeConsumedOccurrenceId?: string;
+  deleted?: boolean;
   kind: 'scheduled' | 'legacy-marker';
   schedule?: {
-    cadence: 'once' | 'daily' | 'weekly';
+    cadence: 'once' | 'daily' | 'weekly' | 'monthly' | 'monthly-last-day' | 'yearly';
     localDate: string;
     localTime: string;
     timeZone: string;
+    anchorDate?: string;
+    missingDatePolicy?: 'skip' | 'last-day';
     nextOccurrenceAt: string;
   };
   markerId?: string;
@@ -56,6 +65,14 @@ function isIntegerIn(value: unknown, minimum: number, maximum: number): value is
   return isFiniteNumber(value) && Number.isInteger(value) && value >= minimum && value <= maximum;
 }
 function isOneOf<T extends string>(value: unknown, values: readonly T[]): value is T { return typeof value === 'string' && values.includes(value as T); }
+function isCanonicalLocalDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const [, yearText, monthText, dayText] = match;
+  const year = Number(yearText); const month = Number(monthText); const day = Number(dayText);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
 function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }
@@ -121,13 +138,18 @@ function isReminderRecord(value: unknown): value is ReminderRecord {
   if (!isRecord(value) || !isString(value.id) || typeof value.enabled !== 'boolean') return false;
   if (value.kind === 'legacy-marker') return isString(value.markerId) && isString(value.taskId) && isReminderRemote(value.remote, true);
   if (!isReminderRemote(value.remote, false)) return false;
-  if (value.kind !== 'scheduled' || !isRecord(value.schedule) || (value.taskId !== undefined && !isString(value.taskId))) return false;
-  if (!isOneOf(value.schedule.cadence, ['once', 'daily', 'weekly']) || !isString(value.schedule.localDate) || !isString(value.schedule.localTime) || !isString(value.schedule.timeZone) || !isCanonicalIsoTimestamp(value.schedule.nextOccurrenceAt)) return false;
+  if (value.kind !== 'scheduled' || !isRecord(value.schedule) || (value.title !== undefined && !isString(value.title)) || (value.taskId !== undefined && !isString(value.taskId)) ||
+    (value.snoozedUntil !== undefined && !isCanonicalIsoTimestamp(value.snoozedUntil)) || (value.lastFiredOccurrenceId !== undefined && !isString(value.lastFiredOccurrenceId)) ||
+    (value.lastFiredAt !== undefined && !isCanonicalIsoTimestamp(value.lastFiredAt)) || (value.snoozedForOccurrenceId !== undefined && !isString(value.snoozedForOccurrenceId)) ||
+    (value.snoozeConsumedOccurrenceId !== undefined && !isString(value.snoozeConsumedOccurrenceId)) || (value.deleted !== undefined && typeof value.deleted !== 'boolean')) return false;
+  if (!isOneOf(value.schedule.cadence, ['once', 'daily', 'weekly', 'monthly', 'monthly-last-day', 'yearly']) || !isString(value.schedule.localDate) || !isString(value.schedule.localTime) || !isString(value.schedule.timeZone) || !isCanonicalIsoTimestamp(value.schedule.nextOccurrenceAt)) return false;
+  if ((value.schedule.anchorDate !== undefined && !isString(value.schedule.anchorDate)) || (value.schedule.missingDatePolicy !== undefined && !isOneOf(value.schedule.missingDatePolicy, ['skip', 'last-day']))) return false;
   try { new Intl.DateTimeFormat(undefined, { timeZone: value.schedule.timeZone }); } catch { return false; }
   const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.schedule.localDate); const timeMatch = /^(\d{2}):(\d{2})$/.exec(value.schedule.localTime);
   if (!dateMatch || !timeMatch) return false;
   const [year, month, day] = dateMatch.slice(1).map(Number); const [hour, minute] = timeMatch.slice(1).map(Number);
   const calendar = new Date(Date.UTC(year, month - 1, day)); if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day || hour > 23 || minute > 59) return false;
+  if (value.schedule.anchorDate !== undefined && !isCanonicalLocalDate(value.schedule.anchorDate)) return false;
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: value.schedule.timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(value.schedule.nextOccurrenceAt));
   const get = (type: string) => parts.find((part) => part.type === type)?.value;
   return `${get('year')}-${get('month')}-${get('day')}` === value.schedule.localDate && `${get('hour')}:${get('minute')}` === value.schedule.localTime;
@@ -202,9 +224,16 @@ export function createPortableTaskSnapshot(tasks: Task[], reminders: ReminderRec
       ? { id: reminder.id, taskId: reminder.taskId, ...(taskIds.has(reminder.taskId) ? {} : { detached: true }), enabled: reminder.enabled, kind: 'legacy-marker', markerId: reminder.markerId, state: 'cancelled' }
       : {
         id: reminder.id,
+        ...(reminder.title === undefined ? {} : { title: reminder.title }),
         ...(reminder.taskId === undefined ? {} : { taskId: reminder.taskId }),
         ...(reminder.taskId === undefined || taskIds.has(reminder.taskId) ? {} : { detached: true }),
         enabled: portableReminderEnabled(reminder),
+        ...(reminder.snoozedUntil === undefined ? {} : { snoozedUntil: reminder.snoozedUntil }),
+        ...(reminder.lastFiredOccurrenceId === undefined ? {} : { lastFiredOccurrenceId: reminder.lastFiredOccurrenceId }),
+        ...(reminder.lastFiredAt === undefined ? {} : { lastFiredAt: reminder.lastFiredAt }),
+        ...(reminder.snoozedForOccurrenceId === undefined ? {} : { snoozedForOccurrenceId: reminder.snoozedForOccurrenceId }),
+        ...(reminder.snoozeConsumedOccurrenceId === undefined ? {} : { snoozeConsumedOccurrenceId: reminder.snoozeConsumedOccurrenceId }),
+        ...(reminder.deleted === undefined ? {} : { deleted: reminder.deleted }),
         kind: 'scheduled',
         schedule: { ...reminder.schedule },
         state: portableReminderState(reminder),
@@ -221,7 +250,7 @@ function isPortableTask(value: unknown): value is Task {
 }
 
 function portableReminderToStored(value: unknown, taskIds: Set<string>): ReminderRecord | null {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['id', 'taskId', 'detached', 'enabled', 'kind', 'schedule', 'markerId', 'state']) || !isString(value.id) || typeof value.enabled !== 'boolean' || !isOneOf(value.state, ['active', 'cancelled', 'failed', 'already-delivered'])) return null;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['id', 'title', 'taskId', 'detached', 'enabled', 'snoozedUntil', 'lastFiredOccurrenceId', 'lastFiredAt', 'snoozedForOccurrenceId', 'snoozeConsumedOccurrenceId', 'deleted', 'kind', 'schedule', 'markerId', 'state']) || !isString(value.id) || typeof value.enabled !== 'boolean' || !isOneOf(value.state, ['active', 'cancelled', 'failed', 'already-delivered'])) return null;
   // Detached records keep only a former, valid task reference. Do not let a
   // malformed owner masquerade as a deletion tombstone.
   if (value.taskId !== undefined && !isString(value.taskId)) return null;
@@ -232,8 +261,22 @@ function portableReminderToStored(value: unknown, taskIds: Set<string>): Reminde
     if (!isString(value.taskId) || !isString(value.markerId) || value.schedule !== undefined) return null;
     return { id: value.id, taskId: value.taskId, markerId: value.markerId, enabled: value.enabled, kind: 'legacy-marker', remote: { state: 'cancelled' } };
   }
-  if (value.kind !== 'scheduled' || !isRecord(value.schedule) || !hasOnlyKeys(value.schedule, ['cadence', 'localDate', 'localTime', 'timeZone', 'nextOccurrenceAt'])) return null;
-  const candidate = { id: value.id, ...(value.taskId === undefined ? {} : { taskId: value.taskId }), enabled: value.enabled, kind: 'scheduled' as const, schedule: value.schedule, remote: { state: 'cancelled' as const } };
+  if (value.kind !== 'scheduled' || !isRecord(value.schedule) || !hasOnlyKeys(value.schedule, ['cadence', 'localDate', 'localTime', 'timeZone', 'anchorDate', 'missingDatePolicy', 'nextOccurrenceAt'])) return null;
+  const candidate = {
+    id: value.id,
+    ...(value.title === undefined ? {} : { title: value.title }),
+    ...(value.taskId === undefined ? {} : { taskId: value.taskId }),
+    enabled: value.enabled,
+    ...(value.snoozedUntil === undefined ? {} : { snoozedUntil: value.snoozedUntil }),
+    ...(value.lastFiredOccurrenceId === undefined ? {} : { lastFiredOccurrenceId: value.lastFiredOccurrenceId }),
+    ...(value.lastFiredAt === undefined ? {} : { lastFiredAt: value.lastFiredAt }),
+    ...(value.snoozedForOccurrenceId === undefined ? {} : { snoozedForOccurrenceId: value.snoozedForOccurrenceId }),
+    ...(value.snoozeConsumedOccurrenceId === undefined ? {} : { snoozeConsumedOccurrenceId: value.snoozeConsumedOccurrenceId }),
+    ...(value.deleted === undefined ? {} : { deleted: value.deleted }),
+    kind: 'scheduled' as const,
+    schedule: value.schedule,
+    remote: { state: 'cancelled' as const },
+  };
   if (!isReminderRecord(candidate)) return null;
   return { ...candidate, remote: { state: value.state } };
 }

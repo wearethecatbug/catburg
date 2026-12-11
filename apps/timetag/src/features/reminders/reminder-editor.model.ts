@@ -5,11 +5,16 @@ import {
   type ReminderRecord,
   type ScheduledReminderRecord,
 } from '@/domain/reminder.contract';
+import { reminderText } from '@/features/language/reminderResources';
 
 export interface ReminderDraftInput {
   id: string;
+  title: string;
   taskId?: string;
   cadence: ReminderCadence;
+  missingDatePolicy?: import('@/domain/reminder.contract').MissingDatePolicy;
+  /** Stable user-selected ordinal for a calendar cadence. */
+  anchorDate?: string;
   localDate: string;
   localTime: string;
   timeZone: string;
@@ -24,37 +29,108 @@ export type ReminderDraftResult =
 /** Pure bridge from the form's wall-clock fields to the shared reminder contract. */
 export function buildReminderDraft(input: ReminderDraftInput, existing?: ReminderRecord): ReminderDraftResult {
   if (existing?.kind === 'legacy-marker') return { ok: false, message: 'This older reminder cannot be edited as a schedule.' };
-  const unchangedSchedule = existing?.kind === 'scheduled'
+  const title = typeof input.title === 'string' ? input.title.trim() : '';
+  if (!title) return { ok: false, message: 'Enter a reminder.' };
+  const preserveExistingAnchor = existing?.kind === 'scheduled'
+    && (input.cadence === 'monthly' || input.cadence === 'yearly')
     && existing.schedule.cadence === input.cadence
     && existing.schedule.localDate === input.localDate
-    && existing.schedule.localTime === input.localTime
-    && existing.schedule.timeZone === input.timeZone;
+    && existing.schedule.missingDatePolicy === input.missingDatePolicy;
+  const anchoredInput: ReminderDraftInput = {
+    ...input,
+    ...(input.anchorDate !== undefined ? {} : preserveExistingAnchor && existing?.kind === 'scheduled' && existing.schedule.anchorDate !== undefined
+      ? { anchorDate: existing.schedule.anchorDate }
+      : {}),
+  };
+  const unchangedSchedule = existing?.kind === 'scheduled'
+    && existing.schedule.cadence === anchoredInput.cadence
+    && existing.schedule.localDate === anchoredInput.localDate
+    && existing.schedule.localTime === anchoredInput.localTime
+    && existing.schedule.timeZone === anchoredInput.timeZone
+    && existing.schedule.anchorDate === anchoredInput.anchorDate
+    && existing.schedule.missingDatePolicy === anchoredInput.missingDatePolicy;
   const schedule = unchangedSchedule
     ? nextFutureOccurrence(existing.schedule, input.nowIso)
-    : buildReminderSchedule(input, input.nowIso);
+    : buildReminderSchedule(anchoredInput, input.nowIso);
   if (!schedule) return { ok: false, message: 'Choose a valid future date, time, and time zone.' };
   const existingRemote = existing?.remote;
   // A local draft has no server schedule identity yet. It must stay a Create
   // even if the user edits it before a real receipt arrives.
+  // A disabled/cancelled record can still be annotated locally, but editing it
+  // must not replace its outstanding cancellation with a new create/update.
+  // Only an explicit enable action is allowed to issue a fresh scheduling intent.
+  const preserveRemoteIntent = existing?.kind === 'scheduled' && (!existing.enabled || existing.deleted);
   const operation = existing?.remote.scheduleId === undefined ? 'create' : 'update';
   return {
     ok: true,
     reminder: {
       id: input.id,
+      title,
       ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
-      enabled: true,
+      enabled: existing?.kind === 'scheduled' ? existing.enabled : true,
+      ...(existing?.kind === 'scheduled' && existing.deleted ? { deleted: true } : {}),
       kind: 'scheduled',
       schedule,
-      remote: {
-        state: 'pending',
-        pendingOperation: operation,
-        idempotencyKey: input.idempotencyKey,
-        intentSequence: (existingRemote?.intentSequence ?? 0) + 1,
-        issuedAt: input.nowIso,
-        ...(existingRemote?.scheduleId !== undefined ? { scheduleId: existingRemote.scheduleId } : {}),
-        ...(existingRemote?.version !== undefined ? { version: existingRemote.version } : {}),
-        ...(existingRemote?.occurrenceId !== undefined ? { occurrenceId: existingRemote.occurrenceId } : {}),
-      },
+      remote: preserveRemoteIntent && existing?.kind === 'scheduled'
+        ? existing.remote
+        : {
+            state: 'pending',
+            pendingOperation: operation,
+            idempotencyKey: input.idempotencyKey,
+            intentSequence: (existingRemote?.intentSequence ?? 0) + 1,
+            issuedAt: input.nowIso,
+            ...(existingRemote?.scheduleId !== undefined ? { scheduleId: existingRemote.scheduleId } : {}),
+            ...(existingRemote?.version !== undefined ? { version: existingRemote.version } : {}),
+            ...(existingRemote?.occurrenceId !== undefined ? { occurrenceId: existingRemote.occurrenceId } : {}),
+          },
+    },
+  };
+}
+
+/** Creates a transport-safe local intent without pretending a server delivered it. */
+export function buildReminderEnabled(record: ScheduledReminderRecord, enabled: boolean, nowIso: string, idempotencyKey: string): ScheduledReminderRecord | null {
+  if (!enabled) return buildReminderCancellation(record, nowIso, idempotencyKey);
+  const schedule = nextFutureOccurrence(record.schedule, nowIso);
+  if (!schedule) return null;
+  return {
+    ...record,
+    enabled: true,
+    deleted: false,
+    snoozedUntil: undefined,
+    schedule,
+    remote: {
+      ...record.remote,
+      state: 'pending',
+      pendingOperation: record.remote.scheduleId === undefined ? 'create' : 'update',
+      idempotencyKey,
+      intentSequence: (record.remote.intentSequence ?? 0) + 1,
+      issuedAt: nowIso,
+    },
+  };
+}
+
+/** Hides a reminder locally while retaining its cancellation intent for a future transport. */
+export function buildReminderDeletion(record: ScheduledReminderRecord, nowIso: string, idempotencyKey: string): ScheduledReminderRecord {
+  return { ...buildReminderCancellation(record, nowIso, idempotencyKey), deleted: true };
+}
+
+/** Snooze changes only the next locally observed occurrence, never the recurrence anchor. */
+export function buildReminderSnooze(record: ScheduledReminderRecord, nowIso: string, idempotencyKey: string): ScheduledReminderRecord {
+  const now = Date.parse(nowIso);
+  const snoozedUntil = new Date((Number.isFinite(now) ? now : Date.now()) + 10 * 60_000).toISOString();
+  return {
+    ...record,
+    enabled: true,
+    deleted: false,
+    snoozedUntil,
+    snoozedForOccurrenceId: record.lastFiredOccurrenceId ?? record.remote.occurrenceId ?? `server:${record.id}:${record.schedule.nextOccurrenceAt}`,
+    remote: {
+      ...record.remote,
+      state: 'pending',
+      pendingOperation: record.remote.scheduleId === undefined ? 'create' : 'update',
+      idempotencyKey,
+      intentSequence: (record.remote.intentSequence ?? 0) + 1,
+      issuedAt: nowIso,
     },
   };
 }
@@ -74,17 +150,20 @@ export function buildReminderCancellation(record: ScheduledReminderRecord, nowIs
   };
 }
 
-export function reminderStatusText(record: ReminderRecord): string {
-  if (record.kind === 'legacy-marker') return 'Existing reminder marker';
+type ReminderStatusCopy = Pick<ReturnType<typeof reminderText>['reminder'],
+  'statusLegacy' | 'statusCancellationPending' | 'statusRestorationPending' | 'statusSavedLocally' | 'statusConfirmed' | 'statusCancelled' | 'statusFailed' | 'alreadyDelivered'>;
+
+export function reminderStatusText(record: ReminderRecord, copy: ReminderStatusCopy = reminderText('en').reminder): string {
+  if (record.kind === 'legacy-marker') return copy.statusLegacy;
   if (record.remote.state === 'pending') {
     return record.remote.pendingOperation === 'cancel' || record.remote.pendingOperation === 'task-done' || record.remote.pendingOperation === 'task-delete'
-      ? 'Cancellation pending'
+      ? copy.statusCancellationPending
       : record.remote.pendingOperation === 'task-reopen' || record.remote.pendingOperation === 'task-undo-delete'
-        ? 'Restoration pending server confirmation'
-      : 'Saved locally — awaiting server confirmation';
+        ? copy.statusRestorationPending
+        : copy.statusSavedLocally;
   }
-  if (record.remote.state === 'active') return 'Confirmed';
-  if (record.remote.state === 'cancelled') return 'Cancelled';
-  if (record.remote.state === 'failed') return 'Failed';
-  return 'Already delivered';
+  if (record.remote.state === 'active') return copy.statusConfirmed;
+  if (record.remote.state === 'cancelled') return copy.statusCancelled;
+  if (record.remote.state === 'failed') return copy.statusFailed;
+  return copy.alreadyDelivered;
 }

@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { HourglassIcon, CalendarIcon, PomodoroIcon } from '@/shared/icons';
 
 type TimerMode = 'duration' | 'deadline' | 'pomodoro';
@@ -9,15 +10,16 @@ interface ModeSelectorProps {
 }
 
 export function ModeSelector({ timerMode, onChange }: ModeSelectorProps) {
+    const { t } = useTranslation();
     const modes: Array<{ value: TimerMode; label: string; Icon: typeof HourglassIcon }> = [
-        { value: 'duration', label: 'Duration', Icon: HourglassIcon },
-        { value: 'pomodoro', label: 'Pomodoro', Icon: PomodoroIcon },
-        { value: 'deadline', label: 'Deadline', Icon: CalendarIcon },
+        { value: 'duration', label: t('settingsText.mode.duration'), Icon: HourglassIcon },
+        { value: 'pomodoro', label: t('settingsText.mode.pomodoro'), Icon: PomodoroIcon },
+        { value: 'deadline', label: t('settingsText.mode.deadline'), Icon: CalendarIcon },
     ];
 
     return (
         <div className="flex flex-col">
-            <label className="text-xs font-medium text-gray-700 mb-2">Mode</label>
+            <label className="text-xs font-medium text-gray-700 mb-2">{t('settingsText.mode.title')}</label>
             <div className="flex gap-2">
                 {modes.map(({ value, label, Icon }) => (
                     <label

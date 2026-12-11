@@ -40,6 +40,34 @@ function reminder(id, overrides = {}) {
   };
 }
 
+test('delivery text uses authored reminder text, while an older linked record falls back to its task title', () => {
+  const standalone = reminder('passport', { title: 'Renew passport' });
+  const linked = reminder('documents', { title: 'Bring passport', taskId: 'travel-task' });
+  const olderLinked = reminder('old-documents', { taskId: 'travel-task' });
+  const [standaloneEvent] = deriveDueReminderAlertEvents([standalone], [], NOW);
+  const [linkedEvent] = deriveDueReminderAlertEvents([linked], [task('travel-task', { title: 'Prepare travel documents' })], NOW);
+  const [olderLinkedEvent] = deriveDueReminderAlertEvents([olderLinked], [task('travel-task', { title: 'Prepare travel documents' })], NOW);
+
+  assert.equal(standaloneEvent.title, 'Reminder: Renew passport', 'standalone delivery speaks the user-entered reminder text');
+  assert.equal(linkedEvent.title, 'Reminder: Bring passport', 'a task link does not erase the user-authored reminder text');
+  assert.equal(olderLinkedEvent.title, 'Reminder: Prepare travel documents', 'older linked records without the new title retain their established task-title fallback');
+  assert.equal(linkedEvent.taskId, 'travel-task');
+});
+
+test('an older already-delivered one-time schedule can deliver its one explicit local snooze', () => {
+  const snoozedAt = new Date(Date.now() + 10 * 60_000).toISOString();
+  const delivered = reminder('older-once', {
+    title: 'Call the dentist',
+    remote: { state: 'already-delivered', scheduleId: 'server-older-once', version: 2, occurrenceId: 'server-occurrence-older-once' },
+    snoozedUntil: snoozedAt,
+    snoozedForOccurrenceId: 'server-occurrence-older-once',
+  });
+  const observation = getReminderObservation(delivered, [], new Date(NOW).toISOString());
+  assert.equal(observation?.schedule.nextOccurrenceAt, snoozedAt, 'the old server receipt has one explicit local snooze observation');
+  assert.equal(deriveDueReminderAlertEvents([{ ...delivered, schedule: observation.schedule }], [], Date.parse(snoozedAt) - 1).length, 0, 'the deferral does not signal early');
+  assert.equal(deriveDueReminderAlertEvents([{ ...delivered, schedule: observation.schedule }], [], Date.parse(snoozedAt)).length, 1, 'the deferred one-time observation signals once at its local snooze instant');
+});
+
 test('Duration produces one timer event at its first zero crossing, including elapsed overdue time', () => {
   const before = task('duration', { remainingSec: 1, lastTimerUpdateAt: new Date(NOW - 1_000).toISOString() });
   const atZero = { ...before, remainingSec: 0, updatedAt: new Date(NOW).toISOString() };

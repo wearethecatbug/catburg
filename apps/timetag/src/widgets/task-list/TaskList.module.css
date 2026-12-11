@@ -2,3 +2,9 @@
   container-type: inline-size;
   container-name: timetag-task-list;
 }
+
+.reminderEditorRow {
+  padding: .75rem max(1rem, env(safe-area-inset-right)) 1rem;
+  border-top: 1px solid var(--tt-line);
+  background: var(--tt-soft);
+}

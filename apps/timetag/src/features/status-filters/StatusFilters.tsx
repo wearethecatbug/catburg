@@ -4,15 +4,14 @@ import React from 'react';
 import type { TaskStatus } from '@/domain/task.types';
 import { applyPipeline } from '@/domain/task.pipeline';
 import { useTasks } from '@/store';
-
-const STATUS_OPTIONS: { id: TaskStatus; label: string }[] = [
-  { id: 'active', label: 'Active' },
-  { id: 'done', label: 'Done' },
-  { id: 'archived', label: 'Archived' },
-];
+import { useTranslation } from 'react-i18next';
 
 export function StatusFilters() {
   const { state, setFilter } = useTasks();
+  const { t } = useTranslation();
+  const statusOptions: { id: TaskStatus; label: string }[] = [
+    { id: 'active', label: t('plannerText.active') }, { id: 'done', label: t('plannerText.done') }, { id: 'archived', label: t('plannerText.archived') },
+  ];
   const currentTasks = applyPipeline(state.tasks, {
     workspace: state.workspace,
     filter: { ...state.filter, status: 'all' },
@@ -27,8 +26,8 @@ export function StatusFilters() {
   }, { active: 0, done: 0, archived: 0 });
 
   return (
-    <div className="timetag-status-filters" aria-label="Task status">
-      {STATUS_OPTIONS.map((opt) => (
+    <div className="timetag-status-filters" aria-label={t('plannerText.taskStatus')}>
+      {statusOptions.map((opt) => (
         <button
           key={opt.id}
           type="button"

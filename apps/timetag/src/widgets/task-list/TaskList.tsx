@@ -4,9 +4,12 @@ import React, { type RefObject } from 'react';
 import { TaskRow } from '@/entities';
 import { DeadlineEditor } from './DeadlineEditor';
 import type { Task } from '@/domain/task.types';
+import type { ReminderRecord } from '@/domain/reminder.contract';
 import { useTasks } from '@/store';
+import { getTaskReminderPresentations } from '@/features/reminders/task-reminder-presentation';
 import { ClipboardIcon } from '@/shared/icons';
 import styles from './TaskList.module.css';
+import { useTranslation } from 'react-i18next';
 
 interface TaskListProps {
   resultRef: RefObject<HTMLDivElement | null>;
@@ -15,9 +18,10 @@ interface TaskListProps {
   onTransition: (ids: string[], status: 'active' | 'done' | 'archived') => void;
   onMarkDone: (id: string, exitDelayMs: number) => boolean;
   onRegisterPendingDoneCancellation: (cancel: (ids: string[]) => void) => void;
-  onEditReminder: (id: string, trigger: HTMLButtonElement | null) => void;
+  onEditReminder: (id: string, trigger: HTMLButtonElement | null, reminder?: ReminderRecord) => void;
   animationsEnabled: boolean;
   isSelecting: boolean;
+  reminderEditor?: { taskId: string; content: React.ReactNode } | null;
 }
 
 interface RenderedTask {
@@ -31,7 +35,8 @@ interface DeadlineEditingSession {
   returnFocusTarget: HTMLButtonElement | null;
 }
 
-export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, animationsEnabled, isSelecting }: TaskListProps) {
+export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, animationsEnabled, isSelecting, reminderEditor = null }: TaskListProps) {
+  const { t } = useTranslation();
   const {
     filteredTasks,
     toggleTimer,
@@ -40,11 +45,13 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     updateTask,
     showMore,
     state,
+    reminders,
     isViewingTaskGroup,
     returnToSavedView,
     hasBaseTasks,
     clearSearchAndFilters,
   } = useTasks();
+  const [reminderOpenedAtIso, setReminderOpenedAtIso] = React.useState(() => new Date().toISOString());
   const pendingDoneTimeoutsRef = React.useRef(new Map<string, number>());
   const [deadlineEditingSession, setDeadlineEditingSession] = React.useState<DeadlineEditingSession | null>(null);
   const [pendingDoneTasks, setPendingDoneTasks] = React.useState<Map<string, { task: Task; followingTaskIds: string[]; viewKey: string }>>(() => new Map());
@@ -65,6 +72,28 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
   const visibleTasks = filteredTasks
     .filter((task) => !visiblePendingDoneTasks.has(task.id))
     .slice(0, visibleCount);
+  const remindersByTask = React.useMemo(() => reminders.reduce<Map<string, ReminderRecord[]>>((grouped, reminder) => {
+    if (reminder.kind !== 'scheduled' || reminder.taskId === undefined) return grouped;
+    const linked = grouped.get(reminder.taskId);
+    if (linked) linked.push(reminder);
+    else grouped.set(reminder.taskId, [reminder]);
+    return grouped;
+  }, new Map()), [reminders]);
+  // One list-level refresh keeps an already-rendered schedule from claiming a
+  // past delivery. Rows do not own timers or duplicate the reminder store.
+  const reminderPresentationsByTask = React.useMemo(() => new Map(visibleTasks.map((task) => [
+    task.id,
+    getTaskReminderPresentations(task, remindersByTask.get(task.id) ?? [], reminderOpenedAtIso),
+  ])), [reminderOpenedAtIso, remindersByTask, visibleTasks]);
+  const nextReminderRefreshAt = React.useMemo(() => [...reminderPresentationsByTask.values()]
+    .flatMap((presentations) => presentations.map((presentation) => Date.parse(presentation.occurrenceAt ?? '')))
+    .filter((instant) => Number.isFinite(instant) && instant > Date.parse(reminderOpenedAtIso))
+    .reduce<number | null>((earliest, instant) => earliest === null || instant < earliest ? instant : earliest, null), [reminderOpenedAtIso, reminderPresentationsByTask]);
+  React.useEffect(() => {
+    if (nextReminderRefreshAt === null) return undefined;
+    const timeout = window.setTimeout(() => setReminderOpenedAtIso(new Date().toISOString()), Math.min(Math.max(1, nextReminderRefreshAt - Date.now()), 2_147_483_647));
+    return () => window.clearTimeout(timeout);
+  }, [nextReminderRefreshAt, reminderOpenedAtIso]);
   const handleReturn = () => {
     returnToSavedView();
     requestAnimationFrame(() => resultRef.current?.focus());
@@ -186,6 +215,23 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     onTransition([id], 'archived');
   };
 
+  const emptyStatusMessage = state.filter.status === 'done'
+    ? t('task.noCompletedTasks')
+    : state.filter.status === 'archived'
+      ? t('task.noArchivedTasks')
+      : state.filter.status === 'all'
+        ? t('task.noTasks')
+        : t('task.noActiveTasks');
+  const emptyStatusHint = !isViewingTaskGroup && !hasBaseTasks
+    ? state.filter.status === 'done'
+      ? t('task.emptyCompletedHint')
+      : state.filter.status === 'archived'
+        ? t('task.emptyArchivedHint')
+        : state.tasks.length === 0
+          ? t('task.emptyActiveHint')
+          : null
+    : null;
+
   const handleRestore = (id: string) => {
     clearPendingDone([id]);
     onTransition([id], 'active');
@@ -193,19 +239,19 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
 
   const content = renderedTasks.length === 0
     ? (
-      <div ref={resultRef} tabIndex={-1} aria-label="Task list results" className="flex flex-col items-center justify-center py-12 px-4">
+      <div ref={resultRef} tabIndex={-1} aria-label={t('plannerText.taskListResults')} className="flex flex-col items-center justify-center py-12 px-4">
         <ClipboardIcon size="lg" color="text-gray-300" className="mb-4" />
         <p className="text-gray-500 text-center">
           {isViewingTaskGroup
-            ? 'No tasks from this completion remain in Done.'
+            ? t('plannerText.noTasksFromCompletion')
             : hasBaseTasks
-              ? 'No tasks match your search or filters.'
-              : 'No tasks in this view.'}
-          {!isViewingTaskGroup && !hasBaseTasks && <><br /><span className="text-sm text-gray-400">Add a new task to get started!</span></>}
+              ? t('plannerText.noMatchingTasks')
+              : emptyStatusMessage}
+          {emptyStatusHint && <><br /><span className="text-sm text-gray-400">{emptyStatusHint}</span></>}
         </p>
         {isViewingTaskGroup && (
           <button type="button" onClick={handleReturn} className="mt-4 rounded-lg px-3 py-2 text-sm font-medium text-blue-600 hover:bg-blue-50">
-            Return to previous view
+            {t('plannerText.returnPreviousView')}
           </button>
         )}
         {!isViewingTaskGroup && hasBaseTasks && (
@@ -214,24 +260,24 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
             onClick={handleClearSearchAndFilters}
             className="mt-4 rounded-lg px-3 py-2 text-sm font-medium text-blue-600 hover:bg-blue-50"
           >
-            Clear search and filters
+            {t('plannerText.clearFilters')}
           </button>
         )}
       </div>
     )
     : (
-    <div ref={resultRef} tabIndex={-1} aria-label="Task list results" className={`${styles.list} flex-1 overflow-auto`}>
+    <div ref={resultRef} tabIndex={-1} aria-label={t('plannerText.taskListResults')} className={`${styles.list} flex-1 overflow-auto`}>
       {isViewingTaskGroup && (
         <div className="border-b border-gray-100 px-4 py-2">
           <button type="button" onClick={handleReturn} className="text-sm font-medium text-blue-600 hover:text-blue-700">
-            Return to previous view
+            {t('plannerText.returnPreviousView')}
           </button>
         </div>
       )}
       <div className="divide-y divide-gray-100">
         {renderedTasks.map(({ task, isCompleting }, index) => (
+          <React.Fragment key={task.id}>
           <TaskRow
-            key={task.id}
             task={task}
             isSelected={state.selectedIds.has(task.id)}
             isSelecting={isSelecting}
@@ -247,8 +293,11 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
             onTogglePin={onTogglePin}
             onEditDeadline={openDeadlineEditor}
             onEditReminder={onEditReminder}
+            reminderPresentations={reminderPresentationsByTask.get(task.id) ?? []}
             approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
           />
+          {reminderEditor?.taskId === task.id && <div className={styles.reminderEditorRow}>{reminderEditor.content}</div>}
+          </React.Fragment>
         ))}
       </div>
 
@@ -260,7 +309,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
             onClick={showMore}
             className="px-4 py-2 text-sm text-blue-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg"
           >
-            Show more ({filteredTasks.length - visibleCount} remaining)
+            {t('plannerText.showMore', { count: filteredTasks.length - visibleCount })}
           </button>
         </div>
       )}

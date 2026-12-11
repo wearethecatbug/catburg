@@ -34,7 +34,7 @@ export function formatLocalDateTime(instant: string | undefined): string {
 }
 
 /** Formats a canonical instant in the current viewer's local calendar. */
-export function formatTaskDate(instant: string | undefined, now = new Date()): string {
+export function formatTaskDate(instant: string | undefined, now = new Date(), language: 'en' | 'ru' = 'en'): string {
   if (!instant) return '';
   const date = new Date(instant);
   if (!Number.isFinite(date.getTime())) return '';
@@ -42,6 +42,7 @@ export function formatTaskDate(instant: string | undefined, now = new Date()): s
   const todayKey = calendarKey(now);
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   const dayKey = calendarKey(date);
-  const label = dayKey === todayKey ? 'Today' : dayKey === calendarKey(tomorrow) ? 'Tomorrow' : new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(date);
+  const locale = language === 'ru' ? 'ru-RU' : 'en-GB';
+  const label = dayKey === todayKey ? (language === 'ru' ? 'Сегодня' : 'Today') : dayKey === calendarKey(tomorrow) ? (language === 'ru' ? 'Завтра' : 'Tomorrow') : new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(date);
   return `${label}, ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }

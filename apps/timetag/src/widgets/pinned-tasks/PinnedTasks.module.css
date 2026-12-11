@@ -38,9 +38,13 @@
   gap: 0.375rem;
 }
 .navigation {
+  box-sizing: border-box;
   display: grid;
   grid-template-columns: 2.125rem minmax(2.75rem, 1fr) 2.125rem;
   width: 7rem;
+  padding: 1px;
+  border: 1px solid var(--tt-line);
+  border-radius: .5625rem;
   justify-content: space-between;
 }
 .navigation button,
@@ -60,6 +64,7 @@
   font-variant-numeric: tabular-nums;
 }
 .navigation button:disabled {
+  color: var(--tt-disabled-text, var(--tt-muted));
   cursor: default;
   opacity: 0.45;
 }
@@ -193,7 +198,8 @@
   min-width: 0;
 }
 .primaryActions {
-  flex: 0 1 13.125rem;
+  flex: 1 1 100%;
+  width: 100%;
   gap: 0.4375rem;
 }
 .quietActions {
@@ -293,7 +299,7 @@
     width: auto;
   }
   .primaryActions {
-    flex: 0 1 13.125rem;
+    flex: 1 1 100%;
   }
   .quietActions {
     flex: 0 1 auto;
@@ -343,7 +349,7 @@
 
 @container timetag-pinned-panel (min-width: 480px) {
   .primaryActions {
-    flex: 0 1 13.125rem;
+    flex: 1 1 100%;
   }
 
   .summary {

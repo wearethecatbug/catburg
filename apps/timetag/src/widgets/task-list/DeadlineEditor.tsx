@@ -4,6 +4,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import type { Task } from '@/domain/task.types';
 import { formatLocalDateTime, isCanonicalIsoTimestamp, parseLocalDateTime } from '@/domain/task.date';
 import styles from './DeadlineEditor.module.css';
+import { useTranslation } from 'react-i18next';
 
 interface DeadlineEditorProps {
   task: Task;
@@ -13,6 +14,7 @@ interface DeadlineEditorProps {
 }
 
 export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: DeadlineEditorProps) {
+  const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
@@ -39,14 +41,14 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
       // express every original UTC detail (for example, milliseconds).
       if (isCanonicalIsoTimestamp(openedTargetAt)) close();
       else {
-        setError('Enter a valid deadline date and time.');
+        setError(t('plannerText.invalidDeadline'));
         inputRef.current?.focus();
       }
       return;
     }
     const targetAt = parseLocalDateTime(draft);
     if (!inputRef.current?.checkValidity() || !targetAt) {
-      setError('Enter a valid deadline date and time.');
+      setError(t('plannerText.invalidDeadline'));
       inputRef.current?.focus();
       return;
     }
@@ -70,9 +72,9 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
     }}
   >
     <form className={styles.form} onSubmit={save}>
-      <h2 id={titleId}>Edit deadline</h2>
+      <h2 id={titleId}>{t('plannerText.editDeadlineTitle')}</h2>
       <label htmlFor={`deadline-date-${task.id}`}>
-        Deadline date and time
+        {t('plannerText.deadlineDateTime')}
         <input
           ref={inputRef}
           id={`deadline-date-${task.id}`}
@@ -88,10 +90,10 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
         />
       </label>
       {error && <p id={`deadline-error-${task.id}`} className={styles.error} role="alert">{error}</p>}
-      {!isCanonicalIsoTimestamp(task.targetAt) && <p className={styles.hint}>This older task has no saved deadline. Choose a date and time to repair it.</p>}
+      {!isCanonicalIsoTimestamp(task.targetAt) && <p className={styles.hint}>{t('plannerText.olderDeadlineHint')}</p>}
       <div className={styles.actions}>
-        <button type="button" onClick={close}>Cancel</button>
-        <button type="submit">Save</button>
+        <button type="button" onClick={close}>{t('common.cancel')}</button>
+        <button type="submit">{t('common.save')}</button>
       </div>
     </form>
   </dialog>;

@@ -3,22 +3,25 @@
 import React, { forwardRef } from 'react';
 import { useTasks } from '@/store';
 import { SearchIcon, CloseIcon } from '@/shared/icons';
+import { useTranslation } from 'react-i18next';
+import styles from './SearchInput.module.css';
 
 export const SearchInput = forwardRef<HTMLInputElement>(
   function SearchInput(_props, ref) {
     const { state, setSearch } = useTasks();
+    const { t } = useTranslation();
 
     return (
-      <div className="timetag-task-search">
+      <div className={`${styles.search} timetag-task-search`}>
         <SearchIcon size="sm" aria-hidden />
         <input
           ref={ref}
           type="text"
           value={state.searchQuery}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search tasks"
+          placeholder={t('plannerText.searchTasks')}
           className="timetag-task-search-input"
-          aria-label="Search tasks"
+          aria-label={t('plannerText.searchTasks')}
           aria-keyshortcuts="Control+K Meta+K"
         />
         {state.searchQuery && (
@@ -26,7 +29,7 @@ export const SearchInput = forwardRef<HTMLInputElement>(
             type="button"
             onClick={() => setSearch('')}
             className="timetag-task-search-clear"
-            aria-label="Clear search"
+            aria-label={t('plannerText.clearSearch')}
           >
             <CloseIcon size="sm" />
           </button>

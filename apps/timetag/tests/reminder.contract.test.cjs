@@ -140,6 +140,16 @@ test('versioned snapshots round-trip canonical reminders and rebuild task projec
   assert.equal(cleanV1.migrated, false, 'an already canonical v1 envelope is not rewritten on reload');
 });
 
+test('an older scheduled reminder without a display title remains a valid canonical record', () => {
+  const legacyScheduled = canonicalTaskSnapshot([task('task-a')], [scheduled('scheduled-before-title')]);
+  assert.equal(Object.hasOwn(legacyScheduled.reminders[0], 'title'), false, 'the fixture represents the pre-title persisted shape');
+
+  const decoded = decodeTaskStorage(JSON.stringify(legacyScheduled));
+  assert.ok(decoded, 'a durable record written before reminder titles existed still restores');
+  assert.equal(decoded.reminders[0].kind, 'scheduled');
+  assert.equal(decoded.reminders[0].title, undefined, 'compatibility preserves the absent field rather than manufacturing user text');
+});
+
 test('decoder rejects malformed or internally inconsistent reminder envelopes rather than partially loading them', () => {
   const valid = canonicalTaskSnapshot([task('task-a')], [scheduled('linked')]);
   const malformedSchedule = structuredClone(valid);

@@ -1,21 +1,22 @@
 'use client';
 
 import React, { useCallback, useEffect, useId, useState, forwardRef, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useTasks } from '@/store';
 import type { WorkspaceType, CreateTaskInput } from '@/domain/task.types';
 import {
     PlusIcon,
-    ClockIcon,
     ChevronDownIcon,
     HourglassIcon,
     CalendarIcon,
     PomodoroIcon,
+    BellIcon,
 } from '@/shared';
-import { Dropdown, DetailsPanel, PomodoroSettings, type DropdownOption } from './components';
+import { Dropdown, DeadlinePresetPicker, DetailsPanel, PomodoroPresetPicker, type DropdownOption } from './components';
 import { DurationPicker } from './components/DurationPicker';
 import styles from './AddTaskInput.module.css';
 import { parseLocalDateTime } from '@/domain/task.date';
-import { DEFAULT_WORKSPACES, getWorkspaceLabel } from '@/domain/workspaces';
+import { DEFAULT_WORKSPACES, getWorkspaceLabel, localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import type { TimerModePreferences } from '@/features/theme/useThemePreference';
 import { DEADLINE_PRESETS, formatDeadlineLocalDateTime, getVisibleDeadlinePresets, getVisibleDurationPresets, getVisiblePomodoroPresets, POMODORO_PRESETS, type DeadlinePresetId, type TimerPresetSettings } from '@/domain/timer.presets';
 
@@ -31,12 +32,16 @@ interface AddTaskInputProps {
     autoStartNewTasks: boolean;
     timerModePreferences: TimerModePreferences;
     timerPresetSettings: TimerPresetSettings;
+    /** The planner owns reminder persistence. Composer only hosts its inline form. */
+    renderReminderEditor?: (modeSelector: React.ReactNode) => React.ReactNode;
+    reminderEditorOpen?: boolean;
+    onReminderModeChange?: (active: boolean, titleDraft: string) => boolean | void;
 }
 
-const DEFAULT_DURATION_MIN = 25;
+const DEFAULT_DURATION_MIN = 30;
 
-type TimerMode = 'duration' | 'deadline' | 'pomodoro';
-type DateField = 'deadline' | 'due';
+type TimerMode = 'duration' | 'deadline' | 'pomodoro' | 'reminder';
+type DateField = 'title' | 'deadline' | 'due';
 type PomodoroDraftField = 'cycles' | 'workDurationMin' | 'shortBreakMin' | 'longBreakMin';
 type DeadlineDraft = { kind: 'untouched' } | { kind: 'explicit'; presetId?: DeadlinePresetId };
 
@@ -52,15 +57,19 @@ interface FormError {
 }
 
 export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(function AddTaskInput(
-    { defaultWorkspace, defaultDurationMin = DEFAULT_DURATION_MIN, autoStartNewTasks, timerModePreferences, timerPresetSettings },
+    { defaultWorkspace, defaultDurationMin = DEFAULT_DURATION_MIN, autoStartNewTasks, timerModePreferences, timerPresetSettings, renderReminderEditor, reminderEditorOpen = false, onReminderModeChange },
     ref,
 ) {
+    const { t } = useTranslation();
     const [value, setValue] = useState('');
     const [timerDraftContext, setTimerDraftContext] = useState<TimerDraftContext | null>(null);
     const [deadlinePresetId, setDeadlinePresetId] = useState(timerPresetSettings.deadline.defaultId);
     const [showDetails, setShowDetails] = useState(false);
     const [durationOverrideSec, setDurationOverrideSec] = useState<number | null>(null);
     const [timerMode, setTimerMode] = useState<TimerMode>('duration');
+    const [isOpeningReminder, setIsOpeningReminder] = useState(false);
+    const previousTaskModeRef = useRef<Exclude<TimerMode, 'reminder'>>('duration');
+    const restoreTaskFocusAfterReminderRef = useRef(false);
     const [deadlineDate, setDeadlineDate] = useState('');
     const [deadlineDraft, setDeadlineDraft] = useState<DeadlineDraft>({ kind: 'untouched' });
     const [dueDate, setDueDate] = useState('');
@@ -97,7 +106,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         ? deadlineOverdueOverride ?? draftTimerModePreferences.deadlineAllowOverdue
         : durationOverdueOverride ?? draftTimerModePreferences.durationAllowOverdue;
     const composerWorkspaces = [
-        ...DEFAULT_WORKSPACES.map((entry) => ({ ...entry, label: getWorkspaceLabel(entry.id, workspaceEntries) })),
+        ...DEFAULT_WORKSPACES.map((entry) => {
+            const label = getWorkspaceLabel(entry.id, workspaceEntries);
+            return { ...entry, label: localizeBuiltInWorkspaceLabel(entry.id, label, { work: t('workspace.defaultWork'), home: t('workspace.defaultHome') }) };
+        }),
         ...workspaceEntries.filter((entry) => !DEFAULT_WORKSPACES.some((base) => base.id === entry.id)),
     ];
     const requestedWorkspace = workspace ?? (defaultWorkspace && defaultWorkspace !== 'all' ? defaultWorkspace : state.workspace === 'all' ? 'work' : state.workspace);
@@ -105,11 +117,35 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         ? requestedWorkspace
         : composerWorkspaces[0]?.id ?? 'work';
     const localInputRef = useRef<HTMLInputElement | null>(null);
-    const dateInputRef = useRef<HTMLInputElement | null>(null);
+    const dateInputRef = useRef<HTMLButtonElement | null>(null);
+    const deadlinePickerRef = useRef<HTMLButtonElement | null>(null);
     const formErrorId = useId();
 
+    useEffect(() => {
+        if (timerMode !== 'reminder') {
+            if (isOpeningReminder) setIsOpeningReminder(false);
+            return;
+        }
+        if (reminderEditorOpen) {
+            if (isOpeningReminder) setIsOpeningReminder(false);
+            return;
+        }
+        if (!isOpeningReminder) {
+            restoreTaskFocusAfterReminderRef.current = true;
+            setTimerMode(previousTaskModeRef.current);
+        }
+    }, [isOpeningReminder, reminderEditorOpen, timerMode]);
+
+    useEffect(() => {
+        if (!restoreTaskFocusAfterReminderRef.current || timerMode === 'reminder') return;
+        restoreTaskFocusAfterReminderRef.current = false;
+        // The task controls remount only after the reminder form has closed.
+        // Wait for that committed layout before putting focus back into the
+        // title field, preserving the user's draft and prior timer mode.
+        requestAnimationFrame(() => localInputRef.current?.focus({ preventScroll: true }));
+    }, [timerMode]);
+
     // Dropdown states
-    const [presetOpen, setPresetOpen] = useState(false);
     const [modeOpen, setModeOpen] = useState(false);
 
     // setRef supports both function and object refs
@@ -126,7 +162,11 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     useEffect(() => {
         if (!formError) return;
 
-        dateInputRef.current?.focus();
+        if (formError.field === 'title') {
+            localInputRef.current?.focus();
+            return;
+        }
+        (formError.field === 'deadline' ? deadlinePickerRef.current : dateInputRef.current)?.focus();
     }, [formError]);
 
     const chosenDurationSec = durationOverrideSec ?? draftDefaultDurationMin * 60;
@@ -159,20 +199,20 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         setFormError((current) => current?.field === field ? null : current);
     };
 
-    const handleTimerModeChange = (mode: TimerMode) => {
+    const handleTimerModeChange = (mode: Exclude<TimerMode, 'reminder'>) => {
         preserveTimerDraftContext();
         setTimerMode(mode);
         setFormError(null);
     };
 
-    const handleDetailsTimerModeChange = (mode: TimerMode) => {
-        handleTimerModeChange(mode);
-    };
-
     const handleSubmit = (e?: React.FormEvent) => {
         if (e && typeof e.preventDefault === 'function') e.preventDefault();
+        if (timerMode === 'reminder') return;
         const title = value.trim();
-        if (!title) return;
+        if (!title) {
+            setFormError({ field: 'title', message: t('composer.titleRequired') });
+            return;
+        }
 
         // For deadline mode: use targetAt (ISO date string), no durationSec
         // For duration mode: use durationMin
@@ -190,12 +230,12 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
             : deadlineDate;
         const targetAt = timerMode === 'deadline' ? parseLocalDateTime(seededDeadlineDate) : undefined;
         const dueAt = timerMode === 'deadline' ? undefined : (dueDate ? parseLocalDateTime(dueDate) : undefined);
-        if (timerMode === 'deadline' && !targetAt) {
-            showDateFieldError('deadline', 'A valid deadline date and time is required.');
+        if (timerMode === 'deadline' && (!targetAt || new Date(targetAt).getTime() <= Date.now())) {
+            showDateFieldError('deadline', t('composer.validDeadlineRequired'));
             return;
         }
         if (dueDate && timerMode !== 'deadline' && !dueAt) {
-            showDateFieldError('due', 'Enter a valid due date and time.');
+            showDateFieldError('due', t('composer.validDueRequired'));
             return;
         }
         setFormError(null);
@@ -260,42 +300,60 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
 
     // Handle mode selection
     const onModeSelect = (mode: TimerMode) => {
-        handleTimerModeChange(mode);
+        if (mode === 'reminder') {
+            const opened = onReminderModeChange?.(true, value);
+            if (opened === false) {
+                setModeOpen(false);
+                return;
+            }
+            if (timerMode !== 'reminder') previousTaskModeRef.current = timerMode;
+            setTimerMode(mode);
+            setIsOpeningReminder(true);
+            setShowDetails(false);
+            setFormError(null);
+        } else {
+            if (timerMode === 'reminder') onReminderModeChange?.(false, value);
+            handleTimerModeChange(mode);
+        }
         setModeOpen(false);
 
-        requestAnimationFrame(() => localInputRef.current?.focus());
+        if (mode !== 'reminder') requestAnimationFrame(() => localInputRef.current?.focus());
     };
 
     // Prepare dropdown options
     const modeOptions: DropdownOption[] = [
-        { id: 'duration', label: 'Duration', icon: <HourglassIcon size="sm" /> },
-        { id: 'pomodoro', label: 'Pomodoro', icon: <PomodoroIcon size="sm" /> },
-        { id: 'deadline', label: 'Deadline', icon: <CalendarIcon size="sm" /> },
+        { id: 'duration', label: t('settingsText.mode.duration'), icon: <HourglassIcon size="sm" /> },
+        { id: 'pomodoro', label: t('settingsText.mode.pomodoro'), icon: <PomodoroIcon size="sm" /> },
+        { id: 'deadline', label: t('settingsText.mode.deadline'), icon: <CalendarIcon size="sm" /> },
+        { id: 'reminder', label: t('composer.reminderMode'), icon: <BellIcon size="sm" /> },
     ];
 
-    const deadlinePresetOptions: DropdownOption[] = visibleDeadlinePresets.map((p) => ({ id: p.id, label: p.label }));
-    const pomodoroPresetOptions: DropdownOption[] = visiblePomodoroPresets.map((p) => ({ id: p.id, label: p.label }));
-
-
-    const modeLabel = timerMode === 'duration' ? 'Duration' : timerMode === 'deadline' ? 'Deadline' : 'Pomodoro';
+    const modeLabel = timerMode === 'duration' ? t('settingsText.mode.duration') : timerMode === 'deadline' ? t('settingsText.mode.deadline') : timerMode === 'pomodoro' ? t('settingsText.mode.pomodoro') : t('composer.reminderMode');
+    const modeSelector = <Dropdown
+        id="task-mode-btn"
+        label={t('composer.timerMode')}
+        icon={null}
+        buttonContent={<><span className={styles.controlLabel}>{modeLabel}</span><ChevronDownIcon size="sm" /></>}
+        options={modeOptions}
+        selectedId={timerMode}
+        isOpen={modeOpen}
+        onToggle={() => setModeOpen((s) => !s)}
+        onSelect={(id) => onModeSelect(id as TimerMode)}
+        onClose={() => setModeOpen(false)}
+        title={t('composer.timerMode')}
+        ariaLabel={t('composer.timerModeOptions')}
+    />;
 
     const currentDeadlinePreset = DEADLINE_PRESETS.find((preset) => preset.id === deadlinePresetId);
     const currentDeadlinePresetLabel = deadlineDraft.kind === 'explicit' && !deadlineDraft.presetId
         ? deadlineDate || 'Custom'
         : currentDeadlinePreset?.label ?? 'Preset';
-    const compactDeadlinePresetLabel = deadlineDraft.kind === 'explicit' && !deadlineDraft.presetId
-        ? 'Custom'
-        : currentDeadlinePreset?.id ?? 'Preset';
-
-    const handleDeadlinePresetSelect = (id: string) => {
+    const handleDeadlinePresetSelect = (preset: typeof DEADLINE_PRESETS[number]) => {
         preserveTimerDraftContext();
-        setDeadlinePresetId(id as typeof deadlinePresetId);
-        const p = DEADLINE_PRESETS.find((x) => x.id === id);
-        if (p) {
-            setDeadlineDate(formatDeadlineLocalDateTime(p.days));
-            setDeadlineDraft({ kind: 'explicit', presetId: p.id });
-            clearDateFieldError('deadline');
-        }
+        setDeadlinePresetId(preset.id);
+        setDeadlineDate(formatDeadlineLocalDateTime(preset.days));
+        setDeadlineDraft({ kind: 'explicit', presetId: preset.id });
+        clearDateFieldError('deadline');
         requestAnimationFrame(() => localInputRef.current?.focus());
     };
 
@@ -308,18 +366,17 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         setDurationOverdueOverride(enabled);
     };
 
-    const setPomodoroOverride = (field: PomodoroDraftField, value: string) => {
-        preserveTimerDraftContext();
-        setPomodoroOverrides((current) => ({ ...current, [field]: value }));
-    };
+    // A reminder owns its own native form.  The ordinary composer remains a
+    // form so existing Enter-to-add task behavior is retained.
+    const ComposerRoot = timerMode === 'reminder' ? 'div' : 'form';
 
     return (
-        <form onSubmit={(e) => handleSubmit(e)} className={`${styles.composer} ${timerMode === 'pomodoro' ? styles.pomodoroMode : ''} space-y-2`}>
+        <ComposerRoot {...(timerMode === 'reminder' ? {} : { onSubmit: handleSubmit })} className={`${styles.composer} ${timerMode === 'pomodoro' ? styles.pomodoroMode : ''} ${timerMode === 'reminder' ? styles.reminderMode : ''} space-y-2`}>
             <div className={styles.main}>
                 {/* Title input */}
-                <div className={styles.title}>
+                {timerMode !== 'reminder' && <div className={styles.title}>
                     <label className="sr-only" htmlFor="task-title">
-                        Task title
+                        {t('composer.taskTitle')}
                     </label>
                     <input
                         id="task-title"
@@ -330,35 +387,21 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                             if (e.target.value) preserveTimerDraftContext();
                             setValue(e.target.value);
                         }}
-                        placeholder="Add something to your list..."
+                        placeholder={t('composer.addTaskPlaceholder')}
                         className="w-full rounded-lg border-0 !bg-transparent px-3 py-2.5 text-sm text-gray-700"
-                        aria-label="Add a new task"
+                        aria-label={t('composer.addTask')}
+                        aria-invalid={formError?.field === 'title'}
+                        aria-describedby={formError?.field === 'title' ? formErrorId : undefined}
                     />
-                </div>
+                </div>}
 
                 <div className={styles.actions}>
                     <div className={styles.settings}>
-                        {/* Mode dropdown */}
-                        <Dropdown
-                            id="task-mode-btn"
-                            label="Timer mode"
-                            icon={null}
-                            buttonContent={
-                                <>
-                                    <span className={styles.controlLabel}>{modeLabel}</span>
-                                    <ChevronDownIcon size="sm" />
-                                </>
-                            }
-                            options={modeOptions}
-                            selectedId={timerMode}
-                            isOpen={modeOpen}
-                            onToggle={() => setModeOpen((s) => !s)}
-                            onSelect={(id) => onModeSelect(id as TimerMode)}
-                            onClose={() => setModeOpen(false)}
-                            title="Timer mode"
-                            ariaLabel="Timer mode options"
-                        />
+                        <div className={styles.modeControl}>
+                            {timerMode !== 'reminder' && modeSelector}
+                        </div>
 
+                        <div className={styles.modeValue}>
                         {timerMode === 'duration' && (
                             <div className={styles.duration}>
                                 <DurationPicker valueSec={chosenDurationSec} presets={visibleDurationPresets} onChange={(value) => {
@@ -368,57 +411,38 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                             </div>
                         )}
 
-                        {timerMode === 'pomodoro' && (
-                            <Dropdown
-                                id="task-preset-btn"
-                                label={`Pomodoro preset: ${selectedPomodoroPreset?.label ?? 'Custom'}`}
-                                icon={<ClockIcon size="sm" />}
-                                buttonContent={<><span className={styles.controlLabel}>{selectedPomodoroPreset?.label ?? 'Custom'}</span><ChevronDownIcon size="sm" /></>}
-                                options={pomodoroPresetOptions}
-                                selectedId={selectedPomodoroPreset?.id ?? ''}
-                                isOpen={presetOpen}
-                                onToggle={() => setPresetOpen((open) => !open)}
-                                onSelect={(id) => {
-                                    const preset = POMODORO_PRESETS.find((item) => item.id === id);
-                                    if (!preset) return;
-                                    preserveTimerDraftContext();
-                                    setPomodoroOverrides({ cycles: String(preset.cycles), workDurationMin: String(preset.workDurationMin), shortBreakMin: String(preset.shortBreakMin), longBreakMin: String(preset.longBreakMin) });
-                                }}
-                                onClose={() => setPresetOpen(false)}
-                                title="Pomodoro preset"
-                                ariaLabel="Pomodoro preset options"
-                            />
-                        )}
+                        {timerMode === 'pomodoro' && <PomodoroPresetPicker
+                            presets={visiblePomodoroPresets}
+                            selectedPresetId={selectedPomodoroPreset?.id}
+                            value={{ cycles: Number(pomoCycles), workDurationMin: Number(pomoWorkMin), shortBreakMin: Number(pomoShortBreakMin), longBreakMin: Number(pomoLongBreakMin) }}
+                            onPresetSelect={(preset) => {
+                                preserveTimerDraftContext();
+                                setPomodoroOverrides({ cycles: String(preset.cycles), workDurationMin: String(preset.workDurationMin), shortBreakMin: String(preset.shortBreakMin), longBreakMin: String(preset.longBreakMin) });
+                            }}
+                            onCustomApply={(draft) => {
+                                preserveTimerDraftContext();
+                                setPomodoroOverrides({ cycles: String(draft.cycles), workDurationMin: String(draft.workDurationMin), shortBreakMin: String(draft.shortBreakMin), longBreakMin: String(draft.longBreakMin) });
+                            }}
+                        />}
 
-                        {/* Deadline Preset Button - shows ONLY in deadline mode */}
                         {timerMode === 'deadline' && (
-                            <Dropdown
-                                id="task-deadline-preset-btn"
-                                label={`Deadline preset: ${currentDeadlinePresetLabel}`}
-                                icon={<ClockIcon size="sm" />}
-                                buttonContent={
-                                    <>
-                                        <span className={`${styles.controlLabel} ${styles.presetFullLabel}`}>{currentDeadlinePresetLabel}</span>
-                                        <span className={`${styles.controlLabel} ${styles.presetCompactLabel}`}>{compactDeadlinePresetLabel}</span>
-                                        <ChevronDownIcon size="sm" />
-                                    </>
-                                }
-                                options={deadlinePresetOptions}
-                                selectedId={deadlinePresetId}
-                                isOpen={presetOpen}
-                                onToggle={() => setPresetOpen((s) => !s)}
-                                onSelect={handleDeadlinePresetSelect}
-                                onClose={() => setPresetOpen(false)}
-                                title="Deadline preset"
-                                ariaLabel="Deadline preset options"
+                            <DeadlinePresetPicker
+                                value={deadlineDate}
+                                presetId={deadlinePresetId}
+                                presetLabel={currentDeadlinePresetLabel}
+                                presets={visibleDeadlinePresets}
+                                invalid={formError?.field === 'deadline'}
+                                describedBy={formError?.field === 'deadline' ? formErrorId : undefined}
+                                triggerRef={deadlinePickerRef}
+                                onPresetSelect={handleDeadlinePresetSelect}
+                                onCustomChange={(date) => { preserveTimerDraftContext(); setDeadlineDate(date); setDeadlineDraft({ kind: 'explicit' }); clearDateFieldError('deadline'); }}
                             />
                         )}
-
+                        </div>
                     </div>
 
-                    <div className={styles.trailingActions}>
-                        {/* Calendar, workspace and optional-date controls */}
-                        <div className={`${styles.calendar} flex-shrink-0`}>
+                    {timerMode !== 'reminder' && <div className={styles.trailingActions}>
+                        <div className={`${styles.options} flex-shrink-0`}>
                             <button
                                 type="button"
                                 onClick={() => {
@@ -430,14 +454,14 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                                     event.preventDefault();
                                     setShowDetails(false);
                                 }}
-                                className="timetag-composer-calendar-trigger flex items-center gap-1 px-3 py-2 text-sm border rounded-md bg-transparent text-gray-700"
+                                className="timetag-composer-options-trigger flex items-center gap-1 px-3 py-2 text-sm border rounded-md bg-transparent text-gray-700"
                                 aria-expanded={showDetails}
                                 aria-controls="task-composer-details"
-                                aria-label={showDetails ? 'Hide calendar, workspace, and optional date' : 'Show calendar, workspace, and optional date'}
-                                title={showDetails ? 'Hide calendar controls' : 'Show calendar controls'}
+                                aria-label={showDetails ? t('composer.hideOptions') : t('composer.showOptions')}
+                                title={showDetails ? t('composer.hideOptions') : t('composer.showOptions')}
                             >
-                                <CalendarIcon size="sm" aria-hidden />
-                                <span className="sr-only">Calendar</span>
+                                <span>{t('composer.options')}</span>
+                                <ChevronDownIcon size="xs" aria-hidden />
                             </button>
                         </div>
 
@@ -445,53 +469,42 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         <div className={styles.add}>
                             <button
                                 type="submit"
-                                className="timetag-composer-add flex items-center gap-2 px-3 py-2 bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-700"
-                                aria-label="Add task"
-                                title="Add task"
+                                className={`timetag-composer-add ${styles.addButton}`}
+                                aria-label={t('composer.addTask')}
+                                title={t('composer.addTask')}
                             >
                                 <PlusIcon size="sm" />
-                                <span className={styles.addLabel}>Add</span>
+                                <span className={styles.addLabel}>{t('common.add')}</span>
                             </button>
                         </div>
-                    </div>
+                    </div>}
                 </div>
             </div>
 
-            {timerMode === 'pomodoro' && (
-                <PomodoroSettings
-                    cycles={pomoCycles}
-                    workMin={pomoWorkMin}
-                    shortBreakMin={pomoShortBreakMin}
-                    longBreakMin={pomoLongBreakMin}
-                    onCyclesChange={(value) => setPomodoroOverride('cycles', value)}
-                    onWorkMinChange={(value) => setPomodoroOverride('workDurationMin', value)}
-                    onShortBreakMinChange={(value) => setPomodoroOverride('shortBreakMin', value)}
-                    onLongBreakMinChange={(value) => setPomodoroOverride('longBreakMin', value)}
-                />
-            )}
+            {timerMode === 'reminder' && renderReminderEditor?.(modeSelector)}
 
             {/* Details panel */}
             {showDetails && (
                 <DetailsPanel
-                    timerMode={timerMode}
-                    deadlineDate={deadlineDate}
+                    timerMode={timerMode === 'reminder' ? 'duration' : timerMode}
                     dueDate={dueDate}
+                    deadlineDate={deadlineDate}
                     workspace={effectiveWorkspace}
                     workspaces={composerWorkspaces}
                     autoEnabled={autoEnabled}
                     playEnabled={playEnabled}
                     overdueEnabled={overdueEnabled}
-                    onTimerModeChange={handleDetailsTimerModeChange}
+                    onClose={() => setShowDetails(false)}
+                    onDueDateChange={(date) => {
+                        preserveTimerDraftContext();
+                        setDueDate(date);
+                        clearDateFieldError('due');
+                    }}
                     onDeadlineDateChange={(date) => {
                         preserveTimerDraftContext();
                         setDeadlineDate(date);
                         setDeadlineDraft({ kind: 'explicit' });
                         clearDateFieldError('deadline');
-                    }}
-                    onDueDateChange={(date) => {
-                        preserveTimerDraftContext();
-                        setDueDate(date);
-                        clearDateFieldError('due');
                     }}
                     onWorkspaceChange={(value) => {
                         preserveTimerDraftContext();
@@ -507,12 +520,12 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     }}
                     onOverdueEnabledChange={handleOverdueChange}
                     dateInputRef={dateInputRef}
-                    invalidField={formError?.field}
+                    invalidField={formError?.field === 'title' ? undefined : formError?.field}
                     formErrorId={formErrorId}
                 />
             )}
             {formError && <p id={formErrorId} className="text-sm text-red-600" role="alert">{formError.message}</p>}
-        </form>
+        </ComposerRoot>
     );
 });
 

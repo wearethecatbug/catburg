@@ -1,12 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { nextFutureOccurrence, type ReminderRecord, type ReminderSchedule } from '@/domain/reminder.contract';
 import type { Task } from '@/domain/task.types';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { getActivePlannerGenerationStrict, onPlannerStorageChange } from '@/features/data/planner-storage';
 import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation, type LocalAlertEvent } from './notification-events';
 import type { NotificationPreferences } from './useNotificationPreferences';
+import { reminderText } from '@/features/language/reminderResources';
 
 const VISUAL_RECEIPT_PULSE_KEY = 'timetag-local-alert-visual-receipt-pulse';
 const LEGACY_RECEIPT_KEY = 'timetag-local-alert-receipts';
@@ -154,7 +156,7 @@ function occursLater(candidate: LocalAlertEvent, current: LocalAlertEvent): bool
   return Number.isFinite(candidateAt) && Number.isFinite(currentAt) && candidateAt > currentAt;
 }
 
-export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, audio, showToast }: {
+export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, audio, showToast, onReminderFired }: {
   tasks: readonly Task[];
   reminders: readonly ReminderRecord[];
   timerTickRevision?: number;
@@ -163,7 +165,11 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   preferences: NotificationPreferences;
   audio: Pick<TimeTagAudio, 'canPlayAlert' | 'prepareAlert'>;
   showToast: (message: string) => void;
+  onReminderFired?: (reminderId: string, occurrenceId: string, occurredAt: string, snoozeConsumed: boolean) => void;
 }) {
+  const { i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const notificationText = reminderText(language).notification;
   const previousTasksRef = useRef<readonly Task[] | null>(null);
   const observedTickRef = useRef<number | undefined>(undefined);
   const openedAtRef = useRef(Date.now());
@@ -365,13 +371,13 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       if (outcome === null || outcome === 'legacy-write-failed') {
         if (systemRequested && channelAllowed('system') && !storageFailureNotifiedRef.current) {
           storageFailureNotifiedRef.current = true;
-          showToast('System notifications are temporarily unavailable because browser storage could not be used.');
+          showToast(notificationText.storageUnavailable);
         }
         return;
       }
       if (outcome === 'delivered' || outcome === 'duplicate') storageFailureNotifiedRef.current = false;
     });
-  }, [canPlayAlert, isCurrentDelivery, prepareAlert, preferences, queueTimerVisual, showToast]);
+  }, [canPlayAlert, isCurrentDelivery, notificationText.storageUnavailable, prepareAlert, preferences, queueTimerVisual, showToast]);
 
   useEffect(() => {
     const previous = previousTasksRef.current;
@@ -379,7 +385,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     previousTasksRef.current = tasks;
     observedTickRef.current = timerTickRevision;
     if (previous !== null && timerTickRevision !== undefined && timerTickRevision !== priorTick) {
-      const allEvents = deriveTimerAlertEvents(previous, tasks, timerPhaseBoundaries, durationPauseAtByTask);
+      const allEvents = deriveTimerAlertEvents(previous, tasks, timerPhaseBoundaries, durationPauseAtByTask, language);
       const selectedPhase = new Map<string, LocalAlertEvent>();
       [...allEvents].reverse().forEach((event) => {
         if (!event.id.startsWith('pomodoro-') || selectedPhase.has(event.taskId ?? '')) return;
@@ -398,7 +404,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         void deliver(event);
       });
     }
-  }, [canPlayAlert, deliver, durationPauseAtByTask, preferences.alerts, queueTimerVisual, tasks, timerTickRevision, timerPhaseBoundaries]);
+  }, [canPlayAlert, deliver, durationPauseAtByTask, language, preferences.alerts, queueTimerVisual, tasks, timerTickRevision, timerPhaseBoundaries]);
 
   useEffect(() => {
     const claimQueuedVisual = (queued: QueuedVisualEvent): Promise<boolean> => {
@@ -459,7 +465,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         const claimedTimers = presented.filter(({ queued }) => queued.event.kind !== 'reminder-due');
         const missedReminders = presented.filter(({ queued }) => queued.event.kind === 'reminder-due').length;
         claimedTimers.forEach(({ queued }) => showToast(queued.event.title));
-        if (missedReminders > 0) showToast(`Missed ${missedReminders} reminder${missedReminders === 1 ? '' : 's'}`);
+        if (missedReminders > 0) showToast(notificationText.missedReminders(missedReminders));
       });
     };
     const discardPeerVisualReceipt = (event: StorageEvent) => {
@@ -475,7 +481,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       window.removeEventListener('storage', discardPeerVisualReceipt);
       flushDeferredRemindersRef.current = () => {};
     };
-  }, [isCurrentDelivery, preferences.alerts, showToast]);
+  }, [isCurrentDelivery, notificationText, preferences.alerts, showToast]);
 
   useEffect(() => {
     const checkReminders = () => {
@@ -483,7 +489,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       const openedAtIso = new Date(openedAtRef.current).toISOString();
       const effective = reminders.flatMap((record) => {
         if (record.kind !== 'scheduled') return [];
-        const source = JSON.stringify({ id: record.id, schedule: record.schedule, enabled: record.enabled, taskId: record.taskId, state: record.remote.state, operation: record.remote.pendingOperation, issuedAt: record.remote.issuedAt });
+        const source = JSON.stringify({ id: record.id, schedule: record.schedule, enabled: record.enabled, deleted: record.deleted, snoozedUntil: record.snoozedUntil, lastFiredOccurrenceId: record.lastFiredOccurrenceId, lastFiredAt: record.lastFiredAt, snoozedForOccurrenceId: record.snoozedForOccurrenceId, snoozeConsumedOccurrenceId: record.snoozeConsumedOccurrenceId, taskId: record.taskId, state: record.remote.state, operation: record.remote.pendingOperation, issuedAt: record.remote.issuedAt });
         if (record.schedule.cadence === 'once' && consumedOnceRef.current.has(source)) return [];
         const known = localSchedulesRef.current.get(record.id);
         if (known?.source === source) return [{ ...record, schedule: known.schedule }];
@@ -492,20 +498,27 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         localSchedulesRef.current.set(record.id, { source, schedule: observation.schedule });
         return [{ ...record, schedule: observation.schedule }];
       });
-      const dueEvents = deriveDueReminderAlertEvents(effective, tasks, now);
+      const dueEvents = deriveDueReminderAlertEvents(effective, tasks, now, language);
       const staleEvents = dueEvents.filter((event) => Number.isFinite(Date.parse(event.occurredAt ?? '')) && now - Date.parse(event.occurredAt ?? '') > TIMELY_REMINDER_WINDOW_MS);
       const freshEvents = dueEvents.filter((event) => !staleEvents.includes(event));
       const advance = (event: LocalAlertEvent) => {
         const record = effective.find((candidate) => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
         const canonical = reminders.find((candidate) => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
         if (record?.kind !== 'scheduled' || canonical?.kind !== 'scheduled') return;
-        const source = JSON.stringify({ id: canonical.id, schedule: canonical.schedule, enabled: canonical.enabled, taskId: canonical.taskId, state: canonical.remote.state, operation: canonical.remote.pendingOperation, issuedAt: canonical.remote.issuedAt });
+        const source = JSON.stringify({ id: canonical.id, schedule: canonical.schedule, enabled: canonical.enabled, deleted: canonical.deleted, snoozedUntil: canonical.snoozedUntil, lastFiredOccurrenceId: canonical.lastFiredOccurrenceId, lastFiredAt: canonical.lastFiredAt, snoozedForOccurrenceId: canonical.snoozedForOccurrenceId, snoozeConsumedOccurrenceId: canonical.snoozeConsumedOccurrenceId, taskId: canonical.taskId, state: canonical.remote.state, operation: canonical.remote.pendingOperation, issuedAt: canonical.remote.issuedAt });
         if (record.schedule.cadence === 'once') { consumedOnceRef.current.add(source); return; }
-        const next = nextFutureOccurrence(record.schedule, new Date(now + 1).toISOString());
+        // `record.schedule` can be the temporary snooze instant. Recurrence
+        // must always advance from the canonical wall-clock schedule instead.
+        const recurrenceSource = canonical.snoozedUntil === event.occurredAt ? canonical.schedule : record.schedule;
+        const next = nextFutureOccurrence(recurrenceSource, new Date(now + 1).toISOString());
         if (next) localSchedulesRef.current.set(record.id, { source, schedule: next });
       };
       freshEvents.forEach((event) => {
         advance(event);
+        if (event.reminderId && event.occurredAt) {
+          const canonical = reminders.find((candidate): candidate is import('@/domain/reminder.contract').ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
+          onReminderFired?.(event.reminderId, event.id, event.occurredAt, canonical?.snoozedUntil === event.occurredAt);
+        }
         if (reminderVisual && document.visibilityState !== 'visible') hiddenReminderEventsRef.current.set(event.id, { event, claimed: false });
         void deliver(event);
       });
@@ -521,5 +534,5 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     checkReminders();
     const timer = window.setInterval(checkReminders, 1_000);
     return () => window.clearInterval(timer);
-  }, [deliver, reminderVisual, reminders, showToast, tasks]);
+  }, [deliver, language, onReminderFired, reminderVisual, reminders, showToast, tasks]);
 }

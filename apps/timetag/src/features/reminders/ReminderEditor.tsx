@@ -1,121 +1,169 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
-import type { ReminderCadence, ReminderRecord } from '@/domain/reminder.contract';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import { buildReminderSchedule, previewFutureOccurrences, type MissingDatePolicy, type ReminderCadence, type ReminderRecord } from '@/domain/reminder.contract';
 import { generateId } from '@/domain/helpers';
+import { ThemedSelect, type ThemedSelectOption } from '@/shared/ui';
+import { DateTimePicker } from '@/shared/ui/date-time/DateTimePicker';
+import { reminderText } from '@/features/language/reminderResources';
 import { buildReminderDraft } from './reminder-editor.model';
+import { futureReminderDefaults, normalizeReminderTime } from './reminder-date-time';
 import styles from './Reminders.module.css';
+
+export interface ReminderTaskOption { id: string; title: string; }
 
 interface Props {
   reminder?: ReminderRecord;
   taskId?: string;
   taskTitle?: string;
+  tasks: readonly ReminderTaskOption[];
   onSave: (record: ReminderRecord) => boolean;
   onClose: () => void;
+  /** The task composer is deliberately compact; other callers show the full inline editor. */
+  variant?: 'composer' | 'inline';
+  composerModeControl?: ReactNode;
+  formId?: string;
+  taskLinkLocked?: boolean;
 }
+
+const timeZones = ['Asia/Tashkent', 'UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo'] as const;
 
 function todayInZone(timeZone: string) {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts();
     const read = (name: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === name)?.value ?? '';
     return `${read('year')}-${read('month')}-${read('day')}`;
-  } catch {
-    return new Date().toISOString().slice(0, 10);
-  }
+  } catch { return new Date().toISOString().slice(0, 10); }
 }
 
-export function ReminderEditor({ reminder, taskId, taskTitle, onSave, onClose }: Props) {
+function isKnownTimeZone(value: string) { return timeZones.includes(value as (typeof timeZones)[number]); }
+
+export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onClose, variant = 'inline', composerModeControl, formId, taskLinkLocked = false }: Props) {
+  const { i18n } = useTranslation();
+  const text = reminderText(i18n.resolvedLanguage ?? i18n.language);
   const initial = reminder?.kind === 'scheduled' ? reminder : undefined;
+  const isComposer = variant === 'composer';
+  const initialHasFixedCalendarAnchor = initial?.schedule.cadence === 'monthly' || initial?.schedule.cadence === 'yearly';
+  const initialAnchorDate = initialHasFixedCalendarAnchor ? initial.schedule.anchorDate ?? initial.schedule.localDate : initial?.schedule.localDate;
   const defaultZone = initial?.schedule.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
-  const [date, setDate] = useState(initial?.schedule.localDate ?? todayInZone(defaultZone));
-  const [time, setTime] = useState(initial?.schedule.localTime ?? '');
+  const [newReminderDefaults] = useState(() => initial ? undefined : futureReminderDefaults(defaultZone));
+  const [title, setTitle] = useState(initial?.title ?? taskTitle ?? '');
+  const [selectedTaskId, setSelectedTaskId] = useState(initial?.taskId ?? taskId ?? '');
+  const [date, setDate] = useState(initialAnchorDate ?? newReminderDefaults?.date ?? todayInZone(defaultZone));
+  const [time, setTime] = useState(initial?.schedule.localTime ?? newReminderDefaults?.time ?? '');
   const [timeZone, setTimeZone] = useState(defaultZone);
+  const [zoneChoice, setZoneChoice] = useState(isKnownTimeZone(defaultZone) ? defaultZone : 'custom');
   const [cadence, setCadence] = useState<ReminderCadence>(initial?.schedule.cadence ?? 'once');
+  const [missingDatePolicy, setMissingDatePolicy] = useState<MissingDatePolicy>(initial?.schedule.missingDatePolicy ?? 'skip');
   const [formError, setFormError] = useState<string | null>(null);
+  const [titleError, setTitleError] = useState<string | null>(null);
   const [dateError, setDateError] = useState<string | null>(null);
   const [timeError, setTimeError] = useState<string | null>(null);
   const [zoneError, setZoneError] = useState<string | null>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLInputElement>(null);
   const timeRef = useRef<HTMLInputElement>(null);
   const zoneRef = useRef<HTMLInputElement>(null);
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const pickerRef = useRef<HTMLButtonElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
+  const headingId = useId();
   const titleId = useId();
   const dateId = useId();
   const timeId = useId();
   const zoneId = useId();
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog || dialog.open) return;
-    dialog.showModal();
-    requestAnimationFrame(() => dateRef.current?.focus());
-  }, []);
+  // Focus synchronously once the inline editor has mounted. Deferring this to
+  // a frame lets Escape close the editor before the initial-focus callback
+  // runs, which can steal the opener's restored focus.
+  useEffect(() => { titleRef.current?.focus(); }, []);
   useEffect(() => { if (formError) errorRef.current?.focus(); }, [formError]);
 
-  const submit = (event: React.FormEvent) => {
-    event.preventDefault();
-    setFormError(null);
-    setDateError(null);
-    setTimeError(null);
-    setZoneError(null);
-    if (!dateRef.current?.checkValidity() || !date) {
-      setDateError('Choose a valid date.');
-      dateRef.current?.focus();
-      return;
-    }
-    if (!timeRef.current?.checkValidity() || !time) {
-      setTimeError('Choose a valid time.');
-      timeRef.current?.focus();
-      return;
-    }
-    if (!timeZone) {
-      setZoneError('Enter an IANA time zone.');
-      zoneRef.current?.focus();
-      return;
-    }
-    try { new Intl.DateTimeFormat(undefined, { timeZone }); }
-    catch {
-      setZoneError('Enter a valid IANA time zone, for example Asia/Tashkent.');
-      zoneRef.current?.focus();
-      return;
-    }
-    const nowIso = new Date().toISOString();
+  const cadenceOptions = useMemo<readonly ThemedSelectOption[]>(() => [
+    { value: 'once', label: text.reminder.once }, { value: 'daily', label: text.reminder.daily },
+    { value: 'weekly', label: text.reminder.weekly }, { value: 'monthly', label: text.reminder.monthly },
+    { value: 'monthly-last-day', label: text.reminder.lastDayOfMonth }, { value: 'yearly', label: text.reminder.yearly },
+  ], [text]);
+  const taskOptions = useMemo<readonly ThemedSelectOption[]>(() => [
+    { value: '', label: text.reminder.noLinkedTask }, ...tasks.map((task) => ({ value: task.id, label: task.title })),
+  ], [tasks, text]);
+  const timeZoneOptions = useMemo<readonly ThemedSelectOption[]>(() => [
+    ...timeZones.map((value) => ({ value, label: value })), { value: 'custom', label: text.reminder.customTimeZone },
+  ], [text]);
+  const missingDateOptions = useMemo<readonly ThemedSelectOption[]>(() => [
+    { value: 'skip', label: cadence === 'yearly' ? text.reminder.skipMissingYear : text.reminder.skipMissingMonth },
+    { value: 'last-day', label: cadence === 'yearly' ? text.reminder.useFebruary28 : text.reminder.useLastDay },
+  ], [cadence, text]);
+  const selectedDay = Number(date.slice(8, 10));
+  const needsMissingDatePolicy = (cadence === 'monthly' && selectedDay >= 29) || (cadence === 'yearly' && date.slice(5) === '02-29');
+  const preservesExistingCalendarOccurrence = initialHasFixedCalendarAnchor && cadence === initial?.schedule.cadence && date === initialAnchorDate;
+  const scheduleLocalDate = preservesExistingCalendarOccurrence ? initial.schedule.localDate : date;
+  const scheduleAnchorDate = cadence === 'monthly' || cadence === 'yearly' ? date : undefined;
+  const preview = useMemo(() => {
+    if (!scheduleLocalDate || !time || !timeZone) return [];
+    try {
+      const nowIso = new Date().toISOString();
+      const schedule = buildReminderSchedule({ cadence, localDate: scheduleLocalDate, localTime: time, timeZone, ...(scheduleAnchorDate === undefined ? {} : { anchorDate: scheduleAnchorDate, missingDatePolicy }) }, nowIso);
+      return schedule ? previewFutureOccurrences(schedule, nowIso) : [];
+    } catch { return []; }
+  }, [cadence, missingDatePolicy, scheduleAnchorDate, scheduleLocalDate, time, timeZone]);
+
+  const submit = () => {
+    setFormError(null); setTitleError(null); setDateError(null); setTimeError(null); setZoneError(null);
+    if (!title.trim()) { setTitleError(text.reminder.missingTitle); titleRef.current?.focus(); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { setDateError(text.reminder.invalidDate); dateRef.current?.focus(); return; }
+    const normalizedTime = normalizeReminderTime(time);
+    if (!normalizedTime) { setTimeError(text.reminder.invalidTime); timeRef.current?.focus(); return; }
+    if (normalizedTime !== time) setTime(normalizedTime);
+    if (!timeZone) { setZoneError(text.reminder.missingTimeZone); zoneRef.current?.focus(); return; }
+    try { new Intl.DateTimeFormat(undefined, { timeZone }); } catch { setZoneError(text.reminder.invalidTimeZone); zoneRef.current?.focus(); return; }
     const result = buildReminderDraft({
-      id: initial?.id ?? generateId(),
-      ...(taskId !== undefined ? { taskId } : {}),
-      cadence,
-      localDate: date,
-      localTime: time,
-      timeZone,
-      nowIso,
-      idempotencyKey: generateId(),
+      id: initial?.id ?? generateId(), title, ...(selectedTaskId ? { taskId: selectedTaskId } : {}), cadence,
+      ...(cadence === 'monthly' || cadence === 'yearly' ? { missingDatePolicy } : {}), localDate: scheduleLocalDate, localTime: normalizedTime, timeZone,
+      ...(scheduleAnchorDate === undefined ? {} : { anchorDate: scheduleAnchorDate }), nowIso: new Date().toISOString(), idempotencyKey: generateId(),
     }, initial);
-    if (!result.ok) {
-      setDateError('Choose a future date and time that exists in this time zone.');
-      setTimeError('Choose a future date and time that exists in this time zone.');
-      dateRef.current?.focus();
-      return;
-    }
-    if (!onSave(result.reminder)) { setFormError('This reminder could not be saved locally.'); return; }
+    if (!result.ok) { setDateError(text.reminder.invalidFuture); dateRef.current?.focus(); return; }
+    if (!onSave(result.reminder)) { setFormError(text.reminder.saveFailed); return; }
     close();
   };
+  const close = () => { onClose(); };
 
-  const close = () => { if (dialogRef.current?.open) dialogRef.current.close(); onClose(); };
-  const cancelWithEvent = (event: React.SyntheticEvent) => { event.preventDefault(); event.stopPropagation(); close(); };
-
-  return (
-    <dialog ref={dialogRef} className={styles.editor} aria-labelledby={titleId} onCancel={cancelWithEvent} onKeyDown={(event) => { if (event.key === 'Escape') cancelWithEvent(event); }}>
-        <div className={styles.editorHeading}><h2 id={titleId}>{initial ? 'Edit reminder' : 'New reminder'}</h2><button type="button" onClick={close} aria-label="Close reminder editor">×</button></div>
-        {taskTitle ? <p className={styles.linkedTask}>Task: {taskTitle}</p> : <p className={styles.linkedTask}>Standalone reminder</p>}
-        <form onSubmit={submit} className={styles.form} noValidate>
-          <label htmlFor={dateId}>Date<input id={dateId} name="reminder-date" ref={dateRef} type="date" value={date} onChange={(event) => { setDate(event.target.value); setDateError(null); }} required aria-invalid={dateError ? true : undefined} aria-describedby={dateError ? `${dateId}-error` : undefined} /></label>{dateError && <p id={`${dateId}-error`} className={styles.error} role="alert">{dateError}</p>}
-          <label htmlFor={timeId}>Time<input id={timeId} name="reminder-time" ref={timeRef} type="time" value={time} onChange={(event) => { setTime(event.target.value); setTimeError(null); }} required aria-invalid={timeError ? true : undefined} aria-describedby={timeError ? `${timeId}-error` : undefined} /></label>{timeError && <p id={`${timeId}-error`} className={styles.error} role="alert">{timeError}</p>}
-          <label htmlFor={zoneId}>Time zone<input id={zoneId} name="reminder-time-zone" ref={zoneRef} value={timeZone} autoComplete="off" inputMode="text" spellCheck={false} onChange={(event) => { setTimeZone(event.target.value); setZoneError(null); }} required aria-invalid={zoneError ? true : undefined} aria-describedby={`${zoneId}-help${zoneError ? ` ${zoneId}-error` : ''}`} /></label><span id={`${zoneId}-help`}>Use an IANA time zone, for example Asia/Tashkent.</span>{zoneError && <p id={`${zoneId}-error`} className={styles.error} role="alert">{zoneError}</p>}
-          <label>Repeat<select name="reminder-cadence" value={cadence} onChange={(event) => { setCadence(event.target.value as ReminderCadence); setFormError(null); }}><option value="once">Once</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label>
-          {formError && <p ref={errorRef} tabIndex={-1} className={styles.error} role="alert">{formError}</p>}
-          <div className={styles.editorActions}><button type="button" onClick={close}>Cancel</button><button type="submit">Save reminder</button></div>
-        </form>
-    </dialog>
-  );
+  return <section className={`${styles.editor} ${styles.inlineEditor}${isComposer ? ` ${styles.composerEditor}` : ''}`} role="region" aria-labelledby={headingId} onKeyDown={(event) => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+  }}>
+    {!isComposer && <div className={styles.editorHeading}><h2 id={headingId}>{initial ? text.reminder.editReminder : text.reminder.newReminder}</h2><button type="button" onClick={close} aria-label={text.reminder.closeEditor}>×</button></div>}
+    {isComposer && <h2 id={headingId} className="sr-only">{initial ? text.reminder.editReminder : text.reminder.newReminder}</h2>}
+    <form id={formId} className={styles.form} aria-label={initial ? text.reminder.editReminder : text.reminder.newReminder} onSubmit={(event) => { event.preventDefault(); submit(); }} noValidate>
+      {isComposer ? <div className={styles.composerToolbar}>
+        <label className="sr-only" htmlFor={titleId}>{text.reminder.title}</label>
+        <input id={titleId} ref={titleRef} name="reminder-title" value={title} onChange={(event) => { setTitle(event.target.value); setTitleError(null); }} placeholder={text.reminder.title} required aria-invalid={titleError ? true : undefined} aria-describedby={titleError ? `${titleId}-error` : undefined} />
+        <div className={styles.composerModeControl}>{composerModeControl}</div>
+        <button type="submit">{text.reminder.saveReminder}</button>
+      </div> : <label htmlFor={titleId}>{text.reminder.title}<input id={titleId} ref={titleRef} name="reminder-title" value={title} onChange={(event) => { setTitle(event.target.value); setTitleError(null); }} required aria-invalid={titleError ? true : undefined} aria-describedby={titleError ? `${titleId}-error` : undefined} /></label>}
+      {titleError && <p id={`${titleId}-error`} className={styles.error} role="alert">{titleError}</p>}
+      <div className={styles.dateTimeFields}>
+        <div className={styles.dateField}><label htmlFor={dateId}>{text.reminder.date}<input id={dateId} name="reminder-date" ref={dateRef} type="text" inputMode="numeric" placeholder="YYYY-MM-DD" value={date} onChange={(event) => { setDate(event.target.value); setDateError(null); }} required aria-invalid={dateError ? true : undefined} aria-describedby={dateError ? `${dateId}-error` : undefined} /></label>
+          <div className={styles.themedPicker}><DateTimePicker id={`${dateId}-picker`} label={text.picker.chooseDate} value={date ? `${date}T${normalizeReminderTime(time) ?? '00:00'}` : ''} inputRef={pickerRef} invalid={Boolean(dateError)} timeZone={timeZone} precision="minute" dateOnly applyLabel={text.picker.apply} labels={text.picker} onChange={(value) => { setDate(value.slice(0, 10)); setDateError(null); }} /></div>
+        </div>
+        <label htmlFor={timeId}>{text.reminder.time}<input id={timeId} name="reminder-time" ref={timeRef} type="text" inputMode="numeric" placeholder="HH:MM" value={time} onFocus={(event) => event.currentTarget.select()} onBlur={() => { const normalized = normalizeReminderTime(time); if (normalized) setTime(normalized); }} onChange={(event) => { setTime(event.target.value); setTimeError(null); }} required aria-invalid={timeError ? true : undefined} aria-describedby={timeError ? `${timeId}-error` : undefined} /></label>
+      </div>
+      {dateError && <p id={`${dateId}-error`} className={styles.error} role="alert">{dateError}</p>}
+      {timeError && <p id={`${timeId}-error`} className={styles.error} role="alert">{timeError}</p>}
+      <details className={styles.optionalFields} open={!isComposer}>
+        <summary>{text.reminder.options}</summary>
+        <div className={styles.optionalFieldsContent}>
+          {taskLinkLocked ? <p className={styles.linkedTask}>{text.reminder.linkedTask}: {taskTitle}</p> : <label className={styles.repeat}>{text.reminder.linkedTaskOptional}<ThemedSelect ariaLabel={text.reminder.linkedTaskOptional} value={selectedTaskId} options={taskOptions} onValueChange={setSelectedTaskId} /></label>}
+          <div className={styles.selectPair}>
+            <label className={styles.repeat}>{text.reminder.timeZone}<ThemedSelect ariaLabel={text.reminder.timeZone} value={zoneChoice} options={timeZoneOptions} onValueChange={(value) => { setZoneChoice(value); if (value !== 'custom') { setTimeZone(value); setZoneError(null); } }} /></label>
+            <label className={styles.repeat}>{text.reminder.repeat}<ThemedSelect ariaLabel={text.reminder.repeat} value={cadence} options={cadenceOptions} onValueChange={(value) => { setCadence(value as ReminderCadence); setFormError(null); }} /></label>
+          </div>
+          {zoneChoice === 'custom' && <><label htmlFor={zoneId}>{text.reminder.customTimeZone}<input id={zoneId} name="reminder-time-zone" ref={zoneRef} value={timeZone} autoComplete="off" inputMode="text" spellCheck={false} onChange={(event) => { setTimeZone(event.target.value); setZoneError(null); }} required aria-invalid={zoneError ? true : undefined} aria-describedby={`${zoneId}-help${zoneError ? ` ${zoneId}-error` : ''}`} /></label><span id={`${zoneId}-help`} className={styles.help}>{text.reminder.timeZoneHelp}</span></>}{zoneError && <p id={`${zoneId}-error`} className={styles.error} role="alert">{zoneError}</p>}
+          {needsMissingDatePolicy && <label className={styles.repeat}>{cadence === 'yearly' ? text.reminder.ifDateMissingYear : text.reminder.ifDateMissingMonth}<ThemedSelect ariaLabel={cadence === 'yearly' ? text.reminder.ifDateMissingYear : text.reminder.ifDateMissingMonth} value={missingDatePolicy} options={missingDateOptions} onValueChange={(value) => setMissingDatePolicy(value as MissingDatePolicy)} /></label>}
+          {preview.length > 0 && <div className={styles.preview}><strong>{text.reminder.nextOccurrences}</strong><ol>{preview.map((occurrence) => <li key={occurrence.nextOccurrenceAt}>{new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(occurrence.nextOccurrenceAt))}</li>)}</ol></div>}
+        </div>
+      </details>
+      {formError && <p ref={errorRef} tabIndex={-1} className={styles.error} role="alert">{formError}</p>}
+      <div className={styles.editorActions}><button type="button" onClick={close}>{text.picker.cancel}</button>{!isComposer && <button type="submit">{text.reminder.saveReminder}</button>}</div>
+    </form>
+  </section>;
 }
