@@ -13,7 +13,7 @@ import { discardStagedLocalSounds } from '@/features/audio/audio-storage';
 import {
   PLANNER_PREFERENCE_KEYS,
   normalizePlannerPreferences,
-  validatePlannerPreferences,
+  normalizeStoredPlannerPreferences,
   type PortablePlannerPreferences,
 } from './backup-preferences';
 import {
@@ -137,7 +137,7 @@ function parseWorkspaces(raw: string | null): WorkspaceEntry[] | null {
 
 function preferencesFrom(values: PlannerStoredValues): PortablePlannerPreferences | null {
   const preferences = Object.fromEntries(PREFERENCE_KEYS.map((key) => [key, values[key] ?? null]));
-  return validatePlannerPreferences(preferences) ? preferences : null;
+  return normalizeStoredPlannerPreferences(preferences);
 }
 
 function taskCounts(tasks: PortableTaskSnapshot['tasks']): BackupSummary['tasks'] {

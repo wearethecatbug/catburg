@@ -139,6 +139,17 @@ function isRawPreference(value: unknown): value is string | null {
 }
 
 /**
+ * Before the language setting existed, an omitted duration meant 25 minutes.
+ * The only incompatible current projection is the old saved visibility choice
+ * that hides 30 minutes; current 30-minute defaults cannot hide themselves.
+ */
+export function hasHistoricalImplicitDurationPreference(value: unknown): boolean {
+  if (!isRecord(value) || value[DEFAULT_DURATION_STORAGE_KEY] !== null || typeof value[TIMER_PRESET_SETTINGS_STORAGE_KEY] !== 'string') return false;
+  const presets = parseJson(value[TIMER_PRESET_SETTINGS_STORAGE_KEY]);
+  return isTimerPresetSettings(presets, 25) && !isTimerPresetSettings(presets, 30);
+}
+
+/**
  * Validates only values that the current TimeTag settings owners can author.
  * Missing keys are represented by null and preserve the owners' established
  * default-on-hydration behavior.
@@ -182,6 +193,17 @@ export function normalizePlannerPreferences(value: unknown): PortablePlannerPref
     (notifications === null || isNotificationPreferences(parseJson(notifications))) &&
     (language === null || language === 'en' || language === 'ru');
   return valid ? raw : null;
+}
+
+/**
+ * Normalizes values read directly from local storage. This deliberately keeps
+ * import validation strict: only a locally observed historical projection may
+ * be reinterpreted, then the complete current representation is validated.
+ */
+export function normalizeStoredPlannerPreferences(value: unknown): PortablePlannerPreferences | null {
+  const current = normalizePlannerPreferences(value);
+  if (current || !isRecord(value) || !hasHistoricalImplicitDurationPreference(value)) return current;
+  return normalizePlannerPreferences({ ...value, [DEFAULT_DURATION_STORAGE_KEY]: '25' });
 }
 
 export function validatePlannerPreferences(value: unknown): value is PortablePlannerPreferences {

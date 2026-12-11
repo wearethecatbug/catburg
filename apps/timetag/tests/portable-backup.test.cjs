@@ -9,6 +9,7 @@ if (!globalThis.crypto) globalThis.crypto = webcrypto;
 const subjectPath = path.join(appRoot, 'src', 'features', 'data', 'portable-backup.ts');
 const {
   captureRestoreExpectation,
+  createPortableBackup,
   getPortableBackupSummary,
   replacePortableBackup,
   validatePortableBackup,
@@ -34,6 +35,8 @@ const reminderContractPath = path.join(appRoot, 'src', 'domain', 'reminder.contr
 const { createReminderCommand, createReminderContractEmulator } = loadTypeScriptModule(reminderContractPath);
 const backupPreferencesPath = path.join(appRoot, 'src', 'features', 'data', 'backup-preferences.ts');
 const { normalizePlannerPreferences } = loadTypeScriptModule(backupPreferencesPath);
+const timerPresetsPath = path.join(appRoot, 'src', 'domain', 'timer.presets.ts');
+const { getVisibleDurationPresets } = loadTypeScriptModule(timerPresetsPath);
 
 const AT = '2026-12-09T12:00:00.000Z';
 // Self-contained, short decodable MP3 fixture prepared for the isolated
@@ -194,6 +197,7 @@ function installIsolatedRestorePlatform({ failSetItem } = {}) {
       const transaction = { error: null, oncomplete: null, onabort: null, onerror: null };
       const store = {
         getAllKeys: () => request([]),
+        getAll: () => request([]),
         delete: () => {},
         put: () => {},
       };
@@ -376,6 +380,100 @@ test('legacy backup without a saved default duration restores its historical 25-
     JSON.parse(normalized['timetag-timer-preset-settings']).hiddenDurationMinutes,
     [30],
     'the user’s historical choice to hide 30 minutes survives the compatibility normalization',
+  );
+});
+
+test('the public backup producer preserves upgraded 25-minute installations after language is absent or selected later', async () => {
+  for (const language of [null, 'ru', 'en']) {
+    const platform = installIsolatedRestorePlatform();
+    try {
+      const upgraded = preferences();
+      upgraded['timetag-default-duration-minutes'] = null;
+      upgraded['timetag-language'] = language;
+      upgraded['timetag-timer-preset-settings'] = JSON.stringify({
+        hiddenDurationMinutes: [30],
+        customDurationPresets: [],
+        hiddenCustomDurationIds: [],
+        pomodoro: { defaultId: 'extended', hiddenIds: [] },
+        deadline: { defaultId: '1d', hiddenIds: [] },
+      });
+      for (const [key, value] of Object.entries(upgraded)) {
+        if (value !== null) platform.storage.setItem(key, value);
+      }
+
+      const exported = await createPortableBackup();
+      assert.equal(
+        exported.backup.planner.preferences['timetag-default-duration-minutes'],
+        '25',
+        `a pre-language installation with language ${language ?? 'unset'} keeps its historical timer default`,
+      );
+      assert.equal(
+        exported.backup.planner.preferences['timetag-language'],
+        language,
+        'the exported preference retains the user’s chosen interface language when one exists',
+      );
+      assert.deepEqual(
+        JSON.parse(exported.backup.planner.preferences['timetag-timer-preset-settings']).hiddenDurationMinutes,
+        [30],
+        'the historical visibility choice remains valid against the historical default',
+      );
+
+      const restored = await replacePortableBackup(exported.backup, captureRestoreExpectation());
+      assert.equal(restored.ok, true, 'the producer output can pass the public restore boundary');
+    } finally {
+      platform.restore();
+    }
+  }
+});
+
+test('current malformed preferences remain nonportable while a fresh missing duration keeps the 30-minute default', async () => {
+  const hiddenThirty = JSON.stringify({
+    hiddenDurationMinutes: [30],
+    customDurationPresets: [],
+    hiddenCustomDurationIds: [],
+    pomodoro: { defaultId: 'extended', hiddenIds: [] },
+    deadline: { defaultId: '1d', hiddenIds: [] },
+  });
+
+  const importedMalformed = backup();
+  importedMalformed.planner.preferences['timetag-default-duration-minutes'] = null;
+  importedMalformed.planner.preferences['timetag-language'] = null;
+  importedMalformed.planner.preferences['timetag-timer-preset-settings'] = hiddenThirty;
+  await expectRejected(importedMalformed, 'invalid-preferences');
+
+  const malformedPlatform = installIsolatedRestorePlatform();
+  try {
+    const currentMalformed = preferences();
+    currentMalformed['timetag-default-duration-minutes'] = '30';
+    currentMalformed['timetag-timer-preset-settings'] = hiddenThirty;
+    for (const [key, value] of Object.entries(currentMalformed)) {
+      if (value !== null) malformedPlatform.storage.setItem(key, value);
+    }
+    await assert.rejects(
+      createPortableBackup(),
+      /Current planner preferences cannot be exported safely/,
+      'the export producer must not reinterpret an explicit invalid current duration as a legacy profile',
+    );
+  } finally {
+    malformedPlatform.restore();
+  }
+
+  const freshPreferences = preferences();
+  freshPreferences['timetag-default-duration-minutes'] = null;
+  freshPreferences['timetag-language'] = null;
+  freshPreferences['timetag-timer-preset-settings'] = JSON.stringify({
+    hiddenDurationMinutes: [],
+    customDurationPresets: [],
+    hiddenCustomDurationIds: [],
+    pomodoro: { defaultId: 'extended', hiddenIds: [] },
+    deadline: { defaultId: '1d', hiddenIds: [] },
+  });
+  const fresh = normalizePlannerPreferences(freshPreferences);
+  assert.ok(fresh, 'a fresh current preference shape with no saved duration is valid');
+  assert.equal(fresh['timetag-default-duration-minutes'], null, 'fresh storage keeps the absence that invokes the current default');
+  assert.ok(
+    getVisibleDurationPresets(JSON.parse(fresh['timetag-timer-preset-settings']), 30).some((preset) => preset.minutes === 30),
+    'the current missing-duration default remains a visible 30-minute timer',
   );
 });
 
