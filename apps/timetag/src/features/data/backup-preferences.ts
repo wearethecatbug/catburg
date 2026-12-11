@@ -100,7 +100,7 @@ function isTimerPresetSettings(value: unknown, durationMinutes: number): boolean
 
   const customDurationPresets = value.customDurationPresets;
   const hiddenCustomDurationIds = value.hiddenCustomDurationIds;
-  if (customDurationPresets !== undefined && (!Array.isArray(customDurationPresets) || customDurationPresets.some((preset) => !isRecord(preset) || !hasOnlyKeys(preset, ['id', 'label', 'minutes']) || typeof preset.id !== 'string' || !preset.id || typeof preset.label !== 'string' || !preset.label.trim() || typeof preset.minutes !== 'number' || !Number.isFinite(preset.minutes) || preset.minutes <= 0 || preset.minutes > 525_600 || durationNumbers.has(preset.minutes) || Math.abs(preset.minutes * 10 - Math.round(preset.minutes * 10)) > 1e-8) || new Set(customDurationPresets.map((preset) => (preset as { id: string }).id)).size !== customDurationPresets.length || new Set(customDurationPresets.map((preset) => (preset as { minutes: number }).minutes)).size !== customDurationPresets.length)) return false;
+  if (customDurationPresets !== undefined && (!Array.isArray(customDurationPresets) || customDurationPresets.some((preset) => !isRecord(preset) || !hasOnlyKeys(preset, ['id', 'label', 'minutes']) || typeof preset.id !== 'string' || !preset.id || (preset.label !== undefined && (typeof preset.label !== 'string' || !preset.label.trim())) || typeof preset.minutes !== 'number' || !Number.isFinite(preset.minutes) || preset.minutes <= 0 || preset.minutes > 525_600 || durationNumbers.has(preset.minutes) || Math.abs(preset.minutes * 10 - Math.round(preset.minutes * 10)) > 1e-8) || new Set(customDurationPresets.map((preset) => (preset as { id: string }).id)).size !== customDurationPresets.length || new Set(customDurationPresets.map((preset) => (preset as { minutes: number }).minutes)).size !== customDurationPresets.length)) return false;
   const customIds = new Set((customDurationPresets ?? []).map((preset) => (preset as { id: string }).id));
   if (hiddenCustomDurationIds !== undefined && !isUniqueSubset(hiddenCustomDurationIds, customIds)) return false;
   const pomodoro = value.pomodoro;
@@ -139,6 +139,17 @@ function isRawPreference(value: unknown): value is string | null {
 }
 
 /**
+ * Before the language setting existed, an omitted duration meant 25 minutes.
+ * The only incompatible current projection is the old saved visibility choice
+ * that hides 30 minutes; current 30-minute defaults cannot hide themselves.
+ */
+export function hasHistoricalImplicitDurationPreference(value: unknown): boolean {
+  if (!isRecord(value) || value[DEFAULT_DURATION_STORAGE_KEY] !== null || typeof value[TIMER_PRESET_SETTINGS_STORAGE_KEY] !== 'string') return false;
+  const presets = parseJson(value[TIMER_PRESET_SETTINGS_STORAGE_KEY]);
+  return isTimerPresetSettings(presets, 25) && !isTimerPresetSettings(presets, 30);
+}
+
+/**
  * Validates only values that the current TimeTag settings owners can author.
  * Missing keys are represented by null and preserve the owners' established
  * default-on-hydration behavior.
@@ -152,6 +163,11 @@ export function normalizePlannerPreferences(value: unknown): PortablePlannerPref
     !Object.prototype.hasOwnProperty.call(value, LANGUAGE_STORAGE_KEY);
   if (!recognizedKeys || (!hasCurrentShape && !hasLegacyShape)) return null;
   const raw = Object.fromEntries(PLANNER_PREFERENCE_KEYS.map((key) => [key, value[key] ?? null])) as PortablePlannerPreferences;
+  // Before the language preference was added, an absent value represented the
+  // 25-minute duration default. Materialize it so legacy preset visibility is
+  // validated against the same active duration it had when exported.
+  if (hasLegacyShape && raw[DEFAULT_DURATION_STORAGE_KEY] === null)
+    raw[DEFAULT_DURATION_STORAGE_KEY] = '25';
 
   const duration = raw[DEFAULT_DURATION_STORAGE_KEY];
   const durationMinutes = duration === null ? 30 : durationValues.has(duration) ? Number(duration) : null;
@@ -177,6 +193,17 @@ export function normalizePlannerPreferences(value: unknown): PortablePlannerPref
     (notifications === null || isNotificationPreferences(parseJson(notifications))) &&
     (language === null || language === 'en' || language === 'ru');
   return valid ? raw : null;
+}
+
+/**
+ * Normalizes values read directly from local storage. This deliberately keeps
+ * import validation strict: only a locally observed historical projection may
+ * be reinterpreted, then the complete current representation is validated.
+ */
+export function normalizeStoredPlannerPreferences(value: unknown): PortablePlannerPreferences | null {
+  const current = normalizePlannerPreferences(value);
+  if (current || !isRecord(value) || !hasHistoricalImplicitDurationPreference(value)) return current;
+  return normalizePlannerPreferences({ ...value, [DEFAULT_DURATION_STORAGE_KEY]: '25' });
 }
 
 export function validatePlannerPreferences(value: unknown): value is PortablePlannerPreferences {

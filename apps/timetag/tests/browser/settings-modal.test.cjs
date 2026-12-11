@@ -388,6 +388,30 @@ test('Header theme menu uses the selected interface language for its public choi
   });
 });
 
+test('Audio settings presents its event rows and controls in Russian', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page, { section: 'General' });
+    await dialog.getByRole('combobox', { name: 'Interface language', exact: true }).click();
+    await page.getByRole('option', { name: 'Russian', exact: true }).click();
+    const localizedDialog = page.locator('#timetag-settings-panel');
+    await localizedDialog.getByRole('navigation', { name: 'Разделы настроек', exact: true })
+      .getByRole('button', { name: 'Звук', exact: true }).click();
+    await assert.doesNotReject(localizedDialog.getByRole('heading', { name: 'Звуки TimeTag', exact: true }).waitFor());
+    for (const [label, help] of [
+      ['Конец таймера', 'Когда заканчивается обычный таймер или рабочий интервал помодоро.'],
+      ['Конец перерыва', 'Когда в режиме «Помодоро» заканчивается короткий или длинный перерыв.'],
+      ['Напоминание', 'Для разовых и повторяющихся напоминаний, в том числе о задачах и сроках.'],
+    ]) {
+      const row = localizedDialog.getByRole('group', { name: label, exact: true });
+      await assert.doesNotReject(row.waitFor());
+      await assert.doesNotReject(row.getByText(help, { exact: true }).waitFor());
+      await assert.doesNotReject(row.getByRole('combobox', { name: `Звук для «${label}»`, exact: true }).waitFor());
+      await assert.doesNotReject(row.getByRole('button', { name: `Прослушать звук для «${label}»`, exact: true }).waitFor());
+      await assert.doesNotReject(row.getByLabel(`Добавить MP3 для «${label}»`, { exact: true }).waitFor());
+    }
+  });
+});
+
 test('Appearance keeps local theme, spacing, and the two Night Shift lamp entry points synchronized', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page, { section: 'Appearance' });
@@ -726,6 +750,130 @@ test('Timer Presets protects defaults, keeps mode visibility independent, and sh
     await restoredFormerDefault.check();
     assert.equal(await restoredFormerDefault.isChecked(), true);
   });
+});
+
+test('historic implicit 25-minute preferences retain their default when un-hiding 30, reloading, and exporting', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
+    let duration = dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true });
+    let visibility = dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true });
+    assert.equal(await duration.inputValue(), '25', 'the historical hidden-30 signature hydrates with its former 25-minute default');
+    const thirty = visibility.getByLabel('30 min visible', { exact: true });
+    assert.equal(await thirty.isChecked(), false, 'the saved historical visibility choice initially hides 30 minutes');
+    await thirty.check();
+    assert.equal(
+      await page.evaluate(() => window.localStorage.getItem('timetag-default-duration-minutes')),
+      '25',
+      'a settings write materializes the historical default instead of silently changing it to 30',
+    );
+    await page.waitForFunction(() => {
+      const raw = window.localStorage.getItem('timetag-timer-preset-settings');
+      return raw !== null && !JSON.parse(raw).hiddenDurationMinutes.includes(30);
+    });
+
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Timer' })).dialog;
+    duration = dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true });
+    visibility = dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true });
+    assert.equal(await duration.inputValue(), '25', 'reload retains the materialized historical default');
+    assert.equal(await visibility.getByLabel('30 min visible', { exact: true }).isChecked(), true, 'the requested visibility edit also survives reload');
+
+    const download = page.waitForEvent('download');
+    await (await dataSettings(dialog)).download.click();
+    const exported = await readDownloadedJson(await download);
+    assert.equal(exported.planner.preferences['timetag-default-duration-minutes'], '25', 'the public backup preserves the retained historical default');
+  }, {
+    initScript: () => {
+      if (localStorage.getItem('timetag-timer-preset-settings') !== null) return;
+      localStorage.setItem('timetag-timer-preset-settings', JSON.stringify({
+        hiddenDurationMinutes: [30],
+        pomodoro: { defaultId: 'extended', hiddenIds: [] },
+        deadline: { defaultId: '1d', hiddenIds: [] },
+      }));
+    },
+  });
+
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
+    assert.equal(
+      await dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true }).inputValue(),
+      '30',
+      'a fresh profile without the historical hidden-30 signature stays on the current 30-minute default',
+    );
+    assert.equal(await page.evaluate(() => window.localStorage.getItem('timetag-default-duration-minutes')), null);
+  });
+});
+
+test('custom duration labels localize only generated labels and retranslate a duplicate validation error', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
+    const custom = dialog.getByRole('group', { name: 'Custom durations', exact: true });
+    assert.equal(await custom.getByText('Imported Focus Block', { exact: true }).count(), 1, 'an imported user title is preserved verbatim');
+    const minutes = custom.getByLabel('Minutes', { exact: true });
+    await minutes.fill('90');
+    await custom.getByRole('button', { name: 'Add duration', exact: true }).click();
+    await assert.doesNotReject(custom.getByText('90 min', { exact: true }).waitFor());
+
+    await minutes.fill('90');
+    await custom.getByRole('button', { name: 'Add duration', exact: true }).click();
+    const error = custom.getByRole('alert');
+    assert.equal(await error.innerText(), 'This duration is already in the list.');
+
+    await selectSettingsSection(dialog, 'General');
+    await dialog.getByRole('combobox', { name: 'Interface language', exact: true }).click();
+    await page.getByRole('option', { name: 'Russian', exact: true }).click();
+    const localized = page.locator('#timetag-settings-panel');
+    await localized.getByRole('navigation', { name: 'Разделы настроек', exact: true }).getByRole('button', { name: 'Таймеры', exact: true }).click();
+    await localized.getByRole('tablist', { name: 'Настройки таймера', exact: true }).getByRole('tab', { name: 'Таймер', exact: true }).click();
+    const localizedCustom = localized.getByRole('group', { name: 'Свои варианты времени', exact: true });
+    await assert.doesNotReject(localizedCustom.getByText('90 мин', { exact: true }).waitFor());
+    assert.equal(await localizedCustom.getByText('Imported Focus Block', { exact: true }).count(), 1, 'locale changes never overwrite imported user titles');
+    assert.equal(await localizedCustom.getByRole('alert').innerText(), 'Такое время уже есть в списке.', 'the existing duplicate error is derived from the active locale');
+  }, {
+    initScript: () => localStorage.setItem('timetag-timer-preset-settings', JSON.stringify({
+      hiddenDurationMinutes: [10, 25, 45],
+      customDurationPresets: [{ id: 'imported-title', label: 'Imported Focus Block', minutes: 12.5 }],
+      hiddenCustomDurationIds: [],
+      pomodoro: { defaultId: 'extended', hiddenIds: [] },
+      deadline: { defaultId: '1d', hiddenIds: [] },
+    })),
+  });
+});
+
+test('a Settings-created fractional custom duration remains selected and creates a whole-second 4:06 task', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
+    const custom = dialog.getByRole('group', { name: 'Custom durations', exact: true });
+    await custom.getByLabel('Minutes', { exact: true }).fill('4.1');
+    await custom.getByRole('button', { name: 'Add duration', exact: true }).click();
+    await assert.doesNotReject(custom.getByText('4.1 min', { exact: true }).waitFor());
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    const durationTrigger = page.getByRole('button', { name: /^Change timer duration \(/ });
+    await durationTrigger.click();
+    const fractionalPreset = page.getByRole('button', { name: '4.1 min', exact: true });
+    assert.equal(await fractionalPreset.getAttribute('aria-pressed'), 'false', 'the unselected custom duration is not marked active');
+    await fractionalPreset.click();
+
+    await durationTrigger.click();
+    assert.equal(await fractionalPreset.getAttribute('aria-pressed'), 'true', 'the picker compares the selected custom duration by its rounded whole seconds');
+    await page.keyboard.press('Escape');
+
+    const title = 'Rounded 4.1-minute custom task';
+    await composerTaskTitleControl(page).fill(title);
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    const row = visibleTaskRow(page, title);
+    await assert.doesNotReject(row.waitFor());
+    assert.match(await row.innerText(), /\b4:06\b/, 'the visible task clock is 246 seconds, not the truncated 4:05');
+
+    const stored = await page.evaluate((taskTitle) => {
+      const snapshot = JSON.parse(localStorage.getItem('timetag-tasks') ?? '{"tasks":[]}');
+      return snapshot.tasks.find((task) => task.title === taskTitle) ?? null;
+    }, title);
+    assert.ok(stored, 'the created task is persisted through the public task form');
+    assert.equal(stored.originalDurationSec, 246);
+    assert.equal(stored.remainingSec, 246);
+  }, { clock: true });
 });
 
 test('Timer Presets snapshots a titled composer until submission, then seeds the next draft', async () => {
@@ -1289,7 +1437,10 @@ test('Animations chooses the approved completion receipt interval without delayi
       await page.emulateMedia({ reducedMotion: scenario.reducedMotion });
       const title = `Motion matrix ${scenario.name}`;
       const row = await createActiveTask(page, title);
-      await page.clock.pauseAt(await page.evaluate(() => Date.now()));
+      // Browser work between the page-time read and pause request can advance
+      // a fake clock under CPU load. Freeze at a bounded future instant while
+      // retaining the exact receipt-duration assertions below.
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 60_000));
       await row.getByRole('button', { name: 'Mark as done', exact: true }).evaluate((button) => button.click());
 
       assert.match(await doneStatusControl(page).innerText(), /1/, `${scenario.name}: task is completed immediately`);

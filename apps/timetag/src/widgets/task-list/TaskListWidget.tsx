@@ -92,6 +92,10 @@ export function TaskListWidget() {
   const [reminderActionError, setReminderActionError] = useState<string | null>(null);
   const newReminderRef = useRef<HTMLButtonElement>(null);
   const isSelecting = isExplicitlySelecting || hasSelection;
+  const handleSettingsVisibilityChange = useCallback((open: boolean) => {
+    setSettingsOpen(open);
+    if (open) setIsFilterOpen(false);
+  }, []);
   const { toasts, showToast, removeToast } = useToast();
   const { preferences: notificationPreferences, update: updateNotificationPreferences } = useNotificationPreferences();
   const audio = useTimeTagAudio();
@@ -416,7 +420,7 @@ export function TaskListWidget() {
 
   // Keyboard shortcuts
   useKeyboardShortcuts({
-    enabled: screen === 'tasks',
+    enabled: screen === 'tasks' && !isSettingsOpen,
     onAddFocus: () => addInputRef.current?.focus(),
     onSearchFocus: () => searchInputRef.current?.focus(),
     onSearchClear: () => {
@@ -641,7 +645,7 @@ export function TaskListWidget() {
         onAnimationsChange={selectAnimations}
         onNightShiftLampChange={selectNightShiftLamp}
         onNotificationPreferencesChange={updateNotificationPreferences}
-        onSettingsVisibilityChange={setSettingsOpen}
+        onSettingsVisibilityChange={handleSettingsVisibilityChange}
       >
         <nav className={`${styles.sectionNavigation} timetag-navigation-shell`} aria-label={sectionCopy.navigationLabel}>
           <div className={styles.sectionControls}>

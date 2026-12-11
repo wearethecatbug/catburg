@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LanguagePicker } from '@/features/language';
 
@@ -13,11 +13,12 @@ interface GeneralSettingsProps {
 /** Settings backed by existing device or planner preferences only. */
 export function GeneralSettings({ autoStartNewTasks, onAutoStartNewTasksChange, onOpenWorkspaces }: GeneralSettingsProps) {
   const { t } = useTranslation();
-  const deviceTimeZone = useMemo(() => {
+  const [deviceTimeZone, setDeviceTimeZone] = useState('UTC');
+  useEffect(() => {
     try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      setDeviceTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
     } catch {
-      return 'UTC';
+      setDeviceTimeZone('UTC');
     }
   }, []);
 

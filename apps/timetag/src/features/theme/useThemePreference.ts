@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { DEFAULT_TIMER_PRESET_SETTINGS, DURATION_PRESETS, normalizeTimerPresetSettings, type TimerPresetSettings } from '@/domain/timer.presets';
+import { hasHistoricalImplicitDurationPreference } from '@/features/data/backup-preferences';
 import {
   onPlannerStorageChange,
   readPlannerSnapshot,
@@ -190,10 +191,11 @@ export function useThemePreference() {
       setAppearance(isAppearance(storedAppearance) ? storedAppearance : DEFAULT_APPEARANCE);
       setDensity(isDensity(storedDensity) ? storedDensity : DEFAULT_DENSITY);
       setNightShiftLampOn(parseLamp(storedLamp));
-      setDefaultDurationMin(parseDefaultDuration(storedDuration));
+      const defaultDurationMin = hasHistoricalImplicitDurationPreference(stored) ? 25 : parseDefaultDuration(storedDuration);
+      setDefaultDurationMin(defaultDurationMin);
       setAutoStartNewTasks(parseAutoStartNewTasks(storedAutoStartNewTasks));
       setTimerModePreferences(parseTimerModePreferences(storedTimerModePreferences));
-      setTimerPresetSettings(parseTimerPresetSettings(stored[TIMER_PRESET_SETTINGS_STORAGE_KEY], parseDefaultDuration(storedDuration)));
+      setTimerPresetSettings(parseTimerPresetSettings(stored[TIMER_PRESET_SETTINGS_STORAGE_KEY], defaultDurationMin));
       setAnimations(parseAnimations(stored[ANIMATIONS_STORAGE_KEY]));
     };
 
@@ -250,7 +252,11 @@ export function useThemePreference() {
   const selectTimerPresetSettings = useCallback((nextSettings: TimerPresetSettings) => {
     const normalized = normalizeTimerPresetSettings(nextSettings, defaultDurationMin);
     setTimerPresetSettings(normalized);
-    writePreferences({ [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(normalized) });
+    const stored = readPlannerSnapshot(THEME_PREFERENCE_KEYS);
+    writePreferences({
+      ...(hasHistoricalImplicitDurationPreference(stored) ? { [DEFAULT_DURATION_STORAGE_KEY]: '25' } : {}),
+      [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(normalized),
+    });
   }, [defaultDurationMin]);
 
   return {

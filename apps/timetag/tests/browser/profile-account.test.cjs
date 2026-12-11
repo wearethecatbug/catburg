@@ -217,7 +217,7 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
       && response.status() === 202);
     await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
     await firstRegistration;
-    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
     const firstMessage = verificationMessage();
     registeredAccountId = firstMessage.accountId;
     assert.equal(trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length, 1, 'first registration emits exactly one private message');
@@ -227,7 +227,7 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
       && response.status() === 202);
     await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
     await duplicateRegistration;
-    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
     assert.equal(
       trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length,
       1,
@@ -236,9 +236,9 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
     const verificationRequest = page.waitForResponse((response) => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/account/verification/request'
       && response.status() === 202);
-    await dialog.getByRole('button', { name: 'Request verification email', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Request verification link', exact: true }).click();
     await verificationRequest;
-    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
     outboxCountAfterVerificationRequest = trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length;
 
     // The exact 202 response, rendered status, and disposable outbox receipt
@@ -294,8 +294,8 @@ test('Account renders fixture-only unavailable, unverified, and signed-out sourc
     let currentCalls = 0;
     await page.route('**/api/account/current', async (route) => {
       currentCalls += 1;
-      if (currentCalls === 1) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: { id: 'fixture-account', email: 'unverified@example.test', emailVerified: false } }) });
-      if (currentCalls === 2) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'unavailable' }) });
+      if (currentCalls <= 2) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: { id: 'fixture-account', email: 'unverified@example.test', emailVerified: false } }) });
+      if (currentCalls <= 4) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'unavailable' }) });
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
     });
 
@@ -308,8 +308,31 @@ test('Account renders fixture-only unavailable, unverified, and signed-out sourc
     await unavailableDialog.getByRole('button', { name: 'Try again', exact: true }).click();
     await assert.doesNotReject(unavailableDialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
   }, {
-    expectedResponses: [['GET /api/account/current 503', 1]],
-    expectedConsoleErrors: [['/api/account/current 503', 1]],
+    expectedResponses: [['GET /api/account/current 503', 2]],
+    expectedConsoleErrors: [['/api/account/current 503', 2]],
+  });
+});
+
+test('opening Profile refreshes a cached account session without a window-focus event', async () => {
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      const account = currentCalls === 1
+        ? { id: 'expired-fixture', email: 'expired@example.test', emailVerified: true }
+        : null;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account }) });
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    await assert.doesNotReject(page.getByRole('button', { name: 'Profile', exact: true }).waitFor());
+    assert.equal(currentCalls, 1, 'the header owns the initial current-account request');
+
+    const profile = await openReadyProfileFromHeader(page);
+    await assert.doesNotReject(profile.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
+    assert.equal(currentCalls, 2, 'opening the Profile surface refreshes the authoritative account without waiting for a window focus event');
+    assert.equal(await profile.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('expired@example.test') ?? false), false, 'the expired cached account is not rendered after the open-time refresh');
   });
 });
 
@@ -403,16 +426,18 @@ test('signed-out Account focus refresh keeps an in-progress credential draft and
     const refreshSettled = new Promise((resolve) => { notifyRefreshSettled = resolve; });
     await page.route('**/api/account/current', async (route) => {
       currentCalls += 1;
-      if (currentCalls === 2) {
+      if (currentCalls === 3) {
         notifyRefreshStarted();
         await delayedRefresh;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
+        notifyRefreshSettled();
+        return;
       }
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
-      if (currentCalls === 2) notifyRefreshSettled();
     });
     const dialog = await openAccount(page);
     await assert.doesNotReject(dialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
-    assert.equal(currentCalls, 1, 'opening a fresh Profile uses the initial header account read instead of refetching');
+    assert.equal(currentCalls, 2, 'opening a fresh Profile refreshes the account after the initial header read');
     const email = dialog.getByLabel('Email', { exact: true });
     const password = dialog.getByLabel('Password', { exact: true });
     await email.fill('fixture-focus@example.test');
@@ -421,7 +446,7 @@ test('signed-out Account focus refresh keeps an in-progress credential draft and
 
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await refreshStarted;
-    assert.equal(currentCalls, 2, 'the signed-out focus refresh reaches one delayed authoritative current-account read');
+    assert.equal(currentCalls, 3, 'the signed-out focus refresh reaches one delayed authoritative current-account read');
     assert.equal(await email.inputValue(), 'fixture-focus@example.test', 'focus refresh preserves the in-progress email draft');
     assert.equal(await password.inputValue(), 'draft-password-not-submitted', 'focus refresh preserves the in-progress password draft');
     assert.equal(await password.evaluate((element) => document.activeElement === element), true, 'focus refresh preserves password-field focus');
@@ -464,13 +489,13 @@ test('fixture-only resend recovers from one bounded source failure without anoth
     await dialog.getByLabel('Email', { exact: true }).fill('fixture-unverified@example.test');
     await dialog.getByLabel('Password', { exact: true }).fill('fixture-resend-password');
     await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
-    await assert.doesNotReject(dialog.getByRole('button', { name: 'Request verification email', exact: true }).waitFor());
-    await dialog.getByRole('button', { name: 'Request verification email', exact: true }).click();
+    await assert.doesNotReject(dialog.getByRole('button', { name: 'Request verification link', exact: true }).waitFor());
+    await dialog.getByRole('button', { name: 'Request verification link', exact: true }).click();
     await requestStarted;
-    assert.equal(await dialog.getByRole('button', { name: 'Request verification email', exact: true }).count(), 0, 'resend is unavailable while its request is deferred');
+    assert.equal(await dialog.getByRole('button', { name: 'Request verification link', exact: true }).count(), 0, 'resend is unavailable while its request is deferred');
     releaseRequest();
     await assert.doesNotReject(dialog.locator('#timetag-profile-error').waitFor());
-    const retry = dialog.getByRole('button', { name: 'Request verification email', exact: true });
+    const retry = dialog.getByRole('button', { name: 'Request verification link', exact: true });
     await assert.doesNotReject(retry.waitFor());
     assert.equal(await retry.isDisabled(), false, 'a bounded resend error leaves a direct retry available');
     const retryResponse = page.waitForResponse((response) => response.request().method() === 'POST'
@@ -478,7 +503,7 @@ test('fixture-only resend recovers from one bounded source failure without anoth
       && response.status() === 202);
     await retry.click();
     await retryResponse;
-    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
     assert.equal(registerPosts, 1, 'retrying verification does not submit registration again');
     assert.deepEqual(resendPayloads, [
       { email: 'fixture-unverified@example.test' },
@@ -490,7 +515,65 @@ test('fixture-only resend recovers from one bounded source failure without anoth
   });
 });
 
-test('a delayed stale account response cannot replace a reopened Account panel in the same document', async () => {
+test('an email-only verification resend remains explicit after Account is reopened without registering again', async () => {
+  await withPage(async ({ page }) => {
+    let registerPosts = 0;
+    let releaseResend;
+    let notifyResendStarted;
+    let notifyResendSettled;
+    const resendPayloads = [];
+    const delayedResend = new Promise((resolve) => { releaseResend = resolve; });
+    const resendStarted = new Promise((resolve) => { notifyResendStarted = resolve; });
+    const resendSettled = new Promise((resolve) => { notifyResendSettled = resolve; });
+    const email = 'reopen-resend@example.test';
+
+    await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
+    await page.route('**/api/account/register', (route) => {
+      registerPosts += 1;
+      return route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ state: 'verification-required' }) });
+    });
+    await page.route('**/api/account/verification/request', async (route) => {
+      resendPayloads.push(route.request().postDataJSON());
+      notifyResendStarted();
+      await delayedResend;
+      await route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ state: 'verification-request-accepted' }) });
+      notifyResendSettled();
+    });
+
+    const firstOpen = await openAccount(page);
+    const firstTabs = firstOpen.getByRole('tablist', { name: 'Open profile', exact: true });
+    await firstTabs.getByRole('tab', { name: 'Sign up', exact: true }).click();
+    await firstOpen.getByLabel('Name', { exact: true }).fill('Reopen resend');
+    await firstOpen.getByLabel('Email', { exact: true }).fill(email);
+    await firstOpen.getByLabel('Password', { exact: true }).fill('reopen-resend-password');
+    await firstOpen.getByRole('button', { name: 'Create account', exact: true }).click();
+    await assert.doesNotReject(firstOpen.getByRole('button', { name: 'Request verification link', exact: true }).waitFor());
+    assert.equal(registerPosts, 1, 'the fixture account is registered exactly once before the Settings session closes');
+    await firstOpen.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await firstOpen.waitFor({ state: 'hidden' });
+
+    const reopened = await reopenAccount(page);
+    const reopenedTabs = reopened.getByRole('tablist', { name: 'Open profile', exact: true });
+    await reopenedTabs.getByRole('tab', { name: 'Sign up', exact: true }).click();
+    const reopenedEmail = reopened.getByLabel('Email', { exact: true });
+    assert.equal(resendPayloads.length, 0, 'reopening Account never sends a verification request automatically');
+    await reopenedEmail.fill(email);
+    const resend = reopened.getByRole('button', { name: 'Request verification link', exact: true });
+    await assert.doesNotReject(resend.waitFor({ timeout: 2000 }));
+    await resend.click();
+    await resendStarted;
+    const requesting = reopened.getByRole('button', { name: 'Requesting…', exact: true });
+    await assert.doesNotReject(requesting.waitFor());
+    assert.equal(await requesting.isDisabled(), true, 'the explicit email-only resend is pending until its own response settles');
+    assert.equal(registerPosts, 1, 'email-only resend never submits registration again');
+    releaseResend();
+    await resendSettled;
+    await assert.doesNotReject(reopened.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
+    assert.deepEqual(resendPayloads, [{ email }], 'the reopened resend sends only the requested email');
+  });
+});
+
+test('a delayed stale account response cannot replace a freshly opened Account panel', async () => {
   await withPage(async ({ page }) => {
     let currentCalls = 0;
     let releaseStale;
@@ -504,16 +587,45 @@ test('a delayed stale account response cannot replace a reopened Account panel i
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
     });
     const dialog = await openAccount(page);
-    await assert.doesNotReject(dialog.getByText('Checking your account…', { exact: true }).waitFor());
-    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
-    await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
-    const reopenedDialog = await reopenAccount(page);
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await assert.doesNotReject(reopenedDialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
-    assert.equal(currentCalls, 2, 'the reopened panel receives one newer focus refresh before the stale startup response settles');
+    await assert.doesNotReject(dialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
+    assert.equal(currentCalls, 2, 'opening Account receives a newer authoritative response before the delayed initial response settles');
     releaseStale();
     await page.waitForTimeout(50);
-    assert.equal(await reopenedDialog.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('stale@example.test') ?? false), false, 'stale account data does not replace the reopened panel identity');
+    assert.equal(await dialog.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('stale@example.test') ?? false), false, 'stale account data does not replace the freshly opened panel identity');
+  });
+});
+
+test('closing during a delayed Profile refresh leaves the next account opening authoritative', async () => {
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    let releaseClosedRefresh;
+    const closedRefresh = new Promise((resolve) => { releaseClosedRefresh = resolve; });
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      if (currentCalls === 1) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: { id: 'cached', email: 'cached@example.test', emailVerified: true } }) });
+      }
+      if (currentCalls === 2) {
+        await closedRefresh;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: { id: 'stale', email: 'stale-after-close@example.test', emailVerified: true } }) });
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const profile = await openReadyProfileFromHeader(page);
+    await assert.doesNotReject(profile.getByText('Checking your account…', { exact: true }).waitFor());
+    await profile.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await assert.doesNotReject(profile.waitFor({ state: 'hidden' }));
+
+    const reopened = await reopenAccount(page);
+    await assert.doesNotReject(reopened.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
+    assert.equal(currentCalls, 3, 'reopening while the closed refresh is pending starts a newer authoritative account read');
+
+    releaseClosedRefresh();
+    await page.waitForTimeout(50);
+    assert.equal(await reopened.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('stale-after-close@example.test') ?? false), false, 'the response that resolved after Settings closed cannot overwrite the newer signed-out account state');
   });
 });
 

@@ -116,8 +116,8 @@ export function AppearanceSettings({
           </fieldset>
         </div>
         <div className={`${styles.densityPreview} ${density === 'compact' ? styles.compact : ''}`} role="group" aria-label={text('densityPreview', { density: density === 'compact' ? text('compact') : text('comfortable') })}>
-          <div><span>{text('sampleSprintUpdate')}</span><time dateTime="PT15M">15m</time></div>
-          <div><span>{text('sampleDesignNotes')}</span><time dateTime="PT30M">30m</time></div>
+          <div><span>{text('sampleSprintUpdate')}</span><time dateTime="PT15M">{text('previewMinutes', { count: '15' })}</time></div>
+          <div><span>{text('sampleDesignNotes')}</span><time dateTime="PT30M">{text('previewMinutes', { count: '30' })}</time></div>
         </div>
         <label className={styles.switchRow}>
           <span className={styles.switchCopy}>

@@ -4,7 +4,15 @@ export interface DurationPreset {
   minutes: number;
   label: string;
 }
-export interface CustomDurationPreset extends DurationPreset { id: string; }
+/**
+ * A missing label is a generated duration, displayed in the current locale.
+ * Older or imported labels remain user-authored values and are preserved.
+ */
+export interface CustomDurationPreset {
+  id: string;
+  minutes: number;
+  label?: string;
+}
 
 export interface PomodoroPreset {
   id: 'classic' | 'focus' | 'extended' | 'quick';
@@ -76,12 +84,12 @@ function normalizedCustomDurations(value: unknown): CustomDurationPreset[] {
   const ids = new Set<string>();
   const minutes = new Set<number>(durationSet);
   return value.flatMap((entry) => {
-    if (!object(entry) || typeof entry.id !== 'string' || typeof entry.label !== 'string' || typeof entry.minutes !== 'number') return [];
-    const label = entry.label.trim().slice(0, 40);
+    if (!object(entry) || typeof entry.id !== 'string' || typeof entry.minutes !== 'number') return [];
+    const label = typeof entry.label === 'string' ? entry.label.trim().slice(0, 40) : undefined;
     const normalizedMinutes = Math.round(entry.minutes * 10) / 10;
-    if (!entry.id || ids.has(entry.id) || minutes.has(normalizedMinutes) || !label || !Number.isFinite(entry.minutes) || Math.abs(entry.minutes * 10 - Math.round(entry.minutes * 10)) > 1e-8 || normalizedMinutes <= 0 || normalizedMinutes > 525_600) return [];
+    if (!entry.id || ids.has(entry.id) || minutes.has(normalizedMinutes) || (typeof entry.label === 'string' && !label) || !Number.isFinite(entry.minutes) || Math.abs(entry.minutes * 10 - Math.round(entry.minutes * 10)) > 1e-8 || normalizedMinutes <= 0 || normalizedMinutes > 525_600) return [];
     ids.add(entry.id); minutes.add(normalizedMinutes);
-    return [{ id: entry.id, label, minutes: normalizedMinutes }];
+    return [{ id: entry.id, ...(label ? { label } : {}), minutes: normalizedMinutes }];
   });
 }
 export function normalizeTimerPresetSettings(raw: unknown, activeDurationMinutes: number): TimerPresetSettings {

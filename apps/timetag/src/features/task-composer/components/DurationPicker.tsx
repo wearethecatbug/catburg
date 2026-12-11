@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { CheckIcon, ChevronDownIcon, CloseIcon, TimerIcon } from '@/shared';
 import { Dropdown } from '@/shared/ui/Dropdown';
+import { resolvePlannerPortalHost } from '@/shared/ui/useMenuPlacement';
 import { DURATION_PRESETS } from '@/domain/timer.presets';
 import styles from './DurationPicker.module.css';
 
@@ -31,7 +32,7 @@ const PRESETS = [
 const builtInDurationMinutes = new Set(DURATION_PRESETS.map((preset) => preset.minutes));
 
 function toDraft(valueSec: number): DurationDraft {
-    const wholeSeconds = Math.max(0, valueSec);
+    const wholeSeconds = Math.round(Math.max(0, valueSec));
     const days = Math.floor(wholeSeconds / 86_400);
     const hours = Math.floor((wholeSeconds % 86_400) / 3_600);
     const minutes = Math.round((((wholeSeconds % 3_600) / 60) + Number.EPSILON) * 10) / 10;
@@ -96,6 +97,7 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
         hours: useRef<HTMLInputElement | null>(null),
         minutes: useRef<HTMLInputElement | null>(null),
     };
+    const selectedValueSec = Math.round(Math.max(0, valueSec));
     const localizedDuration = (seconds: number, compact = false) => {
         const value = Math.max(0, seconds);
         const days = Math.floor(value / 86_400);
@@ -109,7 +111,7 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
     };
     const label = localizedDuration(valueSec);
     const compactLabel = localizedDuration(valueSec, true);
-    const resolvedPresets = (suppliedPresets?.map((preset) => ({ label: preset.label, valueSec: preset.minutes * 60, isBuiltIn: builtInDurationMinutes.has(preset.minutes) })) ?? PRESETS.map((preset) => ({ ...preset, isBuiltIn: true }))).map((preset) => ({
+    const resolvedPresets = (suppliedPresets?.map((preset) => ({ label: preset.label, valueSec: Math.round(preset.minutes * 60), isBuiltIn: builtInDurationMinutes.has(preset.minutes) })) ?? PRESETS.map((preset) => ({ ...preset, isBuiltIn: true }))).map((preset) => ({
         ...preset,
         label: preset.isBuiltIn ? localizedDuration(preset.valueSec) : preset.label,
     }));
@@ -123,7 +125,7 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
     }, []);
 
     useEffect(() => {
-        setPortalRoot(triggerLabelRef.current?.closest<HTMLElement>('.timetag-shell') ?? document.body);
+        setPortalRoot(resolvePlannerPortalHost(triggerLabelRef.current));
     }, [isCompact]);
 
     useLayoutEffect(() => {
@@ -144,7 +146,7 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
         if (restoreFocus) restoreTriggerFocus();
     };
     const apply = (nextValueSec: number) => {
-        onChange(nextValueSec);
+        onChange(Math.round(nextValueSec));
         close(true);
     };
     const applyCustom = () => {
@@ -213,11 +215,11 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
                         <button
                             key={preset.valueSec}
                             type="button"
-                            className={valueSec === preset.valueSec ? styles.selected : undefined}
-                            aria-pressed={valueSec === preset.valueSec}
+                            className={selectedValueSec === preset.valueSec ? styles.selected : undefined}
+                            aria-pressed={selectedValueSec === preset.valueSec}
                             onClick={() => apply(preset.valueSec)}
                         >
-                            {preset.label}{valueSec === preset.valueSec && <CheckIcon size="xs" aria-hidden />}
+                            {preset.label}{selectedValueSec === preset.valueSec && <CheckIcon size="xs" aria-hidden />}
                         </button>
                     ))}
                 </div>
