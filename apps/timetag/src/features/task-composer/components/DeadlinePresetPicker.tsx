@@ -13,6 +13,8 @@ interface Props {
   value: string;
   presetId: DeadlinePresetId;
   presetLabel: string;
+  /** The composer owns selection origin so a reset cannot leave stale local Custom state. */
+  customSelected: boolean;
   presets: readonly DeadlinePreset[];
   invalid?: boolean;
   describedBy?: string;
@@ -36,16 +38,15 @@ function summary(value: string, t: (key: string, options?: Record<string, unknow
 }
 
 /** Keeps exact deadline selection inside the preset workflow, separate from task Options. */
-export function DeadlinePresetPicker({ value, presetId, presetLabel, presets, invalid, describedBy, triggerRef: externalTriggerRef, onPresetSelect, onCustomChange }: Props) {
+export function DeadlinePresetPicker({ value, presetId, presetLabel, customSelected, presets, invalid, describedBy, triggerRef: externalTriggerRef, onPresetSelect, onCustomChange }: Props) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [customEditorOpen, setCustomEditorOpen] = useState(false);
-  const [customSelected, setCustomSelected] = useState(false);
   const localTriggerRef = useRef<HTMLButtonElement>(null);
   const customActionRef = useRef<HTMLButtonElement>(null);
   const triggerRef = externalTriggerRef ?? localTriggerRef;
   const pickerId = 'task-deadline-date-time';
-  const choosePreset = (preset: DeadlinePreset) => { setCustomEditorOpen(false); setCustomSelected(false); onPresetSelect(preset); setOpen(false); requestAnimationFrame(() => triggerRef.current?.focus()); };
+  const choosePreset = (preset: DeadlinePreset) => { setCustomEditorOpen(false); onPresetSelect(preset); setOpen(false); requestAnimationFrame(() => triggerRef.current?.focus()); };
   const closeDateEditor = () => {
     setCustomEditorOpen(false);
     requestAnimationFrame(() => customActionRef.current?.focus());
@@ -81,7 +82,7 @@ export function DeadlinePresetPicker({ value, presetId, presetLabel, presets, in
         <button ref={customActionRef} type="button" className={customSelected ? styles.customActive : undefined} aria-pressed={customSelected} aria-expanded={customEditorOpen} onClick={() => setCustomEditorOpen(true)}>{t('timer.customDateTime')}</button>
         <button type="button" onClick={managePresets}>{t('timerPresets.manageDeadlinePresets')}</button>
       </div>
-      {customEditorOpen && <DateTimePicker id={pickerId} label={t('timer.deadlineDateTime')} value={value} onChange={(next) => { setCustomSelected(true); onCustomChange(next); }} invalid={invalid} describedBy={describedBy} required precision="second" localizedManualDate inline applyLabel={t('timer.applyDeadline')} labels={pickerLabels} open onOpenChange={(next) => { if (!next) closeDateEditor(); }} onRequestClose={closeDateEditor} />}
+      {customEditorOpen && <DateTimePicker id={pickerId} label={t('timer.deadlineDateTime')} value={value} onChange={onCustomChange} invalid={invalid} describedBy={describedBy} required precision="second" localizedManualDate inline applyLabel={t('timer.applyDeadline')} labels={pickerLabels} open onOpenChange={(next) => { if (!next) closeDateEditor(); }} onRequestClose={closeDateEditor} />}
     </section>
   </Dropdown>;
 }

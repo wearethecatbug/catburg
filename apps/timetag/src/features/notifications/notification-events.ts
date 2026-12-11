@@ -72,11 +72,25 @@ export function deriveTimerAlertEvents(
   }));
 }
 
+function snoozeEventId(record: ScheduledReminderRecord): string | undefined {
+  const snoozedUntil = record.snoozedUntil;
+  return typeof snoozedUntil === 'string' && Number.isFinite(Date.parse(snoozedUntil))
+    ? `reminder:${record.id}:${snoozedUntil}`
+    : undefined;
+}
+
+function hasOutstandingSnooze(record: ScheduledReminderRecord): boolean {
+  const eventId = snoozeEventId(record);
+  return record.snoozedForOccurrenceId !== undefined
+    && eventId !== undefined
+    && record.lastFiredOccurrenceId !== eventId
+    && record.snoozeConsumedOccurrenceId !== eventId;
+}
+
 function locallyDeliverable(record: ReminderRecord, tasks: ReadonlyMap<string, Task>): record is ScheduledReminderRecord {
   if (record.kind !== 'scheduled' || !record.enabled || record.deleted) return false;
   if (record.taskId !== undefined && tasks.get(record.taskId)?.status !== 'active') return false;
-  const hasPendingSnooze = Date.parse(record.snoozedUntil ?? '') > Date.now() && record.snoozedForOccurrenceId !== undefined;
-  if (record.remote.state === 'cancelled' || record.remote.state === 'failed' || (record.remote.state === 'already-delivered' && !hasPendingSnooze)) return false;
+  if (record.remote.state === 'cancelled' || record.remote.state === 'failed' || (record.remote.state === 'already-delivered' && !hasOutstandingSnooze(record))) return false;
   if (record.remote.state === 'pending' && !['create', 'update', 'task-undo-delete', 'task-reopen'].includes(record.remote.pendingOperation ?? '')) return false;
   return true;
 }
@@ -100,13 +114,24 @@ export function getReminderObservation(record: ReminderRecord, tasks: readonly T
   const snoozedUntil = Date.parse(record.snoozedUntil ?? '');
   // A snooze is a single local occurrence. It must not rewrite the wall-clock
   // schedule, otherwise a recurring reminder would permanently change hour.
-  const observedOccurrenceId = record.lastFiredOccurrenceId ?? (record.remote.state === 'already-delivered' ? record.remote.occurrenceId ?? `server:${record.id}:${record.schedule.nextOccurrenceAt}` : undefined);
-  if (Number.isFinite(snoozedUntil) && snoozedUntil > lowerBound && record.snoozedForOccurrenceId === observedOccurrenceId) {
-    return { reminderId: record.id, schedule: { ...record.schedule, nextOccurrenceAt: new Date(snoozedUntil).toISOString() } };
-  }
-  const schedule = record.schedule.cadence === 'once'
+  const regular = record.schedule.cadence === 'once'
     ? (Date.parse(record.schedule.nextOccurrenceAt) > lowerBound ? record.schedule : null)
     : nextFutureOccurrence(record.schedule, new Date(lowerBound).toISOString());
+  // A snooze can belong to an earlier occurrence than a later regular signal
+  // already delivered in this tab. Its own event receipt, rather than the
+  // record's latest regular occurrence identity, determines consumption.
+  // A freshly opened tab may observe a snooze at its exact instant. Once the
+  // cursor has passed it, however, skip it rather than repeatedly advancing a
+  // stale local event and let the regular schedule provide the next occurrence.
+  const snooze = hasOutstandingSnooze(record) && Number.isFinite(snoozedUntil) && snoozedUntil >= lowerBound
+    ? { ...record.schedule, nextOccurrenceAt: new Date(snoozedUntil).toISOString() }
+    : null;
+  // When an old occurrence is snoozed past a newer regular recurrence, deliver
+  // the regular recurrence first. The hook advances to the retained snooze
+  // after that event, then resumes the canonical recurrence.
+  const schedule = snooze && (!regular || snoozedUntil < Date.parse(regular.nextOccurrenceAt))
+    ? snooze
+    : regular;
   return schedule ? { reminderId: record.id, schedule } : null;
 }
 

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { nextFutureOccurrence, type ReminderRecord, type ReminderSchedule } from '@/domain/reminder.contract';
+import { type ReminderRecord, type ReminderSchedule } from '@/domain/reminder.contract';
 import type { Task } from '@/domain/task.types';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { getActivePlannerGenerationStrict, onPlannerStorageChange } from '@/features/data/planner-storage';
@@ -507,11 +507,12 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         if (record?.kind !== 'scheduled' || canonical?.kind !== 'scheduled') return;
         const source = JSON.stringify({ id: canonical.id, schedule: canonical.schedule, enabled: canonical.enabled, deleted: canonical.deleted, snoozedUntil: canonical.snoozedUntil, lastFiredOccurrenceId: canonical.lastFiredOccurrenceId, lastFiredAt: canonical.lastFiredAt, snoozedForOccurrenceId: canonical.snoozedForOccurrenceId, snoozeConsumedOccurrenceId: canonical.snoozeConsumedOccurrenceId, taskId: canonical.taskId, state: canonical.remote.state, operation: canonical.remote.pendingOperation, issuedAt: canonical.remote.issuedAt });
         if (record.schedule.cadence === 'once') { consumedOnceRef.current.add(source); return; }
-        // `record.schedule` can be the temporary snooze instant. Recurrence
-        // must always advance from the canonical wall-clock schedule instead.
-        const recurrenceSource = canonical.snoozedUntil === event.occurredAt ? canonical.schedule : record.schedule;
-        const next = nextFutureOccurrence(recurrenceSource, new Date(now + 1).toISOString());
+        // The domain chooser orders recurring occurrences and one outstanding
+        // snooze together. Reusing it here keeps a later snooze from eclipsing
+        // any regular occurrences that fall before it.
+        const next = getReminderObservation(canonical, tasks, new Date(now + 1).toISOString())?.schedule;
         if (next) localSchedulesRef.current.set(record.id, { source, schedule: next });
+        else localSchedulesRef.current.delete(record.id);
       };
       freshEvents.forEach((event) => {
         advance(event);

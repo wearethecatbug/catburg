@@ -169,9 +169,9 @@ test('normalized search matches title, current custom workspace label, and displ
 
 test('mode search accepts approved English and Russian names while retaining legacy Duration aliases', () => {
   const tasks = [
-    task('timer'),
-    task('pomodoro', { timerMode: 'pomodoro' }),
-    task('deadline', { timerMode: 'deadline' }),
+    task('timer', { title: 'Prepare report' }),
+    task('pomodoro', { title: 'Sort receipts', timerMode: 'pomodoro' }),
+    task('deadline', { title: 'Pay invoice', timerMode: 'deadline' }),
   ];
 
   for (const [searchQuery, expected] of [

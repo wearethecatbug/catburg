@@ -198,7 +198,6 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     const insertionIndex = renderedTasks.findIndex(({ task: renderedTask }) => followingTaskIds.includes(renderedTask.id));
     renderedTasks.splice(insertionIndex < 0 ? renderedTasks.length : insertionIndex, 0, { task, isCompleting: true });
   });
-
   const handleToggleStatus = (id: string) => {
     const task = state.tasks.find((t) => t.id === id);
     if (!task) return;
@@ -237,9 +236,9 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     onTransition([id], 'active');
   };
 
-  const content = renderedTasks.length === 0
-    ? (
-      <div ref={resultRef} tabIndex={-1} aria-label={t('plannerText.taskListResults')} className="flex flex-col items-center justify-center py-12 px-4">
+  const listRows = renderedTasks.length === 0
+    ? [
+      <div key="empty" className={styles.empty}>
         <ClipboardIcon size="lg" color="text-gray-300" className="mb-4" />
         <p className="text-gray-500 text-center">
           {isViewingTaskGroup
@@ -263,43 +262,50 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
             {t('plannerText.clearFilters')}
           </button>
         )}
-      </div>
-    )
-    : (
+      </div>,
+    ]
+    : renderedTasks.map(({ task, isCompleting }, index) => (
+      <TaskRow
+        key={task.id}
+        task={task}
+        isSelected={state.selectedIds.has(task.id)}
+        isSelecting={isSelecting}
+        isCompleting={isCompleting}
+        onToggleSelect={toggleSelect}
+        onMarkDone={() => markDoneFromRow(task, renderedTasks.slice(index + 1).map(({ task: followingTask }) => followingTask.id))}
+        onToggleStatus={handleToggleStatus}
+        onToggleTimer={toggleTimer}
+        onResetTimer={resetTimer}
+        onArchive={handleArchive}
+        onRestore={handleRestore}
+        onDelete={onDeleteTask}
+        onTogglePin={onTogglePin}
+        onEditDeadline={openDeadlineEditor}
+        onEditReminder={onEditReminder}
+        reminderPresentations={reminderPresentationsByTask.get(task.id) ?? []}
+        approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
+      />
+    ));
+
+  if (reminderEditor) {
+    const hostIndex = renderedTasks.findIndex(({ task }) => task.id === reminderEditor.taskId);
+    listRows.splice(hostIndex < 0 ? listRows.length : hostIndex + 1, 0,
+      <div key="reminder-editor" className={styles.reminderEditorRow}>
+        {reminderEditor.content}
+      </div>,
+    );
+  }
+
+  const content = (
     <div ref={resultRef} tabIndex={-1} aria-label={t('plannerText.taskListResults')} className={`${styles.list} flex-1 overflow-auto`}>
-      {isViewingTaskGroup && (
+      {isViewingTaskGroup && renderedTasks.length > 0 && (
         <div className="border-b border-gray-100 px-4 py-2">
           <button type="button" onClick={handleReturn} className="text-sm font-medium text-blue-600 hover:text-blue-700">
             {t('plannerText.returnPreviousView')}
           </button>
         </div>
       )}
-      <div className="divide-y divide-gray-100">
-        {renderedTasks.map(({ task, isCompleting }, index) => (
-          <React.Fragment key={task.id}>
-          <TaskRow
-            task={task}
-            isSelected={state.selectedIds.has(task.id)}
-            isSelecting={isSelecting}
-            isCompleting={isCompleting}
-            onToggleSelect={toggleSelect}
-            onMarkDone={() => markDoneFromRow(task, renderedTasks.slice(index + 1).map(({ task: followingTask }) => followingTask.id))}
-            onToggleStatus={handleToggleStatus}
-            onToggleTimer={toggleTimer}
-            onResetTimer={resetTimer}
-            onArchive={handleArchive}
-            onRestore={handleRestore}
-            onDelete={onDeleteTask}
-            onTogglePin={onTogglePin}
-            onEditDeadline={openDeadlineEditor}
-            onEditReminder={onEditReminder}
-            reminderPresentations={reminderPresentationsByTask.get(task.id) ?? []}
-            approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
-          />
-          {reminderEditor?.taskId === task.id && <div className={styles.reminderEditorRow}>{reminderEditor.content}</div>}
-          </React.Fragment>
-        ))}
-      </div>
+      <div className="divide-y divide-gray-100">{listRows}</div>
 
       {/* Pagination Control */}
       {hasMore && (

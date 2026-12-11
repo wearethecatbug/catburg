@@ -85,7 +85,7 @@ test('Timer starts compact, a custom duration is explicit, and Manage quick dura
   }
 });
 
-test('Deadline custom editor preserves seconds and closes inner then outer popup in keyboard order without duplicating it in Options', async () => {
+test('Deadline custom editor preserves seconds and closes inner then outer popup in keyboard order while Options keeps its separate task-context date entry', async () => {
   await withPage(async (page) => {
     await chooseMode(page, 'Deadline');
     const deadline = page.getByRole('button', { name: /^Deadline:/ });
@@ -98,7 +98,9 @@ test('Deadline custom editor preserves seconds and closes inner then outer popup
     await picker.waitFor();
     const manual = picker.getByRole('textbox', { name: 'Date and time', exact: true });
     await manual.fill('2030-11-09T08:07:06');
-    await picker.getByRole('button', { name: 'Set deadline', exact: true }).click();
+    await manual.press('Enter');
+    await picker.waitFor({ state: 'hidden' });
+    assert.equal(await outer.isVisible(), true, 'Enter applies only the nested date editor without submitting the outer deadline picker');
     await expectFocused(page, custom);
     await custom.click();
     assert.equal(await picker.getByRole('textbox', { name: 'Date and time', exact: true }).inputValue(), '2030-11-09T08:07:06', 'the selected seconds remain part of the deadline value');
@@ -113,11 +115,14 @@ test('Deadline custom editor preserves seconds and closes inner then outer popup
     await page.keyboard.press('Escape');
     await expectFocused(page, deadline);
 
-    await page.getByLabel('Show options', { exact: true }).click();
+    const optionsTrigger = page.getByLabel('Show options', { exact: true });
+    await optionsTrigger.click();
     const options = page.locator('#task-composer-details');
     await options.waitFor({ state: 'visible' });
-    assert.equal(await options.getByRole('dialog', { name: 'Deadline date and time', exact: true }).count(), 0, 'exact date/time belongs only to the deadline picker');
+    assert.equal(await options.locator('#task-composer-date-time').count(), 1, 'Options retains its approved task-context date/time launcher, distinct from the deadline preset picker');
     assert.equal(await options.getByRole('button', { name: 'Timer mode', exact: true }).count(), 0, 'mode belongs only to the composer control');
+    await options.getByText('Hide options', { exact: true }).click();
+    await expectFocused(page, optionsTrigger);
   });
 });
 

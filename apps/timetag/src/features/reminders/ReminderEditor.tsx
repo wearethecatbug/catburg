@@ -108,14 +108,29 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
   const preservesExistingCalendarOccurrence = initialHasFixedCalendarAnchor && cadence === initial?.schedule.cadence && normalizedInputDate === initialAnchorDate;
   const scheduleLocalDate = normalizedInputDate && (preservesExistingCalendarOccurrence ? initial.schedule.localDate : normalizedInputDate);
   const scheduleAnchorDate = normalizedInputDate && (cadence === 'monthly' || cadence === 'yearly') ? normalizedInputDate : undefined;
+  const changedMissingDatePolicy = initial !== undefined
+    && (cadence === 'monthly' || cadence === 'yearly')
+    && initial.schedule.cadence === cadence
+    && initial.schedule.missingDatePolicy !== missingDatePolicy;
+  const previewLocalDate = changedMissingDatePolicy && scheduleAnchorDate !== undefined
+    ? scheduleAnchorDate
+    : scheduleLocalDate;
+  const unchangedSchedule = initial !== undefined
+    && initial.schedule.cadence === cadence
+    && initial.schedule.localDate === scheduleLocalDate
+    && initial.schedule.localTime === time
+    && initial.schedule.timeZone === timeZone
+    && initial.schedule.anchorDate === scheduleAnchorDate
+    && initial.schedule.missingDatePolicy === (cadence === 'monthly' || cadence === 'yearly' ? missingDatePolicy : undefined);
   const preview = useMemo(() => {
-    if (!scheduleLocalDate || !time || !timeZone) return [];
+    if (!previewLocalDate || !time || !timeZone) return [];
     try {
       const nowIso = new Date().toISOString();
-      const schedule = buildReminderSchedule({ cadence, localDate: scheduleLocalDate, localTime: time, timeZone, ...(scheduleAnchorDate === undefined ? {} : { anchorDate: scheduleAnchorDate, missingDatePolicy }) }, nowIso);
+      if (initial && unchangedSchedule) return previewFutureOccurrences(initial.schedule, nowIso);
+      const schedule = buildReminderSchedule({ cadence, localDate: previewLocalDate, localTime: time, timeZone, ...(scheduleAnchorDate === undefined ? {} : { anchorDate: scheduleAnchorDate, missingDatePolicy }) }, nowIso);
       return schedule ? previewFutureOccurrences(schedule, nowIso) : [];
     } catch { return []; }
-  }, [cadence, missingDatePolicy, scheduleAnchorDate, scheduleLocalDate, time, timeZone]);
+  }, [cadence, initial, missingDatePolicy, previewLocalDate, scheduleAnchorDate, scheduleLocalDate, time, timeZone, unchangedSchedule]);
 
   const submit = () => {
     setFormError(null); setTitleError(null); setDateError(null); setTimeError(null); setZoneError(null);

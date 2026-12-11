@@ -17,6 +17,7 @@ const {
   buildReminderDraft,
   buildReminderEnabled,
   buildReminderSnooze,
+  rebaseReminderEditorSave,
   reminderStatusText,
 } = loadTypeScriptModule(editorModelPath);
 
@@ -318,4 +319,156 @@ test('a time-only edit of a clamped monthly recurrence keeps the original monthl
   assert.equal(edited.reminder.schedule.localDate, '2026-02-28');
   assert.equal(edited.reminder.schedule.localTime, '10:30');
   assert.equal(edited.reminder.schedule.nextOccurrenceAt, '2026-02-28T10:30:00.000Z');
+});
+
+test('changing a monthly missing-date policy rebuilds from the original anchor', () => {
+  const existing = {
+    id: 'monthly-policy',
+    title: 'Pay rent',
+    enabled: true,
+    kind: 'scheduled',
+    schedule: {
+      cadence: 'monthly',
+      anchorDate: '2026-01-30',
+      missingDatePolicy: 'skip',
+      localDate: '2026-03-30',
+      localTime: '09:00',
+      timeZone: 'UTC',
+      nextOccurrenceAt: '2026-03-30T09:00:00.000Z',
+    },
+    remote: { state: 'active', scheduleId: 'schedule-monthly-policy', version: 3 },
+  };
+
+  const changed = buildReminderDraft({
+    id: existing.id,
+    title: existing.title,
+    cadence: 'monthly',
+    missingDatePolicy: 'last-day',
+    localDate: existing.schedule.localDate,
+    localTime: existing.schedule.localTime,
+    timeZone: 'UTC',
+    nowIso: '2026-02-01T00:00:00.000Z',
+    idempotencyKey: 'monthly-policy-clamp',
+  }, existing);
+
+  assert.equal(changed.ok, true);
+  assert.equal(changed.reminder.schedule.anchorDate, '2026-01-30');
+  assert.equal(changed.reminder.schedule.localDate, '2026-02-28', 'the newly eligible February occurrence is not skipped');
+  assert.equal(changed.reminder.schedule.nextOccurrenceAt, '2026-02-28T09:00:00.000Z');
+});
+
+test('a title-only update retains an active snooze and delivery receipts', () => {
+  const existing = {
+    id: 'editing-snooze',
+    title: 'Old title',
+    enabled: true,
+    kind: 'scheduled',
+    schedule: { cadence: 'daily', localDate: '2026-12-08', localTime: '12:15', timeZone: 'UTC', nextOccurrenceAt: '2026-12-09T12:15:00.000Z' },
+    snoozedUntil: '2026-12-08T12:26:00.000Z',
+    snoozedForOccurrenceId: 'daily-observed',
+    lastFiredOccurrenceId: 'daily-observed',
+    lastFiredAt: '2026-12-08T12:15:00.000Z',
+    snoozeConsumedOccurrenceId: undefined,
+    remote: { state: 'active', scheduleId: 'schedule-editing-snooze', version: 5, occurrenceId: 'daily-observed' },
+  };
+
+  const edited = buildReminderDraft({
+    id: existing.id,
+    title: 'New title',
+    cadence: 'daily',
+    localDate: existing.schedule.localDate,
+    localTime: existing.schedule.localTime,
+    timeZone: existing.schedule.timeZone,
+    nowIso: '2026-12-08T12:17:00.000Z',
+    idempotencyKey: 'editing-snooze-title',
+  }, existing);
+
+  assert.equal(edited.ok, true);
+  assert.equal(edited.reminder.title, 'New title');
+  assert.equal(edited.reminder.snoozedUntil, existing.snoozedUntil);
+  assert.equal(edited.reminder.snoozedForOccurrenceId, existing.snoozedForOccurrenceId);
+  assert.equal(edited.reminder.lastFiredOccurrenceId, existing.lastFiredOccurrenceId);
+  assert.equal(edited.reminder.lastFiredAt, existing.lastFiredAt);
+});
+
+function savedReminder(overrides = {}) {
+  return {
+    id: 'save-rebase',
+    title: 'Original title',
+    taskId: 'task-save-rebase',
+    enabled: true,
+    kind: 'scheduled',
+    schedule: { cadence: 'once', localDate: '2026-12-09', localTime: '12:15', timeZone: 'UTC', nextOccurrenceAt: '2026-12-09T12:15:00.000Z' },
+    remote: { state: 'active', scheduleId: 'schedule-save-rebase', version: 7, occurrenceId: 'occurrence-save-rebase' },
+    ...overrides,
+  };
+}
+
+function firingReceipt(record) {
+  return {
+    ...record,
+    lastFiredOccurrenceId: 'fired-save-rebase',
+    lastFiredAt: '2026-12-09T12:15:00.000Z',
+    snoozeConsumedOccurrenceId: 'snooze-save-rebase',
+  };
+}
+
+test('a concurrent firing receipt rebases onto a title-only editor save', () => {
+  const expected = savedReminder();
+  const current = firingReceipt(expected);
+  const draft = { ...expected, title: 'Renamed reminder' };
+
+  const rebased = rebaseReminderEditorSave(draft, expected, current);
+
+  assert.ok(rebased);
+  assert.equal(rebased.expected, current, 'the newest receipt becomes the CAS expected value');
+  assert.equal(rebased.record.title, 'Renamed reminder');
+  assert.equal(rebased.record.lastFiredOccurrenceId, current.lastFiredOccurrenceId);
+  assert.equal(rebased.record.lastFiredAt, current.lastFiredAt);
+  assert.equal(rebased.record.snoozeConsumedOccurrenceId, current.snoozeConsumedOccurrenceId);
+});
+
+test('a reschedule clears stale firing receipts even without a concurrent receipt', () => {
+  const expected = savedReminder();
+  const draft = {
+    ...firingReceipt(expected),
+    schedule: { ...expected.schedule, localDate: '2026-12-10', nextOccurrenceAt: '2026-12-10T12:15:00.000Z' },
+  };
+
+  const rebased = rebaseReminderEditorSave(draft, expected, expected);
+
+  assert.ok(rebased);
+  assert.equal(rebased.record.lastFiredOccurrenceId, undefined);
+  assert.equal(rebased.record.lastFiredAt, undefined);
+  assert.equal(rebased.record.snoozeConsumedOccurrenceId, undefined);
+});
+
+test('a reschedule never carries a concurrently fired receipt into the new occurrence', () => {
+  const expected = savedReminder();
+  const current = firingReceipt(expected);
+  const draft = {
+    ...firingReceipt(expected),
+    schedule: { ...expected.schedule, localDate: '2026-12-10', nextOccurrenceAt: '2026-12-10T12:15:00.000Z' },
+  };
+
+  const rebased = rebaseReminderEditorSave(draft, expected, current);
+
+  assert.ok(rebased);
+  assert.equal(rebased.expected, current);
+  assert.equal(rebased.record.lastFiredOccurrenceId, undefined);
+  assert.equal(rebased.record.lastFiredAt, undefined);
+  assert.equal(rebased.record.snoozeConsumedOccurrenceId, undefined);
+});
+
+test('a real concurrent title or schedule edit cannot be rebased as a receipt-only save', () => {
+  const expected = savedReminder();
+  const draft = { ...expected, title: 'My editor title' };
+  const changedTitle = { ...expected, title: 'Other editor title' };
+  const changedSchedule = {
+    ...expected,
+    schedule: { ...expected.schedule, localDate: '2026-12-10', nextOccurrenceAt: '2026-12-10T12:15:00.000Z' },
+  };
+
+  assert.equal(rebaseReminderEditorSave(draft, expected, changedTitle), null);
+  assert.equal(rebaseReminderEditorSave(draft, expected, changedSchedule), null);
 });

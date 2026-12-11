@@ -3,6 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CalendarIcon, ChevronDownIcon } from '@/shared/icons';
+import { parseCalendarDateInput } from '@/domain/calendar-date-input';
 import { formatLocalDateTimeInput, parseLocalDateTimeInput } from '@/domain/task.date';
 import styles from './DateTimePicker.module.css';
 
@@ -115,6 +116,10 @@ export function DateTimePicker({
       : manual;
     return normalized ? parseLocal(normalized) : null;
   };
+  const hasValidManualDate = (manual: string, language = manualLanguage) => {
+    const rawDate = manual.trim().split(/[ T]/, 1)[0];
+    return Boolean(parseCalendarDateInput(rawDate, language));
+  };
   const localizedDraft = localizedManualDate && manualLanguage !== currentLanguage ? parseManual(manualValue) : null;
   const displayedManual = localizedDraft ? formatManual(localizedDraft) : manualValue;
   const changeManual = (value: string) => {
@@ -178,7 +183,7 @@ export function DateTimePicker({
     setDraft(next);
     // Keep an invalid typed calendar day visible. Updating a time spinner must
     // not turn it into the previous valid draft and make that date look saved.
-    if (parseManual(manualValue)) setManualValue(formatManual(next, manualLanguage));
+    if (hasValidManualDate(manualValue)) setManualValue(formatManual(next, manualLanguage));
     setManualError(false);
   };
   const selectDate = (year: number, nextMonth: number, day: number, focus = true) => {
@@ -223,7 +228,10 @@ export function DateTimePicker({
     <button id={id} ref={triggerRef} type="button" className={styles.trigger} data-invalid={invalid || undefined} aria-expanded={isOpen} aria-haspopup="dialog" aria-describedby={describedBy} onClick={() => setOpen(!isOpen)}>
       <CalendarIcon size="sm" aria-hidden /> {!iconOnly && <><span>{displayValue}</span><ChevronDownIcon size="xs" aria-hidden /></>}
     </button>
-    {isOpen && <div ref={panelRef} className={`${styles.panel} ${dateOnly ? styles.dateOnlyPanel : ''} ${inline ? styles.inlinePanel : ''}`} role="dialog" aria-modal="false" {...(dateOnly ? { 'aria-label': label } : { 'aria-labelledby': titleId })} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }}>
+    {isOpen && <div ref={panelRef} className={`${styles.panel} ${dateOnly ? styles.dateOnlyPanel : ''} ${inline ? styles.inlinePanel : ''}`} role="dialog" aria-modal="false" {...(dateOnly ? { 'aria-label': label } : { 'aria-labelledby': titleId })} onKeyDown={(event) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+      if (event.key === 'Enter' && event.target === manualRef.current) { event.preventDefault(); event.stopPropagation(); apply(); }
+    }}>
       <header><h2 id={dateOnly ? undefined : titleId} aria-live={dateOnly ? 'polite' : undefined}>{dateOnly ? calendarLabel : label}</h2><div><button type="button" onClick={() => setMonth((current) => monthShift(current, -1))} aria-label={text('previousMonth', t('timer.previousMonth'))}>‹</button><button type="button" onClick={() => setMonth((current) => monthShift(current, 1))} aria-label={text('nextMonth', t('timer.nextMonth'))}>›</button></div></header>
       {!dateOnly && <p className={styles.month} aria-live="polite">{calendarLabel}</p>}
       <div className={styles.weekdays} aria-hidden>{weekDays.map((name, index) => <span key={`${name}-${index}`}>{name}</span>)}</div>

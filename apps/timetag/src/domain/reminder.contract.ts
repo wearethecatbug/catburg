@@ -160,11 +160,10 @@ export function buildReminderSchedule(
 ): ReminderSchedule | null {
   const { cadence, localDate, localTime, timeZone } = input;
   if (!['once', 'daily', 'weekly', 'monthly', 'monthly-last-day', 'yearly'].includes(cadence)) return null;
-  const instant = localInstant(localDate, localTime, timeZone);
-  if (instant === null) return null;
   const calendar = isCalendarCadence(cadence);
   const anchorDate = calendar ? input.anchorDate ?? localDate : undefined;
   if (anchorDate !== undefined && !parseCalendarDate(anchorDate)) return null;
+  if (!parseCalendarDate(localDate)) return null;
   const initialDate = cadence === 'monthly-last-day'
     ? (() => { const parsed = parseCalendarDate(localDate); return parsed ? formatCalendarDate(parsed.year, parsed.month, lastCalendarDay(parsed.year, parsed.month)) : localDate; })()
     : localDate;
@@ -491,7 +490,7 @@ export function createReminderContractEmulator(
         const receipt: ReminderCommandResult = { kind: 'rejected', code: 'task_owner_mismatch' };
         return remember(command, receipt);
       }
-      if (command.operation === 'update' && (!command.reminder || command.reminder.kind !== 'scheduled' || command.reminder.id !== current.id || command.reminder.taskId !== current.taskId || !validSchedule(command.reminder.schedule, options.now()))) return remember(command, { kind: 'rejected', code: 'invalid_update' });
+      if (command.operation === 'update' && (!command.reminder || command.reminder.kind !== 'scheduled' || command.reminder.id !== current.id || !validSchedule(command.reminder.schedule, options.now()))) return remember(command, { kind: 'rejected', code: 'invalid_update' });
       const restoring = command.operation === 'task-undo-delete' || command.operation === 'task-reopen';
       const cancelling = command.operation === 'cancel' || command.operation === 'task-done' || command.operation === 'task-delete';
       if (cancelling && current.remote.state === 'already-delivered' && current.schedule.cadence === 'once') return remember(command, { kind: 'rejected', code: 'already_delivered' });

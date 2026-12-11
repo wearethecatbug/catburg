@@ -26,6 +26,49 @@ export type ReminderDraftResult =
   | { ok: true; reminder: ScheduledReminderRecord }
   | { ok: false; message: string };
 
+function withoutDeliveryReceipt(record: ScheduledReminderRecord) {
+  const value = { ...record };
+  delete value.lastFiredOccurrenceId;
+  delete value.lastFiredAt;
+  delete value.snoozeConsumedOccurrenceId;
+  return value;
+}
+
+function sameSchedule(left: ScheduledReminderRecord['schedule'], right: ScheduledReminderRecord['schedule']) {
+  return left.cadence === right.cadence
+    && left.localDate === right.localDate
+    && left.localTime === right.localTime
+    && left.timeZone === right.timeZone
+    && left.anchorDate === right.anchorDate
+    && left.missingDatePolicy === right.missingDatePolicy
+    && left.nextOccurrenceAt === right.nextOccurrenceAt;
+}
+
+/**
+ * Rebases an editor save over a concurrently persisted firing receipt without
+ * allowing the receipt to survive a schedule or owner reset.
+ */
+export function rebaseReminderEditorSave(
+  record: ScheduledReminderRecord,
+  expected: ScheduledReminderRecord,
+  current: ScheduledReminderRecord,
+): { record: ScheduledReminderRecord; expected: ScheduledReminderRecord } | null {
+  if (JSON.stringify(withoutDeliveryReceipt(current)) !== JSON.stringify(withoutDeliveryReceipt(expected))) return null;
+  const draftWithoutReceipt = withoutDeliveryReceipt(record);
+  const keepsReceipt = record.taskId === expected.taskId && sameSchedule(record.schedule, expected.schedule);
+  return {
+    record: keepsReceipt
+      ? {
+        ...draftWithoutReceipt,
+        ...(current.lastFiredOccurrenceId === undefined ? {} : { lastFiredOccurrenceId: current.lastFiredOccurrenceId }),
+        ...(current.lastFiredAt === undefined ? {} : { lastFiredAt: current.lastFiredAt }),
+        ...(current.snoozeConsumedOccurrenceId === undefined ? {} : { snoozeConsumedOccurrenceId: current.snoozeConsumedOccurrenceId }),
+      }
+      : draftWithoutReceipt,
+    expected: current,
+  };
+}
+
 /** Pure bridge from the form's wall-clock fields to the shared reminder contract. */
 export function buildReminderDraft(input: ReminderDraftInput, existing?: ReminderRecord): ReminderDraftResult {
   if (existing?.kind === 'legacy-marker') return { ok: false, message: 'This older reminder cannot be edited as a schedule.' };
@@ -34,14 +77,23 @@ export function buildReminderDraft(input: ReminderDraftInput, existing?: Reminde
   const preserveExistingAnchor = existing?.kind === 'scheduled'
     && (input.cadence === 'monthly' || input.cadence === 'yearly')
     && existing.schedule.cadence === input.cadence
-    && existing.schedule.localDate === input.localDate
-    && existing.schedule.missingDatePolicy === input.missingDatePolicy;
+    && existing.schedule.localDate === input.localDate;
   const anchoredInput: ReminderDraftInput = {
     ...input,
     ...(input.anchorDate !== undefined ? {} : preserveExistingAnchor && existing?.kind === 'scheduled' && existing.schedule.anchorDate !== undefined
       ? { anchorDate: existing.schedule.anchorDate }
       : {}),
   };
+  const changedMissingDatePolicy = existing?.kind === 'scheduled'
+    && (anchoredInput.cadence === 'monthly' || anchoredInput.cadence === 'yearly')
+    && existing.schedule.cadence === anchoredInput.cadence
+    && existing.schedule.missingDatePolicy !== anchoredInput.missingDatePolicy;
+  // A policy change can make a skipped occurrence eligible again. Search from
+  // the stable user-selected anchor rather than from the previously persisted
+  // future occurrence, which may already have skipped that calendar month.
+  const scheduleInput = changedMissingDatePolicy && anchoredInput.anchorDate !== undefined
+    ? { ...anchoredInput, localDate: anchoredInput.anchorDate }
+    : anchoredInput;
   const unchangedSchedule = existing?.kind === 'scheduled'
     && existing.schedule.cadence === anchoredInput.cadence
     && existing.schedule.localDate === anchoredInput.localDate
@@ -51,7 +103,7 @@ export function buildReminderDraft(input: ReminderDraftInput, existing?: Reminde
     && existing.schedule.missingDatePolicy === anchoredInput.missingDatePolicy;
   const schedule = unchangedSchedule
     ? nextFutureOccurrence(existing.schedule, input.nowIso)
-    : buildReminderSchedule(anchoredInput, input.nowIso);
+    : buildReminderSchedule(scheduleInput, input.nowIso);
   if (!schedule) return { ok: false, message: 'Choose a valid future date, time, and time zone.' };
   const existingRemote = existing?.remote;
   // A local draft has no server schedule identity yet. It must stay a Create
@@ -69,6 +121,13 @@ export function buildReminderDraft(input: ReminderDraftInput, existing?: Reminde
       ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
       enabled: existing?.kind === 'scheduled' ? existing.enabled : true,
       ...(existing?.kind === 'scheduled' && existing.deleted ? { deleted: true } : {}),
+      ...(existing?.kind === 'scheduled' && unchangedSchedule ? {
+        ...(existing.snoozedUntil === undefined ? {} : { snoozedUntil: existing.snoozedUntil }),
+        ...(existing.lastFiredOccurrenceId === undefined ? {} : { lastFiredOccurrenceId: existing.lastFiredOccurrenceId }),
+        ...(existing.lastFiredAt === undefined ? {} : { lastFiredAt: existing.lastFiredAt }),
+        ...(existing.snoozedForOccurrenceId === undefined ? {} : { snoozedForOccurrenceId: existing.snoozedForOccurrenceId }),
+        ...(existing.snoozeConsumedOccurrenceId === undefined ? {} : { snoozeConsumedOccurrenceId: existing.snoozeConsumedOccurrenceId }),
+      } : {}),
       kind: 'scheduled',
       schedule,
       remote: preserveRemoteIntent && existing?.kind === 'scheduled'

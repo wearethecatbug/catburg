@@ -126,10 +126,11 @@
   align-items: center;
 }
 .taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-navigation-workspaces) { display: contents; }
-.taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-workspace-tabs) { grid-column: 1; }
-.taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-navigation-statuses) { grid-column: 2; }
+.taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-workspace-tabs) { grid-column: 1; grid-row: 1; }
+.taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-navigation-statuses) { grid-column: 2; grid-row: 1; }
 .scope :global(.timetag-workspace-adding) {
   grid-column: 1 / -1;
+  grid-row: 2;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
@@ -195,6 +196,7 @@
   .taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-navigation-statuses),
   .taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-workspace-adding) {
     grid-column: 1;
+    grid-row: auto;
   }
 
   .scope :global(.timetag-navigation-shell) {

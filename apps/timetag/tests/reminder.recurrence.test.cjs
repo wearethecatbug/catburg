@@ -58,6 +58,21 @@ test('last-day monthly recurrence remains the last calendar day rather than a cl
   assert.deepEqual(dates, ['2026-02-28', '2026-03-31', '2026-04-30']);
 });
 
+test('monthly-last-day normalizes the calendar day before validating a DST wall time', () => {
+  const schedule = buildReminderSchedule({
+    cadence: 'monthly-last-day',
+    // This source date is a New York spring-forward gap. The actual March
+    // occurrence is March 31, where 02:30 is a valid local wall time.
+    localDate: '2027-03-14',
+    localTime: '02:30',
+    timeZone: 'America/New_York',
+  }, '2027-03-01T00:00:00.000Z');
+
+  assert.ok(schedule, 'the normalized month-end occurrence is schedulable');
+  assert.equal(schedule.localDate, '2027-03-31');
+  assert.equal(schedule.nextOccurrenceAt, '2027-03-31T06:30:00.000Z');
+});
+
 test('yearly February 29 follows the selected missing-date policy while preserving the leap-day anchor', () => {
   const skip = buildReminderSchedule({
     cadence: 'yearly', localDate: '2024-02-29', localTime: '09:00', timeZone: 'UTC',

@@ -178,7 +178,7 @@ test('mobile navigation/actions and the 760px search toolbar remain reachable wi
   }
 });
 
-test('Deadline keeps exact date and time in its own picker while Options only contains task context', async () => {
+test('Deadline keeps exact date and time in its own picker while Options retains the separate task-context date entry', async () => {
   await withPage(async (page) => {
     await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Deadline', exact: true }).click();
@@ -197,7 +197,7 @@ test('Deadline keeps exact date and time in its own picker while Options only co
     await page.getByLabel('Show options', { exact: true }).click();
     const options = page.locator('#task-composer-details');
     await options.waitFor({ state: 'visible' });
-    assert.equal(await options.getByRole('dialog', { name: 'Deadline date and time', exact: true }).count(), 0, 'exact deadline is not duplicated in Options');
+    assert.equal(await options.locator('#task-composer-date-time').count(), 1, 'Options retains its approved task-context date/time launcher, separate from the deadline preset picker');
     assert.equal(await options.getByRole('button', { name: 'Timer mode', exact: true }).count(), 0, 'mode selection is not duplicated in Options');
   });
 });
@@ -214,6 +214,6 @@ test('keyboard selection changes the language after a closed Russian picker', as
     await russianPicker.press('ArrowDown');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.documentElement.lang === 'en');
-    assert.equal(await dialog.getByRole('combobox', { name: 'Interface language', exact: true }).isVisible(), true);
+    await dialog.getByRole('combobox', { name: 'Interface language', exact: true }).waitFor({ state: 'visible' });
   });
 });

@@ -172,6 +172,7 @@ export function TaskRow({
     overtime: (time) => t('plannerText.taskTimeOvertime', { time }),
     deadlineUnset: t('plannerText.deadlineUnset'),
     formatDuration: (seconds) => {
+      const negative = seconds < 0;
       const wholeSeconds = Math.abs(Math.trunc(seconds));
       const days = Math.floor(wholeSeconds / 86_400);
       const hours = Math.floor((wholeSeconds % 86_400) / 3_600);
@@ -183,7 +184,8 @@ export function TaskRow({
         minutes && t('durationPicker.stockMinutes', { count: minutes }),
         remainder && t('durationPicker.stockSecond', { count: remainder }),
       ].filter(Boolean);
-      return parts.join(' ') || t('durationPicker.stockSecond', { count: 0 });
+      const duration = parts.join(' ') || t('durationPicker.stockSecond', { count: 0 });
+      return negative ? `-${duration}` : duration;
     },
   });
   const urgencyClass = urgency === 'overdue' || urgency === 'danger'

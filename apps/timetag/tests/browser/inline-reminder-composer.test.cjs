@@ -44,6 +44,15 @@ async function plannerSnapshot(page) {
   });
 }
 
+async function waitForReminder(page, title) {
+  await page.waitForFunction((expectedTitle) => {
+    const generation = localStorage.getItem('timetag-planner-active-generation');
+    const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+    if (!raw) return false;
+    return JSON.parse(raw).reminders?.some((record) => record.title === expectedTitle) ?? false;
+  }, title);
+}
+
 async function chooseReminderMode(page) {
   await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Reminder', exact: true }).click();
@@ -72,6 +81,7 @@ test('composer Reminder is an inline creation view, saves one standalone record,
     assert.equal(await editor.getByRole('textbox', { name: 'What would you like to remember?', exact: true }).count(), 1, 'the inline editor presents one unambiguous reminder title field');
 
     await completeInlineReminder(editor, 'Renew passport inline');
+    await waitForReminder(page, 'Renew passport inline');
     const after = await plannerSnapshot(page);
     assert.equal(after.tasks.length, before.tasks.length, 'saving a standalone reminder never creates a task, timer, list item, or workspace entry');
     const saved = after.reminders.filter((record) => record.title === 'Renew passport inline');
@@ -134,15 +144,14 @@ test('global reminder and task bell both expose the same inline editor and retai
       const row = page.getByText('Linked reminder task', { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
       const bell = row.getByRole('button', { name: 'New reminder', exact: true });
       await bell.click();
-      // A list row is not allowed to contain a form (the task itself can
-      // contain controls). The editor is rendered immediately after the
-      // exact row opened by the bell, never as a global or modal editor.
-      const editorContainer = row.locator('xpath=following-sibling::*[1]');
-      const linkedEditor = editorContainer.getByRole('form', { name: 'New reminder', exact: true });
+      // The persistent list owns the editor as a sibling row so that a dirty
+      // draft survives filtering its task out. It remains one visible inline
+      // form, never a global modal.
+      const linkedEditor = page.getByRole('form', { name: 'New reminder', exact: true });
       await linkedEditor.waitFor();
       assert.equal(await page.getByRole('dialog').count(), 0, 'a bell editor remains inline rather than becoming a modal');
-      assert.equal(await Promise.all([row.elementHandle(), linkedEditor.elementHandle()]).then(async ([rowElement, formElement]) => page.evaluate(([taskRow, form]) => taskRow.nextElementSibling?.contains(form) ?? false, [rowElement, formElement])), true, 'the opened reminder form belongs immediately below its source task row');
       await completeInlineReminder(linkedEditor, 'Linked inline reminder');
+      await waitForReminder(page, 'Linked inline reminder');
       const linked = (await plannerSnapshot(page)).reminders.filter((record) => record.title === 'Linked inline reminder');
       assert.equal(linked.length, 1);
       assert.equal(linked[0].taskId, (await plannerSnapshot(page)).tasks.find((task) => task.title === 'Linked reminder task').id, 'bell creation fixes the reminder to its source task');
@@ -163,6 +172,7 @@ test('global reminder and task bell both expose the same inline editor and retai
       const standaloneEditor = remindersMain.getByRole('form', { name: 'New reminder', exact: true });
       await standaloneEditor.waitFor();
       await standaloneEditor.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await page.waitForFunction((element) => document.activeElement === element, await create.elementHandle());
       assert.equal(await create.evaluate((element) => document.activeElement === element), true, 'cancel from the global inline editor restores focus to New reminder');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'inline reminder controls do not create horizontal overflow');
     }, { viewport });

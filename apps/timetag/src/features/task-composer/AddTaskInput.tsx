@@ -119,6 +119,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const localInputRef = useRef<HTMLInputElement | null>(null);
     const dateInputRef = useRef<HTMLButtonElement | null>(null);
     const deadlinePickerRef = useRef<HTMLButtonElement | null>(null);
+    const optionsTriggerRef = useRef<HTMLButtonElement | null>(null);
     const formErrorId = useId();
 
     useEffect(() => {
@@ -365,6 +366,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         }
         setDurationOverdueOverride(enabled);
     };
+    const closeDetails = useCallback(() => {
+        setShowDetails(false);
+        requestAnimationFrame(() => optionsTriggerRef.current?.focus({ preventScroll: true }));
+    }, []);
 
     // A reminder owns its own native form.  The ordinary composer remains a
     // form so existing Enter-to-add task behavior is retained.
@@ -430,6 +435,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                                 value={deadlineDate}
                                 presetId={deadlinePresetId}
                                 presetLabel={currentDeadlinePresetLabel}
+                                customSelected={deadlineDraft.kind === 'explicit' && !deadlineDraft.presetId}
                                 presets={visibleDeadlinePresets}
                                 invalid={formError?.field === 'deadline'}
                                 describedBy={formError?.field === 'deadline' ? formErrorId : undefined}
@@ -444,15 +450,17 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     {timerMode !== 'reminder' && <div className={styles.trailingActions}>
                         <div className={`${styles.options} flex-shrink-0`}>
                             <button
+                                ref={optionsTriggerRef}
                                 type="button"
                                 onClick={() => {
                                     preserveTimerDraftContext();
-                                    setShowDetails((s) => !s);
+                                    if (showDetails) closeDetails();
+                                    else setShowDetails(true);
                                 }}
                                 onKeyDown={(event) => {
                                     if (event.key !== 'Escape' || !showDetails) return;
                                     event.preventDefault();
-                                    setShowDetails(false);
+                                    closeDetails();
                                 }}
                                 className="timetag-composer-options-trigger flex items-center gap-1 px-3 py-2 text-sm border rounded-md bg-transparent text-gray-700"
                                 aria-expanded={showDetails}
@@ -494,7 +502,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     autoEnabled={autoEnabled}
                     playEnabled={playEnabled}
                     overdueEnabled={overdueEnabled}
-                    onClose={() => setShowDetails(false)}
+                    onClose={closeDetails}
                     onDueDateChange={(date) => {
                         preserveTimerDraftContext();
                         setDueDate(date);

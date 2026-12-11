@@ -65,6 +65,12 @@ test('under-day, zero, and negative clocks preserve their existing signed forms 
   }
 });
 
+test('an overdue Deadline tooltip retains the negative elapsed-time sign', () => {
+  const overdue = task({ remainingSec: -47 * 3_600 - 54 * 60 });
+
+  assert.equal(getTaskTimeDescription(overdue), '-1d 23h 54m');
+});
+
 test('stopped Mode clocks use a distinct zero display while idle zero remains unchanged', () => {
   const stoppedDuration = task({
     timerMode: 'duration',

@@ -32,6 +32,7 @@ import { useTimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
 import { ListChecksIcon, PanelTopIcon } from '@/shared/icons';
 import { reminderText } from '@/features/language/reminderResources';
+import { rebaseReminderEditorSave } from '@/features/reminders/reminder-editor.model';
 import styles from './TaskListWidget.module.css';
 import { sectionsNavigationText } from './sectionsNavigationResources';
 
@@ -530,8 +531,16 @@ export function TaskListWidget() {
     const session = reminderSession;
     if (persistence.kind !== 'ready') return false;
     if (record.taskId !== undefined && getTaskById(record.taskId)?.status !== 'active') return false;
-    return saveReminder(record, session?.reminder ?? null);
-  }, [getTaskById, persistence.kind, reminderSession, saveReminder]);
+    const expected = session?.reminder ?? null;
+    const current = record.kind === 'scheduled'
+      ? reminders.find((candidate): candidate is typeof record => candidate.kind === 'scheduled' && candidate.id === record.id)
+      : undefined;
+    if (record.kind === 'scheduled' && expected?.kind === 'scheduled' && current) {
+      const rebased = rebaseReminderEditorSave(record, expected, current);
+      if (rebased) return saveReminder(rebased.record, rebased.expected);
+    }
+    return saveReminder(record, expected);
+  }, [getTaskById, persistence.kind, reminderSession, reminders, saveReminder]);
   const reminderEditor = reminderSession ? (
     <ReminderEditor
       key={reminderSession.id}
@@ -562,7 +571,10 @@ export function TaskListWidget() {
     if (!current || current.kind !== 'scheduled') return;
     const saved = persistence.kind === 'ready' && saveReminder(buildReminderDeletion(current, new Date().toISOString(), generateId()), current);
     if (!saved) setReminderActionError(reminderCopy.cancellationSaveFailed);
-    else setReminderActionError(null);
+    else {
+      setReminderActionError(null);
+      setReminderSession((session) => session?.source === 'reminders' && session.reminder?.id === record.id ? null : session);
+    }
     requestAnimationFrame(() => { if (saved) newReminderRef.current?.focus({ preventScroll: true }); else if (trigger.isConnected) trigger.focus({ preventScroll: true }); });
   }, [persistence.kind, reminderCopy.cancellationSaveFailed, reminders, saveReminder]);
   const snoozeReminder = useCallback((record: ReminderRecord, trigger: HTMLButtonElement) => {

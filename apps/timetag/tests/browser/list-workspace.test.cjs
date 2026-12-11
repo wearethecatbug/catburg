@@ -87,3 +87,41 @@ test('filter applies immediately, exposes count and close separately, while sear
     assert.match(await pinned.textContent(), /Duration list task/);
   }, { width: 390, height: 740 });
 });
+
+test('filtering away an inline reminder retains its dirty draft until explicit Cancel permits another task', async () => {
+  await withPage(async page => {
+    const visibleRow = await addTask(page, 'Reminder next task');
+    const hiddenRow = await addTask(page, 'Reminder draft task');
+    await hiddenRow.getByRole('button', { name: 'New reminder', exact: true }).click();
+    const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+    const title = editor.getByLabel('What would you like to remember?', { exact: true });
+    const editorRow = editor.locator('xpath=ancestor::div[contains(@class, "reminderEditorRow")]');
+    await assert.doesNotReject(editorRow.waitFor(), 'the inline editor has its own persistent list row');
+    assert.equal(await Promise.all([hiddenRow.elementHandle(), editorRow.elementHandle(), visibleRow.elementHandle()]).then(async ([rowA, draftRow, rowB]) => page.evaluate(([a, editorHost, b]) => a.parentElement === editorHost.parentElement && b.parentElement === editorHost.parentElement && a.nextElementSibling === editorHost && editorHost.nextElementSibling === b, [rowA, draftRow, rowB])), true, 'the native list DOM order is task A, its editor, then task B');
+    const editorClose = editorRow.getByRole('button').first();
+    await editorClose.focus();
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await hiddenRow.evaluate((row) => row.contains(document.activeElement)), true, 'reverse Tab from the editor reaches task A, not task B');
+    await page.keyboard.press('Tab');
+    assert.equal(await editorClose.evaluate((button) => document.activeElement === button), true, 'forward Tab returns from task A to its editor before task B');
+    await title.fill('Draft that becomes filtered');
+
+    const search = page.getByRole('textbox', { name: 'Search tasks', exact: true });
+    await search.fill('Reminder next task');
+    await hiddenRow.waitFor({ state: 'detached' });
+    await assert.doesNotReject(editor.waitFor(), 'the hidden task keeps its editor mounted rather than discarding an unsaved draft');
+    assert.equal(await title.inputValue(), 'Draft that becomes filtered', 'filtering preserves all dirty reminder fields');
+    assert.equal(await search.evaluate((element) => document.activeElement === element), true, 'preserving a hidden draft keeps keyboard focus in the search field');
+
+    await visibleRow.getByRole('button', { name: 'New reminder', exact: true }).click();
+    await page.waitForFunction((element) => document.activeElement === element, await title.elementHandle());
+    assert.equal(await title.inputValue(), 'Draft that becomes filtered', 'another task action resumes the retained draft instead of silently replacing it');
+
+    await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await editor.waitFor({ state: 'hidden' });
+    await visibleRow.getByRole('button', { name: 'New reminder', exact: true }).click();
+    const visibleEditor = page.getByRole('form', { name: 'New reminder', exact: true });
+    await assert.doesNotReject(visibleEditor.waitFor(), 'after an explicit discard, a different visible task can open its editor');
+    assert.equal(await visibleEditor.getByLabel('What would you like to remember?', { exact: true }).inputValue(), 'Reminder next task', 'a different task starts from its own task-derived reminder title, without leaking A’s draft');
+  });
+});
