@@ -152,6 +152,11 @@ export function normalizePlannerPreferences(value: unknown): PortablePlannerPref
     !Object.prototype.hasOwnProperty.call(value, LANGUAGE_STORAGE_KEY);
   if (!recognizedKeys || (!hasCurrentShape && !hasLegacyShape)) return null;
   const raw = Object.fromEntries(PLANNER_PREFERENCE_KEYS.map((key) => [key, value[key] ?? null])) as PortablePlannerPreferences;
+  // Before the language preference was added, an absent value represented the
+  // 25-minute duration default. Materialize it so legacy preset visibility is
+  // validated against the same active duration it had when exported.
+  if (hasLegacyShape && raw[DEFAULT_DURATION_STORAGE_KEY] === null)
+    raw[DEFAULT_DURATION_STORAGE_KEY] = '25';
 
   const duration = raw[DEFAULT_DURATION_STORAGE_KEY];
   const durationMinutes = duration === null ? 30 : durationValues.has(duration) ? Number(duration) : null;

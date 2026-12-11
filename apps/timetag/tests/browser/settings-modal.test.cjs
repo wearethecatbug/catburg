@@ -387,6 +387,30 @@ test('Header theme menu uses the selected interface language for its public choi
   });
 });
 
+test('Audio settings presents its event rows and controls in Russian', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page, { section: 'General' });
+    await dialog.getByRole('combobox', { name: 'Interface language', exact: true }).click();
+    await page.getByRole('option', { name: 'Russian', exact: true }).click();
+    const localizedDialog = page.locator('#timetag-settings-panel');
+    await localizedDialog.getByRole('navigation', { name: 'Разделы настроек', exact: true })
+      .getByRole('button', { name: 'Звук', exact: true }).click();
+    await assert.doesNotReject(localizedDialog.getByRole('heading', { name: 'Звуки TimeTag', exact: true }).waitFor());
+    for (const [label, help] of [
+      ['Конец таймера', 'Когда заканчивается обычный таймер или рабочий интервал помодоро.'],
+      ['Конец перерыва', 'Когда в режиме «Помодоро» заканчивается короткий или длинный перерыв.'],
+      ['Напоминание', 'Для разовых и повторяющихся напоминаний, в том числе о задачах и сроках.'],
+    ]) {
+      const row = localizedDialog.getByRole('group', { name: label, exact: true });
+      await assert.doesNotReject(row.waitFor());
+      await assert.doesNotReject(row.getByText(help, { exact: true }).waitFor());
+      await assert.doesNotReject(row.getByRole('combobox', { name: `Звук для «${label}»`, exact: true }).waitFor());
+      await assert.doesNotReject(row.getByRole('button', { name: `Прослушать звук для «${label}»`, exact: true }).waitFor());
+      await assert.doesNotReject(row.getByLabel(`Добавить MP3 для «${label}»`, { exact: true }).waitFor());
+    }
+  });
+});
+
 test('Appearance keeps local theme, spacing, and the two Night Shift lamp entry points synchronized', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page, { section: 'Appearance' });

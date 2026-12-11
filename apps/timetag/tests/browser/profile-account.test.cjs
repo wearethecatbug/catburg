@@ -217,7 +217,7 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
       && response.status() === 202);
     await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
     await firstRegistration;
-    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
     const firstMessage = verificationMessage();
     registeredAccountId = firstMessage.accountId;
     assert.equal(trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length, 1, 'first registration emits exactly one private message');
@@ -227,7 +227,7 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
       && response.status() === 202);
     await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
     await duplicateRegistration;
-    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
     assert.equal(
       trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length,
       1,
@@ -236,9 +236,9 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
     const verificationRequest = page.waitForResponse((response) => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/account/verification/request'
       && response.status() === 202);
-    await dialog.getByRole('button', { name: 'Request verification email', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Request verification link', exact: true }).click();
     await verificationRequest;
-    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
     outboxCountAfterVerificationRequest = trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length;
 
     // The exact 202 response, rendered status, and disposable outbox receipt
@@ -464,13 +464,13 @@ test('fixture-only resend recovers from one bounded source failure without anoth
     await dialog.getByLabel('Email', { exact: true }).fill('fixture-unverified@example.test');
     await dialog.getByLabel('Password', { exact: true }).fill('fixture-resend-password');
     await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
-    await assert.doesNotReject(dialog.getByRole('button', { name: 'Request verification email', exact: true }).waitFor());
-    await dialog.getByRole('button', { name: 'Request verification email', exact: true }).click();
+    await assert.doesNotReject(dialog.getByRole('button', { name: 'Request verification link', exact: true }).waitFor());
+    await dialog.getByRole('button', { name: 'Request verification link', exact: true }).click();
     await requestStarted;
-    assert.equal(await dialog.getByRole('button', { name: 'Request verification email', exact: true }).count(), 0, 'resend is unavailable while its request is deferred');
+    assert.equal(await dialog.getByRole('button', { name: 'Request verification link', exact: true }).count(), 0, 'resend is unavailable while its request is deferred');
     releaseRequest();
     await assert.doesNotReject(dialog.locator('#timetag-profile-error').waitFor());
-    const retry = dialog.getByRole('button', { name: 'Request verification email', exact: true });
+    const retry = dialog.getByRole('button', { name: 'Request verification link', exact: true });
     await assert.doesNotReject(retry.waitFor());
     assert.equal(await retry.isDisabled(), false, 'a bounded resend error leaves a direct retry available');
     const retryResponse = page.waitForResponse((response) => response.request().method() === 'POST'
@@ -478,7 +478,7 @@ test('fixture-only resend recovers from one bounded source failure without anoth
       && response.status() === 202);
     await retry.click();
     await retryResponse;
-    await assert.doesNotReject(dialog.getByText('Verification email requested. Check your inbox.', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
     assert.equal(registerPosts, 1, 'retrying verification does not submit registration again');
     assert.deepEqual(resendPayloads, [
       { email: 'fixture-unverified@example.test' },

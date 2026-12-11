@@ -32,6 +32,8 @@ const notificationEventsPath = path.join(appRoot, 'src', 'features', 'notificati
 const { getReminderObservation } = loadTypeScriptModule(notificationEventsPath);
 const reminderContractPath = path.join(appRoot, 'src', 'domain', 'reminder.contract.ts');
 const { createReminderCommand, createReminderContractEmulator } = loadTypeScriptModule(reminderContractPath);
+const backupPreferencesPath = path.join(appRoot, 'src', 'features', 'data', 'backup-preferences.ts');
+const { normalizePlannerPreferences } = loadTypeScriptModule(backupPreferencesPath);
 
 const AT = '2026-12-09T12:00:00.000Z';
 // Self-contained, short decodable MP3 fixture prepared for the isolated
@@ -349,6 +351,32 @@ test('portable backup rejects preference data current settings owners cannot aut
     deadline: { defaultId: '1d', hiddenIds: [], remotePresetId: 'forbidden' },
   });
   await expectRejected(unexpectedNestedPreset, 'invalid-preferences');
+});
+
+test('legacy backup without a saved default duration restores its historical 25-minute default before validating visible presets', () => {
+  const legacyPreferences = preferences();
+  delete legacyPreferences['timetag-language'];
+  legacyPreferences['timetag-default-duration-minutes'] = null;
+  legacyPreferences['timetag-timer-preset-settings'] = JSON.stringify({
+    hiddenDurationMinutes: [30],
+    customDurationPresets: [],
+    hiddenCustomDurationIds: [],
+    pomodoro: { defaultId: 'extended', hiddenIds: [] },
+    deadline: { defaultId: '1d', hiddenIds: [] },
+  });
+
+  const normalized = normalizePlannerPreferences(legacyPreferences);
+  assert.ok(normalized, 'a backup made before the 30-minute default remains portable');
+  assert.equal(
+    normalized['timetag-default-duration-minutes'],
+    '25',
+    'the legacy implicit default is materialized before the current preset rules are applied',
+  );
+  assert.deepEqual(
+    JSON.parse(normalized['timetag-timer-preset-settings']).hiddenDurationMinutes,
+    [30],
+    'the user’s historical choice to hide 30 minutes survives the compatibility normalization',
+  );
 });
 
 test('portable backup rejects audio that could create dangling or altered assignments', async () => {
