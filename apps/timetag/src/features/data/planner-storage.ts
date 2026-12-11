@@ -59,7 +59,15 @@ export type PlannerStorageChange = {
   activated?: boolean;
 };
 
+export interface PlannerWriteIntentSnapshot {
+  id: number;
+  generation: string | null | undefined;
+  preferenceRevision?: number;
+}
+
 type PlannerWriteIntent = {
+  id: number;
+  status: 'pending' | 'failed';
   /** `undefined` means that the active-generation read itself was denied. */
   generation: string | null | undefined;
   /** Present only for a write that reset may supersede across browser tabs. */
@@ -70,6 +78,7 @@ type PlannerWriteIntent = {
 // fails. Keep that fact in memory only: it is a handoff guard for exports, not
 // a new persisted storage format or a second source of truth.
 const latestPlannerWriteIntent = new Map<string, PlannerWriteIntent>();
+let nextPlannerWriteIntentId = 1;
 
 function scopedKey(generation: string, key: string): string {
   return `timetag-planner:${generation}:${key}`;
@@ -200,6 +209,36 @@ export function arePlannerValuesCurrent(keys: readonly string[]): boolean {
       return false;
     }
   });
+}
+
+/** Captures the current optimistic write for a later, generation-bound reconciliation. */
+export function capturePlannerWriteIntent(key: string): PlannerWriteIntentSnapshot | null {
+  const intent = latestPlannerWriteIntent.get(key);
+  return intent ? {
+    id: intent.id,
+    generation: intent.generation,
+    ...(intent.preferenceRevision === undefined ? {} : { preferenceRevision: intent.preferenceRevision }),
+  } : null;
+}
+
+/**
+ * Clears only the exact failed optimistic write when a later durable update has
+ * already made the supplied value authoritative in the same generation/revision.
+ */
+export function reconcilePlannerWriteIntent(key: string, expected: PlannerWriteIntentSnapshot, value: string | null): boolean {
+  const intent = latestPlannerWriteIntent.get(key);
+  if (!intent || intent.id !== expected.id || intent.generation !== expected.generation || intent.preferenceRevision !== expected.preferenceRevision)
+    return false;
+  if (intent.status !== 'failed') return false;
+  try {
+    if (getActivePlannerGenerationStrict() !== expected.generation ||
+      (expected.preferenceRevision !== undefined && getPlannerPreferenceRevisionStrict() !== expected.preferenceRevision) ||
+      readPlannerValueStrict(key) !== value) return false;
+  } catch {
+    return false;
+  }
+  latestPlannerWriteIntent.delete(key);
+  return true;
 }
 
 export function readPlannerValue(key: string): string | null {
@@ -404,24 +443,51 @@ function writeValuesAtomically(storage: Storage, generation: string | null, valu
   }
 }
 
-export async function writePlannerValues(values: PlannerStoredValues): Promise<void> {
+async function commitPlannerValues(
+  intentKeys: readonly string[],
+  getNextValues: () => PlannerStoredValues,
+): Promise<void> {
   if (typeof window === 'undefined') return;
   // Register before reading the pointer so either a read or write failure
   // leaves the owner's optimistic values ineligible for export.
-  const intent: PlannerWriteIntent = { generation: undefined };
-  const keys = Object.keys(values);
-  keys.forEach((key) => latestPlannerWriteIntent.set(key, intent));
-  const generation = getActivePlannerGenerationStrict();
-  const revision = keys.some((key) => PLANNER_PREFERENCE_RESET_KEYS.includes(key as typeof PLANNER_PREFERENCE_RESET_KEYS[number]))
-    ? getPlannerPreferenceRevisionStrict()
-    : undefined;
-  intent.preferenceRevision = revision;
-  intent.generation = generation;
-  await withPlannerWriteForGeneration(generation, () => {
-    writePlannerValuesUnderLock(values);
-  }, revision);
-  keys.forEach((key) => {
+  const intent: PlannerWriteIntent = { id: nextPlannerWriteIntentId++, status: 'pending', generation: undefined };
+  intentKeys.forEach((key) => latestPlannerWriteIntent.set(key, intent));
+  try {
+    const generation = getActivePlannerGenerationStrict();
+    const revision = intentKeys.some((key) => PLANNER_PREFERENCE_RESET_KEYS.includes(key as typeof PLANNER_PREFERENCE_RESET_KEYS[number]))
+      ? getPlannerPreferenceRevisionStrict()
+      : undefined;
+    intent.preferenceRevision = revision;
+    intent.generation = generation;
+    await withPlannerWriteForGeneration(generation, () => {
+      writePlannerValuesUnderLock(getNextValues());
+    }, revision);
+  } catch (error) {
+    intent.status = 'failed';
+    throw error;
+  }
+  intentKeys.forEach((key) => {
     if (latestPlannerWriteIntent.get(key) === intent) latestPlannerWriteIntent.delete(key);
+  });
+}
+
+export async function writePlannerValues(values: PlannerStoredValues): Promise<void> {
+  await commitPlannerValues(Object.keys(values), () => values);
+}
+
+/**
+ * Reads a small preference set only after taking the shared planner lock, then
+ * writes the resulting patch while still holding it. Use this for preference
+ * pairs whose valid representation depends on another tab's current value.
+ */
+export async function updatePlannerValues(
+  readKeys: readonly string[],
+  intentKeys: readonly string[],
+  updater: (current: PlannerStoredValues) => PlannerStoredValues,
+): Promise<void> {
+  await commitPlannerValues(intentKeys, () => {
+    const current = readPlannerSnapshotStrict(readKeys);
+    return updater(current);
   });
 }
 

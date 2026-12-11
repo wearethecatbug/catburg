@@ -761,15 +761,16 @@ test('historic implicit 25-minute preferences retain their default when un-hidin
     const thirty = visibility.getByLabel('30 min visible', { exact: true });
     assert.equal(await thirty.isChecked(), false, 'the saved historical visibility choice initially hides 30 minutes');
     await thirty.check();
+    await page.waitForFunction(() => {
+      const raw = window.localStorage.getItem('timetag-timer-preset-settings');
+      return window.localStorage.getItem('timetag-default-duration-minutes') === '25' &&
+        raw !== null && !JSON.parse(raw).hiddenDurationMinutes.includes(30);
+    });
     assert.equal(
       await page.evaluate(() => window.localStorage.getItem('timetag-default-duration-minutes')),
       '25',
       'a settings write materializes the historical default instead of silently changing it to 30',
     );
-    await page.waitForFunction(() => {
-      const raw = window.localStorage.getItem('timetag-timer-preset-settings');
-      return raw !== null && !JSON.parse(raw).hiddenDurationMinutes.includes(30);
-    });
 
     await page.reload({ waitUntil: 'networkidle' });
     dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Timer' })).dialog;
@@ -778,7 +779,7 @@ test('historic implicit 25-minute preferences retain their default when un-hidin
     assert.equal(await duration.inputValue(), '25', 'reload retains the materialized historical default');
     assert.equal(await visibility.getByLabel('30 min visible', { exact: true }).isChecked(), true, 'the requested visibility edit also survives reload');
 
-    const download = page.waitForEvent('download');
+    const download = page.waitForEvent('download', { timeout: 5000 });
     await (await dataSettings(dialog)).download.click();
     const exported = await readDownloadedJson(await download);
     assert.equal(exported.planner.preferences['timetag-default-duration-minutes'], '25', 'the public backup preserves the retained historical default');
@@ -866,6 +867,10 @@ test('a Settings-created fractional custom duration remains selected and creates
     await assert.doesNotReject(row.waitFor());
     assert.match(await row.innerText(), /\b4:06\b/, 'the visible task clock is 246 seconds, not the truncated 4:05');
 
+    await page.waitForFunction((taskTitle) => {
+      const snapshot = JSON.parse(localStorage.getItem('timetag-tasks') ?? '{"tasks":[]}');
+      return snapshot.tasks.some((task) => task.title === taskTitle && task.originalDurationSec === 246 && task.remainingSec === 246);
+    }, title);
     const stored = await page.evaluate((taskTitle) => {
       const snapshot = JSON.parse(localStorage.getItem('timetag-tasks') ?? '{"tasks":[]}');
       return snapshot.tasks.find((task) => task.title === taskTitle) ?? null;
@@ -873,7 +878,300 @@ test('a Settings-created fractional custom duration remains selected and creates
     assert.ok(stored, 'the created task is persisted through the public task form');
     assert.equal(stored.originalDurationSec, 246);
     assert.equal(stored.remainingSec, 246);
-  }, { clock: true });
+  }, { fixedTime: new Date('2035-01-01T00:00:00.000Z') });
+});
+
+test('a queued historical preset edit cannot overwrite an explicit 30-minute default after the shared writer lock releases', async () => {
+  await withPage(async (page) => {
+    await page.evaluate(() => new Promise((acquired) => {
+      let release;
+      window.__timetagPresetWriterRace = {
+        releaseLock() { release(); },
+      };
+      void navigator.locks.request('timetag-tasks', async () => {
+        acquired();
+        await new Promise((resolve) => { release = resolve; });
+      });
+    }));
+
+    const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
+    const duration = dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true });
+    const visibility = dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true });
+    await duration.selectOption('30');
+    await visibility.getByLabel('5 min visible', { exact: true }).uncheck();
+
+    await page.evaluate(() => window.__timetagPresetWriterRace.releaseLock());
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-preset-settings');
+      return raw !== null && JSON.parse(raw).hiddenDurationMinutes.includes(5);
+    });
+    assert.equal(
+      await page.evaluate(() => localStorage.getItem('timetag-default-duration-minutes')),
+      '30',
+      'the later visibility write retains the explicit 30-minute choice instead of re-inferring historical 25',
+    );
+  }, {
+    initScript: () => {
+      localStorage.setItem('timetag-timer-preset-settings', JSON.stringify({
+        hiddenDurationMinutes: [30],
+        pomodoro: { defaultId: 'extended', hiddenIds: [] },
+        deadline: { defaultId: '1d', hiddenIds: [] },
+      }));
+
+      let held = false;
+      const queue = [];
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: {
+          request(_name, callback) {
+            return new Promise((resolve, reject) => {
+              const run = async () => {
+                try {
+                  resolve(await callback());
+                } catch (error) {
+                  reject(error);
+                } finally {
+                  held = false;
+                  queue.shift()?.();
+                }
+              };
+              if (held) queue.push(run);
+              else {
+                held = true;
+                void run();
+              }
+            });
+          },
+        },
+      });
+    },
+  });
+});
+
+test('a queued peer default remains durable when a historical Settings page edits visibility behind it', async () => {
+  await withPage(async (page) => {
+    let held = false;
+    let acquireCalls = 0;
+    let resolvePeerQueued;
+    let resolveLocalQueued;
+    const peerQueued = new Promise((resolve) => { resolvePeerQueued = resolve; });
+    const localQueued = new Promise((resolve) => { resolveLocalQueued = resolve; });
+    const bounded = (promise, label) => Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} did not queue within 5 seconds`)), 5000)),
+    ]);
+    const waiters = [];
+    const context = page.context();
+    await context.exposeFunction('__timetagSharedPresetLockAcquire', () => new Promise((resolve) => {
+      acquireCalls += 1;
+      if (acquireCalls === 2) resolvePeerQueued();
+      if (acquireCalls === 3) resolveLocalQueued();
+      const acquire = () => {
+        held = true;
+        resolve();
+      };
+      if (held) waiters.push(acquire);
+      else acquire();
+    }));
+    await context.exposeFunction('__timetagSharedPresetLockRelease', () => {
+      held = false;
+      waiters.shift()?.();
+    });
+    const installSharedPlannerLock = () => {
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: {
+          async request(_name, callback) {
+            await window.__timetagSharedPresetLockAcquire();
+            try {
+              return await callback();
+            } finally {
+              await window.__timetagSharedPresetLockRelease();
+            }
+          },
+        },
+      });
+    };
+    const peer = await context.newPage();
+    try {
+      await peer.route('**/api/account/current', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ account: null }),
+      }));
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      const peerDialog = (await openSettings(peer, { section: 'Timers', timerTab: 'Timer' })).dialog;
+      const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
+      // Both recovered Settings views are now ready; only the tested writes
+      // below may be queued behind this shared writer blocker.
+      await page.evaluate(installSharedPlannerLock);
+      await peer.evaluate(installSharedPlannerLock);
+      await page.evaluate(() => new Promise((acquired) => {
+        let release;
+        window.__timetagPresetPeerRace = { releaseLock() { release(); } };
+        void navigator.locks.request('timetag-tasks', async () => {
+          acquired();
+          await new Promise((resolve) => { release = resolve; });
+        });
+      }));
+      await peerDialog.getByRole('tabpanel', { name: 'Timer', exact: true })
+        .getByLabel('Default timer duration', { exact: true }).selectOption('60');
+      await bounded(peerQueued, 'peer default write');
+
+      assert.equal(
+        await dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true }).inputValue(),
+        '25',
+        'the historical tab has not yet observed the queued peer default',
+      );
+      await dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true })
+        .getByLabel('5 min visible', { exact: true }).uncheck();
+      await bounded(localQueued, 'historical visibility write');
+
+      await page.evaluate(() => window.__timetagPresetPeerRace.releaseLock());
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-preset-settings');
+        return raw !== null && JSON.parse(raw).hiddenDurationMinutes.includes(5) &&
+          !JSON.parse(raw).hiddenDurationMinutes.includes(60);
+      });
+      assert.equal(
+        await page.evaluate(() => localStorage.getItem('timetag-default-duration-minutes')),
+        '60',
+        'the queued historical writer cannot overwrite the peer\'s explicit 60-minute partner value',
+      );
+    } finally {
+      await page.evaluate(() => window.__timetagPresetPeerRace?.releaseLock?.()).catch(() => undefined);
+      await peer.close();
+    }
+  }, {
+    initScript: () => localStorage.setItem('timetag-timer-preset-settings', JSON.stringify({
+      hiddenDurationMinutes: [30],
+      pomodoro: { defaultId: 'extended', hiddenIds: [] },
+      deadline: { defaultId: '1d', hiddenIds: [] },
+    })),
+  });
+});
+
+test('a peer 4.1-minute addition followed by hiding 5 minutes retains both preferences after a historical writer releases', async () => {
+  await withPage(async (page) => {
+    const context = page.context();
+    const peer = await context.newPage();
+    let held = false;
+    const waiters = [];
+    let acquireCalls = 0;
+    let resolveLocalQueued;
+    let resolvePeerQueued;
+    const localQueued = new Promise((resolve) => { resolveLocalQueued = resolve; });
+    const peerQueued = new Promise((resolve) => { resolvePeerQueued = resolve; });
+    const bounded = (promise, label) => Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} did not queue within 5 seconds`)), 5000)),
+    ]);
+    try {
+      await peer.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
+      const peerDialog = (await openSettings(peer, { section: 'Timers', timerTab: 'Timer' })).dialog;
+      assert.equal(await dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true }).inputValue(), '25', 'the fixture begins with the historical implicit 25-minute default');
+
+      await context.exposeFunction('__timetagPresetQueueAcquire', () => new Promise((resolve) => {
+        acquireCalls += 1;
+        if (acquireCalls === 2) resolvePeerQueued();
+        if (acquireCalls === 3) resolveLocalQueued();
+        const grant = () => { held = true; resolve(); };
+        if (held) waiters.push(grant);
+        else grant();
+      }));
+      await context.exposeFunction('__timetagPresetQueueRelease', () => { held = false; waiters.shift()?.(); });
+      const installLock = () => {
+        Object.defineProperty(navigator, 'locks', {
+          configurable: true,
+          value: {
+            async request(_name, callback) {
+              await window.__timetagPresetQueueAcquire();
+              try { return await callback(); } finally { await window.__timetagPresetQueueRelease(); }
+            },
+          },
+        });
+      };
+      await page.evaluate(installLock);
+      await peer.evaluate(installLock);
+      await page.evaluate(() => new Promise((acquired) => {
+        window.__timetagPresetQueueReleaseHeld = () => window.__timetagPresetQueueRelease();
+        void navigator.locks.request('timetag-tasks', async () => {
+          acquired();
+          await new Promise((resolve) => { window.__timetagPresetQueueReleaseHeld = resolve; });
+        });
+      }));
+
+      const peerCustom = peerDialog.getByRole('group', { name: 'Custom durations', exact: true });
+      await peerCustom.getByLabel('Minutes', { exact: true }).fill('4.1');
+      await peerCustom.getByRole('button', { name: 'Add duration', exact: true }).click();
+      await assert.doesNotReject(peerCustom.getByText('4.1 min', { exact: true }).waitFor());
+      await bounded(peerQueued, 'peer custom duration write');
+      await dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true }).getByLabel('5 min visible', { exact: true }).uncheck();
+      await bounded(localQueued, 'historical visibility write');
+
+      await page.evaluate(() => window.__timetagPresetQueueReleaseHeld());
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-preset-settings');
+        if (!raw) return false;
+        const settings = JSON.parse(raw);
+        return localStorage.getItem('timetag-default-duration-minutes') === '25' &&
+          settings.hiddenDurationMinutes.includes(5) &&
+          settings.customDurationPresets?.some((preset) => preset.minutes === 4.1);
+      }, undefined, { timeout: 5000 });
+    } finally {
+      await page.evaluate(() => window.__timetagPresetQueueReleaseHeld?.()).catch(() => undefined);
+      await peer.close();
+    }
+  }, {
+    initScript: () => localStorage.setItem('timetag-timer-preset-settings', JSON.stringify({
+      hiddenDurationMinutes: [30],
+      pomodoro: { defaultId: 'extended', hiddenIds: [] },
+      deadline: { defaultId: '1d', hiddenIds: [] },
+    })),
+  });
+});
+
+test('a historical visibility write restores 25 minutes after a failed 60-minute choice and makes a complete backup downloadable', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
+    const duration = dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true });
+    const visibility = dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true });
+    assert.equal(await duration.inputValue(), '25', 'the fixture starts with its historical implicit duration');
+    await page.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function rejectOnlySixtyMinutes(key, value) {
+        if (key === 'timetag-default-duration-minutes' && value === '60') {
+          window.__timetagDurationPreferenceFailure.attempted = true;
+          throw new Error('forced 60-minute duration preference failure');
+        }
+        return original.call(this, key, value);
+      };
+      window.__timetagDurationPreferenceFailure = { attempted: false, restore() { Storage.prototype.setItem = original; } };
+    });
+    await duration.selectOption('60');
+    await page.waitForFunction(() => window.__timetagDurationPreferenceFailure.attempted === true);
+    await page.evaluate(() => window.__timetagDurationPreferenceFailure.restore());
+
+    await visibility.getByLabel('5 min visible', { exact: true }).uncheck();
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-preset-settings');
+      return localStorage.getItem('timetag-default-duration-minutes') === '25' && raw !== null && JSON.parse(raw).hiddenDurationMinutes.includes(5);
+    }, undefined, { timeout: 5000 });
+
+    const data = await dataSettings(dialog);
+    const download = page.waitForEvent('download', { timeout: 5000 });
+    await data.download.click();
+    const backup = await readDownloadedJson(await download);
+    assert.equal(backup.planner.preferences['timetag-default-duration-minutes'], '25', 'the completed historical recovery clears the failed-duration export guard only after durable 25-minute recovery');
+  }, {
+    initScript: () => localStorage.setItem('timetag-timer-preset-settings', JSON.stringify({
+      hiddenDurationMinutes: [30],
+      pomodoro: { defaultId: 'extended', hiddenIds: [] },
+      deadline: { defaultId: '1d', hiddenIds: [] },
+    })),
+  });
 });
 
 test('Timer Presets snapshots a titled composer until submission, then seeds the next draft', async () => {

@@ -547,7 +547,9 @@ test('an email-only verification resend remains explicit after Account is reopen
     await firstOpen.getByLabel('Email', { exact: true }).fill(email);
     await firstOpen.getByLabel('Password', { exact: true }).fill('reopen-resend-password');
     await firstOpen.getByRole('button', { name: 'Create account', exact: true }).click();
-    await assert.doesNotReject(firstOpen.getByRole('button', { name: 'Request verification link', exact: true }).waitFor());
+    await assert.doesNotReject(firstOpen.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
+    const registrationForm = firstOpen.getByRole('tabpanel', { name: 'Sign up', exact: true });
+    await page.waitForFunction((form) => form.getAttribute('aria-busy') === 'false', await registrationForm.elementHandle());
     assert.equal(registerPosts, 1, 'the fixture account is registered exactly once before the Settings session closes');
     await firstOpen.getByRole('button', { name: 'Close settings', exact: true }).click();
     await firstOpen.waitFor({ state: 'hidden' });

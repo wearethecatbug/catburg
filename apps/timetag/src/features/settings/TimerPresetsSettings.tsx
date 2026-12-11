@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DEADLINE_PRESETS, DURATION_PRESETS, POMODORO_PRESETS, addCustomDurationPreset, getVisibleDeadlinePresets, getVisibleDurationPresets, getVisiblePomodoroPresets, removeCustomDurationPreset, setCustomDurationVisibility, setDeadlineDefaultPreset, setPomodoroDefaultPreset, setPresetVisibility, type DeadlinePresetId, type PomodoroPresetId, type TimerPresetSettings } from '@/domain/timer.presets';
-import type { TimerModePreferences } from '@/features/theme/useThemePreference';
+import type { TimerModePreferences, TimerPresetSettingsUpdate } from '@/features/theme/useThemePreference';
 import styles from './TimerPresetsSettings.module.css';
 import { customDurationPresetLabel, deadlinePresetLabel, durationPresetLabel, pomodoroPresetLabel } from '@/features/language/presetLabels';
 
@@ -11,7 +11,7 @@ interface Props {
   settings: TimerPresetSettings;
   modePreferences: TimerModePreferences;
   onDurationChange: (minutes: number) => void;
-  onSettingsChange: (value: TimerPresetSettings) => void;
+  onSettingsChange: (update: TimerPresetSettingsUpdate) => void;
   onModePreferencesChange: (value: TimerModePreferences) => void;
   mode?: 'duration' | 'pomodoro' | 'deadline';
 }
@@ -63,29 +63,30 @@ export function TimerPresetsSettings({ defaultDurationMin, settings, modePrefere
   const selectPomodoroDefault = (id: PomodoroPresetId) => {
     const preset = POMODORO_PRESETS.find((item) => item.id === id);
     if (!preset) return;
-    onSettingsChange(setPomodoroDefaultPreset(settings, preset.id));
+    onSettingsChange((current) => setPomodoroDefaultPreset(current, preset.id));
     onModePreferencesChange({ ...modePreferences, pomodoro: { ...modePreferences.pomodoro, cycles: preset.cycles, workDurationMin: preset.workDurationMin, shortBreakMin: preset.shortBreakMin, longBreakMin: preset.longBreakMin } });
   };
   const addCustom = () => {
     const minutes = Math.round(Number(customMinutes) * 10) / 10;
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 525_600 || Math.abs(minutes * 10 - Math.round(minutes * 10)) > 1e-8) { setCustomError('invalid'); return; }
     if ([...DURATION_PRESETS, ...(settings.customDurationPresets ?? [])].some((preset) => preset.minutes === minutes)) { setCustomError('duplicate'); return; }
-    onSettingsChange(addCustomDurationPreset(settings, { id: `duration-${Date.now()}`, minutes }, defaultDurationMin));
+    const preset = { id: `duration-${Date.now()}`, minutes };
+    onSettingsChange((current, activeDurationMinutes) => addCustomDurationPreset(current, preset, activeDurationMinutes));
     setCustomMinutes('');
     setCustomError(null);
   };
 
   return <section className="timetag-settings-group" aria-labelledby="timetag-settings-timer-presets"><h4 id="timetag-settings-timer-presets">{t('settings.timerTabs.presets')}</h4>
     {(mode === undefined || mode === 'duration') && <><label className="timetag-settings-row"><span>{t('settings.defaultDuration')}</span><select aria-label={t('settings.defaultDuration')} value={defaultDurationMin} onChange={(event) => onDurationChange(Number(event.currentTarget.value))}>{durationEntries.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}</select></label>
-    <VisibilityGroup label={t('timerPresets.visibleDuration')} id="timetag-visible-duration-presets" entries={durationEntries} visible={durationVisible} protectedId={defaultDurationMin} protectedLabel={t('timerPresets.defaultLabel')} onChange={(id, checked) => onSettingsChange(setPresetVisibility(settings, 'duration', Number(id), checked, defaultDurationMin))} />
+    <VisibilityGroup label={t('timerPresets.visibleDuration')} id="timetag-visible-duration-presets" entries={durationEntries} visible={durationVisible} protectedId={defaultDurationMin} protectedLabel={t('timerPresets.defaultLabel')} onChange={(id, checked) => onSettingsChange((current, activeDurationMinutes) => setPresetVisibility(current, 'duration', Number(id), checked, activeDurationMinutes))} />
     <fieldset className={styles.group} aria-labelledby="timetag-custom-duration-presets"><legend id="timetag-custom-duration-presets">{t('timerPresets.customDuration')}</legend>
-      {(settings.customDurationPresets ?? []).map((preset) => { const label = customDurationPresetLabel(t, preset); return <div key={preset.id} className={styles.option}><label><input type="checkbox" checked={!(settings.hiddenCustomDurationIds ?? []).includes(preset.id)} onChange={(event) => onSettingsChange(setCustomDurationVisibility(settings, preset.id, event.target.checked, defaultDurationMin))} /> <span>{label}</span></label><button type="button" onClick={() => onSettingsChange(removeCustomDurationPreset(settings, preset.id, defaultDurationMin))} aria-label={t('timerPresets.removePreset', { label })}>{t('common.delete')}</button></div>; })}
+      {(settings.customDurationPresets ?? []).map((preset) => { const label = customDurationPresetLabel(t, preset); return <div key={preset.id} className={styles.option}><label><input type="checkbox" checked={!(settings.hiddenCustomDurationIds ?? []).includes(preset.id)} onChange={(event) => { const visible = event.currentTarget.checked; onSettingsChange((current, activeDurationMinutes) => setCustomDurationVisibility(current, preset.id, visible, activeDurationMinutes)); }} /> <span>{label}</span></label><button type="button" onClick={() => onSettingsChange((current, activeDurationMinutes) => removeCustomDurationPreset(current, preset.id, activeDurationMinutes))} aria-label={t('timerPresets.removePreset', { label })}>{t('common.delete')}</button></div>; })}
       <div className={styles.customEditor}><label>{t('timerPresets.minutes')}<input value={customMinutes} inputMode="decimal" type="number" min="0.1" max="525600" step="0.1" onChange={(event) => { setCustomMinutes(event.target.value); setCustomError(null); }} aria-invalid={customError ? true : undefined} /></label><button type="button" onClick={addCustom}>{t('timerPresets.addPreset')}</button></div>
       {customError && <p className={styles.error} role="alert">{t(customError === 'invalid' ? 'timerPresets.invalidCustomDuration' : 'timerPresets.duplicateDuration')}</p>}
     </fieldset></>}
     {(mode === undefined || mode === 'pomodoro') && <><label className="timetag-settings-row"><span>{t('timerPresets.defaultPomodoro')}</span><select aria-label={t('timerPresets.defaultPomodoro')} value={isPomodoroDefaultCurrent ? settings.pomodoro.defaultId : ''} onChange={(event) => selectPomodoroDefault(event.currentTarget.value as PomodoroPresetId)}>{!isPomodoroDefaultCurrent && <option value="" disabled>{t('timerPresets.customLabel')}</option>}{pomodoroEntries.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}</select></label>
-    <VisibilityGroup label={t('timerPresets.visiblePomodoro')} id="timetag-visible-pomodoro-presets" entries={pomodoroEntries} visible={pomodoroVisible} protectedId={settings.pomodoro.defaultId} protectedLabel={isPomodoroDefaultCurrent ? t('timerPresets.defaultLabel') : t('timerPresets.lastSelected')} onChange={(id, checked) => onSettingsChange(setPresetVisibility(settings, 'pomodoro', id as PomodoroPresetId, checked, defaultDurationMin))} /></>}
-    {(mode === undefined || mode === 'deadline') && <><label className="timetag-settings-row"><span>{t('timerPresets.defaultDeadline')}</span><select aria-label={t('timerPresets.defaultDeadline')} value={settings.deadline.defaultId} onChange={(event) => onSettingsChange(setDeadlineDefaultPreset(settings, event.currentTarget.value as DeadlinePresetId))}>{deadlineEntries.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}</select></label>
-    <VisibilityGroup label={t('timerPresets.visibleDeadline')} id="timetag-visible-deadline-presets" entries={deadlineEntries} visible={deadlineVisible} protectedId={settings.deadline.defaultId} protectedLabel={t('timerPresets.defaultLabel')} onChange={(id, checked) => onSettingsChange(setPresetVisibility(settings, 'deadline', id as DeadlinePresetId, checked, defaultDurationMin))} /></>}
+    <VisibilityGroup label={t('timerPresets.visiblePomodoro')} id="timetag-visible-pomodoro-presets" entries={pomodoroEntries} visible={pomodoroVisible} protectedId={settings.pomodoro.defaultId} protectedLabel={isPomodoroDefaultCurrent ? t('timerPresets.defaultLabel') : t('timerPresets.lastSelected')} onChange={(id, checked) => onSettingsChange((current, activeDurationMinutes) => setPresetVisibility(current, 'pomodoro', id as PomodoroPresetId, checked, activeDurationMinutes))} /></>}
+    {(mode === undefined || mode === 'deadline') && <><label className="timetag-settings-row"><span>{t('timerPresets.defaultDeadline')}</span><select aria-label={t('timerPresets.defaultDeadline')} value={settings.deadline.defaultId} onChange={(event) => { const id = event.currentTarget.value as DeadlinePresetId; onSettingsChange((current) => setDeadlineDefaultPreset(current, id)); }}>{deadlineEntries.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}</select></label>
+    <VisibilityGroup label={t('timerPresets.visibleDeadline')} id="timetag-visible-deadline-presets" entries={deadlineEntries} visible={deadlineVisible} protectedId={settings.deadline.defaultId} protectedLabel={t('timerPresets.defaultLabel')} onChange={(id, checked) => onSettingsChange((current, activeDurationMinutes) => setPresetVisibility(current, 'deadline', id as DeadlinePresetId, checked, activeDurationMinutes))} /></>}
   </section>;
 }
