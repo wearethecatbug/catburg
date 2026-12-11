@@ -206,6 +206,53 @@ test('the signed-out round header account launcher opens a standalone accessible
   }
 });
 
+test('a failed newest locked language choice stays optimistic, reports its failure, then recovers from a peer success', async () => {
+  await withPage(async (page) => {
+    await page.evaluate(() => new Promise((acquired) => {
+      const storage = Object.getPrototypeOf(window.localStorage);
+      const setItem = storage.setItem;
+      let release;
+      let failEnglish = true;
+      storage.setItem = function(key, value) {
+        if (key === 'timetag-language' && value === 'en' && failEnglish) {
+          failEnglish = false;
+          throw new DOMException('blocked English write', 'QuotaExceededError');
+        }
+        return setItem.call(this, key, value);
+      };
+      window.__timetagLanguageRace = {
+        release: () => release(),
+        peerEnglish: () => {
+          setItem.call(window.localStorage, 'timetag-language', 'en');
+          window.dispatchEvent(new StorageEvent('storage', { key: 'timetag-language', storageArea: window.localStorage }));
+        },
+      };
+      void navigator.locks.request('timetag-tasks', async () => {
+        acquired();
+        await new Promise((resolve) => { release = resolve; });
+      });
+    }));
+
+    const dialog = await openSettings(page);
+    await openSettingsSection(dialog, 'General');
+    await dialog.getByRole('combobox', { name: 'Interface language', exact: true }).click();
+    await page.getByRole('option', { name: 'Russian', exact: true }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'ru');
+    await dialog.getByRole('combobox', { name: 'Язык интерфейса', exact: true }).click();
+    await page.getByRole('option', { name: 'Английский', exact: true }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.evaluate(() => window.__timetagLanguageRace.release());
+
+    const error = dialog.getByRole('status').filter({ hasText: 'Your language choice couldn’t be saved.' });
+    await error.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'en', 'the failed latest choice remains optimistic rather than reverting to the earlier Russian write');
+
+    await page.evaluate(() => window.__timetagLanguageRace.peerEnglish());
+    await error.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'en', 'a later durable peer confirmation clears only the legitimate failure');
+  });
+});
+
 test('language selection applies immediately to html and selected navigation text, then persists through Settings', async () => {
   await withPage(async (page) => {
     const dialog = await openSettings(page);

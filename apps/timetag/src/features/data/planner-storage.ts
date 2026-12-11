@@ -404,24 +404,46 @@ function writeValuesAtomically(storage: Storage, generation: string | null, valu
   }
 }
 
-export async function writePlannerValues(values: PlannerStoredValues): Promise<void> {
+async function commitPlannerValues(
+  intentKeys: readonly string[],
+  getNextValues: () => PlannerStoredValues,
+): Promise<void> {
   if (typeof window === 'undefined') return;
   // Register before reading the pointer so either a read or write failure
   // leaves the owner's optimistic values ineligible for export.
   const intent: PlannerWriteIntent = { generation: undefined };
-  const keys = Object.keys(values);
-  keys.forEach((key) => latestPlannerWriteIntent.set(key, intent));
+  intentKeys.forEach((key) => latestPlannerWriteIntent.set(key, intent));
   const generation = getActivePlannerGenerationStrict();
-  const revision = keys.some((key) => PLANNER_PREFERENCE_RESET_KEYS.includes(key as typeof PLANNER_PREFERENCE_RESET_KEYS[number]))
+  const revision = intentKeys.some((key) => PLANNER_PREFERENCE_RESET_KEYS.includes(key as typeof PLANNER_PREFERENCE_RESET_KEYS[number]))
     ? getPlannerPreferenceRevisionStrict()
     : undefined;
   intent.preferenceRevision = revision;
   intent.generation = generation;
   await withPlannerWriteForGeneration(generation, () => {
-    writePlannerValuesUnderLock(values);
+    writePlannerValuesUnderLock(getNextValues());
   }, revision);
-  keys.forEach((key) => {
+  intentKeys.forEach((key) => {
     if (latestPlannerWriteIntent.get(key) === intent) latestPlannerWriteIntent.delete(key);
+  });
+}
+
+export async function writePlannerValues(values: PlannerStoredValues): Promise<void> {
+  await commitPlannerValues(Object.keys(values), () => values);
+}
+
+/**
+ * Reads a small preference set only after taking the shared planner lock, then
+ * writes the resulting patch while still holding it. Use this for preference
+ * pairs whose valid representation depends on another tab's current value.
+ */
+export async function updatePlannerValues(
+  readKeys: readonly string[],
+  intentKeys: readonly string[],
+  updater: (current: PlannerStoredValues) => PlannerStoredValues,
+): Promise<void> {
+  await commitPlannerValues(intentKeys, () => {
+    const current = readPlannerSnapshotStrict(readKeys);
+    return updater(current);
   });
 }
 

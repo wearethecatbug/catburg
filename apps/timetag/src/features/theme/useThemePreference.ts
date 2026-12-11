@@ -6,6 +6,7 @@ import { hasHistoricalImplicitDurationPreference } from '@/features/data/backup-
 import {
   onPlannerStorageChange,
   readPlannerSnapshot,
+  updatePlannerValues,
   writePlannerValues,
   type PlannerStoredValues,
 } from '@/features/data/planner-storage';
@@ -252,10 +253,22 @@ export function useThemePreference() {
   const selectTimerPresetSettings = useCallback((nextSettings: TimerPresetSettings) => {
     const normalized = normalizeTimerPresetSettings(nextSettings, defaultDurationMin);
     setTimerPresetSettings(normalized);
-    const stored = readPlannerSnapshot(THEME_PREFERENCE_KEYS);
-    writePreferences({
-      ...(hasHistoricalImplicitDurationPreference(stored) ? { [DEFAULT_DURATION_STORAGE_KEY]: '25' } : {}),
-      [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(normalized),
+    void updatePlannerValues([
+      DEFAULT_DURATION_STORAGE_KEY,
+      TIMER_PRESET_SETTINGS_STORAGE_KEY,
+    ], [
+      TIMER_PRESET_SETTINGS_STORAGE_KEY,
+    ], (stored) => {
+      const storedDurationMinutes = parseDefaultDuration(stored[DEFAULT_DURATION_STORAGE_KEY]);
+      const historical = hasHistoricalImplicitDurationPreference(stored);
+      const storedActiveDurationMinutes = historical ? 25 : storedDurationMinutes;
+      const storedNormalized = normalizeTimerPresetSettings(nextSettings, storedActiveDurationMinutes);
+      return {
+        ...(historical ? { [DEFAULT_DURATION_STORAGE_KEY]: '25' } : {}),
+        [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(storedNormalized),
+      };
+    }).catch(() => {
+      // The live in-memory preference remains available when safe storage is unavailable.
     });
   }, [defaultDurationMin]);
 
