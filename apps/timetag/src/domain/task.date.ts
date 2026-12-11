@@ -1,3 +1,5 @@
+import { formatCalendarDateInput, parseCalendarDateInput } from './calendar-date-input';
+
 function pad(value: number) { return String(value).padStart(2, '0'); }
 function padYear(value: number) { return String(value).padStart(4, '0'); }
 
@@ -31,6 +33,38 @@ export function formatLocalDateTime(instant: string | undefined): string {
   if (!isCanonicalIsoTimestamp(instant)) return '';
   const date = new Date(instant);
   return `${padYear(date.getFullYear())}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** Formats an app-local deadline value for manual entry without changing its ISO representation. */
+export function formatLocalDateTimeInput(value: string, language: string | undefined): string {
+  if (!language?.toLowerCase().startsWith('ru')) return value;
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}(?::\d{2})?)$/.exec(value);
+  if (!match) return value;
+  const [, date, time] = match;
+  return `${formatCalendarDateInput(date, language)} ${time}`;
+}
+
+/**
+ * Converts a deadline entered in the current interface language to its app-local
+ * ISO form. A date without a time retains the current picker or editor time.
+ */
+export function parseLocalDateTimeInput(value: string, language: string | undefined, fallback: string): string | null {
+  const trimmed = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(trimmed)) {
+    const normalized = trimmed.length === 16 ? `${trimmed}:00` : trimmed;
+    return parseLocalDateTime(normalized) ? normalized : null;
+  }
+  const match = /^(.*?)(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(trimmed);
+  if (!match) return null;
+  const [, rawDate, rawHour, rawMinute, rawSecond] = match;
+  const date = parseCalendarDateInput(rawDate, language);
+  if (!date) return null;
+  const fallbackTime = /T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(fallback);
+  const hour = rawHour ?? fallbackTime?.[1] ?? '00';
+  const minute = rawMinute ?? fallbackTime?.[2] ?? '00';
+  const second = rawSecond ?? fallbackTime?.[3] ?? '00';
+  const normalized = `${date}T${hour.padStart(2, '0')}:${minute}:${second}`;
+  return parseLocalDateTime(normalized) ? normalized : null;
 }
 
 /** Formats a canonical instant in the current viewer's local calendar. */

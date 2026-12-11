@@ -10,9 +10,9 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.por
   throw new Error('TIMETAG_E2E_URL must name an isolated loopback origin and cannot target :3003.');
 }
 
-async function withPage(run, { viewport = { width: 1280, height: 800 } } = {}) {
+async function withPage(run, { viewport = { width: 1280, height: 800 }, language = 'en', clockTime } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const context = await browser.newContext({ viewport, locale: 'en-US' });
+  const context = await browser.newContext({ viewport, locale: language === 'ru' ? 'ru-RU' : 'en-US' });
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
@@ -27,6 +27,8 @@ async function withPage(run, { viewport = { width: 1280, height: 800 } } = {}) {
   });
   await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
   try {
+    if (language === 'ru') await page.addInitScript(() => localStorage.setItem('timetag-language', 'ru'));
+    if (clockTime) await page.clock.install({ time: new Date(clockTime) });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await run(page);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('\n')}`);
@@ -214,6 +216,67 @@ test('an empty task title reports an accessible error without losing the selecte
     await page.getByText('Введите название задачи.', { exact: true }).waitFor();
     await expectFocused(page, russianTitle);
   });
+});
+
+test('Russian deadline entry accepts a bare DD.MM.YYYY date and preserves the explicit time and seconds through task editing', async () => {
+  await withPage(async (page) => {
+    const title = page.getByRole('textbox', { name: 'Добавить задачу', exact: true });
+    await title.fill('Проверить срок в русском формате');
+    await page.getByRole('button', { name: 'Режим таймера', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Дедлайн', exact: true }).click();
+
+    const deadline = page.getByRole('button', { name: /^Срок:/ });
+    await deadline.click();
+    const deadlineMenu = page.getByRole('dialog', { name: 'Срок', exact: true });
+    const custom = deadlineMenu.getByRole('button', { name: 'Указать дату и время…', exact: true });
+    await custom.click();
+    const picker = page.getByRole('dialog', { name: 'Дата и время', exact: true });
+
+    await picker.getByRole('spinbutton', { name: 'Час', exact: true }).fill('08');
+    await picker.getByRole('spinbutton', { name: 'Минута', exact: true }).fill('07');
+    await picker.getByRole('spinbutton', { name: 'Секунда', exact: true }).fill('06');
+    const dateTime = picker.getByLabel(/^Дата(?: и время.*)?$/, { exact: true });
+    await dateTime.fill('31.12.2026');
+    assert.match(await picker.getByRole('grid').getAttribute('aria-label'), /декабрь.*2026/i, 'a valid manual Russian date moves the compact calendar to that month');
+    await picker.getByRole('button', { name: 'Установить срок', exact: true }).click();
+
+    await picker.waitFor({ state: 'hidden' });
+    await deadlineMenu.waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Добавить задачу', exact: true }).click();
+
+    const row = page.getByText('Проверить срок в русском формате', { exact: true }).locator('xpath=ancestor-or-self::*[@data-timer-mode][1]');
+    await row.waitFor();
+    await row.getByRole('button', { name: 'Действия с задачей', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Изменить срок', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Изменить срок', exact: true });
+    const editorDateTime = editor.getByLabel(/^Дата(?: и время.*)?$/, { exact: true });
+    assert.equal(await editorDateTime.inputValue(), '31.12.2026 08:07:06', 'the stored deadline reopens with a Russian date plus its explicit time and seconds');
+
+    await editor.getByRole('button', { name: 'Выберите дату и время', exact: true }).click();
+    const rowCalendar = editor.getByRole('dialog', { name: 'Выберите дату и время', exact: true });
+    await rowCalendar.getByRole('gridcell', { name: '29', exact: true }).click();
+    await rowCalendar.getByRole('button', { name: 'Применить', exact: true }).click();
+    await rowCalendar.waitFor({ state: 'hidden' });
+    assert.equal(await editorDateTime.inputValue(), '29.12.2026 08:07:06', 'pointer calendar selection updates only the deadline day and retains the explicit time and seconds');
+
+    await editorDateTime.fill('31.11.2026');
+    await editor.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    const invalid = editor.getByRole('alert');
+    await invalid.waitFor();
+    assert.equal(await editorDateTime.inputValue(), '31.11.2026', 'an impossible calendar date remains available for correction');
+
+    await editorDateTime.fill('30122026');
+    await editor.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await editor.waitFor({ state: 'hidden' });
+    await page.reload({ waitUntil: 'networkidle' });
+
+    const reloadedRow = page.getByText('Проверить срок в русском формате', { exact: true }).locator('xpath=ancestor-or-self::*[@data-timer-mode][1]');
+    await reloadedRow.waitFor();
+    await reloadedRow.getByRole('button', { name: 'Действия с задачей', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Изменить срок', exact: true }).click();
+    const reopened = page.getByRole('dialog', { name: 'Изменить срок', exact: true });
+    assert.equal(await reopened.getByLabel(/^Дата(?: и время.*)?$/, { exact: true }).inputValue(), '30.12.2026 08:07:06');
+  }, { language: 'ru', clockTime: '2026-11-01T10:00:00.000Z' });
 });
 
 async function expectFocused(page, locator) {

@@ -81,7 +81,7 @@ export function DeadlinePresetPicker({ value, presetId, presetLabel, presets, in
         <button ref={customActionRef} type="button" className={customSelected ? styles.customActive : undefined} aria-pressed={customSelected} aria-expanded={customEditorOpen} onClick={() => setCustomEditorOpen(true)}>{t('timer.customDateTime')}</button>
         <button type="button" onClick={managePresets}>{t('timerPresets.manageDeadlinePresets')}</button>
       </div>
-      {customEditorOpen && <DateTimePicker id={pickerId} label={t('timer.deadlineDateTime')} value={value} onChange={(next) => { setCustomSelected(true); onCustomChange(next); }} invalid={invalid} describedBy={describedBy} required precision="second" applyLabel={t('timer.applyDeadline')} labels={pickerLabels} open onOpenChange={(next) => { if (!next) closeDateEditor(); }} onRequestClose={closeDateEditor} />}
+      {customEditorOpen && <DateTimePicker id={pickerId} label={t('timer.deadlineDateTime')} value={value} onChange={(next) => { setCustomSelected(true); onCustomChange(next); }} invalid={invalid} describedBy={describedBy} required precision="second" localizedManualDate inline applyLabel={t('timer.applyDeadline')} labels={pickerLabels} open onOpenChange={(next) => { if (!next) closeDateEditor(); }} onRequestClose={closeDateEditor} />}
     </section>
   </Dropdown>;
 }

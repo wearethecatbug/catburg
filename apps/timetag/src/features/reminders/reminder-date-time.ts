@@ -1,4 +1,5 @@
-import { buildReminderSchedule, parseCalendarDate } from '@/domain/reminder.contract';
+import { buildReminderSchedule } from '@/domain/reminder.contract';
+import { formatCalendarDateInput, parseCalendarDateInput } from '@/domain/calendar-date-input';
 
 export interface ReminderDateTimeDefaults {
   date: string;
@@ -52,18 +53,10 @@ export function normalizeReminderTime(value: string): string | null {
 
 /** Keeps reminder dates in ISO for scheduling while presenting the Russian convention in the editor. */
 export function formatReminderDateInput(value: string, language: string | undefined): string {
-  if (!language?.toLowerCase().startsWith('ru') || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-  return `${value.slice(8, 10)}.${value.slice(5, 7)}.${value.slice(0, 4)}`;
+  return formatCalendarDateInput(value, language);
 }
 
 /** Accepts the shown locale format and returns the canonical date used by reminder scheduling. */
 export function parseReminderDateInput(value: string, language: string | undefined): string | null {
-  const trimmed = value.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return parseCalendarDate(trimmed) ? trimmed : null;
-  if (!language?.toLowerCase().startsWith('ru')) return null;
-  const russian = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(trimmed) ?? /^(\d{2})(\d{2})(\d{4})$/.exec(trimmed);
-  if (!russian) return null;
-  const [, day, month, year] = russian;
-  const normalized = `${year}-${month}-${day}`;
-  return parseCalendarDate(normalized) ? normalized : null;
+  return parseCalendarDateInput(value, language);
 }

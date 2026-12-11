@@ -61,7 +61,7 @@ export function DetailsPanel({
             <div className={styles.context}>
                 <div className={styles.field}>
                     <span>{timerMode === 'deadline' ? t('timer.deadlineDateTime') : t('composer.dueDateOptional')} <small>{timeZone}</small></span>
-                    <DateTimePicker id="task-composer-date-time" label={timerMode === 'deadline' ? t('timer.deadlineDateTime') : t('composer.dueDateTime')} value={timerMode === 'deadline' ? deadlineDate : dueDate} onChange={timerMode === 'deadline' ? onDeadlineDateChange : onDueDateChange} inputRef={dateInputRef} invalid={timerMode !== 'deadline' && dueInvalid} describedBy={timerMode !== 'deadline' && dueInvalid ? formErrorId : undefined} timeZone={timeZone} precision={timerMode === 'deadline' ? 'second' : 'minute'} applyLabel={timerMode === 'deadline' ? t('timer.applyDeadline') : t('composer.apply')} labels={pickerLabels} />
+                    <DateTimePicker id="task-composer-date-time" label={timerMode === 'deadline' ? t('timer.deadlineDateTime') : t('composer.dueDateTime')} value={timerMode === 'deadline' ? deadlineDate : dueDate} onChange={timerMode === 'deadline' ? onDeadlineDateChange : onDueDateChange} inputRef={dateInputRef} invalid={timerMode !== 'deadline' && dueInvalid} describedBy={timerMode !== 'deadline' && dueInvalid ? formErrorId : undefined} timeZone={timeZone} precision={timerMode === 'deadline' ? 'second' : 'minute'} localizedManualDate={timerMode === 'deadline'} applyLabel={timerMode === 'deadline' ? t('timer.applyDeadline') : t('composer.apply')} labels={pickerLabels} />
                 </div>
                 <div className={styles.field}>
                     <span>{t('timer.workspace')}</span>
