@@ -294,8 +294,8 @@ test('Account renders fixture-only unavailable, unverified, and signed-out sourc
     let currentCalls = 0;
     await page.route('**/api/account/current', async (route) => {
       currentCalls += 1;
-      if (currentCalls === 1) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: { id: 'fixture-account', email: 'unverified@example.test', emailVerified: false } }) });
-      if (currentCalls === 2) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'unavailable' }) });
+      if (currentCalls <= 2) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: { id: 'fixture-account', email: 'unverified@example.test', emailVerified: false } }) });
+      if (currentCalls <= 4) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'unavailable' }) });
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
     });
 
@@ -308,8 +308,31 @@ test('Account renders fixture-only unavailable, unverified, and signed-out sourc
     await unavailableDialog.getByRole('button', { name: 'Try again', exact: true }).click();
     await assert.doesNotReject(unavailableDialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
   }, {
-    expectedResponses: [['GET /api/account/current 503', 1]],
-    expectedConsoleErrors: [['/api/account/current 503', 1]],
+    expectedResponses: [['GET /api/account/current 503', 2]],
+    expectedConsoleErrors: [['/api/account/current 503', 2]],
+  });
+});
+
+test('opening Profile refreshes a cached account session without a window-focus event', async () => {
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      const account = currentCalls === 1
+        ? { id: 'expired-fixture', email: 'expired@example.test', emailVerified: true }
+        : null;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account }) });
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    await assert.doesNotReject(page.getByRole('button', { name: 'Profile', exact: true }).waitFor());
+    assert.equal(currentCalls, 1, 'the header owns the initial current-account request');
+
+    const profile = await openReadyProfileFromHeader(page);
+    await assert.doesNotReject(profile.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
+    assert.equal(currentCalls, 2, 'opening the Profile surface refreshes the authoritative account without waiting for a window focus event');
+    assert.equal(await profile.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('expired@example.test') ?? false), false, 'the expired cached account is not rendered after the open-time refresh');
   });
 });
 
@@ -403,7 +426,7 @@ test('signed-out Account focus refresh keeps an in-progress credential draft and
     const refreshSettled = new Promise((resolve) => { notifyRefreshSettled = resolve; });
     await page.route('**/api/account/current', async (route) => {
       currentCalls += 1;
-      if (currentCalls === 2) {
+      if (currentCalls === 3) {
         notifyRefreshStarted();
         await delayedRefresh;
       }
@@ -412,7 +435,7 @@ test('signed-out Account focus refresh keeps an in-progress credential draft and
     });
     const dialog = await openAccount(page);
     await assert.doesNotReject(dialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
-    assert.equal(currentCalls, 1, 'opening a fresh Profile uses the initial header account read instead of refetching');
+    assert.equal(currentCalls, 2, 'opening a fresh Profile refreshes the account after the initial header read');
     const email = dialog.getByLabel('Email', { exact: true });
     const password = dialog.getByLabel('Password', { exact: true });
     await email.fill('fixture-focus@example.test');
@@ -421,7 +444,7 @@ test('signed-out Account focus refresh keeps an in-progress credential draft and
 
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await refreshStarted;
-    assert.equal(currentCalls, 2, 'the signed-out focus refresh reaches one delayed authoritative current-account read');
+    assert.equal(currentCalls, 3, 'the signed-out focus refresh reaches one delayed authoritative current-account read');
     assert.equal(await email.inputValue(), 'fixture-focus@example.test', 'focus refresh preserves the in-progress email draft');
     assert.equal(await password.inputValue(), 'draft-password-not-submitted', 'focus refresh preserves the in-progress password draft');
     assert.equal(await password.evaluate((element) => document.activeElement === element), true, 'focus refresh preserves password-field focus');
@@ -490,7 +513,7 @@ test('fixture-only resend recovers from one bounded source failure without anoth
   });
 });
 
-test('a delayed stale account response cannot replace a reopened Account panel in the same document', async () => {
+test('a delayed stale account response cannot replace a freshly opened Account panel', async () => {
   await withPage(async ({ page }) => {
     let currentCalls = 0;
     let releaseStale;
@@ -504,16 +527,45 @@ test('a delayed stale account response cannot replace a reopened Account panel i
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
     });
     const dialog = await openAccount(page);
-    await assert.doesNotReject(dialog.getByText('Checking your account…', { exact: true }).waitFor());
-    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
-    await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
-    const reopenedDialog = await reopenAccount(page);
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await assert.doesNotReject(reopenedDialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
-    assert.equal(currentCalls, 2, 'the reopened panel receives one newer focus refresh before the stale startup response settles');
+    await assert.doesNotReject(dialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
+    assert.equal(currentCalls, 2, 'opening Account receives a newer authoritative response before the delayed initial response settles');
     releaseStale();
     await page.waitForTimeout(50);
-    assert.equal(await reopenedDialog.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('stale@example.test') ?? false), false, 'stale account data does not replace the reopened panel identity');
+    assert.equal(await dialog.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('stale@example.test') ?? false), false, 'stale account data does not replace the freshly opened panel identity');
+  });
+});
+
+test('closing during a delayed Profile refresh leaves the next account opening authoritative', async () => {
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    let releaseClosedRefresh;
+    const closedRefresh = new Promise((resolve) => { releaseClosedRefresh = resolve; });
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      if (currentCalls === 1) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: { id: 'cached', email: 'cached@example.test', emailVerified: true } }) });
+      }
+      if (currentCalls === 2) {
+        await closedRefresh;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: { id: 'stale', email: 'stale-after-close@example.test', emailVerified: true } }) });
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const profile = await openReadyProfileFromHeader(page);
+    await assert.doesNotReject(profile.getByText('Checking your account…', { exact: true }).waitFor());
+    await profile.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await assert.doesNotReject(profile.waitFor({ state: 'hidden' }));
+
+    const reopened = await reopenAccount(page);
+    await assert.doesNotReject(reopened.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
+    assert.equal(currentCalls, 3, 'reopening while the closed refresh is pending starts a newer authoritative account read');
+
+    releaseClosedRefresh();
+    await page.waitForTimeout(50);
+    assert.equal(await reopened.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('stale-after-close@example.test') ?? false), false, 'the response that resolved after Settings closed cannot overwrite the newer signed-out account state');
   });
 });
 

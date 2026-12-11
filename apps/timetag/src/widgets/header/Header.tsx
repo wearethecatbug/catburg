@@ -377,7 +377,7 @@ export function Header({
               <div hidden={settingsSection !== 'audio'}>{isSettingsOpen && settingsSection === 'audio' && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}</div>
               <div hidden={settingsSection !== 'data'}><DataSettings isOpen={isSettingsOpen} /></div>
               <div hidden={settingsSection !== 'workspaces'}><WorkspaceSettings /></div>
-              <div hidden={settingsSection !== 'profile'}><ProfileSettings isOpen={isSettingsOpen || isAccountModalOpen} accountModalOpen={isAccountModalOpen} accountModalHost={accountModalHost} onAccountModalClose={closeAccountMenu} onAccountStatusChange={setAccountStatus} focusRequest={profileFocusRequest} onFocusRequestHandled={() => setProfileFocusRequest(null)} /></div>
+              <div hidden={settingsSection !== 'profile'}><ProfileSettings isOpen={isAccountModalOpen || (isSettingsOpen && settingsSection === 'profile')} accountModalOpen={isAccountModalOpen} accountModalHost={accountModalHost} onAccountModalClose={closeAccountMenu} onAccountStatusChange={setAccountStatus} focusRequest={profileFocusRequest} onFocusRequestHandled={() => setProfileFocusRequest(null)} /></div>
         </div>
       </SettingsShell>
     </header>

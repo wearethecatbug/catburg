@@ -134,8 +134,16 @@ export function ProfileSettings({
     return () => controller.abort();
   }, [loadCurrentAccount]);
 
+  useEffect(() => () => {
+    accountRequestVersionRef.current += 1;
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
+    // A session can change while the account surface is closed. Keep the
+    // opening read alive after close so its shared Header state settles; the
+    // request generation makes any older reply stale.
+    void loadCurrentAccount(undefined, true);
     const refreshOnFocus = () => void loadCurrentAccount(undefined, true);
     window.addEventListener('focus', refreshOnFocus);
     return () => {
