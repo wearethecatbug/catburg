@@ -12,7 +12,8 @@ import {
 import { discardStagedLocalSounds } from '@/features/audio/audio-storage';
 import {
   PLANNER_PREFERENCE_KEYS,
-  validatePlannerPreferences,
+  normalizePlannerPreferences,
+  normalizeStoredPlannerPreferences,
   type PortablePlannerPreferences,
 } from './backup-preferences';
 import {
@@ -136,7 +137,7 @@ function parseWorkspaces(raw: string | null): WorkspaceEntry[] | null {
 
 function preferencesFrom(values: PlannerStoredValues): PortablePlannerPreferences | null {
   const preferences = Object.fromEntries(PREFERENCE_KEYS.map((key) => [key, values[key] ?? null]));
-  return validatePlannerPreferences(preferences) ? preferences : null;
+  return normalizeStoredPlannerPreferences(preferences);
 }
 
 function taskCounts(tasks: PortableTaskSnapshot['tasks']): BackupSummary['tasks'] {
@@ -178,7 +179,8 @@ export async function validatePortableBackup(value: unknown): Promise<BackupVali
   if (!Array.isArray(value.planner.workspaces) || value.planner.workspaces.some((entry) => !isRecord(entry) || !hasOnlyKeys(entry, ['id', 'label']) || typeof entry.id !== 'string' || entry.id === 'all' || typeof entry.label !== 'string') || new Set(value.planner.workspaces.map((entry) => (entry as WorkspaceEntry).id)).size !== value.planner.workspaces.length)
     return { ok: false, reason: 'invalid-workspaces' };
   if (!isTimerRuntime(value.planner.timerRuntime)) return { ok: false, reason: 'invalid-runtime' };
-  if (!validatePlannerPreferences(value.planner.preferences)) return { ok: false, reason: 'invalid-preferences' };
+  const preferences = normalizePlannerPreferences(value.planner.preferences);
+  if (!preferences) return { ok: false, reason: 'invalid-preferences' };
   const audio = await validateAudioBackup(value.audio);
   if (!audio) return { ok: false, reason: 'invalid-audio' };
   const backup: PortableBackupV1 = {
@@ -188,7 +190,7 @@ export async function validatePortableBackup(value: unknown): Promise<BackupVali
       tasks: createPortableTaskSnapshot(tasks.tasks, tasks.reminders),
       workspaces: value.planner.workspaces as WorkspaceEntry[],
       timerRuntime: value.planner.timerRuntime,
-      preferences: value.planner.preferences,
+      preferences,
     },
     audio,
   };

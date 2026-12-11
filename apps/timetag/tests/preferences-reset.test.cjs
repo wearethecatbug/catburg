@@ -19,12 +19,18 @@ const { TIMER_RUNTIME_STORAGE_KEY } = loadTypeScriptModule(
 );
 const {
   PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY,
+  arePlannerValuesCurrent,
   getPlannerPreferenceRevisionStrict,
   onPlannerStorageChange,
   readPlannerValue,
   recoverPlannerPreferenceTransaction,
+  updatePlannerValues,
   writePlannerValue,
 } = loadTypeScriptModule(path.join(appRoot, 'src/features/data/planner-storage.ts'));
+const {
+  DEFAULT_DURATION_STORAGE_KEY,
+  TIMER_PRESET_SETTINGS_STORAGE_KEY,
+} = loadTypeScriptModule(path.join(appRoot, 'src/features/theme/useThemePreference.ts'));
 
 const {
   capturePreferenceResetExpectation,
@@ -426,6 +432,68 @@ test('a queued reset rejects an older preference write but lets an older workspa
     await held.occupied;
     if (priorNavigator) Object.defineProperty(globalThis, 'navigator', priorNavigator);
     else delete globalThis.navigator;
+    platform.restore();
+  }
+});
+
+test('a queued preset-only normalization cannot repopulate values after a confirmed preference reset', async () => {
+  const fixture = resetFixture(null);
+  const platform = installPlatform(fixture.values);
+  const held = createHeldLockManager();
+  const priorNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: held.locks } });
+  let updaterCalls = 0;
+  try {
+    await held.entered;
+    const reset = resetPlannerPreferences(capturePreferenceResetExpectation());
+    const stalePresetUpdate = updatePlannerValues(
+      [DEFAULT_DURATION_STORAGE_KEY, TIMER_PRESET_SETTINGS_STORAGE_KEY],
+      [TIMER_PRESET_SETTINGS_STORAGE_KEY],
+      (stored) => {
+        updaterCalls += 1;
+        return { [TIMER_PRESET_SETTINGS_STORAGE_KEY]: `${stored[DEFAULT_DURATION_STORAGE_KEY]}:must-not-resurrect` };
+      },
+    );
+    held.release();
+
+    assert.deepEqual(await reset, { ok: true });
+    await assert.rejects(stalePresetUpdate, /Planner data changed before this write could be saved/);
+    assert.equal(updaterCalls, 0, 'the stale updater never reads or normalizes a post-reset duration');
+    assert.equal(platform.storage.getItem(TIMER_PRESET_SETTINGS_STORAGE_KEY), null, 'the old queued preset write cannot repopulate reset values');
+  } finally {
+    held.release();
+    await held.occupied;
+    if (priorNavigator) Object.defineProperty(globalThis, 'navigator', priorNavigator);
+    else delete globalThis.navigator;
+    platform.restore();
+  }
+});
+
+test('a successful visibility-only preset update does not clear an earlier failed duration export guard', async () => {
+  const fixture = resetFixture(null);
+  let rejectDuration = true;
+  const platform = installPlatform(fixture.values, {
+    failOnMutation({ method, key }) {
+      return rejectDuration && method === 'set' && key === DEFAULT_DURATION_STORAGE_KEY;
+    },
+  });
+  try {
+    await assert.rejects(writePlannerValue(DEFAULT_DURATION_STORAGE_KEY, '45'), /forced durable storage interruption/);
+    assert.equal(arePlannerValuesCurrent([DEFAULT_DURATION_STORAGE_KEY, TIMER_PRESET_SETTINGS_STORAGE_KEY]), false, 'the failed explicit duration remains an export guard');
+
+    rejectDuration = false;
+    await updatePlannerValues(
+      [DEFAULT_DURATION_STORAGE_KEY, TIMER_PRESET_SETTINGS_STORAGE_KEY],
+      [TIMER_PRESET_SETTINGS_STORAGE_KEY],
+      (stored) => ({ [TIMER_PRESET_SETTINGS_STORAGE_KEY]: `visibility-only:${stored[DEFAULT_DURATION_STORAGE_KEY]}` }),
+    );
+
+    assert.equal(arePlannerValuesCurrent([TIMER_PRESET_SETTINGS_STORAGE_KEY]), true, 'the successful visibility-only write is current on its own key');
+    assert.equal(arePlannerValuesCurrent([DEFAULT_DURATION_STORAGE_KEY, TIMER_PRESET_SETTINGS_STORAGE_KEY]), false, 'it cannot erase the unrelated failed-duration guard');
+
+    await writePlannerValue(DEFAULT_DURATION_STORAGE_KEY, '30');
+    assert.equal(arePlannerValuesCurrent([DEFAULT_DURATION_STORAGE_KEY, TIMER_PRESET_SETTINGS_STORAGE_KEY]), true, 'cleanup confirms the guard belongs to the duration intent itself');
+  } finally {
     platform.restore();
   }
 });

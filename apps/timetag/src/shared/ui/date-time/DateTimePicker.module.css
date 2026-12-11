@@ -1,0 +1,45 @@
+.root { position: relative; min-width: 0; }
+.dateOnlyRoot { display: contents; }
+.trigger { display: inline-flex; width: 100%; min-width: 0; min-height: 35px; align-items: center; gap: .45rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); padding: .5rem .625rem; font: inherit; font-size: .75rem; text-align: left; }
+.trigger > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trigger[data-invalid='true'] { border-color: var(--tt-danger); }
+.trigger:focus-visible, .panel :focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
+.panel { position: absolute; z-index: 80; right: 0; width: min(20rem, calc(100vw - 2rem)); margin-top: .375rem; border: 1px solid var(--tt-line); border-radius: .75rem; background: var(--tt-surface); color: var(--tt-text); box-shadow: 0 12px 28px var(--tt-shadow-small); padding: .75rem; }
+.dateOnlyPanel { box-sizing: border-box; max-inline-size: 18rem; padding: .375rem; }
+.dateOnlyPanel header { min-height: 1.75rem; }
+.dateOnlyPanel header button { width: 1.75rem; height: 1.75rem; font-size: 1.125rem; }
+.panel header, .panel header div, .footer { display: flex; align-items: center; justify-content: space-between; gap: .375rem; }
+.panel h2, .month { margin: 0; font-size: .8125rem; font-weight: 600; }
+.month { color: var(--tt-muted); margin-top: .625rem; }
+.panel button { border: 1px solid transparent; border-radius: .375rem; background: transparent; color: inherit; font: inherit; }
+.panel header button { width: 2rem; height: 2rem; font-size: 1.25rem; }
+.panel button:hover { background: var(--tt-hover); }
+.weekdays { display: grid; grid-template-columns: repeat(7, 1fr); gap: .125rem; margin-top: .5rem; text-align: center; }
+.calendar { margin-top: .5rem; text-align: center; }
+.calendar [role='row'] { display: grid; grid-template-columns: repeat(7, 1fr); gap: .125rem; }
+.weekdays { color: var(--tt-muted); font-size: .625rem; }
+.calendar button { min-height: 2rem; }
+.dateOnlyPanel .weekdays, .dateOnlyPanel .calendar [role='row'] { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .0625rem; }
+.dateOnlyPanel .weekdays { margin-top: .25rem; }
+.dateOnlyPanel .calendar { margin-top: .25rem; }
+.dateOnlyPanel .calendar button { min-width: 0; width: 100%; min-height: 1.875rem; padding: 0; }
+.dateOnlyPanel .footer { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr); gap: .25rem; margin-top: .375rem; padding-top: .375rem; }
+.dateOnlyPanel .footer button { min-width: 0; min-height: 2.75rem; padding: .25rem; font-size: .75rem; white-space: nowrap; }
+.selectedDay { background: var(--tt-accent) !important; color: var(--tt-on-accent) !important; }
+.today { box-shadow: inset 0 0 0 1px var(--tt-accent); font-weight: 700; }
+.selectedDay.today { box-shadow: inset 0 0 0 1px var(--tt-on-accent); }
+.time { display: flex; align-items: end; justify-content: center; gap: .25rem; margin-top: .75rem; border-top: 1px solid var(--tt-line); padding-top: .75rem; }
+.time label, .manual { display: grid; gap: .25rem; color: var(--tt-muted); font-size: .625rem; }
+.time input, .manual input { min-height: 2.25rem; border: 1px solid var(--tt-line); border-radius: .375rem; background: var(--tt-surface); color: var(--tt-text); padding: .25rem; font: inherit; }
+.time input::selection, .manual input::selection { background: var(--tt-selection-bg); color: var(--tt-selection-ink); }
+.time input { width: 3.25rem; }
+.manual { margin-top: .625rem; }
+.manual input { width: 100%; }
+.time span { padding-bottom: .45rem; }
+.error { margin: .375rem 0 0; color: var(--tt-danger); font-size: .75rem; }
+.footer { justify-content: flex-end; flex-wrap: wrap; margin-top: .75rem; border-top: 1px solid var(--tt-line); padding-top: .75rem; }
+.footer button { min-height: 2rem; padding: .375rem .5rem; }
+.apply { background: var(--tt-button-accent) !important; color: var(--tt-on-accent) !important; }
+@media (forced-colors: active) { .time input::selection, .manual input::selection { background: Highlight; color: HighlightText; } }
+@media (pointer: coarse) { .trigger { min-height: 44px; font-size: 1rem; }.panel button, .time input, .manual input { min-height: 44px; }.calendar button { min-height: 2.75rem; } }
+@media (pointer: coarse) { .dateOnlyPanel .calendar button { min-height: 1.875rem; }.dateOnlyPanel .footer button { min-height: 2.75rem; } }

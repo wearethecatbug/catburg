@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback, useId } from 'react';
 import { createPortal } from 'react-dom';
-import { moveMenuItemFocus, useMenuPlacement } from './useMenuPlacement';
+import { moveMenuItemFocus, resolvePlannerPortalHost, useMenuPlacement } from './useMenuPlacement';
 
 // ============================================================================
 // Dropdown
@@ -20,6 +20,9 @@ export interface DropdownProps {
   onClose?: () => void; // Callback when dropdown should close
   onOpen?: () => void; // Callback when dropdown should open
   focusFallback?: () => HTMLElement | null;
+  triggerRef?: React.Ref<HTMLButtonElement>;
+  triggerAriaLabel?: string;
+  triggerDescribedBy?: string;
   /**
    * Gives a form-control popover dialog semantics instead of the default
    * menu semantics. Menu keyboard navigation remains untouched for callers
@@ -40,6 +43,9 @@ export function Dropdown({
   onClose,
   onOpen,
   focusFallback,
+  triggerRef: externalTriggerRef,
+  triggerAriaLabel,
+  triggerDescribedBy,
   dialogLabel,
 }: DropdownProps) {
   const [internalIsOpen, setInternalIsOpen] = useState(false);
@@ -51,6 +57,11 @@ export function Dropdown({
   const isDialog = dialogLabel !== undefined;
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
   const { triggerRef, menuRef, style } = useMenuPlacement(isOpen && portalRoot !== null, align);
+  const setTriggerRef = (node: HTMLButtonElement | null) => {
+    triggerRef.current = node;
+    if (typeof externalTriggerRef === 'function') externalTriggerRef(node);
+    else if (externalTriggerRef) externalTriggerRef.current = node;
+  };
   const focusFirstAction = () => {
     requestAnimationFrame(() => {
       const first = menuRef.current?.querySelector<HTMLElement>(':is(button, input, [role="menuitem"]):not(:disabled):not([aria-disabled="true"])');
@@ -92,7 +103,7 @@ export function Dropdown({
   }, [isOpen, handleClose, menuRef]);
 
   useEffect(() => {
-    setPortalRoot(triggerRef.current?.closest<HTMLElement>('.timetag-shell') ?? document.body);
+    setPortalRoot(resolvePlannerPortalHost(triggerRef.current));
   }, [triggerRef]);
 
   // Close on Escape
@@ -113,7 +124,7 @@ export function Dropdown({
   return (
     <div ref={dropdownRef} className={`relative ${className}`}>
       <button
-        ref={triggerRef}
+        ref={setTriggerRef}
         type="button"
         onClick={() => !disabled && (isOpen ? handleClose() : handleOpen())}
         onKeyDown={(event) => {
@@ -128,6 +139,8 @@ export function Dropdown({
         aria-expanded={isOpen}
         aria-haspopup={isDialog ? 'dialog' : 'menu'}
         aria-controls={isOpen ? popupId : undefined}
+        aria-label={triggerAriaLabel}
+        aria-describedby={triggerDescribedBy}
       >
         {trigger}
       </button>

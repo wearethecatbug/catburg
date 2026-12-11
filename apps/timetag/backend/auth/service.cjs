@@ -12,6 +12,7 @@ const RESEND_LIMIT = 3;
 const MAX_EMAIL_LENGTH = 254;
 const MIN_PASSWORD_LENGTH = 12;
 const MAX_PASSWORD_LENGTH = 256;
+const MAX_DISPLAY_NAME_LENGTH = 80;
 
 class AuthUnavailableError extends Error {
   constructor(message) {
@@ -32,6 +33,13 @@ function normalizeEmail(value) {
 
 function validPassword(value) {
   return typeof value === 'string' && value.length >= MIN_PASSWORD_LENGTH && value.length <= MAX_PASSWORD_LENGTH;
+}
+
+function normalizeDisplayName(value) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string') return undefined;
+  const name = value.trim();
+  return name.length > 0 && name.length <= MAX_DISPLAY_NAME_LENGTH ? name : undefined;
 }
 
 function digest(value) {
@@ -84,6 +92,7 @@ function openDatabase(dataDir) {
       CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         email TEXT NOT NULL UNIQUE,
+        display_name TEXT,
         password_salt TEXT NOT NULL,
         password_hash TEXT NOT NULL,
         email_verified_at INTEGER,
@@ -115,6 +124,16 @@ function openDatabase(dataDir) {
         created_at INTEGER NOT NULL
       ) STRICT;
     `);
+    const accountColumns = database.prepare('PRAGMA table_info(accounts)').all();
+    if (!accountColumns.some((column) => column.name === 'display_name')) {
+      try {
+        database.exec('ALTER TABLE accounts ADD COLUMN display_name TEXT');
+      } catch (error) {
+        // Separate local processes can both observe an older database before
+        // one completes this additive migration. The second ALTER is harmless.
+        if (!String(error && error.message).includes('duplicate column name: display_name')) throw error;
+      }
+    }
   } catch (error) {
     try { database.close(); } catch { /* preserve schema initialization failure */ }
     throw error;
@@ -150,16 +169,17 @@ function createAuthService({ origin, dataDir, now = () => Date.now(), random = r
     return true;
   };
 
-  async function register({ email, password }) {
+  async function register({ email, password, name }) {
     const normalizedEmail = normalizeEmail(email);
-    if (!normalizedEmail || !validPassword(password)) return { state: 'invalid-request' };
+    const displayName = normalizeDisplayName(name);
+    if (!normalizedEmail || !validPassword(password) || displayName === undefined) return { state: 'invalid-request' };
     const salt = crypto.randomBytes(16).toString('base64');
     const hash = await passwordHash(password, salt);
     const timestamp = now();
-    const account = { id: crypto.randomUUID(), email: normalizedEmail, salt, hash };
+    const account = { id: crypto.randomUUID(), email: normalizedEmail, displayName, salt, hash };
     return withTransaction((connection) => {
       try {
-        connection.prepare('INSERT INTO accounts (id, email, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?)').run(account.id, account.email, account.salt, account.hash, timestamp);
+        connection.prepare('INSERT INTO accounts (id, email, display_name, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(account.id, account.email, account.displayName, account.salt, account.hash, timestamp);
       } catch (error) {
         if (String(error && error.message).includes('UNIQUE constraint failed: accounts.email')) return { state: 'verification-required' };
         throw error;
@@ -211,8 +231,8 @@ function createAuthService({ origin, dataDir, now = () => Date.now(), random = r
 
   function current(sessionToken) {
     if (typeof sessionToken !== 'string' || sessionToken.length < 32 || sessionToken.length > 128) return { account: null };
-    const account = db().prepare(`SELECT accounts.id, accounts.email FROM sessions JOIN accounts ON accounts.id = sessions.account_id WHERE sessions.token_hash = ? AND sessions.revoked_at IS NULL AND sessions.expires_at > ? AND accounts.email_verified_at IS NOT NULL`).get(digest(sessionToken), now());
-    return { account: account ? { id: account.id, email: account.email, emailVerified: true } : null };
+    const account = db().prepare(`SELECT accounts.id, accounts.email, accounts.display_name AS displayName FROM sessions JOIN accounts ON accounts.id = sessions.account_id WHERE sessions.token_hash = ? AND sessions.revoked_at IS NULL AND sessions.expires_at > ? AND accounts.email_verified_at IS NOT NULL`).get(digest(sessionToken), now());
+    return { account: account ? { id: account.id, email: account.email, ...(account.displayName === null ? {} : { name: account.displayName }), emailVerified: true } : null };
   }
 
   // Trusted local/test seam. It is deliberately not exported by the HTTP surface.
@@ -242,5 +262,6 @@ module.exports = {
   createAuthService,
   createAuthServiceFromEnvironment,
   normalizeEmail,
-  constants: { TOKEN_TTL_MS, SESSION_TTL_MS, RESEND_COOLDOWN_MS, RESEND_WINDOW_MS, RESEND_LIMIT },
+  normalizeDisplayName,
+  constants: { TOKEN_TTL_MS, SESSION_TTL_MS, RESEND_COOLDOWN_MS, RESEND_WINDOW_MS, RESEND_LIMIT, MAX_DISPLAY_NAME_LENGTH },
 };

@@ -1,4 +1,5 @@
 import type { TimerRuntime } from '@/domain/timer.runtime';
+import { useTranslation } from 'react-i18next';
 
 interface TimerRuntimeSettingsProps {
   timerRuntime: TimerRuntime;
@@ -7,14 +8,16 @@ interface TimerRuntimeSettingsProps {
 
 /** Controls how concurrently running working timers behave across workspaces. */
 export function TimerRuntimeSettings({ timerRuntime, onChange }: TimerRuntimeSettingsProps) {
+  const { t } = useTranslation();
+  const text = (key: string) => t(`settingsText.runtime.${key}`);
   return (
     <section className="timetag-settings-group" aria-labelledby="timetag-settings-timer-runtime">
-      <h4 id="timetag-settings-timer-runtime">Runtime</h4>
-      <fieldset className="timetag-settings-group" aria-label="Working timer concurrency">
+      <h4 id="timetag-settings-timer-runtime">{text('title')}</h4>
+      <fieldset className="timetag-settings-group" aria-label={text('concurrency')}>
         <div className="timetag-settings-row">
           <span>
-            <label id="timetag-timer-runtime-one-label" htmlFor="timetag-timer-runtime-one">One timer</label>
-            <small id="timetag-timer-runtime-one-help">Starting a work timer pauses other running work timers.</small>
+            <label id="timetag-timer-runtime-one-label" htmlFor="timetag-timer-runtime-one">{text('one')}</label>
+            <small id="timetag-timer-runtime-one-help">{text('oneHelp')}</small>
           </span>
           <input
             id="timetag-timer-runtime-one"
@@ -29,8 +32,8 @@ export function TimerRuntimeSettings({ timerRuntime, onChange }: TimerRuntimeSet
         </div>
         <div className="timetag-settings-row">
           <span>
-            <label id="timetag-timer-runtime-multiple-label" htmlFor="timetag-timer-runtime-multiple">Multiple timers</label>
-            <small id="timetag-timer-runtime-multiple-help">Running work timers continue independently.</small>
+            <label id="timetag-timer-runtime-multiple-label" htmlFor="timetag-timer-runtime-multiple">{text('multiple')}</label>
+            <small id="timetag-timer-runtime-multiple-help">{text('multipleHelp')}</small>
           </span>
           <input
             id="timetag-timer-runtime-multiple"

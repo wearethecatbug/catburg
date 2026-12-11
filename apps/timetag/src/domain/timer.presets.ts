@@ -4,6 +4,15 @@ export interface DurationPreset {
   minutes: number;
   label: string;
 }
+/**
+ * A missing label is a generated duration, displayed in the current locale.
+ * Older or imported labels remain user-authored values and are preserved.
+ */
+export interface CustomDurationPreset {
+  id: string;
+  minutes: number;
+  label?: string;
+}
 
 export interface PomodoroPreset {
   id: 'classic' | 'focus' | 'extended' | 'quick';
@@ -47,15 +56,19 @@ export type PomodoroPresetId = PomodoroPreset['id'];
 export type DeadlinePresetId = DeadlinePreset['id'];
 export interface TimerPresetSettings {
   hiddenDurationMinutes: number[];
+  customDurationPresets?: CustomDurationPreset[];
+  hiddenCustomDurationIds?: string[];
   pomodoro: { defaultId: PomodoroPresetId; hiddenIds: PomodoroPresetId[] };
   deadline: { defaultId: DeadlinePresetId; hiddenIds: DeadlinePresetId[] };
 }
 export const DEFAULT_TIMER_PRESET_SETTINGS: TimerPresetSettings = {
-  hiddenDurationMinutes: [],
+  // New profiles start with the source v1.3.2 six-slot quick grid. Existing
+  // saved preferences still retain their explicit visibility choices.
+  hiddenDurationMinutes: [10, 25, 45],
   pomodoro: { defaultId: 'extended', hiddenIds: [] },
   deadline: { defaultId: '1d', hiddenIds: [] },
 };
-const durationSet = new Set(DURATION_PRESETS.map((preset) => preset.minutes));
+const durationSet = new Set<number>(DURATION_PRESETS.map((preset) => preset.minutes));
 const pomodoroSet = new Set(POMODORO_PRESETS.map((preset) => preset.id));
 const deadlineSet = new Set(DEADLINE_PRESETS.map((preset) => preset.id));
 function ids<T>(value: unknown, valid: Set<T>): T[] {
@@ -66,21 +79,40 @@ function ids<T>(value: unknown, valid: Set<T>): T[] {
 function object(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
 }
+function normalizedCustomDurations(value: unknown): CustomDurationPreset[] {
+  if (!Array.isArray(value)) return [];
+  const ids = new Set<string>();
+  const minutes = new Set<number>(durationSet);
+  return value.flatMap((entry) => {
+    if (!object(entry) || typeof entry.id !== 'string' || typeof entry.minutes !== 'number') return [];
+    const label = typeof entry.label === 'string' ? entry.label.trim().slice(0, 40) : undefined;
+    const normalizedMinutes = Math.round(entry.minutes * 10) / 10;
+    if (!entry.id || ids.has(entry.id) || minutes.has(normalizedMinutes) || (typeof entry.label === 'string' && !label) || !Number.isFinite(entry.minutes) || Math.abs(entry.minutes * 10 - Math.round(entry.minutes * 10)) > 1e-8 || normalizedMinutes <= 0 || normalizedMinutes > 525_600) return [];
+    ids.add(entry.id); minutes.add(normalizedMinutes);
+    return [{ id: entry.id, ...(label ? { label } : {}), minutes: normalizedMinutes }];
+  });
+}
 export function normalizeTimerPresetSettings(raw: unknown, activeDurationMinutes: number): TimerPresetSettings {
   const value = object(raw);
   const pomodoro = object(value.pomodoro);
   const deadline = object(value.deadline);
   const pomodoroDefault = pomodoroSet.has(pomodoro.defaultId as PomodoroPresetId) ? pomodoro.defaultId as PomodoroPresetId : 'extended';
   const deadlineDefault = deadlineSet.has(deadline.defaultId as DeadlinePresetId) ? deadline.defaultId as DeadlinePresetId : '1d';
+  const customDurationPresets = normalizedCustomDurations(value.customDurationPresets);
+  const hiddenCustomDurationIds = ids(value.hiddenCustomDurationIds, new Set(customDurationPresets.map((preset) => preset.id)));
   return {
     hiddenDurationMinutes: ids(value.hiddenDurationMinutes, durationSet).filter((minutes) => minutes !== activeDurationMinutes),
+    ...(customDurationPresets.length > 0 || hiddenCustomDurationIds.length > 0 ? { customDurationPresets, hiddenCustomDurationIds } : {}),
     pomodoro: { defaultId: pomodoroDefault, hiddenIds: ids(pomodoro.hiddenIds, pomodoroSet).filter((id) => id !== pomodoroDefault) },
     deadline: { defaultId: deadlineDefault, hiddenIds: ids(deadline.hiddenIds, deadlineSet).filter((id) => id !== deadlineDefault) },
   };
 }
 export function getVisibleDurationPresets(settings: TimerPresetSettings, activeDurationMinutes: number) {
-  const hidden = normalizeTimerPresetSettings(settings, activeDurationMinutes).hiddenDurationMinutes;
-  return DURATION_PRESETS.filter((preset) => !hidden.includes(preset.minutes));
+  const normalized = normalizeTimerPresetSettings(settings, activeDurationMinutes);
+  return [
+    ...DURATION_PRESETS.filter((preset) => !normalized.hiddenDurationMinutes.includes(preset.minutes)),
+    ...(normalized.customDurationPresets ?? []).filter((preset) => !(normalized.hiddenCustomDurationIds ?? []).includes(preset.id)),
+  ];
 }
 
 export function getVisiblePomodoroPresets(settings: TimerPresetSettings) {
@@ -109,6 +141,24 @@ export function setPresetVisibility(settings: TimerPresetSettings, mode: TimerPr
   const entry = normalized.deadline;
   if (id === entry.defaultId || (!visible && getVisibleDeadlinePresets(normalized).length <= 1)) return normalized;
   return { ...normalized, deadline: { defaultId: entry.defaultId, hiddenIds: visible ? entry.hiddenIds.filter((value) => value !== id) : [...entry.hiddenIds, id as DeadlinePresetId] } };
+}
+export function addCustomDurationPreset(settings: TimerPresetSettings, preset: CustomDurationPreset, activeDurationMinutes: number) {
+  const normalized = normalizeTimerPresetSettings(settings, activeDurationMinutes);
+  const additions = normalizedCustomDurations([preset]);
+  const candidate = additions[0];
+  if (!candidate || (normalized.customDurationPresets ?? []).some((entry) => entry.id === candidate.id || entry.minutes === candidate.minutes)) return normalized;
+  return { ...normalized, customDurationPresets: [...(normalized.customDurationPresets ?? []), candidate], hiddenCustomDurationIds: normalized.hiddenCustomDurationIds ?? [] };
+}
+export function removeCustomDurationPreset(settings: TimerPresetSettings, id: string, activeDurationMinutes: number) {
+  const normalized = normalizeTimerPresetSettings(settings, activeDurationMinutes);
+  return { ...normalized, customDurationPresets: (normalized.customDurationPresets ?? []).filter((preset) => preset.id !== id), hiddenCustomDurationIds: (normalized.hiddenCustomDurationIds ?? []).filter((presetId) => presetId !== id) };
+}
+export function setCustomDurationVisibility(settings: TimerPresetSettings, id: string, visible: boolean, activeDurationMinutes: number) {
+  const normalized = normalizeTimerPresetSettings(settings, activeDurationMinutes);
+  if (!(normalized.customDurationPresets ?? []).some((preset) => preset.id === id)) return normalized;
+  const visibleEntries = (normalized.customDurationPresets ?? []).filter((preset) => !(normalized.hiddenCustomDurationIds ?? []).includes(preset.id));
+  if (!visible && visibleEntries.length === 1 && getVisibleDurationPresets(normalized, activeDurationMinutes).length === 1) return normalized;
+  return { ...normalized, hiddenCustomDurationIds: visible ? (normalized.hiddenCustomDurationIds ?? []).filter((presetId) => presetId !== id) : [...(normalized.hiddenCustomDurationIds ?? []), id] };
 }
 export function setPomodoroDefaultPreset(settings: TimerPresetSettings, id: PomodoroPresetId) {
   if (!pomodoroSet.has(id)) return settings;

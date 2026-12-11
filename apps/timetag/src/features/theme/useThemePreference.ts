@@ -1,12 +1,17 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_TIMER_PRESET_SETTINGS, DURATION_PRESETS, normalizeTimerPresetSettings, type TimerPresetSettings } from '@/domain/timer.presets';
+import { hasHistoricalImplicitDurationPreference } from '@/features/data/backup-preferences';
 import {
   onPlannerStorageChange,
+  capturePlannerWriteIntent,
   readPlannerSnapshot,
+  reconcilePlannerWriteIntent,
+  updatePlannerValues,
   writePlannerValues,
   type PlannerStoredValues,
+  type PlannerWriteIntentSnapshot,
 } from '@/features/data/planner-storage';
 
 export const THEME_OPTIONS = [
@@ -33,6 +38,8 @@ export interface TimerModePreferences {
     autoStartFocusAfterBreak: boolean;
   };
 }
+
+export type TimerPresetSettingsUpdate = (settings: TimerPresetSettings, activeDurationMinutes: number) => TimerPresetSettings;
 
 export const APPEARANCE_OPTIONS: ReadonlyArray<{ id: Appearance; label: string }> = [
   { id: 'system', label: 'System · Classic' },
@@ -62,7 +69,7 @@ const THEME_PREFERENCE_KEYS = [
 const DEFAULT_APPEARANCE: Appearance = 'classic-light';
 const DEFAULT_DENSITY: Density = 'comfortable';
 const DEFAULT_ANIMATIONS: Animations = 'on';
-const DEFAULT_DURATION_MIN = 25;
+const DEFAULT_DURATION_MIN = 30;
 const DEFAULT_AUTO_START_NEW_TASKS = true;
 const SAVED_DURATION_MINUTES = DURATION_PRESETS.map((preset) => preset.minutes);
 const DEFAULT_TIMER_MODE_PREFERENCES: TimerModePreferences = {
@@ -175,6 +182,7 @@ export function useThemePreference() {
   const [timerModePreferences, setTimerModePreferences] = useState<TimerModePreferences>(DEFAULT_TIMER_MODE_PREFERENCES);
   const [timerPresetSettings, setTimerPresetSettings] = useState<TimerPresetSettings>(DEFAULT_TIMER_PRESET_SETTINGS);
   const [isSystemDark, setSystemDark] = useState(false);
+  const latestDurationIntentRef = useRef<PlannerWriteIntentSnapshot | null>(null);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -190,10 +198,11 @@ export function useThemePreference() {
       setAppearance(isAppearance(storedAppearance) ? storedAppearance : DEFAULT_APPEARANCE);
       setDensity(isDensity(storedDensity) ? storedDensity : DEFAULT_DENSITY);
       setNightShiftLampOn(parseLamp(storedLamp));
-      setDefaultDurationMin(parseDefaultDuration(storedDuration));
+      const defaultDurationMin = hasHistoricalImplicitDurationPreference(stored) ? 25 : parseDefaultDuration(storedDuration);
+      setDefaultDurationMin(defaultDurationMin);
       setAutoStartNewTasks(parseAutoStartNewTasks(storedAutoStartNewTasks));
       setTimerModePreferences(parseTimerModePreferences(storedTimerModePreferences));
-      setTimerPresetSettings(parseTimerPresetSettings(stored[TIMER_PRESET_SETTINGS_STORAGE_KEY], parseDefaultDuration(storedDuration)));
+      setTimerPresetSettings(parseTimerPresetSettings(stored[TIMER_PRESET_SETTINGS_STORAGE_KEY], defaultDurationMin));
       setAnimations(parseAnimations(stored[ANIMATIONS_STORAGE_KEY]));
     };
 
@@ -234,9 +243,25 @@ export function useThemePreference() {
     const normalizedPresetSettings = normalizeTimerPresetSettings(timerPresetSettings, minutes);
     setDefaultDurationMin(minutes);
     setTimerPresetSettings(normalizedPresetSettings);
-    writePreferences({
-      [DEFAULT_DURATION_STORAGE_KEY]: String(minutes),
-      [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(normalizedPresetSettings),
+    const write = updatePlannerValues([
+      DEFAULT_DURATION_STORAGE_KEY,
+      TIMER_PRESET_SETTINGS_STORAGE_KEY,
+    ], [
+      DEFAULT_DURATION_STORAGE_KEY,
+      TIMER_PRESET_SETTINGS_STORAGE_KEY,
+    ], (stored) => {
+      const storedActiveDurationMinutes = hasHistoricalImplicitDurationPreference(stored)
+        ? 25
+        : parseDefaultDuration(stored[DEFAULT_DURATION_STORAGE_KEY]);
+      const storedSettings = parseTimerPresetSettings(stored[TIMER_PRESET_SETTINGS_STORAGE_KEY], storedActiveDurationMinutes);
+      return {
+        [DEFAULT_DURATION_STORAGE_KEY]: String(minutes),
+        [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(normalizeTimerPresetSettings(storedSettings, minutes)),
+      };
+    });
+    latestDurationIntentRef.current = capturePlannerWriteIntent(DEFAULT_DURATION_STORAGE_KEY);
+    void write.catch(() => {
+      // The live in-memory preference remains available when safe storage is unavailable.
     });
   }, [timerPresetSettings]);
   const selectAutoStartNewTasks = useCallback((enabled: boolean) => {
@@ -247,11 +272,34 @@ export function useThemePreference() {
     setTimerModePreferences(nextPreferences);
     writePreferences({ [TIMER_MODE_PREFERENCES_STORAGE_KEY]: JSON.stringify(nextPreferences) });
   }, []);
-  const selectTimerPresetSettings = useCallback((nextSettings: TimerPresetSettings) => {
-    const normalized = normalizeTimerPresetSettings(nextSettings, defaultDurationMin);
+  const selectTimerPresetSettings = useCallback((update: TimerPresetSettingsUpdate) => {
+    const normalized = normalizeTimerPresetSettings(update(timerPresetSettings, defaultDurationMin), defaultDurationMin);
     setTimerPresetSettings(normalized);
-    writePreferences({ [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(normalized) });
-  }, [defaultDurationMin]);
+    const durationIntent = latestDurationIntentRef.current;
+    let restoredHistoricalDuration = false;
+    void updatePlannerValues([
+      DEFAULT_DURATION_STORAGE_KEY,
+      TIMER_PRESET_SETTINGS_STORAGE_KEY,
+    ], [
+      TIMER_PRESET_SETTINGS_STORAGE_KEY,
+    ], (stored) => {
+      const storedDurationMinutes = parseDefaultDuration(stored[DEFAULT_DURATION_STORAGE_KEY]);
+      const historical = hasHistoricalImplicitDurationPreference(stored);
+      const storedActiveDurationMinutes = historical ? 25 : storedDurationMinutes;
+      const storedSettings = parseTimerPresetSettings(stored[TIMER_PRESET_SETTINGS_STORAGE_KEY], storedActiveDurationMinutes);
+      const storedNormalized = normalizeTimerPresetSettings(update(storedSettings, storedActiveDurationMinutes), storedActiveDurationMinutes);
+      restoredHistoricalDuration = historical;
+      return {
+        ...(historical ? { [DEFAULT_DURATION_STORAGE_KEY]: '25' } : {}),
+        [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(storedNormalized),
+      };
+    }).then(() => {
+      if (restoredHistoricalDuration && durationIntent)
+        reconcilePlannerWriteIntent(DEFAULT_DURATION_STORAGE_KEY, durationIntent, '25');
+    }).catch(() => {
+      // The live in-memory preference remains available when safe storage is unavailable.
+    });
+  }, [defaultDurationMin, timerPresetSettings]);
 
   return {
     appearance,

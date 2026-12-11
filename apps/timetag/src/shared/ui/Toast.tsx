@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { CloseIcon } from '@/shared/icons';
+import { useTranslation } from 'react-i18next';
 
 // ============================================================================
 // Toast
@@ -32,6 +33,7 @@ function effectiveToastMessage(message: string, actions: ToastAction[], expiresA
 }
 
 export function Toast({ message, actions = [], expiresAt, onClose, inStack = false }: ToastProps) {
+  const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(() => Date.now() < expiresAt);
   const expired = Date.now() >= expiresAt;
   const displayMessage = effectiveToastMessage(message, actions, expiresAt);
@@ -71,7 +73,7 @@ export function Toast({ message, actions = [], expiresAt, onClose, inStack = fal
           type="button"
           onClick={onClose}
           className="timetag-toast-close"
-          aria-label="Close"
+          aria-label={t('plannerText.closeNotification')}
         >
           <CloseIcon size="sm" />
         </button>
@@ -133,6 +135,7 @@ interface ToastContainerProps {
 }
 
 export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
+  const { t } = useTranslation();
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [pageAnnouncement, setPageAnnouncement] = useState<{ id: string } | null>(null);
   const knownToastIdsRef = useRef<string[]>([]);
@@ -173,7 +176,7 @@ export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
     <div className="timetag-toast-rail pointer-events-none flex flex-col-reverse items-center gap-2" role="status" aria-live="polite" aria-atomic="false">
       <div className="sr-only">
         {toasts.map((item) => <span key={item.id}>{effectiveToastMessage(item.message, item.actions ?? [], item.expiresAt)} </span>)}
-        {pageAnnouncement && toast && pageAnnouncement.id === toast.id && <span key={`${pageAnnouncement.id}-page`}>Notification {currentIndex + 1} of {toasts.length}: {effectiveToastMessage(toast.message, toast.actions ?? [], toast.expiresAt)} </span>}
+        {pageAnnouncement && toast && pageAnnouncement.id === toast.id && <span key={`${pageAnnouncement.id}-page`}>{t('plannerText.notificationPosition', { current: currentIndex + 1, total: toasts.length, message: effectiveToastMessage(toast.message, toast.actions ?? [], toast.expiresAt) })} </span>}
       </div>
       <div className="contents" aria-live="off">
         {toast && (
@@ -188,9 +191,9 @@ export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
         )}
         {toasts.length > 1 && toast && (
           <div className="pointer-events-auto flex gap-2 text-xs">
-            <button type="button" onClick={() => changePage(Math.max(0, currentIndex - 1))} disabled={currentIndex === 0}>Previous notification</button>
-            <span>{currentIndex + 1} of {toasts.length}</span>
-            <button type="button" onClick={() => changePage(Math.min(toasts.length - 1, currentIndex + 1))} disabled={currentIndex === toasts.length - 1}>Next notification</button>
+            <button type="button" onClick={() => changePage(Math.max(0, currentIndex - 1))} disabled={currentIndex === 0}>{t('plannerText.previousNotification')}</button>
+            <span>{t('plannerText.notificationPager', { current: currentIndex + 1, total: toasts.length })}</span>
+            <button type="button" onClick={() => changePage(Math.min(toasts.length - 1, currentIndex + 1))} disabled={currentIndex === toasts.length - 1}>{t('plannerText.nextNotification')}</button>
           </div>
         )}
       </div>

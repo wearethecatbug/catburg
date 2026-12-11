@@ -3,3 +3,6 @@
 .option { display: flex; min-height: 1.75rem; align-items: center; gap: .5rem; color: var(--tt-text); font-size: .75rem; }
 .option input { accent-color: var(--tt-accent); }
 .option small { margin-left: auto; color: var(--tt-muted); }
+.option label { display: inline-flex; min-width: 0; align-items: center; gap: .5rem; }
+.option button, .customEditor button { min-height: 2.25rem; margin-left: auto; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); padding: .375rem .5rem; font: inherit; font-size: .75rem; }
+.customEditor { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-top: .5rem; }.customEditor label { display: grid; gap: .25rem; color: var(--tt-muted); font-size: .75rem; }.customEditor input { min-height: 2.25rem; width: 7rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); padding: .375rem .5rem; font: inherit; }.error { margin: 0; color: var(--tt-danger); font-size: .75rem; }

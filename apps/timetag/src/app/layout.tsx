@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import './globals.css';
-import { TaskProvider } from '@/store';
+import { ClientProviders } from './ClientProviders';
 
 export const metadata: Metadata = {
   title: 'TimeTag - Task Timer',
@@ -15,7 +15,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body>
-        <TaskProvider>{children}</TaskProvider>
+        <ClientProviders>{children}</ClientProviders>
       </body>
     </html>
   );

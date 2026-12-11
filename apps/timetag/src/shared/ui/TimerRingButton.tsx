@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { PlayIcon, PauseIcon, RestartIcon } from '@/shared';
 
 type Props = {
@@ -18,12 +19,20 @@ export function TimerRingButton({
                                     disabled,
                                     onClick,
                                 }: Props) {
+    const { t } = useTranslation();
+    const label = isOverdue
+        ? t('timerButton.overdue')
+        : isRunning
+            ? t('timerButton.pause')
+            : isRestart
+                ? t('timerButton.restart')
+                : t('timerButton.start');
     return (
         <button
             type="button"
             onClick={onClick}
             disabled={disabled}
-            aria-label={isOverdue ? 'Overdue deadline' : isRunning ? 'Pause timer' : isRestart ? 'Restart timer' : 'Start timer'}
+            aria-label={label}
             className={[
                 'inline-grid shrink-0 place-items-center rounded-[10px] border transition-colors',
                 isRunning

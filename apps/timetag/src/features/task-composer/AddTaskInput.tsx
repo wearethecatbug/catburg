@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useId, useState, forwardRef, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useTasks } from '@/store';
 import type { WorkspaceType, CreateTaskInput } from '@/domain/task.types';
 import {
@@ -18,6 +19,7 @@ import { parseLocalDateTime } from '@/domain/task.date';
 import { DEFAULT_WORKSPACES, getWorkspaceLabel } from '@/domain/workspaces';
 import type { TimerModePreferences } from '@/features/theme/useThemePreference';
 import { DEADLINE_PRESETS, formatDeadlineLocalDateTime, getVisibleDeadlinePresets, getVisibleDurationPresets, getVisiblePomodoroPresets, POMODORO_PRESETS, type DeadlinePresetId, type TimerPresetSettings } from '@/domain/timer.presets';
+import { customDurationPresetLabel, durationPresetLabel } from '@/features/language/presetLabels';
 
 /**
  * Composer keeps title, mode/preset, a compact calendar toggle, and submit
@@ -55,6 +57,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     { defaultWorkspace, defaultDurationMin = DEFAULT_DURATION_MIN, autoStartNewTasks, timerModePreferences, timerPresetSettings },
     ref,
 ) {
+    const { t } = useTranslation();
     const [value, setValue] = useState('');
     const [timerDraftContext, setTimerDraftContext] = useState<TimerDraftContext | null>(null);
     const [deadlinePresetId, setDeadlinePresetId] = useState(timerPresetSettings.deadline.defaultId);
@@ -130,7 +133,12 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     }, [formError]);
 
     const chosenDurationSec = durationOverrideSec ?? draftDefaultDurationMin * 60;
-    const visibleDurationPresets = getVisibleDurationPresets(draftTimerPresetSettings, draftDefaultDurationMin);
+    const visibleDurationPresets = getVisibleDurationPresets(draftTimerPresetSettings, draftDefaultDurationMin).map((preset) => ({
+        minutes: preset.minutes,
+        label: 'id' in preset
+            ? customDurationPresetLabel(t, preset)
+            : durationPresetLabel(t, preset.minutes),
+    }));
     const visiblePomodoroPresets = getVisiblePomodoroPresets(draftTimerPresetSettings);
     const visibleDeadlinePresets = getVisibleDeadlinePresets(draftTimerPresetSettings);
     const selectedPomodoroPreset = POMODORO_PRESETS.find((preset) => preset.cycles === Number(pomoCycles) && preset.workDurationMin === Number(pomoWorkMin) && preset.shortBreakMin === Number(pomoShortBreakMin) && preset.longBreakMin === Number(pomoLongBreakMin));

@@ -1,21 +1,26 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { CheckIcon, CloseIcon, MonitorIcon, MoonIcon, SettingsIcon, SunIcon } from '@/shared';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { CheckIcon, MonitorIcon, MoonIcon, SettingsIcon, SunIcon, UserIcon } from '@/shared';
 import { APPEARANCE_OPTIONS, THEME_OPTIONS, type Appearance, type Density, type ThemeId } from '@/features/theme';
 import { AppearanceSettings } from '@/features/theme/AppearanceSettings';
 import { TimerModeSettings } from '@/features/settings/TimerModeSettings';
 import { TimerPresetsSettings } from '@/features/settings/TimerPresetsSettings';
 import { TimerRuntimeSettings } from '@/features/settings/TimerRuntimeSettings';
-import { DURATION_PRESETS, type TimerPresetSettings } from '@/domain/timer.presets';
+import { GeneralSettings } from '@/features/settings/GeneralSettings';
+import type { TimerPresetSettings } from '@/domain/timer.presets';
 import type { TimerRuntime } from '@/domain/timer.runtime';
-import type { Animations, TimerModePreferences } from '@/features/theme/useThemePreference';
+import type { Animations, TimerModePreferences, TimerPresetSettingsUpdate } from '@/features/theme/useThemePreference';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
 import { NotificationSettings, type NotificationPreferences } from '@/features/notifications';
 import { AudioSettings } from '@/features/audio/AudioSettings';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { DataSettings } from '@/features/data/DataSettings';
 import { ProfileSettings } from '@/features/profile';
+import { LanguagePicker } from '@/features/language';
+import { TimerSettingsNavigation, type SettingsSection, type TimerSettingsTab } from './SettingsNavigation';
+import { SettingsShell } from './SettingsShell';
 
 interface HeaderProps {
   appearance: Appearance;
@@ -34,22 +39,15 @@ interface HeaderProps {
   onDefaultDurationChange: (minutes: number) => void;
   onAutoStartNewTasksChange: (enabled: boolean) => void;
   onTimerModePreferencesChange: (preferences: TimerModePreferences) => void;
-  onTimerPresetSettingsChange: (settings: TimerPresetSettings) => void;
+  onTimerPresetSettingsChange: (update: TimerPresetSettingsUpdate) => void;
   onTimerRuntimeChange: (value: TimerRuntime) => void;
   onDensityChange: (density: Density) => void;
   onAnimationsChange: (animations: Animations) => void;
   onNightShiftLampChange: (enabled: boolean) => void;
   onNotificationPreferencesChange: (value: NotificationPreferences) => void;
+  onSettingsVisibilityChange?: (open: boolean) => void;
   children?: React.ReactNode;
 }
-
-const APPEARANCE_DETAILS: Record<Appearance, string> = {
-  system: 'Follows your device’s light or dark setting.',
-  'classic-light': 'A light palette with soft green accents.',
-  'classic-dark': 'A dark palette with soft lavender accents.',
-  'airy-pink': 'A light palette with a blush-pink accent.',
-  'night-shift': 'A dark palette with warm amber accents.',
-};
 
 interface ThemeIconProps {
   resolvedTheme: ThemeId;
@@ -61,10 +59,18 @@ function ThemeIcon({ resolvedTheme }: ThemeIconProps) {
   return <Icon size="md" aria-hidden />;
 }
 
-function getLocalDay() {
+const themeResourceKey: Record<Appearance, 'system' | 'classicLight' | 'classicDark' | 'airyPink' | 'nightShift'> = {
+  system: 'system',
+  'classic-light': 'classicLight',
+  'classic-dark': 'classicDark',
+  'airy-pink': 'airyPink',
+  'night-shift': 'nightShift',
+};
+
+function getLocalDay(language: string) {
   const now = new Date();
   const dateTime = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
-  const dateParts = new Intl.DateTimeFormat('en-GB', { weekday: 'long', month: 'long', day: 'numeric' }).formatToParts(now);
+  const dateParts = new Intl.DateTimeFormat(language === 'ru' ? 'ru-RU' : 'en-GB', { weekday: 'long', month: 'long', day: 'numeric' }).formatToParts(now);
   const datePart = (type: Intl.DateTimeFormatPartTypes) => dateParts.find((part) => part.type === type)?.value ?? '';
   const label = `${datePart('weekday')}, ${datePart('day')} ${datePart('month')}`;
   return { dateTime, label };
@@ -94,26 +100,37 @@ export function Header({
   onAnimationsChange,
   onNightShiftLampChange,
   onNotificationPreferencesChange,
+  onSettingsVisibilityChange,
   children,
 }: HeaderProps) {
+  const { t, i18n } = useTranslation();
   const [localDay, setLocalDay] = useState<{ dateTime: string; label: string } | null>(null);
   const [isThemeMenuOpen, setThemeMenuOpen] = useState(false);
   const [isSettingsOpen, setSettingsOpen] = useState(false);
+  const [isAccountModalOpen, setAccountModalOpen] = useState(false);
+  const [accountModalHost, setAccountModalHost] = useState<HTMLElement | null>(null);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('timer');
+  const [timerSettingsTab, setTimerSettingsTab] = useState<TimerSettingsTab>('behavior');
+  const [notificationSettingsTab, setNotificationSettingsTab] = useState<'delivery' | 'sounds'>('delivery');
+  const [accountStatus, setAccountStatus] = useState<'loading' | 'unavailable' | 'signed-out' | 'ready'>('loading');
+  const [profileFocusRequest, setProfileFocusRequest] = useState<'sign-in' | 'register' | 'profile' | null>(null);
+  const settingsTriggerRef = useRef<HTMLButtonElement>(null);
   const themeTriggerRef = useRef<HTMLButtonElement>(null);
   const themeMenuRef = useRef<HTMLDivElement>(null);
-  const settingsTriggerRef = useRef<HTMLButtonElement>(null);
-  const settingsRef = useRef<HTMLDialogElement>(null);
-  const backdropPointerIdRef = useRef<number | null>(null);
+  const settingsPageRef = useRef<HTMLElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
   const alertsSoundTriggerRef = useRef<HTMLElement | null>(null);
+  const settingsReturnFocusRef = useRef<HTMLElement | null>(null);
+  const accountReturnFocusRef = useRef<HTMLElement | null>(null);
   const [arrivedFromAlerts, setArrivedFromAlerts] = useState(false);
   const currentTheme = THEME_OPTIONS.find((option) => option.id === theme) ?? THEME_OPTIONS[0];
-  const currentAppearanceLabel = appearance === 'system' ? 'System · Classic' : currentTheme.label;
+  const currentAppearanceLabel = t(`header.themeNames.${themeResourceKey[appearance]}`);
   const triggerLabel = appearance === 'system'
-    ? `Change theme. Current theme: ${currentAppearanceLabel} (${currentTheme.label})`
-    : `Change theme. Current theme: ${currentAppearanceLabel}`;
+    ? `${t('header.changeTheme')}. ${t('header.currentTheme', { theme: currentAppearanceLabel })} (${t(`header.themeNames.${themeResourceKey[currentTheme.id]}`)})`
+    : `${t('header.changeTheme')}. ${t('header.currentTheme', { theme: currentAppearanceLabel })}`;
 
   useEffect(() => {
-    const refreshLocalDay = () => setLocalDay(getLocalDay());
+    const refreshLocalDay = () => setLocalDay(getLocalDay(i18n.resolvedLanguage ?? 'en'));
     refreshLocalDay();
     let timer: number;
     const schedule = () => {
@@ -124,7 +141,7 @@ export function Header({
     };
     schedule();
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [i18n.resolvedLanguage]);
 
   useEffect(() => {
     if (!isThemeMenuOpen) return;
@@ -136,139 +153,136 @@ export function Header({
     return () => document.removeEventListener('pointerdown', closeOnOutsidePointer);
   }, [isThemeMenuOpen]);
 
-  const toggleSettings = () => {
-    const dialog = settingsRef.current;
-    if (!dialog) return;
-    if (dialog.open) {
-      closeSettings();
-      return;
-    }
+  useEffect(() => {
+    if (!isThemeMenuOpen) return;
+    const frame = requestAnimationFrame(() => {
+      themeMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isThemeMenuOpen]);
+
+  const openSettings = useCallback((section: SettingsSection = 'timer', trigger?: HTMLElement | null) => {
     setThemeMenuOpen(false);
-    dialog.showModal();
+    settingsReturnFocusRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : settingsTriggerRef.current);
+    setSettingsSection(section);
     setSettingsOpen(true);
+    onSettingsVisibilityChange?.(true);
+    requestAnimationFrame(() => settingsPageRef.current?.querySelector<HTMLElement>('#timetag-settings-page-title')?.focus());
+  }, [onSettingsVisibilityChange]);
+
+  const toggleSettings = () => {
+    if (isSettingsOpen) closeSettings();
+    else openSettings();
   };
 
-  const closeSettings = () => {
-    const dialog = settingsRef.current;
-    if (!dialog?.open) {
-      backdropPointerIdRef.current = null;
-      setSettingsOpen(false);
-      return;
-    }
-    dialog.close();
-    if (!dialog.open && (document.activeElement === document.body || dialog.contains(document.activeElement))) {
-      settingsTriggerRef.current?.focus();
-    }
+  const closeSettings = useCallback((restoreFocus = true) => {
+    const returnTarget = settingsReturnFocusRef.current;
     setSettingsOpen(false);
+    onSettingsVisibilityChange?.(false);
     setArrivedFromAlerts(false);
-  };
+    if (restoreFocus)
+      requestAnimationFrame(() => (returnTarget?.isConnected ? returnTarget : settingsTriggerRef.current)?.focus());
+  }, [onSettingsVisibilityChange]);
+
+  useEffect(() => { onSettingsVisibilityChange?.(isSettingsOpen); }, [isSettingsOpen, onSettingsVisibilityChange]);
 
   useEffect(() => {
     const openProfileFromHash = () => {
       if (window.location.hash !== '#timetag-settings-profile') return;
-      const dialog = settingsRef.current;
-      if (!dialog || dialog.open) return;
-      setThemeMenuOpen(false);
-      dialog.showModal();
-      setSettingsOpen(true);
+      openSettings('profile');
     };
     openProfileFromHash();
     window.addEventListener('hashchange', openProfileFromHash);
     return () => window.removeEventListener('hashchange', openProfileFromHash);
-  }, []);
+  }, [openSettings]);
 
-  const reconcileNativeSettingsClose = () => {
-    // A close event can arrive after the dialog has already reopened.
-    if (!settingsRef.current?.open) {
-      backdropPointerIdRef.current = null;
-      setSettingsOpen(false);
-      setArrivedFromAlerts(false);
+  useEffect(() => {
+    const openRequestedSettings = (event: Event) => {
+      const detail = (event as CustomEvent<{ section?: SettingsSection; tab?: TimerSettingsTab; presetMode?: 'duration' | 'pomodoro' | 'deadline'; returnFocusTo?: HTMLElement }>).detail;
+      const section = detail?.section ?? 'timer';
+      const requestedTab = detail?.tab;
+      const timerTab: Exclude<TimerSettingsTab, 'presets'> | undefined = detail?.presetMode ?? (requestedTab === 'presets' ? 'duration' : requestedTab);
+      if (timerTab) setTimerSettingsTab(timerTab);
+      openSettings(section, detail?.returnFocusTo instanceof HTMLElement ? detail.returnFocusTo : undefined);
+      if (section === 'timer' && detail?.tab) {
+        requestAnimationFrame(() => {
+          const target = detail.presetMode
+            ? document.getElementById(`timetag-visible-${detail.presetMode}-presets-group`)
+            : document.getElementById(`timetag-timer-${timerTab}-tab`);
+          target?.focus();
+        });
+      }
+    };
+    window.addEventListener('timetag:open-settings', openRequestedSettings);
+    return () => window.removeEventListener('timetag:open-settings', openRequestedSettings);
+  }, [openSettings]);
+
+  const openProfile = (mode?: 'sign-in' | 'register' | 'profile', trigger?: HTMLElement | null) => {
+    openSettings('profile', trigger);
+    setProfileFocusRequest(mode ?? 'profile');
+  };
+
+  const openAccountMenu = (trigger: HTMLElement) => {
+    if (accountStatus === 'ready' || accountStatus === 'unavailable') {
+      openProfile('profile', trigger);
+      return;
     }
+    accountReturnFocusRef.current = trigger;
+    setProfileFocusRequest('sign-in');
+    setAccountModalOpen(true);
   };
 
-  const isBackdropPointer = (event: React.PointerEvent<HTMLDialogElement>) => {
-    const dialog = settingsRef.current;
-    if (!dialog || event.target !== event.currentTarget) return false;
-    const bounds = dialog.getBoundingClientRect();
-    return event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom;
-  };
-
-  const startBackdropDismissal = (event: React.PointerEvent<HTMLDialogElement>) => {
-    backdropPointerIdRef.current = null;
-    if (event.isPrimary && event.button === 0 && isBackdropPointer(event)) {
-      backdropPointerIdRef.current = event.pointerId;
-      event.preventDefault();
-    }
-  };
-
-  const finishBackdropDismissal = (event: React.PointerEvent<HTMLDialogElement>) => {
-    const matchingPointer = backdropPointerIdRef.current === event.pointerId;
-    backdropPointerIdRef.current = null;
-    if (matchingPointer && event.isPrimary && isBackdropPointer(event)) {
-      event.preventDefault();
-      closeSettings();
-    }
-  };
-
-  const getSettingsTabbables = () => Array.from(
-    settingsRef.current?.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? [],
-  ).filter((element) => {
-    const uncheckedRuntimeRadio = element instanceof HTMLInputElement &&
-      element.type === 'radio' &&
-      element.name === 'timetag-timer-runtime' &&
-      !element.checked;
-    return element.tabIndex >= 0 && element.getClientRects().length > 0 && !uncheckedRuntimeRadio;
-  });
-
-  const trapSettingsTab = (event: React.KeyboardEvent<HTMLDialogElement>) => {
-    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
-    const dialog = settingsRef.current;
-    const tabbables = getSettingsTabbables();
-    if (!dialog || tabbables.length === 0) return;
-
-    const first = tabbables[0];
-    const last = tabbables[tabbables.length - 1];
-    const activeElement = document.activeElement;
-    const activeAfterLast = activeElement === last || (
-      activeElement instanceof Node
-      && (last.compareDocumentPosition(activeElement) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    );
-    const activeBeforeFirst = activeElement === first || (
-      activeElement instanceof Node
-      && (activeElement.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    );
-
-    // Chromium can leave a native dialog after its final control or a programmatically focused heading.
-    if (event.shiftKey && (activeElement === dialog || activeBeforeFirst)) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && (activeElement === dialog || activeAfterLast)) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
-
-  const focusThemeOption = (offset: number) => {
-    const options = Array.from(themeMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
-    const index = Math.max(0, options.indexOf(document.activeElement as HTMLButtonElement));
-    options[(index + offset + options.length) % options.length]?.focus();
+  const closeAccountMenu = () => {
+    setAccountModalOpen(false);
+    requestAnimationFrame(() => {
+      const returnTarget = accountReturnFocusRef.current;
+      if (returnTarget?.isConnected) returnTarget.focus();
+    });
   };
 
   const settingsScrollBehavior = (): ScrollBehavior => window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
 
+  const moveNotificationTab = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const tabs: Array<'delivery' | 'sounds'> = ['delivery', 'sounds'];
+    const current = tabs.indexOf(notificationSettingsTab);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    const tab = tabs[next]!;
+    setNotificationSettingsTab(tab);
+    requestAnimationFrame(() => document.getElementById(`timetag-notification-${tab}-tab`)?.focus());
+  };
+
+  const focusThemeOption = (offset: number) => {
+    const options = Array.from(themeMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
+    if (options.length === 0) return;
+    const activeIndex = options.indexOf(document.activeElement as HTMLButtonElement);
+    const index = activeIndex < 0 ? 0 : activeIndex;
+    options[(index + offset + options.length) % options.length]?.focus();
+  };
+
   const configureSounds = (trigger: HTMLElement) => {
     alertsSoundTriggerRef.current = trigger;
     setArrivedFromAlerts(true);
+    setSettingsSection('notifications');
+    setNotificationSettingsTab('sounds');
     requestAnimationFrame(() => {
-      const heading = settingsRef.current?.querySelector<HTMLElement>('#timetag-settings-audio');
+      const heading = settingsRef.current?.querySelector<HTMLElement>('#timetag-audio-controls');
       heading?.scrollIntoView({ block: 'start', behavior: settingsScrollBehavior() });
       heading?.focus({ preventScroll: true });
     });
   };
 
+  const openWorkspaceSettings = () => {
+    setSettingsSection('workspaces');
+    requestAnimationFrame(() => settingsPageRef.current?.querySelector<HTMLElement>('#timetag-settings-page-title')?.focus());
+  };
+
   const returnToAlerts = () => {
     audio.stopPreview();
     setArrivedFromAlerts(false);
+    setSettingsSection('notifications');
+    setNotificationSettingsTab('delivery');
     requestAnimationFrame(() => {
       alertsSoundTriggerRef.current?.scrollIntoView({ block: 'center', behavior: settingsScrollBehavior() });
       alertsSoundTriggerRef.current?.focus({ preventScroll: true });
@@ -291,34 +305,30 @@ export function Header({
               {localDay?.label}
             </time>
           </div>
-          {theme === 'night-shift' && (
-            <button type="button" className={`timetag-night-lamp ${nightShiftLampOn ? 'timetag-night-lamp--on' : ''}`} aria-pressed={nightShiftLampOn} aria-label={`Night Shift lamp ${nightShiftLampOn ? 'on' : 'off'}`} onClick={() => onNightShiftLampChange(!nightShiftLampOn)} />
-          )}
         </div>
 
         <div className="timetag-header-actions">
+          <LanguagePicker variant="header" />
+          {theme === 'night-shift' && (
+            <button type="button" className={`timetag-night-lamp ${nightShiftLampOn ? 'timetag-night-lamp--on' : ''}`} aria-pressed={nightShiftLampOn} aria-label={nightShiftLampOn ? t('header.nightLampOn') : t('header.nightLampOff')} onClick={() => onNightShiftLampChange(!nightShiftLampOn)} />
+          )}
           <div className="timetag-theme-picker" onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setThemeMenuOpen(false);
           }}>
             <button ref={themeTriggerRef} type="button" className="timetag-theme-trigger" aria-label={triggerLabel} aria-haspopup="menu" aria-expanded={isThemeMenuOpen} aria-controls="timetag-theme-menu" onClick={() => {
-              settingsRef.current?.close();
-              setThemeMenuOpen((open) => {
-                if (!open) requestAnimationFrame(() => themeMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
-                return !open;
-              });
+              if (isSettingsOpen) closeSettings(false);
+              setThemeMenuOpen((open) => !open);
             }} onKeyDown={(event) => {
               if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setThemeMenuOpen(false); }
               if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
                 event.preventDefault();
-                settingsRef.current?.close();
                 setThemeMenuOpen(true);
-                requestAnimationFrame(() => themeMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
               }
             }}>
               <ThemeIcon resolvedTheme={theme} />
             </button>
             {isThemeMenuOpen && (
-              <div ref={themeMenuRef} id="timetag-theme-menu" className="timetag-theme-menu" role="menu" aria-label="Choose planner style" onKeyDown={(event) => {
+              <div ref={themeMenuRef} id="timetag-theme-menu" className="timetag-theme-menu" role="menu" aria-label={t('header.chooseStyle')} onKeyDown={(event) => {
                 if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setThemeMenuOpen(false); themeTriggerRef.current?.focus(); }
                 if (event.key === 'ArrowDown') { event.preventDefault(); focusThemeOption(1); }
                 if (event.key === 'ArrowUp') { event.preventDefault(); focusThemeOption(-1); }
@@ -326,72 +336,57 @@ export function Header({
                 if (event.key === 'End') { event.preventDefault(); const options = Array.from(themeMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []); options[options.length - 1]?.focus(); }
               }}>
                 {APPEARANCE_OPTIONS.map((option) => {
+                  const resourceKey = themeResourceKey[option.id];
                   const labelId = `timetag-theme-option-${option.id}-label`;
                   const descriptionId = `timetag-theme-option-${option.id}-description`;
-                  return (
-                  <button key={option.id} type="button" role="menuitemradio" aria-checked={appearance === option.id} aria-labelledby={labelId} aria-describedby={descriptionId} className="timetag-theme-option" onClick={() => { onAppearanceChange(option.id); setThemeMenuOpen(false); themeTriggerRef.current?.focus(); }}>
+                  return <button key={option.id} type="button" role="menuitemradio" aria-checked={appearance === option.id} aria-labelledby={labelId} aria-describedby={descriptionId} className="timetag-theme-option" onClick={() => {
+                    onAppearanceChange(option.id);
+                    setThemeMenuOpen(false);
+                    themeTriggerRef.current?.focus();
+                  }}>
                     <span className={`timetag-theme-option-icon timetag-theme-option-icon--${option.id}`} aria-hidden="true">{option.id === 'system' ? <MonitorIcon size="md" /> : <ThemeIcon resolvedTheme={option.id} />}</span>
-                    <span className="timetag-theme-option-copy"><strong id={labelId}>{option.label}</strong><span id={descriptionId}>{APPEARANCE_DETAILS[option.id]}</span></span>
+                    <span className="timetag-theme-option-copy"><strong id={labelId}>{t(`header.themeNames.${resourceKey}`)}</strong><span id={descriptionId}>{t(`header.themeDetails.${resourceKey}`)}</span></span>
                     <span className="timetag-theme-choice-check" aria-hidden="true">{appearance === option.id && <CheckIcon size="xs" />}</span>
-                  </button>
-                  );
+                  </button>;
                 })}
               </div>
             )}
           </div>
-          <button ref={settingsTriggerRef} type="button" className="timetag-service-action" aria-label="Settings" aria-haspopup="dialog" aria-expanded={isSettingsOpen} aria-controls="timetag-settings-panel" onClick={toggleSettings}>
+          <button ref={settingsTriggerRef} type="button" className="timetag-service-action" aria-label={t('common.settings')} aria-expanded={isSettingsOpen} aria-controls="timetag-settings-panel" onClick={toggleSettings}>
             <SettingsIcon size="md" aria-hidden />
+          </button>
+          <button type="button" className="timetag-header-profile-trigger" title={accountStatus === 'ready' ? t('common.profile') : t('header.accountAccess')} aria-label={accountStatus === 'ready' ? t('common.profile') : t('header.accountAccess')} aria-haspopup={accountStatus === 'signed-out' ? 'dialog' : undefined} aria-busy={accountStatus === 'loading' || undefined} onClick={(event) => openAccountMenu(event.currentTarget)}>
+            <UserIcon size="md" aria-hidden />
           </button>
         </div>
       </div>
-      {children}
-      <dialog ref={settingsRef} id="timetag-settings-panel" className="timetag-settings-panel" aria-label="Planner settings" onKeyDownCapture={(event) => {
-        // A child native modal may be portaled outside this dialog's DOM while
-        // React still routes its keyboard event through this capture handler.
-        // Keep that modal's Escape/Tab ownership local to its own dialog.
-        if (event.target instanceof Element && event.target.closest('dialog') !== event.currentTarget) return;
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSettings(); }
-        if ((event.ctrlKey || event.metaKey) && ['k', 'n'].includes(event.key.toLowerCase())) { event.preventDefault(); event.stopPropagation(); }
-        trapSettingsTab(event);
-      }} onPointerDown={startBackdropDismissal} onPointerUp={finishBackdropDismissal} onPointerCancel={() => { backdropPointerIdRef.current = null; }} onCancel={(event) => { event.preventDefault(); event.stopPropagation(); closeSettings(); }} onClose={reconcileNativeSettingsClose}>
-          <div className="timetag-settings-heading">
-            <h2 id="timetag-settings-title">Settings</h2>
-            <button type="button" className="timetag-settings-close" onClick={closeSettings} aria-label="Close settings"><CloseIcon size="sm" /></button>
-          </div>
-          <AppearanceSettings
-            appearance={appearance}
-            density={density}
-            animations={animations}
-            nightShiftLampOn={nightShiftLampOn}
-            theme={theme}
-            onAppearanceChange={onAppearanceChange}
-            onDensityChange={onDensityChange}
-            onAnimationsChange={onAnimationsChange}
-            onNightShiftLampChange={onNightShiftLampChange}
-          />
-          <section className="timetag-settings-section" aria-labelledby="timetag-settings-general">
-            <h3 id="timetag-settings-general">General</h3>
-            <section className="timetag-settings-group" aria-labelledby="timetag-settings-general-behavior">
-              <h4 id="timetag-settings-general-behavior">Behavior</h4>
-              <label className="timetag-settings-row timetag-settings-toggle">
-                <span>Auto Start</span>
-                <input type="checkbox" checked={autoStartNewTasks} onChange={(event) => onAutoStartNewTasksChange(event.target.checked)} />
-              </label>
-            </section>
-          </section>
-          <section className="timetag-settings-section" aria-labelledby="timetag-settings-timer">
-            <h3 id="timetag-settings-timer">Timer</h3>
-            <label className="timetag-settings-row"><span>Default duration</span><select aria-label="Default duration" value={defaultDurationMin} onChange={(event) => onDefaultDurationChange(Number(event.target.value))}>{DURATION_PRESETS.map((preset) => <option key={preset.minutes} value={preset.minutes}>{preset.label}</option>)}</select></label>
-            <TimerModeSettings preferences={timerModePreferences} onChange={onTimerModePreferencesChange} />
-            <TimerPresetsSettings defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} />
-            <TimerRuntimeSettings timerRuntime={timerRuntime} onChange={onTimerRuntimeChange} />
-          </section>
-          <NotificationSettings preferences={notificationPreferences} onChange={onNotificationPreferencesChange} onConfigureSounds={configureSounds} />
-          {isSettingsOpen && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}
-          <DataSettings isOpen={isSettingsOpen} />
-          <WorkspaceSettings />
-          <ProfileSettings isOpen={isSettingsOpen} />
-      </dialog>
+      <div hidden={isSettingsOpen} aria-hidden={isSettingsOpen}>{children}</div>
+      <div ref={setAccountModalHost} className="timetag-account-modal-host" />
+      <SettingsShell isOpen={isSettingsOpen} panelRef={settingsPageRef} activeSection={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}>
+        <div ref={settingsRef} hidden={!isSettingsOpen}>
+              <div hidden={settingsSection !== 'appearance'}><AppearanceSettings appearance={appearance} density={density} animations={animations} nightShiftLampOn={nightShiftLampOn} theme={theme} onAppearanceChange={onAppearanceChange} onDensityChange={onDensityChange} onAnimationsChange={onAnimationsChange} onNightShiftLampChange={onNightShiftLampChange} /></div>
+              <div hidden={settingsSection !== 'general'}><GeneralSettings autoStartNewTasks={autoStartNewTasks} onAutoStartNewTasksChange={onAutoStartNewTasksChange} onOpenWorkspaces={openWorkspaceSettings} /></div>
+              <section hidden={settingsSection !== 'timer'} className="timetag-settings-section">
+                <TimerSettingsNavigation activeTab={timerSettingsTab} onTabChange={setTimerSettingsTab} />
+                <div role="tabpanel" id="timetag-timer-behavior-panel" aria-labelledby="timetag-timer-behavior-tab" hidden={timerSettingsTab !== 'behavior'}><TimerRuntimeSettings timerRuntime={timerRuntime} onChange={onTimerRuntimeChange} /></div>
+                <div role="tabpanel" id="timetag-timer-duration-panel" aria-labelledby="timetag-timer-duration-tab" hidden={timerSettingsTab !== 'duration'}><TimerModeSettings section="duration" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} /><TimerPresetsSettings mode="duration" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
+                <div role="tabpanel" id="timetag-timer-pomodoro-panel" aria-labelledby="timetag-timer-pomodoro-tab" hidden={timerSettingsTab !== 'pomodoro'}><TimerModeSettings section="pomodoro" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} /><TimerPresetsSettings mode="pomodoro" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
+                <div role="tabpanel" id="timetag-timer-deadline-panel" aria-labelledby="timetag-timer-deadline-tab" hidden={timerSettingsTab !== 'deadline'}><TimerModeSettings section="deadline" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} /><TimerPresetsSettings mode="deadline" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
+              </section>
+              <section hidden={settingsSection !== 'notifications'} className="timetag-settings-section">
+                <div className="timetag-settings-subnavigation" role="tablist" aria-label={t('settings.sections.notifications')} onKeyDown={moveNotificationTab}>
+                  <button id="timetag-notification-delivery-tab" type="button" role="tab" aria-selected={notificationSettingsTab === 'delivery'} aria-controls="timetag-notification-delivery-panel" tabIndex={notificationSettingsTab === 'delivery' ? 0 : -1} onClick={() => setNotificationSettingsTab('delivery')}>{t('settings.notificationTabs.delivery')}</button>
+                  <button id="timetag-notification-sounds-tab" type="button" role="tab" aria-selected={notificationSettingsTab === 'sounds'} aria-controls="timetag-notification-sounds-panel" tabIndex={notificationSettingsTab === 'sounds' ? 0 : -1} onClick={() => setNotificationSettingsTab('sounds')}>{t('settings.notificationTabs.sounds')}</button>
+                </div>
+                <div role="tabpanel" id="timetag-notification-delivery-panel" aria-labelledby="timetag-notification-delivery-tab" hidden={notificationSettingsTab !== 'delivery'}><NotificationSettings preferences={notificationPreferences} onChange={onNotificationPreferencesChange} onConfigureSounds={configureSounds} /></div>
+                <div role="tabpanel" id="timetag-notification-sounds-panel" aria-labelledby="timetag-notification-sounds-tab" hidden={notificationSettingsTab !== 'sounds'}>{isSettingsOpen && settingsSection === 'notifications' && notificationSettingsTab === 'sounds' && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}</div>
+              </section>
+              <div hidden={settingsSection !== 'audio'}>{isSettingsOpen && settingsSection === 'audio' && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}</div>
+              <div hidden={settingsSection !== 'data'}><DataSettings isOpen={isSettingsOpen} /></div>
+              <div hidden={settingsSection !== 'workspaces'}><WorkspaceSettings /></div>
+              <div hidden={settingsSection !== 'profile'}><ProfileSettings isOpen={isAccountModalOpen || (isSettingsOpen && settingsSection === 'profile')} accountModalOpen={isAccountModalOpen} accountModalHost={accountModalHost} onAccountModalClose={closeAccountMenu} onAccountStatusChange={setAccountStatus} focusRequest={profileFocusRequest} onFocusRequestHandled={() => setProfileFocusRequest(null)} /></div>
+        </div>
+      </SettingsShell>
     </header>
   );
 }

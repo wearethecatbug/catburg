@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { CloseIcon } from '@/shared/icons';
+import { useTranslation } from 'react-i18next';
 
 type ChipTone = 'neutral' | 'info';
 
@@ -21,6 +22,7 @@ export function Chip({
                          className = '',
                          tone = 'neutral',
                      }: ChipProps) {
+  const { t } = useTranslation();
     const base =
         'inline-flex items-center gap-2 rounded-full border px-3 text-sm font-medium';
 
@@ -41,7 +43,7 @@ export function Chip({
                     type="button"
                     onClick={onRemove}
                     className="rounded-full p-1 hover:bg-black/10 dark:hover:bg-white/10"
-                    aria-label="Remove"
+                    aria-label={t('plannerText.remove')}
                 >
                     <CloseIcon size="sm" />
                 </button>

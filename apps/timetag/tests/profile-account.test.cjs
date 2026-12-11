@@ -79,8 +79,40 @@ async function runChildScenario() {
   try {
     // Public HTTP path: no login/session exists before verification; duplicate and
     // resend responses remain generic; a cross-account pair cannot verify either.
-  const recoveryDir = directory('schema-recovery');
+  // An older local database has no display-name column. Opening it for a legacy
+  // registration must migrate additively and retain its existing row.
+  const migrationDir = directory('name-migration');
   const { DatabaseSync } = require('node:sqlite');
+  const legacyDatabase = new DatabaseSync(path.join(migrationDir, 'timetag-auth.sqlite'));
+  try {
+    legacyDatabase.exec(`
+      CREATE TABLE accounts (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        password_salt TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        email_verified_at INTEGER,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+    `);
+    legacyDatabase.prepare('INSERT INTO accounts (id, email, password_salt, password_hash, email_verified_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('old-account', 'before-migration@example.test', 'salt', 'hash', null, 1);
+  } finally {
+    legacyDatabase.close();
+  }
+  const migrated = managed(createAuthService({ origin, dataDir: migrationDir }));
+  assert.equal((await migrated.register({ email: 'after-migration@example.test', password })).state, 'verification-required');
+  migrated.close();
+  const migratedDatabase = new DatabaseSync(path.join(migrationDir, 'timetag-auth.sqlite'), { readOnly: true });
+  try {
+    assert.equal(migratedDatabase.prepare('SELECT email FROM accounts WHERE id = ?').get('old-account').email, 'before-migration@example.test', 'migration retains old account rows');
+    assert.equal(migratedDatabase.prepare('SELECT display_name FROM accounts WHERE id = ?').get('old-account').display_name, null, 'migration leaves legacy display names absent');
+    assert.ok(migratedDatabase.prepare('PRAGMA table_info(accounts)').all().some((column) => column.name === 'display_name'), 'migration adds the optional display-name column');
+  } finally {
+    migratedDatabase.close();
+  }
+
+  const recoveryDir = directory('schema-recovery');
   const malformedStore = new DatabaseSync(path.join(recoveryDir, 'timetag-auth.sqlite'));
   try {
     malformedStore.exec('CREATE TABLE verification_tokens (id TEXT PRIMARY KEY);');
@@ -101,14 +133,24 @@ async function runChildScenario() {
 
   const email = 'alpha@example.test';
   const otherEmail = 'beta@example.test';
+  const rejectedNames = [
+    { name: '   ', email: 'rejected-empty-name@example.test' },
+    { name: 'x'.repeat(81), email: 'rejected-long-name@example.test' },
+    { name: { name: 'not-a-string' }, email: 'rejected-non-string-name@example.test' },
+  ];
+  for (const rejectedInput of rejectedNames) {
+    const rejected = await request('/api/account/register', { email: rejectedInput.email, password, name: rejectedInput.name });
+    assert.equal(rejected.status, 400, 'invalid display names are rejected without creating an account');
+    assert.deepEqual(rejected.json, { error: 'invalid-request' });
+  }
   const denied = await request('/api/account/register', { email, password }, undefined, { requestOrigin: 'http://127.0.0.1:43198' });
   assert.equal(denied.status, 403);
   assert.equal(denied.json.error, 'forbidden');
-  const register = await request('/api/account/register', { email, password });
+  const register = await request('/api/account/register', { email, password, name: '  Alpha Example  ' });
   assert.equal(register.status, 202);
   assert.equal(register.json.state, 'verification-required');
   assert.equal(register.cookie, null);
-  const duplicate = await request('/api/account/register', { email, password });
+  const duplicate = await request('/api/account/register', { email, password, name: 'Changed by duplicate' });
   assert.equal(duplicate.status, 202);
   assert.equal(duplicate.json.state, 'verification-required');
   const initialLogin = await request('/api/account/login', { email, password });
@@ -178,6 +220,7 @@ async function runChildScenario() {
   const current = await request('/api/account/current', undefined, login.cookie);
   assert.equal(current.status, 200);
   assert.equal(current.json.account.email, email);
+  assert.equal(current.json.account.name, 'Alpha Example', 'registration trims and returns the stored display name only for the authenticated account');
   assert.equal(current.json.account.emailVerified, true);
   assert.equal(typeof current.json.account.id, 'string');
   const firstAccountId = current.json.account.id;
@@ -192,11 +235,23 @@ async function runChildScenario() {
   assert.equal(repeatLogin.status, 204);
   const repeatedCurrent = await request('/api/account/current', undefined, repeatLogin.cookie);
   assert.equal(repeatedCurrent.json.account.id, firstAccountId);
+  assert.equal(repeatedCurrent.json.account.name, 'Alpha Example', 'a duplicate registration does not replace the original display name');
   assert.equal(repeatedCurrent.json.account.emailVerified, true);
   assert.equal(fixture.readLocalOutbox().length, outboxCountBeforeVerifiedLogin, 'verified logins do not issue another verification message');
   const publicOutput = withoutSecretOutput([register, duplicate, initialLogin, initialCurrent, genericKnown, genericUnknown, malformed, crossed, verified, replay, wrongPassword, current, repeatedCurrent]);
   assert.equal(publicOutput.includes(password), false);
   assert.equal(publicOutput.includes(alphaLink.token), false);
+
+  // Omission remains supported for older API clients and accounts. The
+  // authenticated response does not manufacture a name for such an account.
+  const legacyNameEmail = 'legacy-name@example.test';
+  assert.equal((await request('/api/account/register', { email: legacyNameEmail, password })).status, 202);
+  const legacyNameLink = linkParts(fixture.readLocalOutbox().find((message) => message.recipientEmail === legacyNameEmail));
+  assert.equal((await request('/api/account/verify', legacyNameLink)).status, 200);
+  const legacyNameLogin = await request('/api/account/login', { email: legacyNameEmail, password });
+  assert.equal(legacyNameLogin.status, 204);
+  const legacyNameCurrent = await request('/api/account/current', undefined, legacyNameLogin.cookie);
+  assert.equal(Object.hasOwn(legacyNameCurrent.json.account, 'name'), false, 'legacy clients without a display name keep the old account response shape');
 
   // Trusted fixture only: controlled time proves expiry, replacement, rate bound,
   // and exactly one winner when the same link is redeemed concurrently.

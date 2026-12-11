@@ -50,7 +50,7 @@ test('built-in catalogs retain the agreed historical and current preset union', 
   assert.deepEqual(DEADLINE_PRESETS.map(({ id, days }) => [id, days]), [['1d', 1], ['2d', 2], ['5d', 5], ['10d', 10]]);
 });
 
-test('normalization restores malformed values, deduplicates known entries, and retains stock defaults', () => {
+test('normalization restores malformed values, deduplicates known entries, and retains the six-slot fresh-profile defaults', () => {
   const normalized = normalizeTimerPresetSettings({
     hiddenDurationMinutes: [5, 5, 999, '10'],
     pomodoro: { defaultId: 'invalid', hiddenIds: ['classic', 'classic', 'bad'] },
@@ -63,10 +63,33 @@ test('normalization restores malformed values, deduplicates known entries, and r
     deadline: { defaultId: '1d', hiddenIds: ['2d'] },
   });
   assert.deepEqual(DEFAULT_TIMER_PRESET_SETTINGS, {
-    hiddenDurationMinutes: [],
+    hiddenDurationMinutes: [10, 25, 45],
     pomodoro: { defaultId: 'extended', hiddenIds: [] },
     deadline: { defaultId: '1d', hiddenIds: [] },
   });
+});
+
+test('fresh profiles expose six quick duration choices while explicit historical visibility keeps all nine', () => {
+  assert.deepEqual(
+    getVisibleDurationPresets(DEFAULT_TIMER_PRESET_SETTINGS, 30).map(({ minutes }) => minutes),
+    [5, 15, 30, 60, 1440, 7200],
+  );
+
+  const historical = normalizeTimerPresetSettings({
+    hiddenDurationMinutes: [],
+    pomodoro: { defaultId: 'extended', hiddenIds: [] },
+    deadline: { defaultId: '1d', hiddenIds: [] },
+  }, 30);
+  assert.deepEqual(getVisibleDurationPresets(historical, 30).map(({ minutes }) => minutes), DURATION_PRESETS.map(({ minutes }) => minutes));
+});
+
+test('selecting a hidden historical duration restores its visibility without discarding the other fresh defaults', () => {
+  const afterSelectingTenMinutes = normalizeTimerPresetSettings(DEFAULT_TIMER_PRESET_SETTINGS, 10);
+  assert.deepEqual(afterSelectingTenMinutes.hiddenDurationMinutes, [25, 45]);
+  assert.deepEqual(
+    getVisibleDurationPresets(afterSelectingTenMinutes, 10).map(({ minutes }) => minutes),
+    [5, 10, 15, 30, 60, 1440, 7200],
+  );
 });
 
 test('the active Duration default is always visible, including after the active value changes', () => {
