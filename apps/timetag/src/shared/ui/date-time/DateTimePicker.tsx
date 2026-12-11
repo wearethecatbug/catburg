@@ -156,19 +156,21 @@ export function DateTimePicker({
     setManualError(false);
     if (focus) requestAnimationFrame(() => dayRefs.current.get(localDate(next))?.focus());
   };
-  const moveDate = (offset: number) => {
-    const current = new Date(Date.UTC(draft.year, draft.month - 1, draft.day + offset));
+  const moveDate = (offset: number, origin = draft) => {
+    const current = new Date(Date.UTC(origin.year, origin.month - 1, origin.day + offset));
     selectDate(current.getUTCFullYear(), current.getUTCMonth() + 1, current.getUTCDate());
   };
   const onCalendarKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === 'ArrowLeft') { event.preventDefault(); moveDate(-1); }
-    else if (event.key === 'ArrowRight') { event.preventDefault(); moveDate(1); }
-    else if (event.key === 'ArrowUp') { event.preventDefault(); moveDate(-7); }
-    else if (event.key === 'ArrowDown') { event.preventDefault(); moveDate(7); }
-    else if (event.key === 'Home') { event.preventDefault(); moveDate(-((new Date(Date.UTC(draft.year, draft.month - 1, draft.day)).getUTCDay() + 6) % 7)); }
-    else if (event.key === 'End') { event.preventDefault(); moveDate(6 - ((new Date(Date.UTC(draft.year, draft.month - 1, draft.day)).getUTCDay() + 6) % 7)); }
-    else if (event.key === 'PageUp') { event.preventDefault(); const next = monthShift({ year: draft.year, month: draft.month }, event.shiftKey ? -12 : -1); selectDate(next.year, next.month, draft.day); }
-    else if (event.key === 'PageDown') { event.preventDefault(); const next = monthShift({ year: draft.year, month: draft.month }, event.shiftKey ? 12 : 1); selectDate(next.year, next.month, draft.day); }
+    const [year, month, day] = event.currentTarget.dataset.date?.split('-').map(Number) ?? [];
+    const focused = year && month && day ? { ...draft, year, month, day } : draft;
+    if (event.key === 'ArrowLeft') { event.preventDefault(); moveDate(-1, focused); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); moveDate(1, focused); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); moveDate(-7, focused); }
+    else if (event.key === 'ArrowDown') { event.preventDefault(); moveDate(7, focused); }
+    else if (event.key === 'Home') { event.preventDefault(); moveDate(-((new Date(Date.UTC(focused.year, focused.month - 1, focused.day)).getUTCDay() + 6) % 7), focused); }
+    else if (event.key === 'End') { event.preventDefault(); moveDate(6 - ((new Date(Date.UTC(focused.year, focused.month - 1, focused.day)).getUTCDay() + 6) % 7), focused); }
+    else if (event.key === 'PageUp') { event.preventDefault(); const next = monthShift({ year: focused.year, month: focused.month }, event.shiftKey ? -12 : -1); selectDate(next.year, next.month, focused.day); }
+    else if (event.key === 'PageDown') { event.preventDefault(); const next = monthShift({ year: focused.year, month: focused.month }, event.shiftKey ? 12 : 1); selectDate(next.year, next.month, focused.day); }
     else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
   };
   const apply = () => {
@@ -178,12 +180,15 @@ export function DateTimePicker({
     close();
   };
   const currentToday = () => {
-    const next = partsNow(timeZone);
+    const current = partsNow(timeZone);
+    const next = dateOnly ? { ...draft, year: current.year, month: current.month, day: current.day } : current;
     setMonth({ year: next.year, month: next.month });
     setDraft(next);
     setManualValue(format(next));
     setManualError(false);
   };
+  const draftInMonth = draft.year === month.year && draft.month === month.month;
+  const tabbableDay = draftInMonth ? draft.day : Math.min(draft.day, daysInMonth(month.year, month.month));
 
   return <div className={`${styles.root} ${dateOnly ? styles.dateOnlyRoot : ''}`} data-invalid={invalid || undefined}>
     <label className="sr-only" htmlFor={id}>{label}</label>
@@ -201,7 +206,7 @@ export function DateTimePicker({
           const selected = draft.year === month.year && draft.month === month.month && draft.day === day;
           const isToday = today.year === month.year && today.month === month.month && today.day === day;
           const date = `${month.year}-${pad(month.month)}-${pad(day)}`;
-          return <button key={key} ref={(node) => { if (node) dayRefs.current.set(date, node); else dayRefs.current.delete(date); }} type="button" role="gridcell" aria-selected={selected} aria-current={isToday ? 'date' : undefined} tabIndex={selected ? 0 : -1} className={`${selected ? styles.selectedDay : ''} ${isToday ? styles.today : ''}`} onKeyDown={onCalendarKeyDown} onClick={() => selectDate(month.year, month.month, day, false)}>{day}</button>;
+          return <button key={key} ref={(node) => { if (node) dayRefs.current.set(date, node); else dayRefs.current.delete(date); }} type="button" role="gridcell" aria-selected={selected} aria-current={isToday ? 'date' : undefined} tabIndex={tabbableDay === day ? 0 : -1} data-date={date} className={`${selected ? styles.selectedDay : ''} ${isToday ? styles.today : ''}`} onKeyDown={onCalendarKeyDown} onClick={() => selectDate(month.year, month.month, day, false)}>{day}</button>;
         })}</div>)}
       </div>
       {!dateOnly && <div className={styles.time} aria-label={text('time', 'Time')}>

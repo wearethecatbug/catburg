@@ -4,6 +4,13 @@ import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ke
 
 type MenuStyle = Pick<CSSProperties, 'left' | 'maxHeight' | 'maxWidth' | 'position' | 'top' | 'visibility' | 'width'>;
 
+/** Keep planner popups inside the subtree that Settings makes inert. */
+export function resolvePlannerPortalHost(trigger: HTMLElement | null): HTMLElement {
+  return trigger?.closest<HTMLElement>('.timetag-content')
+    ?? trigger?.closest<HTMLElement>('.timetag-shell')
+    ?? document.body;
+}
+
 export function moveMenuItemFocus(event: KeyboardEvent, menu: HTMLElement | null): boolean {
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !(event.target instanceof HTMLElement) || !event.target.closest('[role="menuitem"]')) return false;
   const items = Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled):not([aria-disabled="true"])') ?? []);

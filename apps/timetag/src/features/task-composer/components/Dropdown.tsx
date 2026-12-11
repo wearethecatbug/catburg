@@ -1,6 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { moveMenuItemFocus, useMenuPlacement } from '@/shared/ui/useMenuPlacement';
+import { moveMenuItemFocus, resolvePlannerPortalHost, useMenuPlacement } from '@/shared/ui/useMenuPlacement';
 
 export interface DropdownOption {
     id: string;
@@ -75,7 +75,7 @@ export function Dropdown({
     }, [isOpen, buttonRef, onClose]);
 
     useEffect(() => {
-        setPortalRoot(buttonRef.current?.closest<HTMLElement>('.timetag-shell') ?? document.body);
+        setPortalRoot(resolvePlannerPortalHost(buttonRef.current));
     }, [buttonRef]);
 
     return (

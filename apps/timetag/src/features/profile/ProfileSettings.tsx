@@ -68,7 +68,6 @@ export function ProfileSettings({
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
-  const [verificationEmail, setVerificationEmail] = useState<string | null>(null);
   const [mode, setMode] = useState<'sign-in' | 'register'>('sign-in');
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -160,7 +159,6 @@ export function ProfileSettings({
     setEmail('');
     setName('');
     setPassword('');
-    setVerificationEmail(null);
     setPasswordVisible(false);
     setNotice(null);
   }, [isOpen]);
@@ -233,7 +231,6 @@ export function ProfileSettings({
       if (requestVersion !== requestVersionRef.current) return;
       setPassword('');
       if (submittedMode === 'register' && response.status === 202) {
-        setVerificationEmail(submittedEmail);
         setNotice({ kind: 'status', message: t('profile.verificationRequested') });
       } else if (submittedMode === 'sign-in' && response.status === 204) {
         await loadCurrentAccount();
@@ -253,9 +250,9 @@ export function ProfileSettings({
   };
 
   const requestVerification = async () => {
-    if (!verificationEmail || pendingAction) return;
+    const submittedEmail = mode === 'register' ? email.trim() : '';
+    if (!submittedEmail || pendingAction) return;
     const requestVersion = ++requestVersionRef.current;
-    const submittedEmail = verificationEmail;
     const controller = new AbortController();
     actionAbortRef.current = controller;
     setPendingAction('resend');
@@ -305,7 +302,6 @@ export function ProfileSettings({
     setNotice(null);
     setPassword('');
     setPasswordVisible(false);
-    setVerificationEmail(null);
     requestAnimationFrame(() => (nextMode === 'register' ? nameRef.current : emailRef.current)?.focus());
   };
 
@@ -333,12 +329,12 @@ export function ProfileSettings({
         </div>
         <form className={modal ? 'timetag-account-form' : undefined} role="tabpanel" id="timetag-account-credentials" aria-labelledby={selectedMode === 'sign-in' ? 'timetag-account-sign-in-tab' : 'timetag-account-sign-up-tab'} onSubmit={submitCredentials} aria-busy={isCredentialPending}>
           {mode === 'register' && <label className={fieldClass}><span>{t('profile.name')}</span><input className={inputClass} ref={nameRef} name="name" type="text" autoComplete="name" maxLength={80} value={name} onChange={(event) => setName(event.target.value)} aria-describedby={errorId} disabled={formBusy} required /></label>}
-          <label className={fieldClass}><span>{t('profile.email')}</span><input className={inputClass} ref={modal ? assignModalEmailRef : emailRef} name="email" type="email" autoComplete="email" value={email} onChange={(event) => { setEmail(event.target.value); setVerificationEmail(null); }} aria-describedby={errorId} disabled={formBusy} required /></label>
+          <label className={fieldClass}><span>{t('profile.email')}</span><input className={inputClass} ref={modal ? assignModalEmailRef : emailRef} name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} aria-describedby={errorId} disabled={formBusy} required /></label>
           <label className={fieldClass}><span>{t('profile.password')}</span><span className={modal ? 'timetag-account-password' : undefined}><input className={inputClass} ref={passwordRef} name="password" type={passwordVisible ? 'text' : 'password'} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} aria-describedby={mode === 'register' ? `timetag-profile-password-hint${errorId ? ` ${errorId}` : ''}` : errorId} disabled={formBusy} minLength={mode === 'register' ? 12 : undefined} maxLength={mode === 'register' ? 256 : undefined} required />{modal && <button type="button" className="timetag-account-password-toggle" aria-label={passwordVisible ? t('profile.hidePassword') : t('profile.showPassword')} aria-pressed={passwordVisible} disabled={formBusy} onClick={() => setPasswordVisible((visible) => !visible)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.3-5.5 9.5-5.5S21.5 12 21.5 12 18.2 17.5 12 17.5 2.5 12 2.5 12Z" />{passwordVisible ? <path d="M4 4l16 16" /> : <circle cx="12" cy="12" r="2.5" />}</svg></button>}</span></label>
           {mode === 'register' && <p id="timetag-profile-password-hint" className={modal ? 'timetag-account-hint' : 'timetag-settings-hint'}>{t('profile.passwordHint')}</p>}
           <button type="submit" className={modal ? 'timetag-account-submit' : 'timetag-settings-inline-button'} disabled={isCredentialPending}>{isCredentialPending ? t('profile.working') : mode === 'register' ? t('profile.createAccount') : t('profile.signIn')}</button>
         </form>
-        {mode === 'register' && verificationEmail && <button type="button" className={modal ? 'timetag-account-resend' : 'timetag-settings-inline-button'} aria-busy={pendingAction === 'resend'} disabled={pendingAction !== null} onClick={() => void requestVerification()}>{pendingAction === 'resend' ? t('profile.requesting') : t('profile.requestVerification')}</button>}
+        {mode === 'register' && email.trim() && <button type="button" className={modal ? 'timetag-account-resend' : 'timetag-settings-inline-button'} aria-busy={pendingAction === 'resend'} disabled={pendingAction !== null} onClick={() => void requestVerification()}>{pendingAction === 'resend' ? t('profile.requesting') : t('profile.requestVerification')}</button>}
         {notice && <p id={errorId} className={modal ? 'timetag-account-notice' : 'timetag-settings-hint'} role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.message}</p>}
       </>
     );

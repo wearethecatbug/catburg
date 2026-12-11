@@ -23,6 +23,7 @@ export function NotificationSettings({ preferences, onChange, onConfigureSounds 
   }, []);
   const eventLabel = (kind: AlertEventKind) => kind === 'timer-ended' ? text.timerEnds : kind === 'pomodoro-break-ended' ? text.pomodoroBreakEnds : text.reminderDue;
   const channelLabel = (field: DeliveryField) => field === 'visual' ? text.inAppMessage : field === 'sound' ? text.inAppSound : text.systemNotification;
+  const permissionLabel = permission === 'unsupported' ? text.unsupported : permission === 'default' ? text.permissionDefault : permission === 'granted' ? text.permissionGranted : text.permissionDenied;
   const update = (kind: AlertEventKind, field: DeliveryField, checked: boolean) => onChange({ ...preferences, alerts: { ...preferences.alerts, [kind]: { ...preferences.alerts[kind], [field]: checked } } });
   const requestSystemPermission = async () => {
     if (!('Notification' in window) || Notification.permission !== 'default') return;
@@ -46,7 +47,7 @@ export function NotificationSettings({ preferences, onChange, onConfigureSounds 
           </tr>)}</tbody>
         </table>
       </div>
-      <p className="timetag-settings-hint" role="status">{text.permission.replace('{{permission}}', permission === 'unsupported' ? text.unsupported : permission)}</p>
+      <p className="timetag-settings-hint" role="status">{text.permission.replace('{{permission}}', permissionLabel)}</p>
       {permission === 'default' && <button type="button" className="timetag-settings-inline-button" onClick={requestSystemPermission}>{text.enableSystem}</button>}
       <a href="#timetag-settings-audio" className="timetag-settings-inline-button" onClick={(event) => { event.preventDefault(); onConfigureSounds(event.currentTarget); }}>{text.configureSounds}</a>
     </section>

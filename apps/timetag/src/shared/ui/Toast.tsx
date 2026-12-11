@@ -192,7 +192,7 @@ export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
         {toasts.length > 1 && toast && (
           <div className="pointer-events-auto flex gap-2 text-xs">
             <button type="button" onClick={() => changePage(Math.max(0, currentIndex - 1))} disabled={currentIndex === 0}>{t('plannerText.previousNotification')}</button>
-            <span>{currentIndex + 1} of {toasts.length}</span>
+            <span>{t('plannerText.notificationPager', { current: currentIndex + 1, total: toasts.length })}</span>
             <button type="button" onClick={() => changePage(Math.min(toasts.length - 1, currentIndex + 1))} disabled={currentIndex === toasts.length - 1}>{t('plannerText.nextNotification')}</button>
           </div>
         )}

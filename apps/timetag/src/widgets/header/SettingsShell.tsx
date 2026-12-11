@@ -1,6 +1,6 @@
 'use client';
 
-import type { ReactNode, Ref } from 'react';
+import type { KeyboardEvent, ReactNode, Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CloseIcon } from '@/shared';
 import type { SettingsSection } from './SettingsNavigation';
@@ -20,9 +20,22 @@ interface SettingsShellProps {
 export function SettingsShell({ isOpen, panelRef, activeSection, onSectionChange, onClose, children }: SettingsShellProps) {
   const { t } = useTranslation();
   const sectionTitle = t(`settings.sections.${activeSection}`);
+  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && ['k', 'n'].includes(event.key.toLowerCase())) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
 
   return (
-    <section ref={panelRef} id="timetag-settings-panel" hidden={!isOpen} className={`timetag-settings-page ${styles.page}`} aria-label={t('common.settings')}>
+    <section ref={panelRef} id="timetag-settings-panel" hidden={!isOpen} className={`timetag-settings-page ${styles.page}`} aria-label={t('common.settings')} onKeyDown={handleKeyDown}>
       <div className={styles.backRow}>
         <button type="button" className={styles.backButton} onClick={onClose}>
           <span aria-hidden>←</span>{t('settingsShell.backToPlanner')}

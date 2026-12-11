@@ -153,6 +153,14 @@ export function Header({
     return () => document.removeEventListener('pointerdown', closeOnOutsidePointer);
   }, [isThemeMenuOpen]);
 
+  useEffect(() => {
+    if (!isThemeMenuOpen) return;
+    const frame = requestAnimationFrame(() => {
+      themeMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isThemeMenuOpen]);
+
   const openSettings = useCallback((section: SettingsSection = 'timer', trigger?: HTMLElement | null) => {
     setThemeMenuOpen(false);
     settingsReturnFocusRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : settingsTriggerRef.current);
@@ -167,12 +175,13 @@ export function Header({
     else openSettings();
   };
 
-  const closeSettings = useCallback(() => {
+  const closeSettings = useCallback((restoreFocus = true) => {
     const returnTarget = settingsReturnFocusRef.current;
     setSettingsOpen(false);
     onSettingsVisibilityChange?.(false);
     setArrivedFromAlerts(false);
-    requestAnimationFrame(() => (returnTarget?.isConnected ? returnTarget : settingsTriggerRef.current)?.focus());
+    if (restoreFocus)
+      requestAnimationFrame(() => (returnTarget?.isConnected ? returnTarget : settingsTriggerRef.current)?.focus());
   }, [onSettingsVisibilityChange]);
 
   useEffect(() => { onSettingsVisibilityChange?.(isSettingsOpen); }, [isSettingsOpen, onSettingsVisibilityChange]);
@@ -264,6 +273,11 @@ export function Header({
     });
   };
 
+  const openWorkspaceSettings = () => {
+    setSettingsSection('workspaces');
+    requestAnimationFrame(() => settingsPageRef.current?.querySelector<HTMLElement>('#timetag-settings-page-title')?.focus());
+  };
+
   const returnToAlerts = () => {
     audio.stopPreview();
     setArrivedFromAlerts(false);
@@ -302,17 +316,13 @@ export function Header({
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setThemeMenuOpen(false);
           }}>
             <button ref={themeTriggerRef} type="button" className="timetag-theme-trigger" aria-label={triggerLabel} aria-haspopup="menu" aria-expanded={isThemeMenuOpen} aria-controls="timetag-theme-menu" onClick={() => {
-              if (isSettingsOpen) closeSettings();
-              setThemeMenuOpen((open) => {
-                if (!open) requestAnimationFrame(() => themeMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
-                return !open;
-              });
+              if (isSettingsOpen) closeSettings(false);
+              setThemeMenuOpen((open) => !open);
             }} onKeyDown={(event) => {
               if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setThemeMenuOpen(false); }
               if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
                 event.preventDefault();
                 setThemeMenuOpen(true);
-                requestAnimationFrame(() => themeMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
               }
             }}>
               <ThemeIcon resolvedTheme={theme} />
@@ -353,12 +363,9 @@ export function Header({
       <div hidden={isSettingsOpen} aria-hidden={isSettingsOpen}>{children}</div>
       <div ref={setAccountModalHost} className="timetag-account-modal-host" />
       <SettingsShell isOpen={isSettingsOpen} panelRef={settingsPageRef} activeSection={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}>
-        <div ref={settingsRef} hidden={!isSettingsOpen} onKeyDown={(event) => {
-          if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeSettings(); }
-          if ((event.ctrlKey || event.metaKey) && ['k', 'n'].includes(event.key.toLowerCase())) { event.preventDefault(); event.stopPropagation(); }
-        }}>
+        <div ref={settingsRef} hidden={!isSettingsOpen}>
               <div hidden={settingsSection !== 'appearance'}><AppearanceSettings appearance={appearance} density={density} animations={animations} nightShiftLampOn={nightShiftLampOn} theme={theme} onAppearanceChange={onAppearanceChange} onDensityChange={onDensityChange} onAnimationsChange={onAnimationsChange} onNightShiftLampChange={onNightShiftLampChange} /></div>
-              <div hidden={settingsSection !== 'general'}><GeneralSettings autoStartNewTasks={autoStartNewTasks} onAutoStartNewTasksChange={onAutoStartNewTasksChange} onOpenWorkspaces={() => setSettingsSection('workspaces')} /></div>
+              <div hidden={settingsSection !== 'general'}><GeneralSettings autoStartNewTasks={autoStartNewTasks} onAutoStartNewTasksChange={onAutoStartNewTasksChange} onOpenWorkspaces={openWorkspaceSettings} /></div>
               <section hidden={settingsSection !== 'timer'} className="timetag-settings-section">
                 <TimerSettingsNavigation activeTab={timerSettingsTab} onTabChange={setTimerSettingsTab} />
                 <div role="tabpanel" id="timetag-timer-behavior-panel" aria-labelledby="timetag-timer-behavior-tab" hidden={timerSettingsTab !== 'behavior'}><TimerRuntimeSettings timerRuntime={timerRuntime} onChange={onTimerRuntimeChange} /></div>

@@ -15,6 +15,7 @@ const EVENT_ROWS: ReadonlyArray<{ kind: AlertEventKind; labelKey: string; helpKe
 ];
 
 type StagedImport = { kind: AlertEventKind; file: File };
+type AudioMessage = { key: string; options?: Record<string, string>; labelKey?: string };
 
 function selectionValue(selection: AudioSelection): string {
   if (selection.kind === 'builtin') return `builtin:${selection.id}`;
@@ -41,12 +42,16 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
   const text = (key: string, options?: Record<string, string>) => t(`settingsText.audio.${key}`, options);
   const { preferences, ready, previewing, update, selectSound, validateImport, saveImportedSound, preview, stopPreview } = audio;
   const [stagedImport, setStagedImport] = useState<StagedImport | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<AudioMessage | null>(null);
+  const [error, setError] = useState<AudioMessage | null>(null);
   const [isSaving, setSaving] = useState(false);
   const sequenceRef = useRef(0);
   const previewSequenceRef = useRef(0);
   const feedbackId = useId();
+  const renderMessage = (message: AudioMessage | null) => message && text(message.key, {
+    ...message.options,
+    ...(message.labelKey ? { label: text(message.labelKey).toLowerCase() } : {}),
+  });
 
   const clearTransientState = () => {
     sequenceRef.current += 1;
@@ -70,12 +75,12 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
 
   const updatePreference = async (
     action: () => Promise<void>,
-    failure: string,
+    failureKey: string,
   ) => {
     setError(null);
     setFeedback(null);
     try { await action(); }
-    catch { setError(failure); }
+    catch { setError({ key: failureKey }); }
   };
 
   const handleImport = async (kind: AlertEventKind, file: File | undefined) => {
@@ -88,10 +93,10 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
       await validateImport(file);
       if (token !== sequenceRef.current) return;
       setStagedImport({ kind, file });
-      setFeedback(text('readyToPreview', { filename: file.name }));
+      setFeedback({ key: 'readyToPreview', options: { filename: file.name } });
     } catch {
       if (token !== sequenceRef.current) return;
-      setError(text('importFailed'));
+      setError({ key: 'importFailed' });
     }
   };
 
@@ -103,9 +108,9 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
     try {
       const played = await preview(kind, file);
       if (token !== previewSequenceRef.current) return;
-      if (!played && !preferences.muted) setFeedback(text('cannotStart'));
+      if (!played && !preferences.muted) setFeedback({ key: 'cannotStart' });
     } catch {
-      if (token === previewSequenceRef.current) setError(text('previewFailed'));
+      if (token === previewSequenceRef.current) setError({ key: 'previewFailed' });
     }
   };
 
@@ -116,7 +121,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
 
   const handleMuteChange = (muted: boolean) => {
     if (muted) previewSequenceRef.current += 1;
-    void updatePreference(() => update({ muted }), text('preferenceFailed'));
+    void updatePreference(() => update({ muted }), 'preferenceFailed');
   };
 
   const handleUseStagedSound = async () => {
@@ -131,10 +136,10 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
       if (token !== sequenceRef.current) return;
       setStagedImport(null);
       const labelKey = EVENT_ROWS.find((row) => row.kind === kind)?.labelKey;
-      setFeedback(text('nowUsed', { filename: file.name, label: labelKey ? text(labelKey).toLowerCase() : text('thisAlert') }));
+      setFeedback({ key: 'nowUsed', options: { filename: file.name }, labelKey: labelKey ?? 'thisAlert' });
     } catch {
       if (token !== sequenceRef.current) return;
-      setError(text('saveFailed'));
+      setError({ key: 'saveFailed' });
     } finally {
       setSaving(false);
     }
@@ -147,9 +152,9 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
 
   return <section className={`timetag-settings-section ${styles.audioSection}`}>
     <section className="timetag-settings-group" aria-labelledby="timetag-audio-controls">
-      <h4 id="timetag-audio-controls">{text('controls')}</h4>
+      <h4 id="timetag-audio-controls" tabIndex={-1}>{text('controls')}</h4>
       <label className="timetag-settings-row timetag-settings-toggle"><span>{text('mute')}</span><input type="checkbox" checked={preferences.muted} disabled={!ready} onChange={(event) => handleMuteChange(event.target.checked)} /></label>
-      <label className="timetag-settings-row"><span>{text('volume')} <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} disabled={!ready} onChange={(event) => { void updatePreference(() => update({ volume: Number(event.target.value) }), text('preferenceFailed')); }} aria-label={text('volumeLabel')} /></label>
+      <label className="timetag-settings-row"><span>{text('volume')} <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} disabled={!ready} onChange={(event) => { void updatePreference(() => update({ volume: Number(event.target.value) }), 'preferenceFailed'); }} aria-label={text('volumeLabel')} /></label>
       <p className="timetag-settings-hint">{text('volumeHelp')}</p>
     </section>
     <section className="timetag-settings-group" aria-label={text('choose')}>
@@ -164,7 +169,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
           <legend>{label}</legend>
           <p className={styles.fileNote}>{help}</p>
           <div className={styles.controlRow}>
-            <select aria-label={text('sound', { label })} value={selectionValue(selection)} disabled={!ready || isSaving} onChange={(event) => { void updatePreference(() => selectSound(kind, selectionFromValue(event.target.value)), text('preferenceFailed')); }}>
+            <select aria-label={text('sound', { label })} value={selectionValue(selection)} disabled={!ready || isSaving} onChange={(event) => { void updatePreference(() => selectSound(kind, selectionFromValue(event.target.value)), 'preferenceFailed'); }}>
               <option value="none">{text('noSound')}</option>
               {BUILTIN_SOUNDS.map((sound) => <option key={sound.id} value={`builtin:${sound.id}`}>{sound.label}</option>)}
               {preferences.localSounds.map((sound) => <option key={sound.id} value={`local:${sound.id}`}>{sound.name}</option>)}
@@ -183,7 +188,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
         </fieldset>;
       })}
     </section>
-    <p id={feedbackId} className={error ? styles.error : styles.status} role="status" aria-live="polite">{error ?? feedback}</p>
+    <p id={feedbackId} className={error ? styles.error : styles.status} role="status" aria-live="polite">{renderMessage(error ?? feedback)}</p>
     {arrivedFromAlerts && <div className={styles.returnRow}><button type="button" className={styles.secondaryButton} onClick={handleReturn}>{text('backToAlerts')}</button></div>}
   </section>;
 }

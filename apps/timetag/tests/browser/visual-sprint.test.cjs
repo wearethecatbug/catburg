@@ -83,6 +83,95 @@ test('Settings presents one selected section and reachable Timer subnavigation a
   }
 });
 
+test('Escape closes Settings from its initial heading or focused settings controls without losing the planner search', async () => {
+  await withPage(async (page) => {
+    const trigger = page.getByRole('button', { name: 'Settings', exact: true });
+    const search = page.getByLabel('Search tasks', { exact: true });
+    await search.fill('Keep this search after Settings closes');
+
+    let settings = await openSettings(page);
+    const initialHeading = settings.locator('#timetag-settings-page-title');
+    await page.waitForFunction((element) => document.activeElement === element, await initialHeading.elementHandle());
+    assert.equal(await initialHeading.evaluate((element) => document.activeElement === element), true, 'Settings initially focuses its page heading');
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'hidden' });
+    await page.waitForFunction((element) => document.activeElement === element, await trigger.elementHandle());
+    assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, 'Escape from the initial heading returns focus to the Settings launcher');
+    assert.equal(await search.inputValue(), 'Keep this search after Settings closes', 'the hidden planner search draft survives closing Settings');
+
+    settings = await openSettings(page);
+    const general = settings.getByRole('navigation', { name: 'Settings sections', exact: true }).getByRole('button', { name: 'General', exact: true });
+    await general.focus();
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'hidden' });
+    await page.waitForFunction((element) => document.activeElement === element, await trigger.elementHandle());
+    assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, 'Escape from focused Settings navigation returns to the launcher');
+
+    settings = await openSettings(page);
+    const back = settings.getByRole('button', { name: 'Back to tasks', exact: true });
+    await back.focus();
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'hidden' });
+    await page.waitForFunction((element) => document.activeElement === element, await trigger.elementHandle());
+    assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, 'Escape from the Back control returns to the launcher');
+
+    settings = await openSettings(page);
+    await openSettingsSection(settings, 'General');
+    const language = settings.getByRole('combobox', { name: 'Interface language', exact: true });
+    await language.click();
+    await settings.getByRole('listbox', { name: 'Interface language', exact: true }).waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await settings.getByRole('listbox', { name: 'Interface language', exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(await settings.isVisible(), true, 'Escape first dismisses the nested language picker instead of Settings');
+    assert.equal(await language.evaluate((element) => document.activeElement === element), true, 'dismissing the nested picker keeps its trigger as focus owner');
+  });
+});
+
+test('Settings closes an active planner popup and owns keyboard focus through theme, lists, and sounds destinations', async () => {
+  await withPage(async (page) => {
+    const sort = page.getByRole('button', { name: 'Created: newest', exact: true });
+    await sort.focus();
+    await page.keyboard.press('ArrowDown');
+    const sortMenu = page.getByRole('menu');
+    await sortMenu.waitFor({ state: 'visible' });
+    const firstSortAction = sortMenu.getByRole('menuitem').first();
+    await page.waitForFunction((element) => document.activeElement === element, await firstSortAction.elementHandle());
+
+    const settingsTrigger = page.getByRole('button', { name: 'Settings', exact: true });
+    await settingsTrigger.focus();
+    await page.keyboard.press('Enter');
+    const settings = page.locator('#timetag-settings-panel');
+    await settings.waitFor({ state: 'visible' });
+    const settingsHeading = settings.locator('#timetag-settings-page-title');
+    await page.waitForFunction((element) => document.activeElement === element, await settingsHeading.elementHandle());
+    await sortMenu.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Control+k');
+    assert.equal(await page.locator('input[aria-label="Search tasks"]').evaluate((element) => document.activeElement === element), false, 'opening Settings disables planner keyboard shortcuts rather than sending focus into its hidden search');
+
+    const themeTrigger = page.getByRole('button', { name: /^Change theme\. Current theme:/ });
+    await themeTrigger.focus();
+    await page.keyboard.press('Enter');
+    const themeMenu = page.getByRole('menu', { name: 'Choose planner style', exact: true });
+    await themeMenu.waitFor({ state: 'visible' });
+    await page.waitForFunction((element) => element.contains(document.activeElement), await themeMenu.elementHandle());
+    await settings.waitFor({ state: 'hidden' });
+
+    const reopened = await openSettings(page);
+    await openSettingsSection(reopened, 'General');
+    await reopened.getByRole('button', { name: 'Manage lists', exact: true }).click();
+    const listsHeading = reopened.locator('#timetag-settings-page-title');
+    await page.waitForFunction((element) => document.activeElement === element, await listsHeading.elementHandle());
+    assert.match(await listsHeading.textContent(), /^Lists$/, 'managing lists announces the destination before its controls');
+
+    await openSettingsSection(reopened, 'Notifications');
+    const configureSounds = reopened.getByRole('link', { name: 'Configure sounds', exact: true });
+    await configureSounds.click();
+    const audioHeading = reopened.locator('#timetag-audio-controls');
+    await page.waitForFunction((element) => document.activeElement === element, await audioHeading.elementHandle());
+    assert.match(await audioHeading.textContent(), /^TimeTag sounds$/, 'Configure sounds moves focus to the audio settings heading');
+  });
+});
+
 test('the signed-out round header account launcher opens a standalone accessible account dialog at desktop and narrow widths', async () => {
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 800 }]) {
     await withPage(async (page) => {
@@ -154,6 +243,6 @@ test('keyboard selection changes the language after a closed Russian picker', as
     await russianPicker.press('ArrowDown');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.documentElement.lang === 'en');
-    assert.equal(await dialog.getByRole('combobox', { name: 'Interface language', exact: true }).isVisible(), true);
+    await dialog.getByRole('combobox', { name: 'Interface language', exact: true }).waitFor({ state: 'visible' });
   });
 });

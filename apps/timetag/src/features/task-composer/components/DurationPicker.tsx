@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckIcon, ChevronDownIcon, CloseIcon, TimerIcon } from '@/shared';
 import { Dropdown } from '@/shared/ui/Dropdown';
+import { resolvePlannerPortalHost } from '@/shared/ui/useMenuPlacement';
 import styles from './DurationPicker.module.css';
 
 interface DurationDraft {
@@ -28,7 +29,7 @@ const PRESETS = [
 ];
 
 function toDraft(valueSec: number): DurationDraft {
-    const wholeSeconds = Math.max(0, valueSec);
+    const wholeSeconds = Math.round(Math.max(0, valueSec));
     const days = Math.floor(wholeSeconds / 86_400);
     const hours = Math.floor((wholeSeconds % 86_400) / 3_600);
     const minutes = Math.round((((wholeSeconds % 3_600) / 60) + Number.EPSILON) * 10) / 10;
@@ -91,7 +92,8 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
     };
     const label = formatDuration(valueSec);
     const compactLabel = formatDuration(valueSec, true);
-    const resolvedPresets = suppliedPresets?.map((preset) => ({ label: preset.label, valueSec: preset.minutes * 60 })) ?? PRESETS;
+    const selectedValueSec = Math.round(Math.max(0, valueSec));
+    const resolvedPresets = suppliedPresets?.map((preset) => ({ label: preset.label, valueSec: Math.round(preset.minutes * 60) })) ?? PRESETS;
     const minutePresets = resolvedPresets.filter((preset) => preset.valueSec < 3600);
     const longPresets = resolvedPresets.filter((preset) => preset.valueSec >= 3600);
 
@@ -104,7 +106,7 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
     }, []);
 
     useEffect(() => {
-        setPortalRoot(triggerLabelRef.current?.closest<HTMLElement>('.timetag-shell') ?? document.body);
+        setPortalRoot(resolvePlannerPortalHost(triggerLabelRef.current));
     }, [isCompact]);
 
     useLayoutEffect(() => {
@@ -169,11 +171,11 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
                         <button
                             key={preset.valueSec}
                             type="button"
-                            className={valueSec === preset.valueSec ? styles.selected : undefined}
-                            aria-pressed={valueSec === preset.valueSec}
+                            className={selectedValueSec === preset.valueSec ? styles.selected : undefined}
+                            aria-pressed={selectedValueSec === preset.valueSec}
                             onClick={() => apply(preset.valueSec)}
                         >
-                            {preset.label}{valueSec === preset.valueSec && <CheckIcon size="xs" aria-hidden />}
+                            {preset.label}{selectedValueSec === preset.valueSec && <CheckIcon size="xs" aria-hidden />}
                         </button>
                     ))}
                 </div>
@@ -186,11 +188,11 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
                         <button
                             key={preset.valueSec}
                             type="button"
-                            className={valueSec === preset.valueSec ? styles.selected : undefined}
-                            aria-pressed={valueSec === preset.valueSec}
+                            className={selectedValueSec === preset.valueSec ? styles.selected : undefined}
+                            aria-pressed={selectedValueSec === preset.valueSec}
                             onClick={() => apply(preset.valueSec)}
                         >
-                            {preset.label}{valueSec === preset.valueSec && <CheckIcon size="xs" aria-hidden />}
+                            {preset.label}{selectedValueSec === preset.valueSec && <CheckIcon size="xs" aria-hidden />}
                         </button>
                     ))}
                 </div>

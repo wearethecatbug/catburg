@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback, useId } from 'react';
 import { createPortal } from 'react-dom';
-import { moveMenuItemFocus, useMenuPlacement } from './useMenuPlacement';
+import { moveMenuItemFocus, resolvePlannerPortalHost, useMenuPlacement } from './useMenuPlacement';
 
 // ============================================================================
 // Dropdown
@@ -103,7 +103,7 @@ export function Dropdown({
   }, [isOpen, handleClose, menuRef]);
 
   useEffect(() => {
-    setPortalRoot(triggerRef.current?.closest<HTMLElement>('.timetag-shell') ?? document.body);
+    setPortalRoot(resolvePlannerPortalHost(triggerRef.current));
   }, [triggerRef]);
 
   // Close on Escape

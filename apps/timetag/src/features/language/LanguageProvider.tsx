@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from './i18n';
 import { onPlannerStorageChange, readPlannerValue, writePlannerValue } from '@/features/data/planner-storage';
@@ -27,6 +27,7 @@ export function localeFor(language: string): string {
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [language, setLanguage] = useState<TimeTagLanguage>('en');
   const [storageError, setStorageError] = useState(false);
+  const pendingLanguageRef = useRef<TimeTagLanguage | null>(null);
 
   useEffect(() => {
     const apply = (value: TimeTagLanguage) => {
@@ -40,16 +41,27 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
       if (change.keys.length === 0 || change.keys.includes(LANGUAGE_STORAGE_KEY)) {
         const next = readPlannerValue(LANGUAGE_STORAGE_KEY);
         apply(isLanguage(next) ? next : browserLanguage());
+        pendingLanguageRef.current = null;
+        setStorageError(false);
       }
     });
   }, []);
 
   const value = useMemo(() => ({ language, selectLanguage: (next: TimeTagLanguage) => {
-    setStorageError(false);
+    pendingLanguageRef.current = next;
     setLanguage(next);
     void i18n.changeLanguage(next);
     document.documentElement.lang = next;
-    void writePlannerValue(LANGUAGE_STORAGE_KEY, next).catch(() => setStorageError(true));
+    void writePlannerValue(LANGUAGE_STORAGE_KEY, next)
+      .then(() => {
+        if (pendingLanguageRef.current === next) {
+          pendingLanguageRef.current = null;
+          setStorageError(false);
+        }
+      })
+      .catch(() => {
+        if (pendingLanguageRef.current === next) setStorageError(true);
+      });
   }, storageError }), [language, storageError]);
 
   return <LanguageContext.Provider value={value}><I18nextProvider i18n={i18n}>{children}</I18nextProvider></LanguageContext.Provider>;

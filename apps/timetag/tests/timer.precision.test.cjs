@@ -11,6 +11,21 @@ const { taskReducer } = loadTypeScriptModule(storePath, {
     return filePath === storePath ? `${source}\nexport { taskReducer };\n` : source;
   },
 });
+const durationPickerPath = path.join(appRoot, 'src', 'features', 'task-composer', 'components', 'DurationPicker.tsx');
+const previousCssLoader = require.extensions['.css'];
+require.extensions['.css'] = (module) => { module.exports = {}; };
+let toDraft;
+let parseDraft;
+try {
+  ({ toDraft, parseDraft } = loadTypeScriptModule(durationPickerPath, {
+    transformSource(source, filePath) {
+      return filePath === durationPickerPath ? `${source}\nexport { toDraft, parseDraft };\n` : source;
+    },
+  }));
+} finally {
+  if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+  else delete require.extensions['.css'];
+}
 
 const epoch = Date.UTC(2026, 10, 2, 12, 0, 0);
 const at = (milliseconds) => new Date(epoch + milliseconds).toISOString();
@@ -147,5 +162,19 @@ test('creating a deadline with a future fractional target starts at one remainin
   assert.deepEqual(
     { remainingSec: created.remainingSec, originalDurationSec: created.originalDurationSec, timerStatus: created.timerStatus },
     { remainingSec: 1, originalDurationSec: 1, timerStatus: 'idle' },
+  );
+});
+
+test('DurationPicker rounds a fractional source duration to a whole-second 4.1-minute draft before applying it', () => {
+  const draft = toDraft(245.6);
+  assert.deepEqual(
+    draft,
+    { days: '0', hours: '0', minutes: '4.1' },
+    'a prior fractional source is presented as the nearest tenth-minute draft after whole-second rounding',
+  );
+  assert.equal(
+    parseDraft(draft),
+    246,
+    'applying 4.1 minutes creates an integral 246-second task duration',
   );
 });

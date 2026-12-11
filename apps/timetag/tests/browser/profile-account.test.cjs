@@ -429,9 +429,11 @@ test('signed-out Account focus refresh keeps an in-progress credential draft and
       if (currentCalls === 3) {
         notifyRefreshStarted();
         await delayedRefresh;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
+        notifyRefreshSettled();
+        return;
       }
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
-      if (currentCalls === 2) notifyRefreshSettled();
     });
     const dialog = await openAccount(page);
     await assert.doesNotReject(dialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
@@ -510,6 +512,64 @@ test('fixture-only resend recovers from one bounded source failure without anoth
   }, {
     expectedResponses: [['POST /api/account/verification/request 503', 1]],
     expectedConsoleErrors: [['/api/account/verification/request 503', 1]],
+  });
+});
+
+test('an email-only verification resend remains explicit after Account is reopened without registering again', async () => {
+  await withPage(async ({ page }) => {
+    let registerPosts = 0;
+    let releaseResend;
+    let notifyResendStarted;
+    let notifyResendSettled;
+    const resendPayloads = [];
+    const delayedResend = new Promise((resolve) => { releaseResend = resolve; });
+    const resendStarted = new Promise((resolve) => { notifyResendStarted = resolve; });
+    const resendSettled = new Promise((resolve) => { notifyResendSettled = resolve; });
+    const email = 'reopen-resend@example.test';
+
+    await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
+    await page.route('**/api/account/register', (route) => {
+      registerPosts += 1;
+      return route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ state: 'verification-required' }) });
+    });
+    await page.route('**/api/account/verification/request', async (route) => {
+      resendPayloads.push(route.request().postDataJSON());
+      notifyResendStarted();
+      await delayedResend;
+      await route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ state: 'verification-request-accepted' }) });
+      notifyResendSettled();
+    });
+
+    const firstOpen = await openAccount(page);
+    const firstTabs = firstOpen.getByRole('tablist', { name: 'Open profile', exact: true });
+    await firstTabs.getByRole('tab', { name: 'Sign up', exact: true }).click();
+    await firstOpen.getByLabel('Name', { exact: true }).fill('Reopen resend');
+    await firstOpen.getByLabel('Email', { exact: true }).fill(email);
+    await firstOpen.getByLabel('Password', { exact: true }).fill('reopen-resend-password');
+    await firstOpen.getByRole('button', { name: 'Create account', exact: true }).click();
+    await assert.doesNotReject(firstOpen.getByRole('button', { name: 'Request verification link', exact: true }).waitFor());
+    assert.equal(registerPosts, 1, 'the fixture account is registered exactly once before the Settings session closes');
+    await firstOpen.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await firstOpen.waitFor({ state: 'hidden' });
+
+    const reopened = await reopenAccount(page);
+    const reopenedTabs = reopened.getByRole('tablist', { name: 'Open profile', exact: true });
+    await reopenedTabs.getByRole('tab', { name: 'Sign up', exact: true }).click();
+    const reopenedEmail = reopened.getByLabel('Email', { exact: true });
+    assert.equal(resendPayloads.length, 0, 'reopening Account never sends a verification request automatically');
+    await reopenedEmail.fill(email);
+    const resend = reopened.getByRole('button', { name: 'Request verification link', exact: true });
+    await assert.doesNotReject(resend.waitFor({ timeout: 2000 }));
+    await resend.click();
+    await resendStarted;
+    const requesting = reopened.getByRole('button', { name: 'Requesting…', exact: true });
+    await assert.doesNotReject(requesting.waitFor());
+    assert.equal(await requesting.isDisabled(), true, 'the explicit email-only resend is pending until its own response settles');
+    assert.equal(registerPosts, 1, 'email-only resend never submits registration again');
+    releaseResend();
+    await resendSettled;
+    await assert.doesNotReject(reopened.getByText('If verification is needed, look for the link in the local test outbox.', { exact: true }).waitFor());
+    assert.deepEqual(resendPayloads, [{ email }], 'the reopened resend sends only the requested email');
   });
 });
 

@@ -252,7 +252,11 @@ export function useThemePreference() {
   const selectTimerPresetSettings = useCallback((nextSettings: TimerPresetSettings) => {
     const normalized = normalizeTimerPresetSettings(nextSettings, defaultDurationMin);
     setTimerPresetSettings(normalized);
-    writePreferences({ [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(normalized) });
+    const stored = readPlannerSnapshot(THEME_PREFERENCE_KEYS);
+    writePreferences({
+      ...(hasHistoricalImplicitDurationPreference(stored) ? { [DEFAULT_DURATION_STORAGE_KEY]: '25' } : {}),
+      [TIMER_PRESET_SETTINGS_STORAGE_KEY]: JSON.stringify(normalized),
+    });
   }, [defaultDurationMin]);
 
   return {
