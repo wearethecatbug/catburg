@@ -104,12 +104,10 @@ test('Deadline custom editor preserves seconds and closes inner then outer popup
     await expectFocused(page, custom);
     await custom.click();
     assert.equal(await picker.getByRole('textbox', { name: 'Date and time', exact: true }).inputValue(), '2030-11-09T08:07:06', 'the selected seconds remain part of the deadline value');
-    // `task-deadline-date-time` is the documented picker launcher id.  The
-    // editable panel is its sibling, so it intentionally is not queried from
-    // the panel's dialog subtree.
-    const innerTrigger = page.locator('#task-deadline-date-time');
-    await innerTrigger.focus();
+    await custom.focus();
+    await expectFocused(page, custom);
     await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
     assert.equal(await outer.isVisible(), true, 'first Escape from the nested trigger leaves deadline presets open');
     await expectFocused(page, custom);
     await page.keyboard.press('Escape');
@@ -281,6 +279,26 @@ test('Russian deadline entry accepts a bare DD.MM.YYYY date and preserves the ex
     await page.getByRole('menuitem', { name: 'Изменить срок', exact: true }).click();
     const reopened = page.getByRole('dialog', { name: 'Изменить срок', exact: true });
     assert.equal(await reopened.getByLabel(/^Дата(?: и время.*)?$/, { exact: true }).inputValue(), '30.12.2026 08:07:06');
+  }, { language: 'ru', clockTime: '2026-11-01T10:00:00.000Z' });
+});
+
+test('Russian typed December date retains its valid parts when the hour spinner corrects an invalid time', async () => {
+  await withPage(async (page) => {
+    await page.getByRole('button', { name: 'Режим таймера', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Дедлайн', exact: true }).click();
+    await page.getByRole('button', { name: /^Срок:/ }).click();
+    const outer = page.getByRole('dialog', { name: 'Срок', exact: true });
+    await outer.getByRole('button', { name: 'Указать дату и время…', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Дата и время', exact: true });
+    const manual = picker.getByRole('textbox', { name: 'Дата и время', exact: true });
+    await manual.fill('25.12.2026 25:30:17');
+    await manual.press('Enter');
+    await assert.doesNotReject(picker.getByRole('alert').waitFor());
+    const hour = picker.getByRole('spinbutton', { name: 'Час', exact: true });
+    await hour.fill('09');
+    await page.waitForFunction((element) => element.value === '25.12.2026 09:30:17', await manual.elementHandle(), { timeout: 5000 });
+    assert.equal(await picker.getByRole('spinbutton', { name: 'Минута', exact: true }).inputValue(), '30');
+    assert.equal(await picker.getByRole('spinbutton', { name: 'Секунда', exact: true }).inputValue(), '17');
   }, { language: 'ru', clockTime: '2026-11-01T10:00:00.000Z' });
 });
 

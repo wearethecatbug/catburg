@@ -20,7 +20,7 @@ import {
   useLocalAlertDelivery,
   useNotificationPreferences,
 } from '@/features';
-import type { ReminderRecord } from '@/domain/reminder.contract';
+import type { ReminderRecord, ScheduledReminderRecord } from '@/domain/reminder.contract';
 import { generateId } from '@/domain/helpers';
 import { TaskList } from '@/widgets';
 import { useToast, Chip } from '@/shared/ui';
@@ -29,10 +29,11 @@ import { useKeyboardShortcuts } from '@/shared/hooks';
 import { useTasks } from '@/store';
 import { useThemePreference } from '@/features/theme';
 import { useTimeTagAudio } from '@/features/audio/useTimeTagAudio';
+import { getActivePlannerGenerationStrict } from '@/features/data/planner-storage';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
 import { ListChecksIcon, PanelTopIcon } from '@/shared/icons';
 import { reminderText } from '@/features/language/reminderResources';
-import { rebaseReminderEditorSave } from '@/features/reminders/reminder-editor.model';
+import { rebaseReminderEditorSave, sameReminderScheduleIntent } from '@/features/reminders/reminder-editor.model';
 import styles from './TaskListWidget.module.css';
 import { sectionsNavigationText } from './sectionsNavigationResources';
 
@@ -91,6 +92,14 @@ export function TaskListWidget() {
   const nextReminderSessionId = useRef(0);
   const [reminderActionError, setReminderActionError] = useState<string | null>(null);
   const newReminderRef = useRef<HTMLButtonElement>(null);
+  const pendingReminderFiringReceiptsRef = useRef(new Map<string, {
+    occurrenceId: string;
+    occurredAt: string;
+    snoozeConsumed: boolean;
+    taskId?: string;
+    schedule: ScheduledReminderRecord['schedule'];
+    plannerGeneration: string | null;
+  }>());
   const isSelecting = isExplicitlySelecting || hasSelection;
   const handleSettingsVisibilityChange = useCallback((open: boolean) => {
     setSettingsOpen(open);
@@ -118,17 +127,71 @@ export function TaskListWidget() {
     selectAnimations,
     selectNightShiftLamp,
   } = useThemePreference();
-  const recordReminderFired = useCallback((reminderId: string, occurrenceId: string, occurredAt: string, snoozeConsumed: boolean) => {
+  const flushPendingReminderFiringReceipts = useCallback(() => {
     if (persistence.kind !== 'ready') return;
-    const current = reminders.find((candidate): candidate is Extract<ReminderRecord, { kind: 'scheduled' }> => candidate.kind === 'scheduled' && candidate.id === reminderId);
-    if (!current || current.lastFiredOccurrenceId === occurrenceId) return;
-    saveReminder({
-      ...current,
-      lastFiredOccurrenceId: occurrenceId,
-      lastFiredAt: occurredAt,
-      ...(snoozeConsumed ? { snoozeConsumedOccurrenceId: occurrenceId } : {}),
-    }, current);
-  }, [persistence.kind, reminders, saveReminder]);
+    let plannerGeneration: string | null;
+    try { plannerGeneration = getActivePlannerGenerationStrict(); } catch { return; }
+    pendingReminderFiringReceiptsRef.current.forEach((receipt, reminderId) => {
+      const current = reminders.find((candidate): candidate is ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === reminderId);
+      // Never revive a deleted/disabled record or carry a receipt across a
+      // relink/reschedule. The expected record below lets the store reject an
+      // intervening external update under its normal generation protocol.
+      if (!current || current.deleted || !current.enabled || receipt.plannerGeneration !== plannerGeneration || current.taskId !== receipt.taskId || !sameReminderScheduleIntent(current.schedule, receipt.schedule)) {
+        pendingReminderFiringReceiptsRef.current.delete(reminderId);
+        return;
+      }
+      if (current.lastFiredOccurrenceId === receipt.occurrenceId) {
+        pendingReminderFiringReceiptsRef.current.delete(reminderId);
+        return;
+      }
+      const currentFiredAt = Date.parse(current.lastFiredAt ?? '');
+      const receiptFiredAt = Date.parse(receipt.occurredAt);
+      // A replacement or peer may already contain a later receipt for the
+      // same schedule. Never move that durable cursor backwards while replaying
+      // a locally queued firing.
+      if (Number.isFinite(currentFiredAt) && (!Number.isFinite(receiptFiredAt) || currentFiredAt >= receiptFiredAt)) {
+        pendingReminderFiringReceiptsRef.current.delete(reminderId);
+        return;
+      }
+      if (current.taskId !== undefined && getTaskById(current.taskId) === undefined) {
+        pendingReminderFiringReceiptsRef.current.delete(reminderId);
+        return;
+      }
+      const saved = saveReminder({
+        ...current,
+        lastFiredOccurrenceId: receipt.occurrenceId,
+        lastFiredAt: receipt.occurredAt,
+        ...(receipt.snoozeConsumed ? { snoozeConsumedOccurrenceId: receipt.occurrenceId } : {}),
+      }, current);
+      if (saved) pendingReminderFiringReceiptsRef.current.delete(reminderId);
+    });
+  }, [getTaskById, persistence.kind, reminders, saveReminder]);
+  useEffect(() => {
+    flushPendingReminderFiringReceipts();
+  }, [flushPendingReminderFiringReceipts]);
+  const recordReminderFired = useCallback((reminderId: string, occurrenceId: string, occurredAt: string, snoozeConsumed: boolean) => {
+    const current = reminders.find((candidate): candidate is ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === reminderId);
+    if (!current || current.deleted || !current.enabled || current.lastFiredOccurrenceId === occurrenceId) return;
+    let plannerGeneration: string | null;
+    // A receipt cannot safely cross an unreadable generation boundary. Normal
+    // unsaved/write states retain it because their active generation remains
+    // readable; otherwise fail closed instead of replaying into a replacement.
+    try { plannerGeneration = getActivePlannerGenerationStrict(); } catch { return; }
+    const existing = pendingReminderFiringReceiptsRef.current.get(reminderId);
+    const existingAt = Date.parse(existing?.occurredAt ?? '');
+    const incomingAt = Date.parse(occurredAt);
+    if (!existing || !Number.isFinite(existingAt) || (Number.isFinite(incomingAt) && incomingAt >= existingAt)) {
+      pendingReminderFiringReceiptsRef.current.set(reminderId, {
+        occurrenceId,
+        occurredAt,
+        snoozeConsumed,
+        ...(current.taskId === undefined ? {} : { taskId: current.taskId }),
+        schedule: current.schedule,
+        plannerGeneration,
+      });
+    }
+    flushPendingReminderFiringReceipts();
+  }, [flushPendingReminderFiringReceipts, reminders]);
   useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, audio, showToast, onReminderFired: recordReminderFired });
 
   const addInputRef = useRef<HTMLInputElement>(null);
@@ -531,7 +594,7 @@ export function TaskListWidget() {
       else listResultRef.current?.focus({ preventScroll: true });
     });
   }, [reminderSession, screen]);
-  const saveReminderFromEditor = useCallback((record: ReminderRecord) => {
+  const saveReminderFromEditor = useCallback((record: ReminderRecord, preservesDeliveryReceipt = false) => {
     const session = reminderSession;
     if (persistence.kind !== 'ready') return false;
     if (record.taskId !== undefined && getTaskById(record.taskId)?.status !== 'active') return false;
@@ -540,7 +603,7 @@ export function TaskListWidget() {
       ? reminders.find((candidate): candidate is typeof record => candidate.kind === 'scheduled' && candidate.id === record.id)
       : undefined;
     if (record.kind === 'scheduled' && expected?.kind === 'scheduled' && current) {
-      const rebased = rebaseReminderEditorSave(record, expected, current);
+      const rebased = rebaseReminderEditorSave(record, expected, current, preservesDeliveryReceipt);
       if (rebased) return saveReminder(rebased.record, rebased.expected);
     }
     return saveReminder(record, expected);

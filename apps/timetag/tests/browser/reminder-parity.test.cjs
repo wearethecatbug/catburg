@@ -9,9 +9,9 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.por
   throw new Error('TIMETAG_E2E_URL must name an isolated loopback origin and cannot target :3003.');
 }
 
-async function withPage(run, { viewport = { width: 1280, height: 800 }, clockTime } = {}) {
+async function withPage(run, { viewport = { width: 1280, height: 800 }, clockTime, timezoneId } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const context = await browser.newContext({ viewport, locale: 'en-US' });
+  const context = await browser.newContext({ viewport, locale: 'en-US', ...(timezoneId === undefined ? {} : { timezoneId }) });
   const page = await context.newPage();
   const pageErrors = [];
   const responseErrors = [];
@@ -151,4 +151,55 @@ test('a recurring reminder visibly fires once, snoozes one observed occurrence, 
     const resumed = await persistedReminder(page, reminderTitle);
     assert.equal(resumed.schedule.localDate, '2035-01-01', 'regular recurrence retains its original persisted anchor after reload');
   }, { clockTime: '2035-01-01T09:20:00.000Z' });
+});
+
+test('a timely snooze at 09:02 wins over the cached stale 09:00 regular occurrence', async () => {
+  await withPage(async (page) => {
+    const title = 'Timely snooze over stale regular';
+    const editor = await openStandaloneEditor(page);
+    await editor.getByLabel('What would you like to remember?', { exact: true }).fill(title);
+    await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+    await editor.getByLabel('Time', { exact: true }).fill('09:00');
+    await editor.getByRole('combobox', { name: 'Repeat', exact: true }).click();
+    await editor.getByRole('option', { name: 'Daily', exact: true }).click();
+    await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+    await assert.doesNotReject(page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: title, exact: true }) }).waitFor());
+
+    await page.evaluate((reminderTitle) => {
+      const raw = localStorage.getItem('timetag-tasks');
+      const snapshot = JSON.parse(raw);
+      const reminder = snapshot.reminders.find((record) => record.title === reminderTitle);
+      reminder.snoozedUntil = '2035-01-01T09:02:00.000Z';
+      reminder.snoozedForOccurrenceId = 'observed-09:00';
+      reminder.lastFiredOccurrenceId = `reminder:${reminder.id}:2034-12-31T09:00:00.000Z`;
+      reminder.lastFiredAt = '2034-12-31T09:00:00.000Z';
+      localStorage.setItem('timetag-tasks', JSON.stringify(snapshot));
+    }, title);
+    await page.clock.setSystemTime(new Date('2035-01-01T08:59:00.000Z'));
+    await page.reload({ waitUntil: 'networkidle' });
+    const seeded = await persistedReminder(page, title);
+    assert.equal(seeded.schedule.timeZone, 'UTC');
+    assert.equal(seeded.schedule.nextOccurrenceAt, '2035-01-01T09:00:00.000Z', 'the cached regular occurrence is exactly the stale 09:00 UTC schedule');
+    assert.match(seeded.lastFiredOccurrenceId, /^reminder:.*:2034-12-31T09:00:00\.000Z$/, 'the fixture carries a prior real receipt rather than an invented empty cursor');
+
+    const toast = page.locator('.timetag-toast-card').filter({ hasText: `Reminder: ${title}` });
+    // Keep the 09:00 regular occurrence cached from the 08:59 observation,
+    // then cross it without replaying each intermediate delivery tick.
+    await page.clock.setSystemTime(new Date('2035-01-01T09:02:00.000Z'));
+    await page.clock.fastForward(1_000);
+    await toast.waitFor({ state: 'visible', timeout: 5_000 });
+    assert.equal(await toast.count(), 1, 'the 09:02 snooze delivers once at 09:02:01 instead of dropping behind the stale 09:00 cache');
+    const previous = page.getByRole('button', { name: 'Previous notification', exact: true });
+    const next = page.getByRole('button', { name: 'Next notification', exact: true });
+    await assert.doesNotReject(previous.waitFor({ state: 'visible', timeout: 5_000 }));
+    assert.equal(await previous.isDisabled(), false, 'the fresh snooze is the visible latest receipt, with the stale regular still retained behind it');
+    assert.equal(await next.isDisabled(), true, 'no receipt is newer than the timely snooze');
+    await previous.click();
+    await assert.doesNotReject(page.locator('.timetag-toast-card').filter({ hasText: 'Missed 1 reminder' }).waitFor({ state: 'visible', timeout: 5_000 }));
+    await next.click();
+    await assert.doesNotReject(toast.waitFor({ state: 'visible', timeout: 5_000 }));
+    assert.equal(await toast.count(), 1, 'paging back restores the fresh snooze receipt without removing it');
+    const delivered = await persistedReminder(page, title);
+    assert.equal(delivered.snoozeConsumedOccurrenceId, `reminder:${delivered.id}:2035-01-01T09:02:00.000Z`, 'delivery records the snooze occurrence rather than a stale regular receipt');
+  }, { clockTime: '2035-01-01T08:00:00.000Z', timezoneId: 'UTC' });
 });

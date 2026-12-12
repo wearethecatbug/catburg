@@ -19,7 +19,7 @@ interface Props {
   taskId?: string;
   taskTitle?: string;
   tasks: readonly ReminderTaskOption[];
-  onSave: (record: ReminderRecord) => boolean;
+  onSave: (record: ReminderRecord, preservesDeliveryReceipt: boolean) => boolean;
   onClose: () => void;
   /** The task composer is deliberately compact; other callers show the full inline editor. */
   variant?: 'composer' | 'inline';
@@ -147,7 +147,7 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
       ...(scheduleAnchorDate === undefined ? {} : { anchorDate: scheduleAnchorDate }), nowIso: new Date().toISOString(), idempotencyKey: generateId(),
     }, initial);
     if (!result.ok) { setDateError(text.reminder.invalidFuture); dateRef.current?.focus(); return; }
-    if (!onSave(result.reminder)) { setFormError(text.reminder.saveFailed); return; }
+    if (!onSave(result.reminder, result.preservesDeliveryReceipt)) { setFormError(text.reminder.saveFailed); return; }
     close();
   };
   const close = () => { onClose(); };

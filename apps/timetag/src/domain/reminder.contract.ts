@@ -51,6 +51,19 @@ function localInstant(date: string, time: string, timeZone: string): number | nu
   }
   return null; // DST gap has no matching local instant; caller rejects it.
 }
+function validLocalTime(time: string): boolean {
+  if (!/^\d{2}:\d{2}$/.test(time)) return false;
+  const [hour, minute] = time.split(':').map(Number);
+  return Number.isFinite(hour) && Number.isFinite(minute) && hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+}
+function validTimeZone(timeZone: string): boolean {
+  try {
+    zoneParts(0, timeZone);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function addCalendarDays(date: string, days: number): string { const [year, month, day] = date.split('-').map(Number); const result = new Date(Date.UTC(year, month - 1, day + days)); return result.toISOString().slice(0, 10); }
 
 export function parseCalendarDate(date: string): { year: number; month: number; day: number } | null {
@@ -132,10 +145,14 @@ export function nextFutureOccurrence(schedule: ReminderSchedule, nowIso: string)
   let localDate = schedule.localDate;
   let candidate = localInstant(localDate, schedule.localTime, schedule.timeZone);
   const step = schedule.cadence === 'daily' ? 1 : 7;
-  if (candidate !== null && candidate <= now) {
+  if (candidate === null || candidate <= now) {
     // A local calendar day is 23 or 25 hours around DST. Start conservatively,
     // then walk local dates so a fall-back day cannot skip an eligible occurrence.
-    const missed = Math.max(1, Math.floor((now - candidate) / (step * 86_400_000)));
+    // A historical spring-forward gap has no instant to subtract from `now`, so
+    // use its calendar day for the same coarse jump before the bounded walk.
+    const anchorDay = Date.parse(`${localDate}T00:00:00.000Z`);
+    const reference = candidate ?? anchorDay;
+    const missed = Math.max(1, Math.floor((now - reference) / (step * 86_400_000)));
     localDate = addCalendarDays(localDate, missed * step);
     candidate = localInstant(localDate, schedule.localTime, schedule.timeZone);
   }
@@ -163,12 +180,16 @@ export function buildReminderSchedule(
   const calendar = isCalendarCadence(cadence);
   const anchorDate = calendar ? input.anchorDate ?? localDate : undefined;
   if (anchorDate !== undefined && !parseCalendarDate(anchorDate)) return null;
-  if (!parseCalendarDate(localDate)) return null;
+  if (!parseCalendarDate(localDate) || !validLocalTime(localTime) || !validTimeZone(timeZone)) return null;
   const initialDate = cadence === 'monthly-last-day'
     ? (() => { const parsed = parseCalendarDate(localDate); return parsed ? formatCalendarDate(parsed.year, parsed.month, lastCalendarDay(parsed.year, parsed.month)) : localDate; })()
     : localDate;
   const initialInstant = localInstant(initialDate, localTime, timeZone);
-  if (initialInstant === null) return null;
+  // A one-time reminder has no later opportunity when its selected local time
+  // does not exist. Recurrences, however, may legitimately use a historical
+  // spring-forward gap as their anchor: nextFutureOccurrence() walks to the
+  // next real wall-clock occurrence under the selected cadence.
+  if (initialInstant === null && cadence === 'once') return null;
   const schedule: ReminderSchedule = {
     cadence,
     localDate: initialDate,
@@ -176,7 +197,9 @@ export function buildReminderSchedule(
     timeZone,
     ...(anchorDate === undefined ? {} : { anchorDate }),
     ...(calendar && cadence !== 'monthly-last-day' ? { missingDatePolicy: input.missingDatePolicy ?? 'skip' } : {}),
-    nextOccurrenceAt: new Date(initialInstant).toISOString(),
+    // The sentinel is never persisted for a recurrence: nextFutureOccurrence
+    // replaces it with an actual future instant, or rejects an invalid input.
+    nextOccurrenceAt: initialInstant === null ? nowIso : new Date(initialInstant).toISOString(),
   };
   return nextFutureOccurrence(schedule, nowIso);
 }

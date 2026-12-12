@@ -83,6 +83,48 @@ test('editor schedule builder rejects a named DST gap while accepting a later va
   assert.equal(validControl?.nextOccurrenceAt, '2026-03-08T07:30:00.000Z', 'a real local time remains selectable on the same date');
 });
 
+test('a historical Berlin calendar gap advances after a policy edit while a one-time gap remains invalid', () => {
+  const historical = {
+    id: 'berlin-gap-monthly',
+    title: 'Historical monthly gap',
+    taskId: 'task-berlin-gap',
+    enabled: true,
+    kind: 'scheduled',
+    schedule: {
+      cadence: 'monthly',
+      anchorDate: '2026-03-29',
+      missingDatePolicy: 'skip',
+      localDate: '2026-03-29',
+      localTime: '02:30',
+      timeZone: 'Europe/Berlin',
+      nextOccurrenceAt: '2026-04-29T00:30:00.000Z',
+    },
+    remote: { state: 'active', scheduleId: 'schedule-berlin-gap', version: 2 },
+  };
+
+  const edited = buildReminderDraft({
+    id: historical.id,
+    title: historical.title,
+    taskId: historical.taskId,
+    cadence: 'monthly',
+    missingDatePolicy: 'last-day',
+    localDate: '2026-03-29',
+    localTime: '02:30',
+    timeZone: 'Europe/Berlin',
+    nowIso: '2026-03-30T00:00:00.000Z',
+    idempotencyKey: 'berlin-gap-policy-edit',
+  }, historical);
+
+  assert.equal(edited.ok, true);
+  assert.equal(edited.reminder.schedule.localDate, '2026-04-29');
+  assert.equal(edited.reminder.schedule.nextOccurrenceAt, '2026-04-29T00:30:00.000Z');
+  assert.equal(
+    buildReminderSchedule({ cadence: 'once', localDate: '2026-03-29', localTime: '02:30', timeZone: 'Europe/Berlin' }, '2026-03-01T00:00:00.000Z'),
+    null,
+    'a one-time nonexistent Berlin wall time cannot be moved to a different day',
+  );
+});
+
 test('editing an unchanged later fall-back occurrence preserves its selected instant', () => {
   const nowIso = '2027-11-07T06:00:00.000Z';
   const laterFold = {
@@ -389,6 +431,52 @@ test('a title-only update retains an active snooze and delivery receipts', () =>
   assert.equal(edited.reminder.snoozedForOccurrenceId, existing.snoozedForOccurrenceId);
   assert.equal(edited.reminder.lastFiredOccurrenceId, existing.lastFiredOccurrenceId);
   assert.equal(edited.reminder.lastFiredAt, existing.lastFiredAt);
+});
+
+test('only a text edit retains delivery receipts when the next recurring occurrence advances', () => {
+  const existing = {
+    id: 'advanced-receipt',
+    title: 'Original text',
+    taskId: 'task-a',
+    enabled: true,
+    kind: 'scheduled',
+    schedule: { cadence: 'daily', localDate: '2026-12-08', localTime: '12:15', timeZone: 'UTC', nextOccurrenceAt: '2026-12-08T12:15:00.000Z' },
+    snoozedUntil: '2026-12-08T12:25:00.000Z',
+    snoozedForOccurrenceId: 'old-occurrence',
+    lastFiredOccurrenceId: 'old-occurrence',
+    lastFiredAt: '2026-12-08T12:15:00.000Z',
+    snoozeConsumedOccurrenceId: 'older-snooze',
+    remote: { state: 'active', scheduleId: 'schedule-advanced-receipt', version: 4, occurrenceId: 'old-occurrence' },
+  };
+  const input = {
+    id: existing.id,
+    title: 'Renamed text',
+    cadence: 'daily',
+    localDate: existing.schedule.localDate,
+    localTime: existing.schedule.localTime,
+    timeZone: existing.schedule.timeZone,
+    nowIso: '2026-12-09T12:17:00.000Z',
+    idempotencyKey: 'advanced-receipt-title',
+  };
+
+  const titleOnly = buildReminderDraft({ ...input, taskId: 'task-a' }, existing);
+  assert.equal(titleOnly.ok, true);
+  assert.equal(titleOnly.reminder.schedule.nextOccurrenceAt, '2026-12-10T12:15:00.000Z');
+  assert.equal(titleOnly.reminder.lastFiredOccurrenceId, existing.lastFiredOccurrenceId);
+  assert.equal(titleOnly.reminder.lastFiredAt, existing.lastFiredAt);
+  assert.equal(titleOnly.reminder.snoozeConsumedOccurrenceId, existing.snoozeConsumedOccurrenceId);
+
+  const rescheduled = buildReminderDraft({ ...input, taskId: 'task-a', localTime: '12:30', idempotencyKey: 'advanced-receipt-reschedule' }, existing);
+  assert.equal(rescheduled.ok, true);
+  assert.equal(rescheduled.reminder.lastFiredOccurrenceId, undefined);
+  assert.equal(rescheduled.reminder.lastFiredAt, undefined);
+  assert.equal(rescheduled.reminder.snoozeConsumedOccurrenceId, undefined);
+
+  const relinked = buildReminderDraft({ ...input, taskId: 'task-b', idempotencyKey: 'advanced-receipt-relink' }, existing);
+  assert.equal(relinked.ok, true);
+  assert.equal(relinked.reminder.lastFiredOccurrenceId, undefined);
+  assert.equal(relinked.reminder.lastFiredAt, undefined);
+  assert.equal(relinked.reminder.snoozeConsumedOccurrenceId, undefined);
 });
 
 function savedReminder(overrides = {}) {

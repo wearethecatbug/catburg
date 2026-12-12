@@ -41,6 +41,7 @@ export interface DateTimePickerProps {
 
 type LocalParts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
 type CalendarMonth = Pick<LocalParts, 'year' | 'month'>;
+type ManualCalendarParts = Pick<LocalParts, 'year' | 'month' | 'day'> & Partial<Pick<LocalParts, 'hour' | 'minute' | 'second'>>;
 
 const pad = (value: number) => String(value).padStart(2, '0');
 const daysInMonth = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -77,6 +78,21 @@ function monthShift(month: CalendarMonth, amount: number): CalendarMonth {
 }
 
 function localDate(parts: LocalParts) { return `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`; }
+
+function parseManualCalendarParts(value: string, language: string | undefined): ManualCalendarParts | null {
+  const match = /^(.*?)(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(value.trim());
+  if (!match) return null;
+  const [, rawDate, rawHour, rawMinute, rawSecond] = match;
+  const date = parseCalendarDateInput(rawDate, language);
+  if (!date) return null;
+  const [year, month, day] = date.split('-').map(Number);
+  const time = {
+    ...(rawHour !== undefined && Number(rawHour) <= 23 ? { hour: Number(rawHour) } : {}),
+    ...(rawMinute !== undefined && Number(rawMinute) <= 59 ? { minute: Number(rawMinute) } : {}),
+    ...(rawSecond !== undefined && Number(rawSecond) <= 59 ? { second: Number(rawSecond) } : {}),
+  };
+  return { year, month, day, ...time };
+}
 
 /** App-owned ISO-local picker. Target-date validation stays with the owning task or reminder contract. */
 export function DateTimePicker({
@@ -115,10 +131,6 @@ export function DateTimePicker({
       ? parseLocalDateTimeInput(manual, language, format(draft))
       : manual;
     return normalized ? parseLocal(normalized) : null;
-  };
-  const hasValidManualDate = (manual: string, language = manualLanguage) => {
-    const rawDate = manual.trim().split(/[ T]/, 1)[0];
-    return Boolean(parseCalendarDateInput(rawDate, language));
   };
   const localizedDraft = localizedManualDate && manualLanguage !== currentLanguage ? parseManual(manualValue) : null;
   const displayedManual = localizedDraft ? formatManual(localizedDraft) : manualValue;
@@ -178,12 +190,13 @@ export function DateTimePicker({
     ? (dateOnly ? value.slice(0, 10) : localizedManualDate ? formatLocalDateTimeInput(value, i18n.resolvedLanguage ?? i18n.language) : `${value.slice(0, 10)} ${value.slice(11)}`)
     : text(dateOnly ? 'chooseDate' : 'chooseDateTime', dateOnly ? 'Choose date' : 'Choose date and time');
   const update = (patch: Partial<LocalParts>) => {
-    const next = { ...draft, ...patch };
+    const typed = parseManualCalendarParts(manualValue, manualLanguage);
+    const next = { ...draft, ...typed, ...patch };
     if (next.day > daysInMonth(next.year, next.month)) next.day = daysInMonth(next.year, next.month);
     setDraft(next);
     // Keep an invalid typed calendar day visible. Updating a time spinner must
     // not turn it into the previous valid draft and make that date look saved.
-    if (hasValidManualDate(manualValue)) setManualValue(formatManual(next, manualLanguage));
+    if (typed) setManualValue(formatManual(next, manualLanguage));
     setManualError(false);
   };
   const selectDate = (year: number, nextMonth: number, day: number, focus = true) => {

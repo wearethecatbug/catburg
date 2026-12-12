@@ -23,7 +23,7 @@ export interface ReminderDraftInput {
 }
 
 export type ReminderDraftResult =
-  | { ok: true; reminder: ScheduledReminderRecord }
+  | { ok: true; reminder: ScheduledReminderRecord; preservesDeliveryReceipt: boolean }
   | { ok: false; message: string };
 
 function withoutDeliveryReceipt(record: ScheduledReminderRecord) {
@@ -34,14 +34,17 @@ function withoutDeliveryReceipt(record: ScheduledReminderRecord) {
   return value;
 }
 
-function sameSchedule(left: ScheduledReminderRecord['schedule'], right: ScheduledReminderRecord['schedule']) {
+/**
+ * Compares the user-owned recurrence intent. nextOccurrenceAt is a derived
+ * cursor, so a delivery advance must not look like a user reschedule.
+ */
+export function sameReminderScheduleIntent(left: ScheduledReminderRecord['schedule'], right: ScheduledReminderRecord['schedule']) {
   return left.cadence === right.cadence
     && left.localDate === right.localDate
     && left.localTime === right.localTime
     && left.timeZone === right.timeZone
     && left.anchorDate === right.anchorDate
-    && left.missingDatePolicy === right.missingDatePolicy
-    && left.nextOccurrenceAt === right.nextOccurrenceAt;
+    && left.missingDatePolicy === right.missingDatePolicy;
 }
 
 /**
@@ -52,10 +55,12 @@ export function rebaseReminderEditorSave(
   record: ScheduledReminderRecord,
   expected: ScheduledReminderRecord,
   current: ScheduledReminderRecord,
+  preservesDeliveryReceipt = false,
 ): { record: ScheduledReminderRecord; expected: ScheduledReminderRecord } | null {
   if (JSON.stringify(withoutDeliveryReceipt(current)) !== JSON.stringify(withoutDeliveryReceipt(expected))) return null;
   const draftWithoutReceipt = withoutDeliveryReceipt(record);
-  const keepsReceipt = record.taskId === expected.taskId && sameSchedule(record.schedule, expected.schedule);
+  const keepsReceipt = record.taskId === expected.taskId
+    && (sameReminderScheduleIntent(record.schedule, expected.schedule) || preservesDeliveryReceipt);
   return {
     record: keepsReceipt
       ? {
@@ -95,6 +100,7 @@ export function buildReminderDraft(input: ReminderDraftInput, existing?: Reminde
     ? { ...anchoredInput, localDate: anchoredInput.anchorDate }
     : anchoredInput;
   const unchangedSchedule = existing?.kind === 'scheduled'
+    && existing.taskId === anchoredInput.taskId
     && existing.schedule.cadence === anchoredInput.cadence
     && existing.schedule.localDate === anchoredInput.localDate
     && existing.schedule.localTime === anchoredInput.localTime
@@ -113,9 +119,7 @@ export function buildReminderDraft(input: ReminderDraftInput, existing?: Reminde
   // Only an explicit enable action is allowed to issue a fresh scheduling intent.
   const preserveRemoteIntent = existing?.kind === 'scheduled' && (!existing.enabled || existing.deleted);
   const operation = existing?.remote.scheduleId === undefined ? 'create' : 'update';
-  return {
-    ok: true,
-    reminder: {
+  const reminder: ScheduledReminderRecord = {
       id: input.id,
       title,
       ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
@@ -142,7 +146,11 @@ export function buildReminderDraft(input: ReminderDraftInput, existing?: Reminde
             ...(existingRemote?.version !== undefined ? { version: existingRemote.version } : {}),
             ...(existingRemote?.occurrenceId !== undefined ? { occurrenceId: existingRemote.occurrenceId } : {}),
           },
-    },
+  };
+  return {
+    ok: true,
+    reminder,
+    preservesDeliveryReceipt: Boolean(unchangedSchedule),
   };
 }
 
