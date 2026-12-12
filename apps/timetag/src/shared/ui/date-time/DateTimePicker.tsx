@@ -196,7 +196,10 @@ export function DateTimePicker({
     setDraft(next);
     // Keep an invalid typed calendar day visible. Updating a time spinner must
     // not turn it into the previous valid draft and make that date look saved.
-    if (typed) setManualValue(formatManual(next, manualLanguage));
+    if (typed) {
+      setMonth({ year: next.year, month: next.month });
+      setManualValue(formatManual(next, manualLanguage));
+    }
     setManualError(false);
   };
   const selectDate = (year: number, nextMonth: number, day: number, focus = true) => {

@@ -297,6 +297,9 @@ test('Russian typed December date retains its valid parts when the hour spinner 
     const hour = picker.getByRole('spinbutton', { name: 'Час', exact: true });
     await hour.fill('09');
     await page.waitForFunction((element) => element.value === '25.12.2026 09:30:17', await manual.elementHandle(), { timeout: 5000 });
+    const calendar = picker.getByRole('grid');
+    assert.match(await calendar.getAttribute('aria-label'), /декабрь.*2026/i, 'correcting the invalid hour advances the visible calendar to the retained Russian December date');
+    assert.equal(await calendar.getByRole('gridcell', { name: '25', exact: true }).getAttribute('aria-selected'), 'true', 'correcting the invalid hour selects the retained December day');
     assert.equal(await picker.getByRole('spinbutton', { name: 'Минута', exact: true }).inputValue(), '30');
     assert.equal(await picker.getByRole('spinbutton', { name: 'Секунда', exact: true }).inputValue(), '17');
   }, { language: 'ru', clockTime: '2026-11-01T10:00:00.000Z' });

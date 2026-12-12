@@ -159,7 +159,12 @@ function legacyRecords(tasks: Task[]): ReminderRecord[] {
 }
 export function projectTaskReminders(tasks: Task[], reminders: ReminderRecord[]): Task[] {
   const byTask = new Map<string, Task['reminders']>();
-  reminders.forEach((reminder) => { if (reminder.taskId !== undefined) byTask.set(reminder.taskId, [...(byTask.get(reminder.taskId) ?? []), reminderMarker(reminder)]); });
+  reminders.forEach((reminder) => {
+    // A deleted scheduled record remains canonical until its cancellation is
+    // reconciled, but it is no longer a task-visible reminder marker.
+    if (reminder.taskId === undefined || (reminder.kind === 'scheduled' && reminder.deleted)) return;
+    byTask.set(reminder.taskId, [...(byTask.get(reminder.taskId) ?? []), reminderMarker(reminder)]);
+  });
   return tasks.map((task) => ({ ...task, reminders: byTask.get(task.id) ?? [] }));
 }
 export function canonicalTaskSnapshot(tasks: Task[], reminders: ReminderRecord[]): PersistedTaskSnapshot {

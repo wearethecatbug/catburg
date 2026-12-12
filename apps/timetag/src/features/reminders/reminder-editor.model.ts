@@ -99,15 +99,19 @@ export function buildReminderDraft(input: ReminderDraftInput, existing?: Reminde
   const scheduleInput = changedMissingDatePolicy && anchoredInput.anchorDate !== undefined
     ? { ...anchoredInput, localDate: anchoredInput.anchorDate }
     : anchoredInput;
-  const unchangedSchedule = existing?.kind === 'scheduled'
-    && existing.taskId === anchoredInput.taskId
+  const sameWallSchedule = existing?.kind === 'scheduled'
     && existing.schedule.cadence === anchoredInput.cadence
     && existing.schedule.localDate === anchoredInput.localDate
     && existing.schedule.localTime === anchoredInput.localTime
     && existing.schedule.timeZone === anchoredInput.timeZone
     && existing.schedule.anchorDate === anchoredInput.anchorDate
     && existing.schedule.missingDatePolicy === anchoredInput.missingDatePolicy;
-  const schedule = unchangedSchedule
+  // A task relink does not change the selected wall-clock occurrence. In
+  // particular, keep a persisted later fall-back-fold instant instead of
+  // resolving the ambiguous local time again. Receipt preservation remains
+  // intentionally stricter below because the owner did change.
+  const unchangedSchedule = sameWallSchedule && existing.taskId === anchoredInput.taskId;
+  const schedule = sameWallSchedule
     ? nextFutureOccurrence(existing.schedule, input.nowIso)
     : buildReminderSchedule(scheduleInput, input.nowIso);
   if (!schedule) return { ok: false, message: 'Choose a valid future date, time, and time zone.' };

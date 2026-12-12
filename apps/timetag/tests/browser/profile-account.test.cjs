@@ -190,14 +190,21 @@ async function reopenAccount(page) {
 }
 
 async function signInAndReadAccountId(page, dialog, password) {
-  const currentResponse = page.waitForResponse((response) => response.request().method() === 'GET'
-    && new URL(response.url()).pathname === '/api/account/current'
-    && response.status() === 200);
+  const loginResponse = page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/account/login'
+    && response.status() === 204);
+  const authenticatedCurrent = page.waitForResponse(async (response) => {
+    if (response.request().method() !== 'GET' || new URL(response.url()).pathname !== '/api/account/current' || response.status() !== 200) return false;
+    const payload = await response.json().catch(() => null);
+    return typeof payload?.account?.id === 'string' && payload.account.email === account.email;
+  });
   await dialog.getByLabel('Email', { exact: true }).fill(account.email);
   await dialog.getByLabel('Password', { exact: true }).fill(password);
   await dialog.getByRole('button', { name: 'Sign in', exact: true }).last().click();
-  const payload = await (await currentResponse).json();
+  await loginResponse;
+  const payload = await (await authenticatedCurrent).json();
   assert.equal(typeof payload?.account?.id, 'string', 'successful sign-in returns one account identifier');
+  await assert.doesNotReject(page.getByRole('button', { name: 'Profile', exact: true }).waitFor(), 'the authenticated current-account response updates the visible header state');
   return payload.account.id;
 }
 

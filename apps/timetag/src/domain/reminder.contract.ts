@@ -148,11 +148,21 @@ export function nextFutureOccurrence(schedule: ReminderSchedule, nowIso: string)
   if (candidate === null || candidate <= now) {
     // A local calendar day is 23 or 25 hours around DST. Start conservatively,
     // then walk local dates so a fall-back day cannot skip an eligible occurrence.
-    // A historical spring-forward gap has no instant to subtract from `now`, so
-    // use its calendar day for the same coarse jump before the bounded walk.
-    const anchorDay = Date.parse(`${localDate}T00:00:00.000Z`);
-    const reference = candidate ?? anchorDay;
-    const missed = Math.max(1, Math.floor((now - reference) / (step * 86_400_000)));
+    // A historical spring-forward gap has no instant to subtract from `now`.
+    // Compare calendar days in the selected zone instead: UTC midnight can be
+    // one local day ahead in negative offsets (for example America/Nuuk).
+    let missed: number;
+    if (candidate === null) {
+      const anchorDay = Date.parse(`${localDate}T00:00:00.000Z`);
+      try {
+        const zonedToday = Date.parse(`${zoneParts(now, schedule.timeZone).date}T00:00:00.000Z`);
+        missed = Math.max(1, Math.floor((zonedToday - anchorDay) / (step * 86_400_000)));
+      } catch {
+        return null;
+      }
+    } else {
+      missed = Math.max(1, Math.floor((now - candidate) / (step * 86_400_000)));
+    }
     localDate = addCalendarDays(localDate, missed * step);
     candidate = localInstant(localDate, schedule.localTime, schedule.timeZone);
   }

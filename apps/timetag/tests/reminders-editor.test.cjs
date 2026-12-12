@@ -125,6 +125,21 @@ test('a historical Berlin calendar gap advances after a policy edit while a one-
   );
 });
 
+test('a historical Nuuk daily gap advances to the next real local date while a one-time gap remains invalid', () => {
+  const daily = buildReminderSchedule({
+    cadence: 'daily', localDate: '2026-03-28', localTime: '23:30', timeZone: 'America/Nuuk',
+  }, '2026-03-30T00:10:00.000Z');
+
+  assert.ok(daily, 'a daily recurrence can advance after the historical Nuuk spring-forward gap');
+  assert.equal(daily.localDate, '2026-03-29', 'the next eligible local calendar date is retained rather than an arbitrary UTC day');
+  assert.equal(daily.nextOccurrenceAt, '2026-03-30T00:30:00.000Z', '23:30 on 29 March 2026 in Nuuk is the first valid daily instant after the cutoff');
+  assert.equal(
+    buildReminderSchedule({ cadence: 'once', localDate: '2026-03-28', localTime: '23:30', timeZone: 'America/Nuuk' }, '2026-01-01T00:00:00.000Z'),
+    null,
+    'a one-time reminder cannot silently move out of the Nuuk gap',
+  );
+});
+
 test('editing an unchanged later fall-back occurrence preserves its selected instant', () => {
   const nowIso = '2027-11-07T06:00:00.000Z';
   const laterFold = {
@@ -180,6 +195,25 @@ test('editing an unchanged later fall-back occurrence preserves its selected ins
 
   assert.equal(changedWallTime.ok, true);
   assert.equal(changedWallTime.reminder.schedule.nextOccurrenceAt, '2027-11-07T07:15:00.000Z', 'a real wall-clock edit receives a freshly resolved instant');
+});
+
+test('relinking a later fall-back occurrence preserves its selected instant but clears prior task receipts', () => {
+  const laterFold = {
+    id: 'later-fold-relink', title: 'Later fold relink', taskId: 'task-a', enabled: true, kind: 'scheduled',
+    schedule: { cadence: 'weekly', localDate: '2027-11-07', localTime: '01:30', timeZone: 'America/New_York', nextOccurrenceAt: '2027-11-07T06:30:00.000Z' },
+    lastFiredOccurrenceId: 'receipt-before-relink', lastFiredAt: '2027-11-07T06:30:00.000Z', snoozeConsumedOccurrenceId: 'snooze-before-relink',
+    remote: { state: 'active', scheduleId: 'server-later-fold-relink', version: 4, occurrenceId: 'later-fold-occurrence' },
+  };
+  const relinked = buildReminderDraft({
+    id: laterFold.id, title: laterFold.title, taskId: 'task-b', cadence: 'weekly', localDate: '2027-11-07', localTime: '01:30',
+    timeZone: 'America/New_York', nowIso: '2027-11-07T06:00:00.000Z', idempotencyKey: 'later-fold-relink',
+  }, laterFold);
+
+  assert.equal(relinked.ok, true);
+  assert.equal(relinked.reminder.schedule.nextOccurrenceAt, '2027-11-07T06:30:00.000Z', 'a relink does not replace the deliberately selected later fold instant');
+  assert.equal(relinked.reminder.lastFiredOccurrenceId, undefined, 'the old task firing receipt cannot cross an owner change');
+  assert.equal(relinked.reminder.lastFiredAt, undefined);
+  assert.equal(relinked.reminder.snoozeConsumedOccurrenceId, undefined);
 });
 
 test('editor draft keeps standalone and task ownership distinct while awaiting a real server receipt', () => {

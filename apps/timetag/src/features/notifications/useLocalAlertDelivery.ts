@@ -236,9 +236,11 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       hiddenTimerEventsRef.current.set(key, { event, claimed });
     }
   }, []);
-  const deliverVisual = useCallback((event: LocalAlertEvent): Promise<void> => {
-    const deliveryGeneration = deliveryGenerationRef.current;
-    const plannerGeneration = observedPlannerGenerationRef.current;
+  const deliverVisual = useCallback((
+    event: LocalAlertEvent,
+    deliveryGeneration = deliveryGenerationRef.current,
+    plannerGeneration = observedPlannerGenerationRef.current,
+  ): Promise<void> => {
     const setting = preferences.alerts[event.kind];
     if (!setting?.visual || !isCurrentDelivery(deliveryGeneration, plannerGeneration)) return Promise.resolve();
     return claimVisualAlert(event.id, true).then((claimed) => {
@@ -555,8 +557,19 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       // the latest non-actionable toast, and completion order is otherwise not
       // guaranteed by merely starting both claims in source order.
       recoveredFreshEvents.forEach((event) => deliverFresh(event, true));
+      const recoveredVisualGeneration = deliveryGenerationRef.current;
+      const recoveredVisualPlannerGeneration = observedPlannerGenerationRef.current;
       const deliverRecoveredVisuals = () => {
-        recoveredFreshEvents.forEach((event) => { void deliverVisual(event); });
+        if (!isCurrentDelivery(recoveredVisualGeneration, recoveredVisualPlannerGeneration)) return;
+        recoveredFreshEvents.forEach((event) => {
+          // The tab may have moved to the background while the stale summary
+          // claimed its receipts. Queue first so a failed background claim can
+          // be retried on the next foreground transition.
+          if (document.visibilityState !== 'visible') {
+            hiddenReminderEventsRef.current.set(event.id, { event, claimed: false });
+          }
+          void deliverVisual(event, recoveredVisualGeneration, recoveredVisualPlannerGeneration);
+        });
       };
       if (staleEvents.length > 0 && reminderVisual && document.visibilityState === 'visible') {
         void flushDeferredRemindersRef.current().catch(() => {
@@ -571,5 +584,5 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     checkReminders();
     const timer = window.setInterval(checkReminders, 1_000);
     return () => window.clearInterval(timer);
-  }, [deliver, deliverVisual, language, onReminderFired, reminderVisual, reminders, showToast, tasks]);
+  }, [deliver, deliverVisual, isCurrentDelivery, language, onReminderFired, reminderVisual, reminders, showToast, tasks]);
 }

@@ -9,7 +9,7 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.por
   throw new Error('TIMETAG_E2E_URL must name an isolated loopback origin and cannot target :3003.');
 }
 
-async function withPage(run) {
+async function withPage(run, { initScript } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
@@ -22,6 +22,7 @@ async function withPage(run) {
   });
   try {
     await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
+    if (initScript) await page.addInitScript(initScript);
     await page.clock.install({ time: new Date('2035-01-01T09:00:00.000Z') });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await run(page);
@@ -31,6 +32,10 @@ async function withPage(run) {
     await context.close();
     await browser.close();
   }
+}
+
+function taskRow(page, title) {
+  return page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
 }
 
 async function persistedReminder(page, id) {
@@ -62,6 +67,11 @@ async function createDailyReminder(page, title) {
   await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
   const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
   await card.waitFor();
+  await page.waitForFunction((needle) => {
+    const generation = localStorage.getItem('timetag-planner-active-generation');
+    const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+    return Boolean(raw && JSON.parse(raw)?.reminders?.some((record) => record.title === needle));
+  }, title, { timeout: 5_000 });
   return persistedReminderByTitle(page, title);
 }
 
@@ -139,4 +149,49 @@ test('the actual title-only edit rebases over a delivered receipt without revivi
     assert.equal(saved.lastFiredOccurrenceId, `reminder:${initial.id}:2035-01-01T09:01:00.000Z`, 'the real editor rebase preserves the concurrently delivered receipt');
     assert.equal(saved.schedule.nextOccurrenceAt, '2035-01-02T09:01:00.000Z', 'the delivery-owned next occurrence remains advanced after the title-only save');
   });
+});
+
+test('a deleted linked reminder stays canonical while Has reminders and No reminders use only the live projection after reload', async () => {
+  const title = 'Tombstone projection task';
+  await withPage(async (page) => {
+    const readSnapshot = () => page.evaluate(() => JSON.parse(localStorage.getItem('timetag-tasks')));
+    const row = taskRow(page, title);
+    assert.equal((await readSnapshot()).reminders[0].deleted, true, 'the deletion tombstone is retained in canonical storage at startup');
+
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    const filters = page.getByRole('region', { name: 'Task filters', exact: true });
+    await filters.getByText('More filters', { exact: true }).click();
+    const reminders = filters.getByRole('combobox', { name: 'Reminders', exact: true });
+    await reminders.click();
+    await filters.getByRole('option', { name: 'No reminders', exact: true }).click();
+    await row.waitFor({ state: 'visible' });
+
+    await reminders.click();
+    await filters.getByRole('option', { name: 'Has reminders', exact: true }).click();
+    await row.waitFor({ state: 'hidden' });
+
+    await page.reload({ waitUntil: 'networkidle' });
+    assert.equal((await readSnapshot()).reminders[0].deleted, true, 'reload keeps the cancelled tombstone in canonical storage');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    const reloadedFilters = page.getByRole('region', { name: 'Task filters', exact: true });
+    await reloadedFilters.getByText('More filters', { exact: true }).click();
+    const reloadedReminders = reloadedFilters.getByRole('combobox', { name: 'Reminders', exact: true });
+    await reloadedReminders.click();
+    await reloadedFilters.getByRole('option', { name: 'No reminders', exact: true }).click();
+    await row.waitFor({ state: 'visible' });
+  }, { initScript: () => {
+    const now = '2035-01-01T09:00:00.000Z';
+    localStorage.setItem('timetag-tasks', JSON.stringify({
+      formatVersion: 1,
+      tasks: [{
+        id: 'tombstone-task', title: 'Tombstone projection task', workspace: 'work', status: 'active', timerMode: 'duration',
+        remainingSec: 1_800, originalDurationSec: 1_800, timerStatus: 'paused', reminders: [], createdAt: now, updatedAt: now,
+      }],
+      reminders: [{
+        id: 'tombstone-reminder', title: 'Cancelled linked reminder', taskId: 'tombstone-task', enabled: false, deleted: true, kind: 'scheduled',
+        schedule: { cadence: 'once', localDate: '2035-01-02', localTime: '09:30', timeZone: 'UTC', nextOccurrenceAt: '2035-01-02T09:30:00.000Z' },
+        remote: { state: 'cancelled', scheduleId: 'tombstone-server', version: 1 },
+      }],
+    }));
+  } });
 });
