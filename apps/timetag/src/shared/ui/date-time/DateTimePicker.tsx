@@ -3,6 +3,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CalendarIcon, ChevronDownIcon } from '@/shared/icons';
+import { parseCalendarDateInput } from '@/domain/calendar-date-input';
+import { formatLocalDateTimeInput, parseLocalDateTimeInput } from '@/domain/task.date';
 import styles from './DateTimePicker.module.css';
 
 type Labels = Partial<Record<'chooseDateTime' | 'chooseDate' | 'previousMonth' | 'nextMonth' | 'time' | 'hour' | 'minute' | 'second' | 'enterLocalDateTime' | 'invalidLocal' | 'clear' | 'cancel' | 'today' | 'apply', string>>;
@@ -23,6 +25,12 @@ export interface DateTimePickerProps {
   precision?: 'minute' | 'second';
   /** A compact calendar that changes the date while leaving the caller's time untouched. */
   dateOnly?: boolean;
+  /** Deadline editors may present their manual date portion in the interface language. */
+  localizedManualDate?: boolean;
+  /** A surrounding editor can keep its own visible text field and use this as a calendar shortcut. */
+  iconOnly?: boolean;
+  /** Renders the calendar inside an enclosing popup so its footer remains in that popup's scroll area. */
+  inline?: boolean;
   applyLabel?: string;
   labels?: Labels;
   /** For a picker nested in another popup, restore focus to that popup's real launcher. */
@@ -33,6 +41,7 @@ export interface DateTimePickerProps {
 
 type LocalParts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
 type CalendarMonth = Pick<LocalParts, 'year' | 'month'>;
+type ManualCalendarParts = Pick<LocalParts, 'year' | 'month' | 'day'> & Partial<Pick<LocalParts, 'hour' | 'minute' | 'second'>>;
 
 const pad = (value: number) => String(value).padStart(2, '0');
 const daysInMonth = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -70,9 +79,24 @@ function monthShift(month: CalendarMonth, amount: number): CalendarMonth {
 
 function localDate(parts: LocalParts) { return `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`; }
 
+function parseManualCalendarParts(value: string, language: string | undefined): ManualCalendarParts | null {
+  const match = /^(.*?)(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(value.trim());
+  if (!match) return null;
+  const [, rawDate, rawHour, rawMinute, rawSecond] = match;
+  const date = parseCalendarDateInput(rawDate, language);
+  if (!date) return null;
+  const [year, month, day] = date.split('-').map(Number);
+  const time = {
+    ...(rawHour !== undefined && Number(rawHour) <= 23 ? { hour: Number(rawHour) } : {}),
+    ...(rawMinute !== undefined && Number(rawMinute) <= 59 ? { minute: Number(rawMinute) } : {}),
+    ...(rawSecond !== undefined && Number(rawSecond) <= 59 ? { second: Number(rawSecond) } : {}),
+  };
+  return { year, month, day, ...time };
+}
+
 /** App-owned ISO-local picker. Target-date validation stays with the owning task or reminder contract. */
 export function DateTimePicker({
-  id, label, value, onChange, inputRef, invalid = false, describedBy, timeZone, precision = 'second', dateOnly = false, applyLabel, labels = {}, onRequestClose, open: controlledOpen, onOpenChange,
+  id, label, value, onChange, inputRef, invalid = false, describedBy, timeZone, precision = 'second', dateOnly = false, localizedManualDate = false, iconOnly = false, inline = false, applyLabel, labels = {}, onRequestClose, open: controlledOpen, onOpenChange,
 }: DateTimePickerProps) {
   const { t, i18n } = useTranslation();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -80,6 +104,7 @@ export function DateTimePicker({
   const [month, setMonth] = useState<CalendarMonth>({ year: initial.year, month: initial.month });
   const [draft, setDraft] = useState<LocalParts>(initial);
   const [manualValue, setManualValue] = useState(() => toLocal(initial, precision));
+  const [manualLanguage, setManualLanguage] = useState(() => i18n.resolvedLanguage ?? i18n.language);
   const [manualError, setManualError] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const localTriggerRef = useRef<HTMLButtonElement>(null);
@@ -99,12 +124,33 @@ export function DateTimePicker({
     });
   };
   const format = (parts: LocalParts) => toLocal(parts, precision);
+  const currentLanguage = i18n.resolvedLanguage ?? i18n.language;
+  const formatManual = (parts: LocalParts, language = currentLanguage) => localizedManualDate ? formatLocalDateTimeInput(format(parts), language) : format(parts);
+  const parseManual = (manual: string, language = manualLanguage) => {
+    const normalized = localizedManualDate
+      ? parseLocalDateTimeInput(manual, language, format(draft))
+      : manual;
+    return normalized ? parseLocal(normalized) : null;
+  };
+  const localizedDraft = localizedManualDate && manualLanguage !== currentLanguage ? parseManual(manualValue) : null;
+  const displayedManual = localizedDraft ? formatManual(localizedDraft) : manualValue;
+  const changeManual = (value: string) => {
+    setManualValue(value);
+    setManualLanguage(currentLanguage);
+    setManualError(false);
+    const next = parseManual(value, currentLanguage);
+    if (next) {
+      setDraft(next);
+      setMonth({ year: next.year, month: next.month });
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) return;
     const next = parseLocal(value) ?? partsNow(timeZone);
     setDraft(next);
-    setManualValue(format(next));
+    setManualValue(formatManual(next));
+    setManualLanguage(currentLanguage);
     setManualError(false);
     setMonth({ year: next.year, month: next.month });
     requestAnimationFrame(() => {
@@ -140,19 +186,27 @@ export function DateTimePicker({
   const calendarLabel = new Intl.DateTimeFormat(i18n.language, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(month.year, month.month - 1, 1)));
   const weekDays = Array.from({ length: 7 }, (_, index) => new Intl.DateTimeFormat(i18n.language, { weekday: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(2024, 0, index + 1))));
   const today = partsNow(timeZone);
-  const displayValue = value ? (dateOnly ? value.slice(0, 10) : `${value.slice(0, 10)} ${value.slice(11)}`) : text(dateOnly ? 'chooseDate' : 'chooseDateTime', dateOnly ? 'Choose date' : 'Choose date and time');
+  const displayValue = value
+    ? (dateOnly ? value.slice(0, 10) : localizedManualDate ? formatLocalDateTimeInput(value, i18n.resolvedLanguage ?? i18n.language) : `${value.slice(0, 10)} ${value.slice(11)}`)
+    : text(dateOnly ? 'chooseDate' : 'chooseDateTime', dateOnly ? 'Choose date' : 'Choose date and time');
   const update = (patch: Partial<LocalParts>) => {
-    const next = { ...draft, ...patch };
+    const typed = parseManualCalendarParts(manualValue, manualLanguage);
+    const next = { ...draft, ...typed, ...patch };
     if (next.day > daysInMonth(next.year, next.month)) next.day = daysInMonth(next.year, next.month);
     setDraft(next);
-    setManualValue(format(next));
+    // Keep an invalid typed calendar day visible. Updating a time spinner must
+    // not turn it into the previous valid draft and make that date look saved.
+    if (typed) {
+      setMonth({ year: next.year, month: next.month });
+      setManualValue(formatManual(next, manualLanguage));
+    }
     setManualError(false);
   };
   const selectDate = (year: number, nextMonth: number, day: number, focus = true) => {
     const next = { ...draft, year, month: nextMonth, day: Math.min(day, daysInMonth(year, nextMonth)) };
     setMonth({ year, month: nextMonth });
     setDraft(next);
-    setManualValue(format(next));
+    setManualValue(formatManual(next, manualLanguage));
     setManualError(false);
     if (focus) requestAnimationFrame(() => dayRefs.current.get(localDate(next))?.focus());
   };
@@ -174,7 +228,7 @@ export function DateTimePicker({
     else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
   };
   const apply = () => {
-    const parsed = dateOnly ? draft : parseLocal(manualValue);
+    const parsed = dateOnly ? draft : parseManual(manualValue);
     if (!parsed) { setManualError(true); manualRef.current?.focus(); return; }
     onChange(format(parsed));
     close();
@@ -184,18 +238,21 @@ export function DateTimePicker({
     const next = dateOnly ? { ...draft, year: current.year, month: current.month, day: current.day } : current;
     setMonth({ year: next.year, month: next.month });
     setDraft(next);
-    setManualValue(format(next));
+    setManualValue(formatManual(next, manualLanguage));
     setManualError(false);
   };
   const draftInMonth = draft.year === month.year && draft.month === month.month;
   const tabbableDay = draftInMonth ? draft.day : Math.min(draft.day, daysInMonth(month.year, month.month));
 
-  return <div className={`${styles.root} ${dateOnly ? styles.dateOnlyRoot : ''}`} data-invalid={invalid || undefined}>
+  return <div className={`${styles.root} ${dateOnly ? styles.dateOnlyRoot : ''} ${inline ? styles.inlineRoot : ''}`} data-invalid={invalid || undefined}>
     <label className="sr-only" htmlFor={id}>{label}</label>
     <button id={id} ref={triggerRef} type="button" className={styles.trigger} data-invalid={invalid || undefined} aria-expanded={isOpen} aria-haspopup="dialog" aria-describedby={describedBy} onClick={() => setOpen(!isOpen)}>
-      <CalendarIcon size="sm" aria-hidden /> <span>{displayValue}</span><ChevronDownIcon size="xs" aria-hidden />
+      <CalendarIcon size="sm" aria-hidden /> {!iconOnly && <><span>{displayValue}</span><ChevronDownIcon size="xs" aria-hidden /></>}
     </button>
-    {isOpen && <div ref={panelRef} className={`${styles.panel} ${dateOnly ? styles.dateOnlyPanel : ''}`} role="dialog" aria-modal="false" {...(dateOnly ? { 'aria-label': label } : { 'aria-labelledby': titleId })} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }}>
+    {isOpen && <div ref={panelRef} className={`${styles.panel} ${dateOnly ? styles.dateOnlyPanel : ''} ${inline ? styles.inlinePanel : ''}`} role="dialog" aria-modal="false" {...(dateOnly ? { 'aria-label': label } : { 'aria-labelledby': titleId })} onKeyDown={(event) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+      if (event.key === 'Enter' && event.target === manualRef.current) { event.preventDefault(); event.stopPropagation(); apply(); }
+    }}>
       <header><h2 id={dateOnly ? undefined : titleId} aria-live={dateOnly ? 'polite' : undefined}>{dateOnly ? calendarLabel : label}</h2><div><button type="button" onClick={() => setMonth((current) => monthShift(current, -1))} aria-label={text('previousMonth', t('timer.previousMonth'))}>‹</button><button type="button" onClick={() => setMonth((current) => monthShift(current, 1))} aria-label={text('nextMonth', t('timer.nextMonth'))}>›</button></div></header>
       {!dateOnly && <p className={styles.month} aria-live="polite">{calendarLabel}</p>}
       <div className={styles.weekdays} aria-hidden>{weekDays.map((name, index) => <span key={`${name}-${index}`}>{name}</span>)}</div>
@@ -214,7 +271,7 @@ export function DateTimePicker({
         <span>:</span><label>{text('minute', t('timer.minute'))}<input type="number" min="0" max="59" value={pad(draft.minute)} onChange={(event) => update({ minute: Math.min(59, Math.max(0, Number(event.target.value) || 0)) })} /></label>
         {precision === 'second' && <><span>:</span><label>{text('second', t('timer.second'))}<input type="number" min="0" max="59" value={pad(draft.second)} onChange={(event) => update({ second: Math.min(59, Math.max(0, Number(event.target.value) || 0)) })} /></label></>}
       </div>}
-      {!dateOnly && <><label className={styles.manual}>{text('enterLocalDateTime', t('dateTime.manual', { defaultValue: 'Date and time' }))}<input ref={manualRef} type="text" inputMode="numeric" value={manualValue} onChange={(event) => { setManualValue(event.target.value); setManualError(false); const parsed = parseLocal(event.target.value); if (parsed) { setDraft(parsed); setMonth({ year: parsed.year, month: parsed.month }); } }} aria-invalid={manualError || undefined} aria-describedby={manualError ? errorId : undefined} aria-label={text('enterLocalDateTime', 'Enter local date and time')} /></label>
+      {!dateOnly && <><label className={styles.manual}>{text('enterLocalDateTime', t('dateTime.manual', { defaultValue: 'Date and time' }))}<input ref={manualRef} type="text" inputMode="numeric" value={displayedManual} onChange={(event) => changeManual(event.target.value)} aria-invalid={manualError || undefined} aria-describedby={manualError ? errorId : undefined} aria-label={text('enterLocalDateTime', 'Enter local date and time')} /></label>
       {manualError && <p id={errorId} className={styles.error} role="alert">{text('invalidLocal', 'Enter a valid local date and time.')}</p>}</>}
       <footer className={styles.footer}>{dateOnly ? <button type="button" onClick={close}>{text('cancel', t('common.cancel'))}</button> : <button type="button" onClick={() => { onChange(''); close(); }}>{text('clear', t('timer.clear'))}</button>}<button type="button" onClick={currentToday}>{text('today', t('common.today'))}</button><button type="button" className={styles.apply} onClick={apply}>{applyLabel ?? text('apply', 'Apply')}</button></footer>
     </div>}

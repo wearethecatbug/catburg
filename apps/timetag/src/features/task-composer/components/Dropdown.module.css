@@ -1,0 +1,8 @@
+.trigger { display: inline-flex; min-height: 35px; align-items: center; gap: .5rem; padding: .5rem .625rem; border: 1px solid var(--tt-line); border-radius: .5rem; color: var(--tt-text); background: var(--tt-surface); font: inherit; font-size: .75rem; }
+.trigger:hover { background: var(--tt-soft); }
+.menu { z-index: 40; width: 11rem; overflow-y: auto; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); box-shadow: 0 .5rem 1.25rem color-mix(in srgb, var(--tt-text) 14%, transparent); }
+.list { margin: 0; padding: .25rem 0; list-style: none; }
+.item { width: 100%; min-height: 2.125rem; padding: .375rem .75rem; border: 0; color: var(--tt-text); background: transparent; font: inherit; font-size: .75rem; text-align: left; }
+.item:hover, .item:focus-visible { background: var(--tt-soft); }
+.selected { color: var(--tt-accent); font-weight: 600; }
+@media (pointer: coarse) { .trigger, .item { min-height: 44px; font-size: 1rem; } }

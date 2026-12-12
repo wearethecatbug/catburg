@@ -43,6 +43,14 @@
   gap: 0.375rem;
 }
 
+.reminderMode .actions {
+  flex: 1 1 100%;
+}
+
+.reminderMode .main {
+  display: none;
+}
+
 .trailingActions {
   display: flex;
   flex: 0 0 auto;
@@ -54,20 +62,18 @@
   flex: 0 0 auto;
 }
 
+.addButton { display: inline-flex; align-items: center; gap: .5rem; min-height: 35px; padding: .5rem .75rem; border: 1px solid var(--tt-button-accent); border-radius: .5rem; color: var(--tt-on-accent); background: var(--tt-button-accent); font: inherit; font-size: .875rem; font-weight: 600; }
+.addButton:hover { background: var(--tt-button-accent-hover); }
+
 .duration {
   min-width: 0;
 }
 
-.calendar :global(button) {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  padding-inline: 0.5rem;
-}
+.modeControl,
+.modeValue { min-width: 0; }
 
-.calendar :global(button:hover) {
-  background: var(--tt-soft);
-}
+.options :global(button) { border-color: var(--tt-accent); color: var(--tt-accent); background: color-mix(in srgb, var(--tt-accent) 7%, var(--tt-surface)); box-shadow: none; padding-inline: .625rem; }
+.options :global(button:hover) { background: color-mix(in srgb, var(--tt-accent) 13%, var(--tt-surface)); }
 
 .presetCompactLabel {
   display: none;
@@ -203,33 +209,21 @@
     font-size: 1rem;
   }
 
-  .actions {
-    display: flex;
-    flex: 1 1 100%;
-    flex-wrap: wrap;
-    max-width: 100%;
-    gap: 0.375rem;
-  }
-
-  .settings {
-    display: flex;
-    flex: 0 1 auto;
-    flex-wrap: wrap;
-    max-width: 100%;
-    gap: 0.375rem;
-  }
-
-  .trailingActions {
-    flex: 0 0 auto;
-  }
+  .actions { display: grid; flex: 1 1 100%; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'mode options' 'value add'; gap: .375rem; max-width: 100%; }
+  .reminderMode .actions { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'mode'; }
+  .settings, .trailingActions { display: contents; }
+  .modeControl { grid-area: mode; min-width: 0; }
+  .modeValue { grid-area: value; min-width: 0; }
+  .options { grid-area: options; }
+  .add { grid-area: add; }
 }
 
 @container timetag-composer (max-width: 480px) {
-  .settings :global([data-dropdown]) {
+  .modeControl :global([data-dropdown]) {
     min-width: 0;
   }
 
-  .settings :global([data-dropdown]) :global(button) {
+  .modeControl :global([data-dropdown]) :global(button) {
     min-width: 0;
     width: auto;
     padding-right: 0.5rem;
@@ -237,12 +231,13 @@
     justify-content: flex-start;
   }
 
-  .settings .duration :global(.timetag-menu-trigger) {
-    width: auto;
+  .modeValue .duration :global(.timetag-menu-trigger),
+  .modeValue :global(.timetag-menu-trigger) {
+    width: 100%;
     min-width: 0;
   }
 
-  .settings :global([data-dropdown='task-mode-btn']) :global(button) {
+  .modeControl :global([data-dropdown='task-mode-btn']) :global(button) {
     gap: 0.25rem;
     padding-right: 0.375rem;
     padding-left: 0.375rem;
@@ -261,11 +256,7 @@
     display: inline;
   }
 
-  .calendar :global(button) {
-    width: 35px;
-    min-width: 35px;
-    justify-content: center;
-  }
+  .options :global(button) { padding-inline: .5rem; }
 
   .pomodoroConfig input {
     min-height: 44px;
@@ -277,14 +268,10 @@
     font-size: 1rem;
   }
 
-  .addLabel {
-    display: none;
-  }
-
   .add :global(button) {
-    min-width: 35px;
-    width: 35px;
-    justify-content: center;
+    min-width: 0;
+    width: auto;
+    justify-content: flex-start;
     padding-right: 0.5rem;
     padding-left: 0.5rem;
   }
@@ -303,7 +290,7 @@
     min-height: 44px;
   }
 
-  .settings :global(button) {
+  .modeControl :global(button) {
     min-width: 44px;
   }
 
@@ -311,16 +298,10 @@
     min-height: 44px;
   }
 
-  .calendar :global(button) {
-    width: 44px;
-    min-width: 44px;
-  }
-
   @container timetag-composer (max-width: 480px) {
-    .calendar :global(button),
     .add :global(button) {
-      width: 44px;
-      min-width: 44px;
+      width: auto;
+      min-width: 0;
     }
   }
 

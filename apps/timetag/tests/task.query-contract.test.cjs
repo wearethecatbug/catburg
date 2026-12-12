@@ -167,6 +167,27 @@ test('normalized search matches title, current custom workspace label, and displ
   assert.deepEqual(ids(tasks, query({ searchQuery: 'opaque-42', workspaceEntries })), []);
 });
 
+test('mode search accepts approved English and Russian names while retaining legacy Duration aliases', () => {
+  const tasks = [
+    task('timer', { title: 'Prepare report' }),
+    task('pomodoro', { title: 'Sort receipts', timerMode: 'pomodoro' }),
+    task('deadline', { title: 'Pay invoice', timerMode: 'deadline' }),
+  ];
+
+  for (const [searchQuery, expected] of [
+    ['Timer', ['timer']],
+    ['Таймер', ['timer']],
+    ['Duration', ['timer']],
+    ['Длительность', ['timer']],
+    ['Pomodoro', ['pomodoro']],
+    ['Помодоро', ['pomodoro']],
+    ['Deadline', ['deadline']],
+    ['Дедлайн', ['deadline']],
+  ]) {
+    assert.deepEqual(ids(tasks, query({ searchQuery })), expected, `mode search resolves ${searchQuery}`);
+  }
+});
+
 test('retained urgency and 5/10-minute forecast use a paused active Deadline target without changing saved or terminal timing', () => {
   const tasks = [
     task('paused-four', { timerMode: 'deadline', timerStatus: 'paused', targetAt: iso(960), remainingSec: 3_601 }),

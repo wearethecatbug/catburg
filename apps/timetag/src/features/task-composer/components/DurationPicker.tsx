@@ -2,9 +2,11 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import { CheckIcon, ChevronDownIcon, CloseIcon, TimerIcon } from '@/shared';
 import { Dropdown } from '@/shared/ui/Dropdown';
 import { resolvePlannerPortalHost } from '@/shared/ui/useMenuPlacement';
+import { DURATION_PRESETS } from '@/domain/timer.presets';
 import styles from './DurationPicker.module.css';
 
 interface DurationDraft {
@@ -27,6 +29,7 @@ const PRESETS = [
     { label: '1 day', valueSec: 24 * 60 * 60 },
     { label: '5 days', valueSec: 5 * 24 * 60 * 60 },
 ];
+const builtInDurationMinutes = new Set(DURATION_PRESETS.map((preset) => preset.minutes));
 
 function toDraft(valueSec: number): DurationDraft {
     const wholeSeconds = Math.round(Math.max(0, valueSec));
@@ -77,25 +80,41 @@ function parseDraft(draft: DurationDraft): number | null {
 }
 
 export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }: DurationPickerProps) {
+    const { t } = useTranslation();
     const [isOpen, setIsOpen] = useState(false);
     const [isCompact, setIsCompact] = useState(false);
     const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
+    const [view, setView] = useState<'presets' | 'custom'>('presets');
     const [draft, setDraft] = useState<DurationDraft>(() => toDraft(valueSec));
     const [error, setError] = useState('');
     const errorId = useId();
     const triggerLabelRef = useRef<HTMLSpanElement | null>(null);
+    const durationTriggerRef = useRef<HTMLButtonElement | null>(null);
+    const customActionRef = useRef<HTMLButtonElement | null>(null);
     const compactDialogRef = useRef<HTMLDialogElement | null>(null);
     const inputRefs = {
         days: useRef<HTMLInputElement | null>(null),
         hours: useRef<HTMLInputElement | null>(null),
         minutes: useRef<HTMLInputElement | null>(null),
     };
-    const label = formatDuration(valueSec);
-    const compactLabel = formatDuration(valueSec, true);
     const selectedValueSec = Math.round(Math.max(0, valueSec));
-    const resolvedPresets = suppliedPresets?.map((preset) => ({ label: preset.label, valueSec: Math.round(preset.minutes * 60) })) ?? PRESETS;
-    const minutePresets = resolvedPresets.filter((preset) => preset.valueSec < 3600);
-    const longPresets = resolvedPresets.filter((preset) => preset.valueSec >= 3600);
+    const localizedDuration = (seconds: number, compact = false) => {
+        const value = Math.max(0, seconds);
+        const days = Math.floor(value / 86_400);
+        const hours = Math.floor((value % 86_400) / 3_600);
+        const minutes = Math.round(((((value % 3_600) / 60) + Number.EPSILON) * 10)) / 10;
+        const parts: string[] = [];
+        if (days) parts.push(t('durationPicker.stockDay', { count: days }));
+        if (hours) parts.push(t('durationPicker.stockHour', { count: hours }));
+        if (minutes || parts.length === 0) parts.push(t('durationPicker.stockMinutes', { count: minutes }));
+        return compact && parts.length > 2 ? `${parts[0]} ${parts[1]}` : parts.join(' ');
+    };
+    const label = localizedDuration(valueSec);
+    const compactLabel = localizedDuration(valueSec, true);
+    const resolvedPresets = (suppliedPresets?.map((preset) => ({ label: preset.label, valueSec: Math.round(preset.minutes * 60), isBuiltIn: builtInDurationMinutes.has(preset.minutes) })) ?? PRESETS.map((preset) => ({ ...preset, isBuiltIn: true }))).map((preset) => ({
+        ...preset,
+        label: preset.isBuiltIn ? localizedDuration(preset.valueSec) : preset.label,
+    }));
 
     useEffect(() => {
         const media = window.matchMedia('(max-width: 520px)');
@@ -115,10 +134,11 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
         dialog.showModal();
     }, [isCompact, isOpen, portalRoot]);
 
-    const restoreTriggerFocus = () => requestAnimationFrame(() => triggerLabelRef.current?.closest('button')?.focus());
+    const restoreTriggerFocus = () => requestAnimationFrame(() => durationTriggerRef.current?.focus());
     const open = () => {
         setDraft(toDraft(valueSec));
         setError('');
+        setView('presets');
         setIsOpen(true);
     };
     const close = (restoreFocus = false) => {
@@ -126,14 +146,14 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
         if (restoreFocus) restoreTriggerFocus();
     };
     const apply = (nextValueSec: number) => {
-        onChange(nextValueSec);
+        onChange(Math.round(nextValueSec));
         close(true);
     };
     const applyCustom = () => {
         const invalidField = invalidDraftField(draft);
         const nextValueSec = parseDraft(draft);
         if (nextValueSec === null || invalidField) {
-            setError('Use 0–365 days, 0–23 hours, 0–59.9 minutes, and a nonzero total.');
+            setError(t('durationPicker.invalidDurationDraft'));
             requestAnimationFrame(() => inputRefs[invalidField ?? 'minutes'].current?.focus());
             return;
         }
@@ -143,31 +163,55 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
         setDraft((current) => ({ ...current, [key]: nextValue }));
         setError('');
     };
+    const showCustom = () => {
+        setView('custom');
+        requestAnimationFrame(() => inputRefs.days.current?.focus());
+    };
+    const showPresets = () => {
+        setView('presets');
+        setError('');
+        requestAnimationFrame(() => customActionRef.current?.focus());
+    };
+    const managePresets = () => {
+        close(false);
+        requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('timetag:open-settings', {
+            detail: { section: 'timer', tab: 'presets', presetMode: 'duration', returnFocusTo: durationTriggerRef.current },
+        })));
+    };
 
     const triggerContent = (
         <>
             <TimerIcon size="sm" aria-hidden />
-            <span ref={triggerLabelRef} className="sr-only">Choose duration: {label}</span>
+            <span ref={triggerLabelRef} className="sr-only">{t('durationPicker.chooseDuration', { label })}</span>
             <span className={styles.fullLabel} aria-hidden>{label}</span>
             <span className={styles.compactLabel} aria-hidden>{compactLabel}</span>
             <ChevronDownIcon size="xs" aria-hidden />
         </>
     );
     const panel = (
-        <section className={styles.content} aria-labelledby="duration-picker-heading" onClick={(event) => {
+        <section className={styles.content} aria-labelledby="duration-picker-heading" onKeyDown={(event) => {
+            if (event.key === 'Escape' && view === 'custom') {
+                event.preventDefault();
+                event.stopPropagation();
+                showPresets();
+            }
+        }} onClick={(event) => {
             if (event.target instanceof Element && event.target.closest('[data-dropdown-close]')) close(true);
         }}>
             <header className={styles.header}>
-                <h2 id="duration-picker-heading">Duration</h2>
-                <button type="button" data-dropdown-close className={styles.close} aria-label="Close duration picker">
+                <div className={styles.heading}>
+                    {view === 'custom' && <button type="button" className={styles.back} onClick={showPresets} aria-label={t('durationPicker.backToPresets')}>←</button>}
+                    <h2 id="duration-picker-heading">{view === 'custom' ? t('durationPicker.customDuration') : t('durationPicker.duration')}</h2>
+                </div>
+                <button type="button" data-dropdown-close className={styles.close} aria-label={t('durationPicker.closeDurationPicker')}>
                     <CloseIcon size="sm" aria-hidden />
                 </button>
             </header>
 
-            {minutePresets.length > 0 && <section className={styles.section} aria-labelledby="duration-minutes-heading">
-                <h3 id="duration-minutes-heading">Minutes</h3>
+            {view === 'presets' ? <>
+            <section className={styles.section} aria-label={t('durationPicker.durationPresets')}>
                 <div className={styles.presets}>
-                    {minutePresets.map((preset) => (
+                    {resolvedPresets.map((preset) => (
                         <button
                             key={preset.valueSec}
                             type="button"
@@ -179,27 +223,13 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
                         </button>
                     ))}
                 </div>
-            </section>}
-
-            {longPresets.length > 0 && <section className={styles.section} aria-labelledby="duration-hours-heading">
-                <h3 id="duration-hours-heading">Hours &amp; days</h3>
-                <div className={styles.presets}>
-                    {longPresets.map((preset) => (
-                        <button
-                            key={preset.valueSec}
-                            type="button"
-                            className={selectedValueSec === preset.valueSec ? styles.selected : undefined}
-                            aria-pressed={selectedValueSec === preset.valueSec}
-                            onClick={() => apply(preset.valueSec)}
-                        >
-                            {preset.label}{selectedValueSec === preset.valueSec && <CheckIcon size="xs" aria-hidden />}
-                        </button>
-                    ))}
-                </div>
-            </section>}
-
-            <section className={styles.custom} aria-labelledby="duration-custom-heading">
-                <h3 id="duration-custom-heading">Custom duration</h3>
+            </section>
+            <div className={styles.more}>
+                <button ref={customActionRef} type="button" className={styles.customLink} aria-expanded={false} onClick={showCustom}>{t('durationPicker.customDurationAction')} <span aria-hidden>›</span></button>
+                <button type="button" className={styles.managePresets} onClick={managePresets}>{t('durationPicker.manageDurationPresets')}</button>
+            </div>
+            </> : <section className={styles.custom} aria-describedby="duration-custom-hint">
+                <p id="duration-custom-hint" className={styles.hint}>{t('durationPicker.customDurationHint')}</p>
                 <div className={styles.fields} onKeyDown={(event) => {
                     if (event.key !== 'Enter' || !(event.target instanceof HTMLInputElement)) return;
                     event.preventDefault();
@@ -207,28 +237,28 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
                     applyCustom();
                 }}>
                     <label>
-                        Days
+                        {t('durationPicker.days')}
                         <input ref={inputRefs.days} type="number" inputMode="numeric" min="0" max="365" step="1" value={draft.days} onChange={(event) => updateDraft('days', event.target.value)} aria-invalid={Boolean(error && invalidDraftField(draft) === 'days')} aria-describedby={error ? errorId : undefined} />
                     </label>
                     <label>
-                        Hours
+                        {t('durationPicker.hours')}
                         <input ref={inputRefs.hours} type="number" inputMode="numeric" min="0" max="23" step="1" value={draft.hours} onChange={(event) => updateDraft('hours', event.target.value)} aria-invalid={Boolean(error && invalidDraftField(draft) === 'hours')} aria-describedby={error ? errorId : undefined} />
                     </label>
                     <label>
-                        Minutes
+                        {t('durationPicker.minutes')}
                         <input ref={inputRefs.minutes} type="number" inputMode="decimal" min="0" max="59.9" step="0.1" value={draft.minutes} onChange={(event) => updateDraft('minutes', event.target.value)} aria-invalid={Boolean(error && invalidDraftField(draft) === 'minutes')} aria-describedby={error ? errorId : undefined} />
                     </label>
                 </div>
                 {error && <p id={errorId} className={styles.error} role="alert">{error}</p>}
-                <button type="button" className={styles.apply} onClick={applyCustom}>Apply duration</button>
-            </section>
+                <button type="button" className={styles.apply} onClick={applyCustom}>{t('durationPicker.applyDuration')}</button>
+            </section>}
         </section>
     );
 
     if (isCompact) {
         return (
             <>
-                <button type="button" className={styles.compactTrigger} onClick={() => isOpen ? close() : open()} aria-expanded={isOpen} aria-haspopup="dialog">
+                <button ref={durationTriggerRef} type="button" className={styles.compactTrigger} onClick={() => isOpen ? close() : open()} aria-expanded={isOpen} aria-haspopup="dialog">
                     {triggerContent}
                 </button>
                 {isOpen && portalRoot && createPortal(
@@ -265,10 +295,11 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
             menuClassName={styles.dialog}
             align="left"
             closeOnSelect={false}
-            dialogLabel="Duration"
+            dialogLabel={t('durationPicker.duration')}
             isOpen={isOpen}
             onOpen={open}
             onClose={close}
+            triggerRef={durationTriggerRef}
             trigger={triggerContent}
         >
             {panel}

@@ -2,8 +2,10 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import type { Task } from '@/domain/task.types';
-import { formatLocalDateTime, isCanonicalIsoTimestamp, parseLocalDateTime } from '@/domain/task.date';
+import { formatLocalDateTime, formatLocalDateTimeInput, isCanonicalIsoTimestamp, parseLocalDateTime, parseLocalDateTimeInput } from '@/domain/task.date';
+import { DateTimePicker } from '@/shared/ui/date-time/DateTimePicker';
 import styles from './DeadlineEditor.module.css';
+import { useTranslation } from 'react-i18next';
 
 interface DeadlineEditorProps {
   task: Task;
@@ -13,12 +15,22 @@ interface DeadlineEditorProps {
 }
 
 export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: DeadlineEditorProps) {
+  const { t, i18n } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
-  const [draft, setDraft] = useState(() => formatLocalDateTime(openedTargetAt));
+  const language = i18n.resolvedLanguage ?? i18n.language;
   const [error, setError] = useState('');
   const openedDraft = formatLocalDateTime(openedTargetAt);
+  const [fallbackDraft] = useState(() => openedDraft || formatLocalDateTime(new Date().toISOString()));
+  const [draft, setDraft] = useState(openedDraft);
+  const [dateInput, setDateInput] = useState(() => formatLocalDateTimeInput(openedDraft, language));
+  const [inputLanguage, setInputLanguage] = useState(language);
+  const parsedDraft = parseLocalDateTimeInput(dateInput, inputLanguage, draft || fallbackDraft);
+  const displayedInput = parsedDraft && inputLanguage !== language ? formatLocalDateTimeInput(parsedDraft, language) : dateInput;
+  const isRussian = language.toLowerCase().startsWith('ru');
+  const useTextInput = isRussian || (dateInput !== '' && !parsedDraft);
+  const calendarValue = (parsedDraft ?? draft) || fallbackDraft;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -34,19 +46,24 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
 
   const save = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (draft === openedDraft) {
+    if (!parsedDraft || !inputRef.current?.checkValidity()) {
+      setError(t('plannerText.invalidDeadline'));
+      inputRef.current?.focus();
+      return;
+    }
+    if (parsedDraft === openedDraft) {
       // Do not rewrite a canonical value merely because datetime-local cannot
       // express every original UTC detail (for example, milliseconds).
       if (isCanonicalIsoTimestamp(openedTargetAt)) close();
       else {
-        setError('Enter a valid deadline date and time.');
+        setError(t('plannerText.invalidDeadline'));
         inputRef.current?.focus();
       }
       return;
     }
-    const targetAt = parseLocalDateTime(draft);
-    if (!inputRef.current?.checkValidity() || !targetAt) {
-      setError('Enter a valid deadline date and time.');
+    const targetAt = parseLocalDateTime(parsedDraft);
+    if (!targetAt) {
+      setError(t('plannerText.invalidDeadline'));
       inputRef.current?.focus();
       return;
     }
@@ -70,28 +87,54 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
     }}
   >
     <form className={styles.form} onSubmit={save}>
-      <h2 id={titleId}>Edit deadline</h2>
-      <label htmlFor={`deadline-date-${task.id}`}>
-        Deadline date and time
-        <input
-          ref={inputRef}
-          id={`deadline-date-${task.id}`}
-          type="datetime-local"
-          step={1}
-          value={draft}
-          onChange={(event) => {
-            setDraft(event.currentTarget.value);
-            setError('');
-          }}
-          aria-invalid={error ? true : undefined}
-          aria-describedby={error ? `deadline-error-${task.id}` : undefined}
-        />
-      </label>
+      <h2 id={titleId}>{t('plannerText.editDeadlineTitle')}</h2>
+      <div className={styles.field}>
+        <label htmlFor={`deadline-date-${task.id}`}>{t('plannerText.deadlineDateTime')}</label>
+        <div className={styles.dateInput}>
+          <input
+            ref={inputRef}
+            id={`deadline-date-${task.id}`}
+            type={useTextInput ? 'text' : 'datetime-local'}
+            step={useTextInput ? undefined : 1}
+            inputMode="numeric"
+            placeholder={isRussian ? 'ДД.ММ.ГГГГ ЧЧ:ММ:СС' : undefined}
+            value={displayedInput}
+            onBlur={() => {
+              if (!parsedDraft) return;
+              setDraft(parsedDraft);
+              setDateInput(formatLocalDateTimeInput(parsedDraft, language));
+              setInputLanguage(language);
+            }}
+            onChange={(event) => {
+              setDateInput(event.currentTarget.value);
+              setInputLanguage(language);
+              setError('');
+            }}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? `deadline-error-${task.id}` : undefined}
+          />
+          {isRussian && <DateTimePicker
+            id={`deadline-calendar-${task.id}`}
+            label={t('composer.chooseDateTime')}
+            value={calendarValue}
+            onChange={(next) => {
+              setDraft(next);
+              setDateInput(formatLocalDateTimeInput(next, language));
+              setInputLanguage(language);
+              setError('');
+            }}
+            precision="second"
+            localizedManualDate
+            iconOnly
+            labels={{ enterLocalDateTime: t('plannerText.deadlineDateTime') }}
+          />}
+        </div>
+      </div>
       {error && <p id={`deadline-error-${task.id}`} className={styles.error} role="alert">{error}</p>}
-      {!isCanonicalIsoTimestamp(task.targetAt) && <p className={styles.hint}>This older task has no saved deadline. Choose a date and time to repair it.</p>}
+      {!isCanonicalIsoTimestamp(task.targetAt) && <p className={styles.hint}>{t('plannerText.olderDeadlineHint')}</p>}
       <div className={styles.actions}>
-        <button type="button" onClick={close}>Cancel</button>
-        <button type="submit">Save</button>
+        <button type="button" onClick={close}>{t('common.cancel')}</button>
+        <button type="submit">{t('common.save')}</button>
       </div>
     </form>
   </dialog>;

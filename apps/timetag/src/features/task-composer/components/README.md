@@ -102,7 +102,6 @@ import {
     TimerControlToggle, 
     NumberInput,
     ModeSelector,
-    PomodoroSettings,
     TimerControlsSection,
     DetailsPanel,
     type DropdownOption 

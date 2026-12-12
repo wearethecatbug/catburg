@@ -130,11 +130,11 @@ async function chooseSettingsRadio(radio) {
 }
 
 function doneStatusControl(page) {
-  return page.locator('.timetag-status-filters button').filter({ hasText: /^Done/ });
+  return page.getByRole('button', { name: /^Completed\b/ });
 }
 
 function completionReceipt(page, title) {
-  return page.locator('.timetag-toast-card').filter({ hasText: new RegExp(`${title}.*moved to Done`) });
+  return page.locator('.timetag-toast-card').filter({ hasText: new RegExp(`${title}.*moved to Completed`) });
 }
 
 async function createActiveTask(page, title) {
@@ -212,15 +212,15 @@ function presetControls(dialog) {
 }
 
 function composerAutoStartControl(page) {
-  return page.getByLabel('Auto start timer when task is created', { exact: true });
+  return page.getByRole('region', { name: 'Task options', exact: true }).getByRole('checkbox', { name: 'Start immediately', exact: true });
 }
 
 function composerTaskTitleControl(page) {
-  return page.getByRole('textbox', { name: 'Add a new task', exact: true });
+  return page.getByRole('textbox', { name: 'Add task', exact: true });
 }
 
 async function openComposerTimerControls(page) {
-  const trigger = page.getByLabel('Show calendar, workspace, and optional date');
+  const trigger = page.getByRole('button', { name: 'Show options', exact: true });
   if (await trigger.count()) await trigger.click();
   await assert.doesNotReject(composerAutoStartControl(page).waitFor());
 }
@@ -257,8 +257,9 @@ function visibleTaskRow(page, title) {
 
 async function createDeadlineTask(page, title) {
   await selectComposerMode(page, 'Deadline');
-  if (await page.getByLabel('Deadline date and time', { exact: true }).count() === 0) {
-    await page.getByLabel('Show calendar, workspace, and optional date').click();
+  if (await page.getByLabel('Due date and time', { exact: true }).count() === 0) {
+    const showOptions = page.getByRole('button', { name: 'Show options', exact: true });
+    if (await showOptions.count()) await showOptions.click();
   }
   await assert.equal(await composerAutoStartControl(page).count(), 0, 'Deadline has no inapplicable Auto Start control');
   await composerTaskTitleControl(page).fill(title);
@@ -282,7 +283,7 @@ test('Settings is a planner view below the live header with one navigable sectio
     await assert.doesNotReject(dialog.getByRole('button', { name: 'Back to tasks', exact: true }).waitFor());
     await assert.doesNotReject(dialog.getByRole('button', { name: 'Close settings', exact: true }).waitFor());
     assert.equal(await page.locator('.timetag-header').isVisible(), true, 'the live header remains above Settings');
-    assert.equal(await page.getByRole('textbox', { name: 'Add a new task', exact: true }).isVisible(), false, 'the planner work area is replaced instead of obscured by a modal');
+    assert.equal(await page.getByRole('textbox', { name: 'Add task', exact: true }).isVisible(), false, 'the planner work area is replaced instead of obscured by a modal');
     await assert.doesNotReject(dialog.getByRole('tabpanel', { name: 'Behavior', exact: true }).waitFor());
     await assert.doesNotReject(dialog.getByRole('radio', { name: 'Multiple timers', exact: true }).waitFor());
     const navigation = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
@@ -334,7 +335,7 @@ test('Appearance shares theme choice with the Header and follows the system colo
 test('Header theme menu exposes all saved styles, preserves the planner, and is keyboard-operable', async () => {
   await withPage(async (page) => {
     const shell = page.locator('.timetag-shell');
-    const task = page.getByRole('textbox', { name: 'Add a new task', exact: true });
+    const task = page.getByRole('textbox', { name: 'Add task', exact: true });
     await task.fill('Theme menu keeps this draft');
     const trigger = page.getByRole('button', { name: /^Change theme\. Current theme:/ });
     await trigger.click();
@@ -849,7 +850,7 @@ test('a Settings-created fractional custom duration remains selected and creates
     await assert.doesNotReject(custom.getByText('4.1 min', { exact: true }).waitFor());
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
 
-    const durationTrigger = page.getByRole('button', { name: /Choose duration:/ });
+    const durationTrigger = page.getByRole('button', { name: /^Change timer duration \(/ });
     await durationTrigger.click();
     const fractionalPreset = page.getByRole('button', { name: '4.1 min', exact: true });
     assert.equal(await fractionalPreset.getAttribute('aria-pressed'), 'false', 'the unselected custom duration is not marked active');
@@ -1174,23 +1175,47 @@ test('a historical visibility write restores 25 minutes after a failed 60-minute
 });
 
 test('Timer Presets snapshots a titled composer until submission, then seeds the next draft', async () => {
+  const fixedTime = new Date('2031-04-05T09:30:00.000Z');
   await withPage(async (page) => {
     const title = composerTaskTitleControl(page);
-    const durationTrigger = () => page.getByRole('button', { name: /Choose duration:/ });
+    const selectMode = async (mode) => {
+      await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
+      await page.getByRole('menuitem', { name: mode, exact: true }).click();
+    };
+    const durationTrigger = () => page.getByRole('button', { name: /^Change timer duration \(/ });
+    const pomodoroTrigger = () => page.getByRole('button', { name: /Pomodoro:/ });
+    const deadlineTrigger = () => page.getByRole('button', { name: /^Deadline:/ });
     const expectDurationMenu = async (showFiveMinutes) => {
       await durationTrigger().click();
-      assert.equal(await page.getByRole('button', { name: '5 min', exact: true }).count(), showFiveMinutes ? 1 : 0);
+      const picker = page.getByRole('dialog', { name: 'Set timer duration', exact: true });
+      assert.equal(await picker.getByRole('button', { name: '5 min', exact: true }).count(), showFiveMinutes ? 1 : 0);
+      await picker.getByRole('button', { name: 'Close duration picker', exact: true }).click();
+    };
+    const expectPreset = async (trigger, dialogName, label, shouldExist) => {
+      await trigger.click();
+      const popup = page.getByRole('dialog', { name: dialogName, exact: true });
+      assert.equal(await popup.getByRole('button', { name: label, exact: true }).count(), shouldExist ? 1 : 0);
+      await page.keyboard.press('Escape');
+    };
+    const expectSelectedPreset = async (trigger, dialogName, label) => {
+      await trigger.click();
+      const popup = page.getByRole('dialog', { name: dialogName, exact: true });
+      assert.equal(await popup.getByRole('button', { name: label, exact: true }).getAttribute('aria-pressed'), 'true');
       await page.keyboard.press('Escape');
     };
 
+    // A title, not a manual timer choice, establishes the per-draft snapshot.
     await title.fill('Preset snapshot survives Settings');
     assert.match(await durationTrigger().innerText(), /30 min/);
     await expectDurationMenu(true);
 
-    await selectComposerMode(page, 'Pomodoro');
-    assert.match(await page.getByRole('button', { name: /^Pomodoro preset:/ }).innerText(), /Extended.*25/);
-    await selectComposerMode(page, 'Deadline');
-    assert.match(await page.getByRole('button', { name: /^Deadline preset:/ }).innerText(), /1 day/);
+    await selectMode('Pomodoro');
+    assert.match(await pomodoroTrigger().innerText(), /Extended.*25 min/);
+    await expectPreset(pomodoroTrigger(), 'Pomodoro', 'Focus (2×25)', true);
+
+    await selectMode('Deadline');
+    await expectSelectedPreset(deadlineTrigger(), 'Deadline', '1 day');
+    await expectPreset(deadlineTrigger(), 'Deadline', '2 days', true);
 
     const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Timer' });
     await dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true }).selectOption('45');
@@ -1203,23 +1228,30 @@ test('Timer Presets snapshots a titled composer until submission, then seeds the
     await dialog.getByRole('group', { name: 'Quick deadline options', exact: true }).getByLabel('2 days visible', { exact: true }).uncheck();
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
 
-    await selectComposerMode(page, 'Duration');
+    // Switching modes inside the begun draft must keep the original defaults and menus.
+    await selectMode('Timer');
     assert.match(await durationTrigger().innerText(), /30 min/);
     await expectDurationMenu(true);
-    await selectComposerMode(page, 'Pomodoro');
-    assert.match(await page.getByRole('button', { name: /^Pomodoro preset:/ }).innerText(), /Extended.*25/);
-    await selectComposerMode(page, 'Deadline');
-    assert.match(await page.getByRole('button', { name: /^Deadline preset:/ }).innerText(), /1 day/);
+    await selectMode('Pomodoro');
+    assert.match(await pomodoroTrigger().innerText(), /Extended.*25 min/);
+    await expectPreset(pomodoroTrigger(), 'Pomodoro', 'Focus (2×25)', true);
+    await selectMode('Deadline');
+    await expectSelectedPreset(deadlineTrigger(), 'Deadline', '1 day');
+    await expectPreset(deadlineTrigger(), 'Deadline', '2 days', true);
 
-    await selectComposerMode(page, 'Duration');
+    await selectMode('Timer');
     await page.getByRole('button', { name: 'Add task', exact: true }).click();
+
+    // A successful submit ends the snapshot: the next untouched draft adopts Settings.
     assert.match(await durationTrigger().innerText(), /45 min/);
     await expectDurationMenu(false);
-    await selectComposerMode(page, 'Pomodoro');
-    assert.match(await page.getByRole('button', { name: /^Pomodoro preset:/ }).innerText(), /Quick.*15/);
-    await selectComposerMode(page, 'Deadline');
-    assert.match(await page.getByRole('button', { name: /^Deadline preset:/ }).innerText(), /10 days/);
-  });
+    await selectMode('Pomodoro');
+    assert.match(await pomodoroTrigger().innerText(), /Quick.*15 min/);
+    await expectPreset(pomodoroTrigger(), 'Pomodoro', 'Focus (2×25)', false);
+    await selectMode('Deadline');
+    await expectSelectedPreset(deadlineTrigger(), 'Deadline', '10 days');
+    await expectPreset(deadlineTrigger(), 'Deadline', '2 days', false);
+  }, { fixedTime });
 });
 
 test('Timer Presets exposes a custom Pomodoro default and restores a selected preset', async () => {
@@ -1237,9 +1269,14 @@ test('Timer Presets exposes a custom Pomodoro default and restores a selected pr
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
     await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Pomodoro', exact: true }).click();
-    const pomodoro = page.getByRole('button', { name: /^Pomodoro preset:/ });
-    assert.match(await pomodoro.innerText(), /Custom/, 'a fresh Pomodoro composer adopts the custom Mode default');
-    assert.equal(await page.getByLabel('Work duration in minutes', { exact: true }).inputValue(), '30', 'the custom Mode default retains its work duration');
+    const pomodoro = page.getByRole('button', { name: /Custom Pomodoro/ });
+    assert.match(await pomodoro.innerText(), /30/, 'a fresh Pomodoro composer adopts the custom Mode default');
+    await pomodoro.click();
+    const pomodoroPicker = page.getByRole('dialog', { name: 'Pomodoro', exact: true });
+    await pomodoroPicker.getByRole('button', { name: 'Custom', exact: true }).click();
+    assert.equal(await pomodoroPicker.getByRole('spinbutton', { name: 'Focus time', exact: true }).inputValue(), '30', 'the compact Custom editor starts from the custom Mode default');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
 
     dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
     await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).selectOption('extended');
@@ -1263,15 +1300,20 @@ test('Timer Presets restores an untouched Deadline default after submission', as
     };
 
     await selectDeadline();
-    const preset = page.getByRole('button', { name: /^Deadline preset:/ });
-    assert.match(await preset.innerText(), /1 day/, 'the initial Deadline default is selected');
+    const preset = page.getByRole('button', { name: /^Deadline:/ });
+    await preset.click();
+    const initialPicker = page.getByRole('dialog', { name: 'Deadline', exact: true });
+    assert.equal(await initialPicker.getByRole('button', { name: '1 day', exact: true }).getAttribute('aria-pressed'), 'true', 'the initial Deadline default is selected');
+    await page.keyboard.press('Escape');
 
     await title.fill('Deadline default survives submission');
     await page.getByRole('button', { name: 'Add task', exact: true }).click();
     await assert.doesNotReject(page.getByText('Deadline default survives submission', { exact: true }).waitFor());
     assert.equal(await title.inputValue(), '', 'successful submission resets the composer draft');
 
-    assert.match(await preset.innerText(), /1 day/, 'submission does not change the selected Deadline preset');
+    await preset.click();
+    const restoredPicker = page.getByRole('dialog', { name: 'Deadline', exact: true });
+    assert.equal(await restoredPicker.getByRole('button', { name: '1 day', exact: true }).getAttribute('aria-pressed'), 'true', 'submission does not change the selected Deadline preset');
   });
 });
 
@@ -1329,15 +1371,18 @@ test('General Behavior Auto Start persists immediately through reload and every 
 
 test('General Auto Start is a per-task default and changing it does not stop an existing timer', async () => {
   await withPage(async (page) => {
-    await openComposerTimerControls(page);
-    assert.equal(await composerAutoStartControl(page).isChecked(), true, 'the first form receives the default On setting');
-    await composerAutoStartControl(page).uncheck();
+    const autoStart = page.getByLabel('Start immediately', { exact: true });
+    const showOptions = page.getByRole('button', { name: 'Show options', exact: true });
+    await showOptions.click();
+    await assert.doesNotReject(autoStart.waitFor());
+    assert.equal(await autoStart.isChecked(), true, 'the first form receives the default On setting');
+    await autoStart.uncheck();
     await composerTaskTitleControl(page).fill('One-time Auto Start override');
     await page.getByRole('button', { name: 'Add task', exact: true }).click();
     const overriddenTask = taskRow(page, 'One-time Auto Start override');
     await assert.doesNotReject(overriddenTask.getByRole('button', { name: 'Start timer' }).waitFor());
 
-    assert.equal(await composerAutoStartControl(page).isChecked(), true, 'the next form restores General rather than reusing the one-task override');
+    assert.equal(await autoStart.isChecked(), true, 'the next form restores General rather than reusing the one-task override');
     await composerTaskTitleControl(page).fill('Default Auto Start task');
     await page.getByRole('button', { name: 'Add task', exact: true }).click();
     const runningTask = taskRow(page, 'Default Auto Start task');
@@ -1427,8 +1472,10 @@ test('Timer Runtime defaults to Multiple timers and persists an explicit One tim
 
 test('One timer blocks mixed selected Start accessibly until only one working task remains', async () => {
   await withPage(async (page) => {
-    await openComposerTimerControls(page);
-    await composerAutoStartControl(page).uncheck();
+    const autoStart = page.getByLabel('Start immediately', { exact: true });
+    await page.getByRole('button', { name: 'Show options', exact: true }).click();
+    await assert.doesNotReject(autoStart.waitFor());
+    await autoStart.uncheck();
     await composerTaskTitleControl(page).fill('One timer working candidate');
     await page.getByRole('button', { name: 'Add task', exact: true }).click();
     const working = visibleTaskRow(page, 'One timer working candidate');
@@ -1442,9 +1489,9 @@ test('One timer blocks mixed selected Start accessibly until only one working ta
     await page.getByLabel('Select One timer working candidate', { exact: true }).check();
     await page.getByLabel('Select One timer absolute deadline', { exact: true }).check();
 
-    const selection = page.getByRole('group', { name: 'Selection actions', exact: true });
+    const selection = page.getByRole('group', { name: 'Selected task actions', exact: true });
     const start = selection.getByRole('button', { name: 'Start', exact: true });
-    const hint = 'Чтобы запустить таймер, оставьте выбранной одну задачу';
+    const hint = 'To start a timer, leave only one task selected';
     assert.equal(await start.getAttribute('aria-disabled'), 'true');
     const tooltip = selection.locator('[role="tooltip"]');
     assert.equal(await tooltip.textContent(), hint, 'hint is exposed before pointer-only presentation');
@@ -1474,7 +1521,7 @@ test('Deadline has wall-clock-only controls and persists only an explicit valid 
     const pinned = page.locator('#timetag-pinned-panel');
     await assert.doesNotReject(pinned.waitFor({ state: 'visible' }));
     await assert.doesNotReject(pinned.getByRole('heading', { name: 'Editable absolute deadline', exact: true }).waitFor());
-    await assert.doesNotReject(pinned.getByRole('button', { name: 'Done', exact: true }).waitFor());
+    await assert.doesNotReject(pinned.getByRole('button', { name: 'Mark as done', exact: true }).waitFor());
     await assert.doesNotReject(pinned.getByRole('button', { name: /^Details/ }).waitFor());
     assert.equal(await pinned.getByRole('button', { name: /Start|Pause|Restart|Reset/ }).count(), 0, 'Deadline pinned card has no direct timer control');
 
@@ -1570,7 +1617,7 @@ test('Deadline editor keeps a future draft while Running timers filters an expir
     await assert.doesNotReject(restored.waitFor());
     const restoredOptions = restored.getByRole('button', { name: 'Task options', exact: true });
     await page.waitForTimeout(0);
-    const taskList = page.getByLabel('Task list results', { exact: true });
+    const taskList = page.getByLabel('Matching tasks', { exact: true });
     const focusRestored = await restoredOptions.evaluate((element) => document.activeElement === element)
       || await taskList.evaluate((element) => document.activeElement === element);
     assert.equal(
@@ -1930,12 +1977,15 @@ function hiddenTimerSeedScript(title) {
       timerMode: 'duration',
       remainingSec: 3,
       originalDurationSec: 3,
-      timerStatus: 'running',
+      // The real timer begins only after the app has hydrated and the test
+      // deliberately backgrounds the page. Seeding it as running lets a
+      // slow browser consume the three seconds during bootstrap instead.
+      timerStatus: 'idle',
       timerControls: { autoStart: true, autoPlay: false, autoReset: false, allowOverdue: false },
       reminders: [],
       createdAt: now,
       updatedAt: now,
-      lastTimerUpdateAt: now,
+      lastTimerUpdateAt: undefined,
     }],
     reminders: [],
   }));
@@ -1944,6 +1994,7 @@ function hiddenTimerSeedScript(title) {
 async function waitForHiddenTimerExpiry(page, title) {
   const row = visibleTaskRow(page, title);
   await assert.doesNotReject(row.waitFor());
+  await row.getByRole('button', { name: 'Start timer', exact: true }).click();
   await page.evaluate(() => window.__setTimeTagTestVisibility('hidden'));
   await assert.doesNotReject(row.getByText('Time is up', { exact: true }).waitFor({ timeout: 10_000 }));
   // The browser-visible expiry establishes the queued event's source state;
@@ -1956,7 +2007,7 @@ test('a hidden tab flushes a reached timer completion when it becomes visible', 
   await withPage(async (page) => {
     await waitForHiddenTimerExpiry(page, title);
     await page.evaluate(() => window.__setTimeTagTestVisibility('visible'));
-    await assert.doesNotReject(page.locator('.timetag-toast-card').filter({ hasText: `Timer finished: ${title}` }).waitFor());
+    await assert.doesNotReject(page.locator('.timetag-toast-card').filter({ hasText: `Time is up · ${title}` }).waitFor());
   }, {
     initScript: hiddenTimerSeedScript,
     initScriptArg: title,
@@ -2168,16 +2219,17 @@ async function dataSettings(dialog) {
 
 async function createDataActiveTask(page, title) {
   await composerTaskTitleControl(page).fill(title);
-  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  await composerTaskTitleControl(page).press('Enter');
   const row = visibleTaskRow(page, title);
   await assert.doesNotReject(row.waitFor());
   return row;
 }
 
 async function createDataWorkspace(page, name) {
-  await page.getByRole('button', { name: 'Add workspace', exact: true }).click();
-  await page.getByPlaceholder('Workspace name', { exact: true }).fill(name);
-  await page.getByRole('button', { name: 'Confirm add workspace', exact: true }).click();
+  await page.getByRole('button', { name: 'Add list', exact: true }).click();
+  const row = page.getByRole('group', { name: 'List name', exact: true });
+  await row.getByRole('textbox', { name: 'List name', exact: true }).fill(name);
+  await row.getByRole('button', { name: 'Create', exact: true }).click();
   await assert.doesNotReject(page.getByRole('tab', { name, exact: true }).waitFor());
 }
 

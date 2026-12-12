@@ -1,12 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
-import { nextFutureOccurrence, type ReminderRecord, type ReminderSchedule } from '@/domain/reminder.contract';
+import { useTranslation } from 'react-i18next';
+import { type ReminderRecord, type ReminderSchedule } from '@/domain/reminder.contract';
 import type { Task } from '@/domain/task.types';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { getActivePlannerGenerationStrict, onPlannerStorageChange } from '@/features/data/planner-storage';
 import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation, type LocalAlertEvent } from './notification-events';
 import type { NotificationPreferences } from './useNotificationPreferences';
+import { reminderText } from '@/features/language/reminderResources';
 
 const VISUAL_RECEIPT_PULSE_KEY = 'timetag-local-alert-visual-receipt-pulse';
 const LEGACY_RECEIPT_KEY = 'timetag-local-alert-receipts';
@@ -154,7 +156,7 @@ function occursLater(candidate: LocalAlertEvent, current: LocalAlertEvent): bool
   return Number.isFinite(candidateAt) && Number.isFinite(currentAt) && candidateAt > currentAt;
 }
 
-export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, audio, showToast }: {
+export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, audio, showToast, onReminderFired }: {
   tasks: readonly Task[];
   reminders: readonly ReminderRecord[];
   timerTickRevision?: number;
@@ -163,7 +165,11 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   preferences: NotificationPreferences;
   audio: Pick<TimeTagAudio, 'canPlayAlert' | 'prepareAlert'>;
   showToast: (message: string) => void;
+  onReminderFired?: (reminderId: string, occurrenceId: string, occurredAt: string, snoozeConsumed: boolean) => void;
 }) {
+  const { i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const notificationText = reminderText(language).notification;
   const previousTasksRef = useRef<readonly Task[] | null>(null);
   const observedTickRef = useRef<number | undefined>(undefined);
   const openedAtRef = useRef(Date.now());
@@ -177,7 +183,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   // delivery time. A callback created from the preceding snapshot must not
   // adopt a replacement that committed before this tab received activation.
   const observedPlannerGenerationRef = useRef<string | null | undefined>(undefined);
-  const flushDeferredRemindersRef = useRef<() => void>(() => {});
+  const flushDeferredRemindersRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const storageFailureNotifiedRef = useRef(false);
   const focusWorking = tasks.some((task) => task.status === 'active' && task.timerMode === 'pomodoro' && task.timerStatus === 'running' && task.pomodoro?.isBreak === false);
   const reminderVisual = preferences.alerts['reminder-due'].visual;
@@ -230,7 +236,30 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       hiddenTimerEventsRef.current.set(key, { event, claimed });
     }
   }, []);
-  const deliver = useCallback(async (event: LocalAlertEvent) => {
+  const deliverVisual = useCallback((
+    event: LocalAlertEvent,
+    deliveryGeneration = deliveryGenerationRef.current,
+    plannerGeneration = observedPlannerGenerationRef.current,
+  ): Promise<void> => {
+    const setting = preferences.alerts[event.kind];
+    if (!setting?.visual || !isCurrentDelivery(deliveryGeneration, plannerGeneration)) return Promise.resolve();
+    return claimVisualAlert(event.id, true).then((claimed) => {
+      if (!claimed || !isCurrentDelivery(deliveryGeneration, plannerGeneration)) return;
+      if (document.visibilityState === 'visible') {
+        showToast(event.title);
+        return;
+      }
+      if (event.kind === 'reminder-due') {
+        hiddenReminderEventsRef.current.set(event.id, { event, claimed: true });
+      } else {
+        queueTimerVisual(event, true);
+      }
+    }).catch(() => {
+      // A visual-receipt failure must not block a later fresh reminder's
+      // delivery or its independent sound and system channels.
+    });
+  }, [isCurrentDelivery, preferences.alerts, queueTimerVisual, showToast]);
+  const deliver = useCallback(async (event: LocalAlertEvent, deferVisual = false) => {
     const deliveryGeneration = deliveryGenerationRef.current;
     const plannerGeneration = observedPlannerGenerationRef.current;
     const setting = preferences.alerts[event.kind];
@@ -244,20 +273,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       if (current.preferences.focusMode && current.focusWorking && event.kind === 'reminder-due') return false;
       return !Number.isFinite(occurredAt) || Date.now() - occurredAt <= deliveryWindow;
     }
-    if (setting.visual && isCurrentDelivery(deliveryGeneration, plannerGeneration)) {
-      void claimVisualAlert(event.id, true).then((claimed) => {
-        if (!claimed || !isCurrentDelivery(deliveryGeneration, plannerGeneration)) return;
-        if (document.visibilityState === 'visible') {
-          showToast(event.title);
-          return;
-        }
-        if (event.kind === 'reminder-due') {
-          hiddenReminderEventsRef.current.set(event.id, { event, claimed: true });
-        } else {
-          queueTimerVisual(event, true);
-        }
-      });
-    }
+    if (!deferVisual) void deliverVisual(event);
     const mayPrepareSound = setting.sound && event.soundAllowed && channelAllowed('sound') && canPlayAlert(event.kind);
     let preparedAlert: ((stillAllowed: () => boolean) => boolean) | null = null;
     if (mayPrepareSound) {
@@ -365,13 +381,13 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       if (outcome === null || outcome === 'legacy-write-failed') {
         if (systemRequested && channelAllowed('system') && !storageFailureNotifiedRef.current) {
           storageFailureNotifiedRef.current = true;
-          showToast('System notifications are temporarily unavailable because browser storage could not be used.');
+          showToast(notificationText.storageUnavailable);
         }
         return;
       }
       if (outcome === 'delivered' || outcome === 'duplicate') storageFailureNotifiedRef.current = false;
     });
-  }, [canPlayAlert, isCurrentDelivery, prepareAlert, preferences, queueTimerVisual, showToast]);
+  }, [canPlayAlert, deliverVisual, isCurrentDelivery, notificationText.storageUnavailable, prepareAlert, preferences, showToast]);
 
   useEffect(() => {
     const previous = previousTasksRef.current;
@@ -379,7 +395,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     previousTasksRef.current = tasks;
     observedTickRef.current = timerTickRevision;
     if (previous !== null && timerTickRevision !== undefined && timerTickRevision !== priorTick) {
-      const allEvents = deriveTimerAlertEvents(previous, tasks, timerPhaseBoundaries, durationPauseAtByTask);
+      const allEvents = deriveTimerAlertEvents(previous, tasks, timerPhaseBoundaries, durationPauseAtByTask, language);
       const selectedPhase = new Map<string, LocalAlertEvent>();
       [...allEvents].reverse().forEach((event) => {
         if (!event.id.startsWith('pomodoro-') || selectedPhase.has(event.taskId ?? '')) return;
@@ -398,7 +414,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         void deliver(event);
       });
     }
-  }, [canPlayAlert, deliver, durationPauseAtByTask, preferences.alerts, queueTimerVisual, tasks, timerTickRevision, timerPhaseBoundaries]);
+  }, [canPlayAlert, deliver, durationPauseAtByTask, language, preferences.alerts, queueTimerVisual, tasks, timerTickRevision, timerPhaseBoundaries]);
 
   useEffect(() => {
     const claimQueuedVisual = (queued: QueuedVisualEvent): Promise<boolean> => {
@@ -413,16 +429,16 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       queued.claiming = claim;
       return claim;
     };
-    const flushHiddenReminders = () => {
-      if (document.visibilityState !== 'visible') return;
+    const flushHiddenReminders = (): Promise<void> => {
+      if (document.visibilityState !== 'visible') return Promise.resolve();
       const deliveryGeneration = deliveryGenerationRef.current;
       const plannerGeneration = observedPlannerGenerationRef.current;
-      if (!isCurrentDelivery(deliveryGeneration, plannerGeneration)) return;
+      if (!isCurrentDelivery(deliveryGeneration, plannerGeneration)) return Promise.resolve();
       const reminderPending = [...hiddenReminderEventsRef.current.values()]
         .filter(({ event }) => preferences.alerts[event.kind].visual);
       const timerPending = [...hiddenTimerEventsRef.current.values()]
         .filter(({ event }) => preferences.alerts[event.kind].visual);
-      if (reminderPending.length === 0 && timerPending.length === 0) return;
+      if (reminderPending.length === 0 && timerPending.length === 0) return Promise.resolve();
       const claimReminders = async () => {
         const needingBatch = reminderPending.filter((queued) => !queued.claimed && !queued.claiming);
         if (needingBatch.length > 0) {
@@ -443,7 +459,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           claimed: queued.claimed || (queued.claiming ? await queued.claiming : false),
         })));
       };
-      void Promise.all([
+      return Promise.all([
         claimReminders(),
         Promise.all(timerPending.map(async (queued) => ({ queued, claimed: await claimQueuedVisual(queued) }))),
       ]).then(([reminderResults, timerResults]) => {
@@ -459,7 +475,10 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         const claimedTimers = presented.filter(({ queued }) => queued.event.kind !== 'reminder-due');
         const missedReminders = presented.filter(({ queued }) => queued.event.kind === 'reminder-due').length;
         claimedTimers.forEach(({ queued }) => showToast(queued.event.title));
-        if (missedReminders > 0) showToast(`Missed ${missedReminders} reminder${missedReminders === 1 ? '' : 's'}`);
+        if (missedReminders > 0) showToast(notificationText.missedReminders(missedReminders));
+      }).catch(() => {
+        // Keep queued events available for a later visibility transition. The
+        // serialized successor visual dispatch must still be allowed to run.
       });
     };
     const discardPeerVisualReceipt = (event: StorageEvent) => {
@@ -473,9 +492,9 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     return () => {
       document.removeEventListener('visibilitychange', flushHiddenReminders);
       window.removeEventListener('storage', discardPeerVisualReceipt);
-      flushDeferredRemindersRef.current = () => {};
+      flushDeferredRemindersRef.current = () => Promise.resolve();
     };
-  }, [isCurrentDelivery, preferences.alerts, showToast]);
+  }, [isCurrentDelivery, notificationText, preferences.alerts, showToast]);
 
   useEffect(() => {
     const checkReminders = () => {
@@ -483,7 +502,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       const openedAtIso = new Date(openedAtRef.current).toISOString();
       const effective = reminders.flatMap((record) => {
         if (record.kind !== 'scheduled') return [];
-        const source = JSON.stringify({ id: record.id, schedule: record.schedule, enabled: record.enabled, taskId: record.taskId, state: record.remote.state, operation: record.remote.pendingOperation, issuedAt: record.remote.issuedAt });
+        const source = JSON.stringify({ id: record.id, schedule: record.schedule, enabled: record.enabled, deleted: record.deleted, snoozedUntil: record.snoozedUntil, lastFiredOccurrenceId: record.lastFiredOccurrenceId, lastFiredAt: record.lastFiredAt, snoozedForOccurrenceId: record.snoozedForOccurrenceId, snoozeConsumedOccurrenceId: record.snoozeConsumedOccurrenceId, taskId: record.taskId, state: record.remote.state, operation: record.remote.pendingOperation, issuedAt: record.remote.issuedAt });
         if (record.schedule.cadence === 'once' && consumedOnceRef.current.has(source)) return [];
         const known = localSchedulesRef.current.get(record.id);
         if (known?.source === source) return [{ ...record, schedule: known.schedule }];
@@ -492,34 +511,78 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         localSchedulesRef.current.set(record.id, { source, schedule: observation.schedule });
         return [{ ...record, schedule: observation.schedule }];
       });
-      const dueEvents = deriveDueReminderAlertEvents(effective, tasks, now);
+      const dueEvents = deriveDueReminderAlertEvents(effective, tasks, now, language);
       const staleEvents = dueEvents.filter((event) => Number.isFinite(Date.parse(event.occurredAt ?? '')) && now - Date.parse(event.occurredAt ?? '') > TIMELY_REMINDER_WINDOW_MS);
       const freshEvents = dueEvents.filter((event) => !staleEvents.includes(event));
-      const advance = (event: LocalAlertEvent) => {
+      const advance = (event: LocalAlertEvent, stale = false): LocalAlertEvent | null => {
         const record = effective.find((candidate) => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
         const canonical = reminders.find((candidate) => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
-        if (record?.kind !== 'scheduled' || canonical?.kind !== 'scheduled') return;
-        const source = JSON.stringify({ id: canonical.id, schedule: canonical.schedule, enabled: canonical.enabled, taskId: canonical.taskId, state: canonical.remote.state, operation: canonical.remote.pendingOperation, issuedAt: canonical.remote.issuedAt });
-        if (record.schedule.cadence === 'once') { consumedOnceRef.current.add(source); return; }
-        const next = nextFutureOccurrence(record.schedule, new Date(now + 1).toISOString());
+        if (record?.kind !== 'scheduled' || canonical?.kind !== 'scheduled') return null;
+        const source = JSON.stringify({ id: canonical.id, schedule: canonical.schedule, enabled: canonical.enabled, deleted: canonical.deleted, snoozedUntil: canonical.snoozedUntil, lastFiredOccurrenceId: canonical.lastFiredOccurrenceId, lastFiredAt: canonical.lastFiredAt, snoozedForOccurrenceId: canonical.snoozedForOccurrenceId, snoozeConsumedOccurrenceId: canonical.snoozeConsumedOccurrenceId, taskId: canonical.taskId, state: canonical.remote.state, operation: canonical.remote.pendingOperation, issuedAt: canonical.remote.issuedAt });
+        // The domain chooser orders recurring occurrences and one outstanding
+        // snooze together. A stale event advances from the newer of its own
+        // instant and the timely window, preserving the stale receipt while
+        // still exposing a fresh snooze that follows it.
+        const occurredAt = Date.parse(event.occurredAt ?? '');
+        const cursor = stale && Number.isFinite(occurredAt)
+          ? Math.max(occurredAt + 1, now - TIMELY_REMINDER_WINDOW_MS)
+          : now + 1;
+        const next = getReminderObservation(canonical, tasks, new Date(cursor).toISOString())?.schedule;
         if (next) localSchedulesRef.current.set(record.id, { source, schedule: next });
+        else localSchedulesRef.current.delete(record.id);
+        if (!next && record.schedule.cadence === 'once') consumedOnceRef.current.add(source);
+        if (!next || !stale) return null;
+        const [followUp] = deriveDueReminderAlertEvents([{ ...canonical, schedule: next }], tasks, now, language);
+        const followUpAt = Date.parse(followUp?.occurredAt ?? '');
+        return followUp && Number.isFinite(followUpAt) && now - followUpAt <= TIMELY_REMINDER_WINDOW_MS ? followUp : null;
       };
-      freshEvents.forEach((event) => {
+      const deliverFresh = (event: LocalAlertEvent, deferVisual = false) => {
         advance(event);
+        if (event.reminderId && event.occurredAt) {
+          const canonical = reminders.find((candidate): candidate is import('@/domain/reminder.contract').ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
+          onReminderFired?.(event.reminderId, event.id, event.occurredAt, canonical?.snoozedUntil === event.occurredAt);
+        }
         if (reminderVisual && document.visibilityState !== 'visible') hiddenReminderEventsRef.current.set(event.id, { event, claimed: false });
-        void deliver(event);
-      });
-      staleEvents.forEach((event) => {
-        advance(event);
+        void deliver(event, deferVisual);
+      };
+      freshEvents.forEach((event) => deliverFresh(event));
+      const recoveredFreshEvents = staleEvents.flatMap((event) => {
+        const followUp = advance(event, true);
         if (reminderVisual) hiddenReminderEventsRef.current.set(event.id, { event, claimed: false });
+        return followUp ? [followUp] : [];
       });
+      // Sound, system notifications and the durable reminder receipt are
+      // independent from visuals, so they can happen immediately. The visual
+      // successor waits for the stale-summary promise: ToastContainer retains
+      // the latest non-actionable toast, and completion order is otherwise not
+      // guaranteed by merely starting both claims in source order.
+      recoveredFreshEvents.forEach((event) => deliverFresh(event, true));
+      const recoveredVisualGeneration = deliveryGenerationRef.current;
+      const recoveredVisualPlannerGeneration = observedPlannerGenerationRef.current;
+      const deliverRecoveredVisuals = () => {
+        if (!isCurrentDelivery(recoveredVisualGeneration, recoveredVisualPlannerGeneration)) return;
+        recoveredFreshEvents.forEach((event) => {
+          // The tab may have moved to the background while the stale summary
+          // claimed its receipts. Queue first so a failed background claim can
+          // be retried on the next foreground transition.
+          if (document.visibilityState !== 'visible') {
+            hiddenReminderEventsRef.current.set(event.id, { event, claimed: false });
+          }
+          void deliverVisual(event, recoveredVisualGeneration, recoveredVisualPlannerGeneration);
+        });
+      };
       if (staleEvents.length > 0 && reminderVisual && document.visibilityState === 'visible') {
-        flushDeferredRemindersRef.current();
+        void flushDeferredRemindersRef.current().catch(() => {
+          // Flush owns its queue cleanup; a failed stale summary must not hide
+          // the timely successor's visual alert.
+        }).then(deliverRecoveredVisuals);
+      } else {
+        deliverRecoveredVisuals();
       }
       // Stale events intentionally have no individual sound or system dispatch.
     };
     checkReminders();
     const timer = window.setInterval(checkReminders, 1_000);
     return () => window.clearInterval(timer);
-  }, [deliver, reminderVisual, reminders, showToast, tasks]);
+  }, [deliver, deliverVisual, isCurrentDelivery, language, onReminderFired, reminderVisual, reminders, showToast, tasks]);
 }

@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { TimerControlToggle } from './TimerControlToggle';
 
 type TimerMode = 'duration' | 'deadline' | 'pomodoro';
@@ -22,29 +23,23 @@ export function TimerControlsSection({
     onPlayEnabledChange,
     onOverdueEnabledChange,
 }: TimerControlsSectionProps) {
-    const usesWorkingTimer = timerMode !== 'deadline';
-
+    const { t } = useTranslation();
     return (
-        <div className="pt-3 border-t border-gray-200">
-            <label className="text-xs font-medium text-gray-700 mb-2 block">Timer Controls</label>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {usesWorkingTimer && (
-                    <TimerControlToggle
-                        checked={autoEnabled}
-                        onChange={onAutoEnabledChange}
-                        label="Auto Start"
-                        description="Start timer immediately"
-                        ariaLabel="Auto start timer when task is created"
-                    />
-                )}
-
+        <div>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                {timerMode !== 'deadline' && <TimerControlToggle
+                    checked={autoEnabled}
+                    onChange={onAutoEnabledChange}
+                    label={t('composer.autoStart')}
+                    description=""
+                    ariaLabel={t('composer.autoStart')}
+                />}
                 <TimerControlToggle
                     checked={playEnabled}
                     onChange={onPlayEnabledChange}
-                    disabled={usesWorkingTimer && !autoEnabled}
-                    label="Notifications"
-                    description="Sound alerts for events"
-                    ariaLabel="Sound alerts when timer events occur"
+                    label={t('composer.alertWhenTimeUp')}
+                    description=""
+                    ariaLabel={t('composer.alertWhenTimeUp')}
                 />
 
                 {/* Each new task starts from the selected Mode default; this
@@ -53,9 +48,9 @@ export function TimerControlsSection({
                     <TimerControlToggle
                         checked={overdueEnabled}
                         onChange={onOverdueEnabledChange}
-                        label={timerMode === 'deadline' ? 'Show Overdue Time' : 'Continue Overtime'}
-                        description={timerMode === 'deadline' ? 'Show time past the deadline' : 'Continue counting past zero'}
-                        ariaLabel={timerMode === 'deadline' ? 'Show time past the deadline' : 'Continue counting past zero'}
+                        label={timerMode === 'deadline' ? t('composer.showOverdue') : t('composer.continuePastZero')}
+                        description=""
+                        ariaLabel={timerMode === 'deadline' ? t('composer.showOverdue') : t('composer.continuePastZero')}
                     />
                 )}
             </div>

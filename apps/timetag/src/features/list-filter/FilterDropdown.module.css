@@ -5,9 +5,35 @@
   padding: .875rem;
   border: 1px solid var(--tt-line, #d1d5db);
   border-radius: .75rem;
-  background: var(--tt-surface, #fff);
+  background: var(--tt-soft, #f4f7f1);
   color: var(--tt-text, #374151);
 }
+
+.header,
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+
+.header h2 { margin: 0; color: var(--tt-text); font-size: .875rem; font-weight: 600; }
+.header p,
+.footer span { margin: .1875rem 0 0; color: var(--tt-muted); font-size: .6875rem; }
+.closeButton {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 0;
+  border-radius: .4375rem;
+  background: transparent;
+  color: var(--tt-muted);
+  font-size: 1.25rem;
+  line-height: 1;
+}
+.closeButton:hover { background: var(--tt-hover); color: var(--tt-text); }
 
 .panel[hidden] { display: none; }
 
@@ -41,6 +67,15 @@
   font-size: .875rem;
 }
 
+.control :global(.timetag-value-select),
+.windowControl :global(.timetag-value-select) {
+  width: 100%;
+}
+
+.windowControl :global(.timetag-value-select) {
+  min-width: 10rem;
+}
+
 .checkControl {
   display: flex;
   align-items: center;
@@ -58,6 +93,8 @@
 }
 
 .clearButton:hover { background: var(--tt-hover, #e5e7eb); }
+.quickControls > .clearButton { display: none; }
+.footer { padding-top: .625rem; border-top: 1px solid var(--tt-line, #d1d5db); }
 .windowControl { width: fit-content; }
 .help,
 .advanced p { margin: 0; color: var(--tt-muted, #6b7280); font-size: .75rem; }

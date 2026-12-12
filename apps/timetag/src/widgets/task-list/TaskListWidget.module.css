@@ -1,0 +1,226 @@
+.toolbar {
+  align-items: center;
+}
+
+.actionGroup {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem;
+}
+
+.pinned {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+}
+
+/* Reminders do not need an empty receipt rail. Keep feedback interactive and
+ * bounded when it exists, but return that space to the readable screen otherwise. */
+.scope[data-reminders-view]:not([data-feedback-active]) {
+  grid-template-rows: auto minmax(0, 1fr) 0;
+}
+
+.scope[data-reminders-view][data-feedback-active] {
+  grid-template-rows: auto minmax(0, 1fr) fit-content(var(--tt-feedback-reserve-effective));
+}
+
+.scope[data-reminders-view] :global(.timetag-content) {
+  background: var(--tt-bg);
+}
+
+@media (max-width: 520px) {
+  .actionGroup {
+    flex: 1 1 auto;
+  }
+}
+
+.scope :global(.timetag-list-heading) {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: 1.125rem 0 .75rem;
+}
+
+.scope :global(.timetag-list-heading h2) {
+  margin: 0;
+  color: var(--tt-text);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.scope :global(.timetag-list-heading p) {
+  margin: 0;
+  color: var(--tt-muted);
+  font-size: .75rem;
+}
+
+.sectionNavigation {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  justify-content: initial;
+  gap: .5rem 1rem;
+  min-height: 0;
+}
+
+.sectionControls {
+  display: inline-flex;
+  align-self: stretch;
+  align-items: stretch;
+  gap: .125rem;
+}
+
+.sectionControl {
+  min-height: 2.5rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--tt-muted);
+  padding: .5rem .625rem;
+  font: inherit;
+  font-size: .8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sectionControl:hover {
+  background: var(--tt-hover);
+  color: var(--tt-text);
+}
+
+.sectionControl[aria-current='page'] {
+  border-bottom-color: var(--tt-accent);
+  color: var(--tt-accent);
+}
+
+.sectionControl:focus-visible {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: -2px;
+}
+
+.taskContext {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: .5rem 1rem;
+  border-inline-start: 1px solid var(--tt-line);
+  padding-inline-start: 1rem;
+}
+
+.taskContext :global(.timetag-navigation-workspaces) {
+  flex: 1 1 13.5rem;
+}
+
+.taskContext :global(.timetag-navigation-statuses) {
+  flex: 0 1 auto;
+}
+
+.scope :global(.timetag-workspace-switch) { display: flex; min-width: 0; flex: 1 1 auto; }
+.scope :global(.timetag-workspace-switch--adding) { display: contents; }
+.taskContext:has(:global(.timetag-workspace-switch--adding)) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-navigation-workspaces) { display: contents; }
+.taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-workspace-tabs) { grid-column: 1; grid-row: 1; }
+.taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-navigation-statuses) { grid-column: 2; grid-row: 1; }
+.scope :global(.timetag-workspace-adding) {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: .5rem;
+  margin: .125rem 0 .625rem;
+  padding: .625rem .75rem;
+  border-top: 1px solid var(--tt-line);
+  background: var(--tt-surface);
+}
+.scope :global(.timetag-workspace-name-input) { width: 100%; }
+.scope :global(.timetag-workspace-create) {
+  min-height: 2.25rem;
+  border: 1px solid var(--tt-button-accent, var(--tt-accent));
+  border-radius: .5rem;
+  background: var(--tt-button-accent, var(--tt-accent));
+  color: var(--tt-on-accent);
+  padding: .375rem .75rem;
+  font-size: .75rem;
+  font-weight: 600;
+}
+.scope :global(.timetag-workspace-error) {
+  grid-column: 1 / -1;
+  margin: -.125rem 0 0;
+  color: var(--tt-danger);
+  font-size: .75rem;
+  line-height: 1.35;
+}
+
+@media (max-width: 640px) {
+  .sectionNavigation {
+    grid-template-columns: minmax(0, 1fr);
+    gap: .25rem;
+    overflow: hidden;
+  }
+
+  .sectionControls {
+    width: 100%;
+  }
+
+  .sectionControl {
+    flex: 1 1 50%;
+  }
+
+  .taskContext {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: .25rem;
+    border-inline-start: 0;
+    border-top: 1px solid var(--tt-line);
+    padding: .25rem 0 0;
+  }
+
+  .taskContext :global(.timetag-navigation-workspaces),
+  .taskContext :global(.timetag-navigation-statuses) {
+    width: 100%;
+  }
+
+  .taskContext:has(:global(.timetag-workspace-switch--adding)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-workspace-tabs),
+  .taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-navigation-statuses),
+  .taskContext:has(:global(.timetag-workspace-switch--adding)) :global(.timetag-workspace-adding) {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .scope :global(.timetag-navigation-shell) {
+    width: calc(100% - 2rem);
+    min-height: 0;
+    margin-inline: auto;
+    padding: .3125rem 0 0;
+    gap: 0 .625rem;
+  }
+  .scope :global(.timetag-status-filters) { width: 100%; }
+  .scope :global(.timetag-status-filter) { flex: 1 1 0; justify-content: center; min-height: 2.5rem; }
+  .scope :global(.timetag-task-toolbar) { gap: .625rem; }
+  .scope :global(.timetag-task-toolbar-search) { flex-basis: 100%; max-width: none; }
+  .scope :global(.timetag-task-toolbar > .timetag-pinned-toggle-wrap) { margin-inline-start: auto; }
+  .scope :global(.timetag-workspace-adding) { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .scope :global(.timetag-workspace) {
+    box-sizing: border-box;
+    width: calc(100% - 2rem);
+    margin-inline: auto;
+    padding-top: .5rem;
+  }
+}
+
+@media (max-width: 760px) {
+  .scope :global(.timetag-task-toolbar-search) { flex: 1 0 100%; max-width: none; }
+  .actionGroup { flex: 1 1 auto; }
+}

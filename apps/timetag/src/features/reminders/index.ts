@@ -1,3 +1,3 @@
 export { ReminderEditor } from './ReminderEditor';
 export { RemindersScreen } from './RemindersScreen';
-export { buildReminderCancellation, buildReminderDraft, reminderStatusText } from './reminder-editor.model';
+export { buildReminderCancellation, buildReminderDeletion, buildReminderDraft, buildReminderEnabled, buildReminderSnooze, reminderStatusText } from './reminder-editor.model';

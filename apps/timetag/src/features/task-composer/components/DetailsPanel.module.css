@@ -1,0 +1,15 @@
+.panel { display: grid; gap: .75rem; margin-top: .125rem; padding: .75rem; border: 1px solid var(--tt-line); border-radius: .625rem; background: var(--tt-soft); color: var(--tt-text); }
+.header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.panel > .header { background: transparent; }
+.header h2 { margin: 0; font-size: .8125rem; font-weight: 600; }
+.close { display: inline-grid; width: 2rem; min-height: 2rem; place-items: center; padding: 0; border: 0; border-radius: .5rem; color: var(--tt-muted); background: transparent; }
+.close:hover { color: var(--tt-text); background: var(--tt-hover); }
+.context { display: grid; grid-template-columns: minmax(0, 1fr) minmax(9rem, 1fr); gap: .75rem; }
+.field { display: grid; gap: .3125rem; min-width: 0; color: var(--tt-text); font-size: .75rem; font-weight: 500; }
+.field span { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+.field small { color: var(--tt-muted); font-size: .6875rem; font-weight: 400; white-space: nowrap; }
+.field > :global(div) > button { width: 100%; min-width: 0; min-height: 2.25rem; justify-content: space-between; }
+.footer { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding-top: .625rem; border-top: 1px solid var(--tt-line); }
+.closeOptions { min-height: 2.25rem; padding: .375rem .625rem; border: 1px solid var(--tt-line); border-radius: .5rem; color: var(--tt-text); background: var(--tt-surface); font: inherit; font-size: .75rem; }
+.closeOptions:hover { background: var(--tt-hover); }
+@media (max-width: 520px) { .context { grid-template-columns: 1fr; } .field > :global(div) > button, .close, .closeOptions { min-height: 2.75rem; } .footer { align-items: flex-start; flex-direction: column; } .closeOptions { align-self: flex-end; } }

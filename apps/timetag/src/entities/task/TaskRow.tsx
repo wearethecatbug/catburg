@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { Task } from '@/domain/task.types';
+import type { ReminderRecord } from '@/domain/reminder.contract';
+import type { TaskReminderPresentation } from '@/features/reminders/task-reminder-presentation';
 import {
   Dropdown,
   DropdownItem,
@@ -20,8 +22,12 @@ import { getUrgencyLevel, isApproachingRed } from '@/domain/task.urgency';
 import { getActivePomodoroConfig, getDeadlineRemainingSec } from '@/domain/timer.logic';
 import { getReadableWorkspaceLabel, getTaskClock, getTaskTimeDescription } from './taskTime';
 import { formatTaskDate, isCanonicalIsoTimestamp } from '@/domain/task.date';
+import { localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import { useTasks } from '@/store';
+import { reminderStatusText } from '@/features/reminders/reminder-editor.model';
+import { reminderText } from '@/features/language/reminderResources';
 import styles from './TaskRow.module.css';
+import { useTranslation } from 'react-i18next';
 
 interface TaskRowProps {
   task: Task;
@@ -38,7 +44,8 @@ interface TaskRowProps {
   onDelete: (id: string) => void;
   onTogglePin: (id: string) => void;
   onEditDeadline: (id: string, trigger: HTMLButtonElement | null) => void;
-  onEditReminder: (id: string, trigger: HTMLButtonElement | null) => void;
+  onEditReminder: (id: string, trigger: HTMLButtonElement | null, reminder?: ReminderRecord) => void;
+  reminderPresentations: readonly TaskReminderPresentation[];
   approachingRedWindowMinutes: number;
 }
 
@@ -58,19 +65,66 @@ export function TaskRow({
                           onTogglePin,
                           onEditDeadline,
                           onEditReminder,
+                          reminderPresentations,
                           approachingRedWindowMinutes,
                         }: TaskRowProps) {
   const { workspaceEntries } = useTasks();
+  const { t, i18n } = useTranslation();
   const rowRef = useRef<HTMLDivElement>(null);
+  const reminderButtonRef = useRef<HTMLButtonElement>(null);
+  const [reminderPanelOpen, setReminderPanelOpen] = useState(false);
   const isDeadline = task.timerMode === 'deadline';
   const hasDeadlineTarget = isDeadline && isCanonicalIsoTimestamp(task.targetAt);
   const deadlineRemainingSec = isDeadline && task.status === 'active'
     ? getDeadlineRemainingSec(task.targetAt, new Date().toISOString(), Boolean(task.timerControls?.allowOverdue))
     : null;
   const displayedTask = deadlineRemainingSec === null ? task : { ...task, remainingSec: deadlineRemainingSec };
+  const workspaceLabel = getReadableWorkspaceLabel(task.workspace, workspaceEntries, (id) => t('workspace.unknown', { id }));
+  const localizedWorkspaceLabel = localizeBuiltInWorkspaceLabel(task.workspace, workspaceLabel, {
+    work: t('workspace.defaultWork'),
+    home: t('workspace.defaultHome'),
+  });
 
-  const taskDate = formatTaskDate(task.timerMode === 'deadline' ? task.targetAt : task.dueAt);
-  const rawTaskClock = getTaskClock(displayedTask);
+  const taskDate = formatTaskDate(task.timerMode === 'deadline' ? task.targetAt : task.dueAt, new Date(), i18n.resolvedLanguage === 'ru' ? 'ru' : 'en');
+  const reminderCopy = reminderText(i18n.resolvedLanguage ?? i18n.language).reminder;
+  const locale = (i18n.resolvedLanguage ?? i18n.language).toLowerCase().startsWith('ru') ? 'ru' : 'en';
+  const nearestReminder = reminderPresentations.find((presentation) => presentation.eligible);
+  const hasLinkedReminders = reminderPresentations.length > 0;
+  const reminderButtonState = nearestReminder ? 'scheduled' : hasLinkedReminders ? 'no-future' : 'none';
+  const isEditableReminder = (record: ReminderRecord) => record.kind === 'scheduled'
+    && task.status === 'active'
+    && !(record.remote.state === 'already-delivered' && record.schedule.cadence === 'once')
+    && record.remote.pendingOperation !== 'cancel';
+  const formatReminderOccurrence = (presentation: TaskReminderPresentation) => {
+    if (!presentation.occurrenceAt) return reminderCopy.noFutureForTask;
+    const timeZone = presentation.record.schedule.timeZone;
+    const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(presentation.occurrenceAt));
+    return `${time} · ${timeZone}`;
+  };
+
+  useEffect(() => {
+    if (!reminderPanelOpen) return undefined;
+    const closeFromOutside = (event: PointerEvent) => {
+      if (!rowRef.current?.contains(event.target as Node)) setReminderPanelOpen(false);
+    };
+    const closeFromEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setReminderPanelOpen(false);
+      requestAnimationFrame(() => reminderButtonRef.current?.focus({ preventScroll: true }));
+    };
+    document.addEventListener('pointerdown', closeFromOutside);
+    document.addEventListener('keydown', closeFromEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeFromOutside);
+      document.removeEventListener('keydown', closeFromEscape);
+    };
+  }, [reminderPanelOpen]);
+  const rawTaskClock = getTaskClock(displayedTask, 'row', {
+    day: (count) => t('durationPicker.stockDay', { count }),
+    hour: (count) => t('durationPicker.stockHour', { count }),
+    minute: (count) => t('durationPicker.stockMinutes', { count }),
+  });
   // Keep the established Pomodoro compact zero while Mode expiry states use
   // their explicit 00:00 display contract.
   const taskClock = task.timerMode === 'pomodoro' && rawTaskClock === '00:00' ? '0:00' : rawTaskClock;
@@ -90,20 +144,50 @@ export function TaskRow({
     : null;
   const pomodoroPhaseLabel = pomodoro
     ? pomodoro.isBreak
-      ? `Break ${pomodoro.currentCycle}/${pomodoro.cycles}`
-      : `Work ${pomodoro.currentCycle + 1}/${pomodoro.cycles}`
+      ? t('plannerText.breakCycle', { current: pomodoro.currentCycle, total: pomodoro.cycles })
+      : t('plannerText.workCycle', { current: pomodoro.currentCycle + 1, total: pomodoro.cycles })
     : null;
   const timeStatus = isDeadline && task.status !== 'active'
-    ? task.status === 'done' ? 'Done' : 'Archived'
+    ? task.status === 'done' ? t('plannerText.completedStatus') : t('plannerText.archivedStatus')
     : isDeadline
-    ? !hasDeadlineTarget ? 'Set a deadline'
-      : isOverdueDeadline ? 'Overdue'
-        : task.timerStatus === 'expired' ? 'Time is up'
-          : 'Counting to deadline'
-    : task.timerStatus === 'running' ? 'Running'
-    : task.timerStatus === 'paused' ? 'Paused'
-    : task.timerStatus === 'expired' ? 'Time is up'
-    : 'Ready';
+    ? !hasDeadlineTarget ? t('plannerText.setDeadline')
+      : isOverdueDeadline ? t('task.overdue')
+        : task.timerStatus === 'expired' ? t('task.timeIsUp')
+          : t('plannerText.countingDeadline')
+    : task.timerStatus === 'running' ? t('plannerText.running')
+    : task.timerStatus === 'paused' ? t('plannerText.paused')
+    : task.timerStatus === 'expired' ? t('task.timeIsUp')
+    : t('plannerText.ready');
+  const timeDescription = getTaskTimeDescription(displayedTask, {
+    breakCycle: (current, total) => t('plannerText.breakCycle', { current, total }),
+    workCycle: (current, total) => t('plannerText.workCycle', { current, total }),
+    pomodoroSummary: ({ phase, time, cycles, workMinutes, shortBreakMinutes, longBreakMinutes }) => t('plannerText.taskTimePomodoro', {
+      phase,
+      time,
+      cycles,
+      work: t('durationPicker.stockMinutes', { count: workMinutes }),
+      shortBreak: t('durationPicker.stockMinutes', { count: shortBreakMinutes }),
+      longBreak: t('durationPicker.stockMinutes', { count: longBreakMinutes }),
+    }),
+    overtime: (time) => t('plannerText.taskTimeOvertime', { time }),
+    deadlineUnset: t('plannerText.deadlineUnset'),
+    formatDuration: (seconds) => {
+      const negative = seconds < 0;
+      const wholeSeconds = Math.abs(Math.trunc(seconds));
+      const days = Math.floor(wholeSeconds / 86_400);
+      const hours = Math.floor((wholeSeconds % 86_400) / 3_600);
+      const minutes = Math.floor((wholeSeconds % 3_600) / 60);
+      const remainder = wholeSeconds % 60;
+      const parts = [
+        days && t('durationPicker.stockDay', { count: days }),
+        hours && t('durationPicker.stockHour', { count: hours }),
+        minutes && t('durationPicker.stockMinutes', { count: minutes }),
+        remainder && t('durationPicker.stockSecond', { count: remainder }),
+      ].filter(Boolean);
+      const duration = parts.join(' ') || t('durationPicker.stockSecond', { count: 0 });
+      return negative ? `-${duration}` : duration;
+    },
+  });
   const urgencyClass = urgency === 'overdue' || urgency === 'danger'
     ? styles.danger
     : urgency === 'warn'
@@ -125,7 +209,7 @@ export function TaskRow({
                 checked={isSelected}
                 onChange={() => onToggleSelect(task.id)}
                 disabled={isCompleting}
-                aria-label={`Select ${task.title}`}
+                aria-label={t('plannerText.selectTask', { title: task.title })}
                 className={styles.selectCheckbox}
             />
             ) : (
@@ -138,7 +222,7 @@ export function TaskRow({
                         ? styles.completedStatusAction
                         : 'border-gray-300 hover:border-gray-400'
                 } ${task.status === 'archived' ? 'opacity-50' : ''}`}
-                aria-label={task.status === 'done' ? 'Mark as active' : 'Mark as done'}
+                aria-label={task.status === 'done' ? t('plannerText.markActive') : t('plannerText.markDone')}
                 disabled={task.status === 'archived'}
               >
                 {task.status === 'done' && <CheckIcon size="xs" />}
@@ -162,15 +246,17 @@ export function TaskRow({
             {task.pinned && <PinIcon size="xs" filled className={styles.pinMarker} aria-hidden />}
           </span>
           <span className={`timetag-task-metadata ${styles.metadata} mt-1 flex flex-wrap gap-y-1 text-xs text-gray-500`}>
-            <span>{getReadableWorkspaceLabel(task.workspace, workspaceEntries)}</span>
+            <span>{localizedWorkspaceLabel}</span>
             {taskDate && <span>{taskDate}</span>}
             {pomodoroPhaseLabel && <span>{pomodoroPhaseLabel}</span>}
-            {task.timerMode === 'deadline' && <span>Until deadline</span>}
-            {isApproachingRed(task, approachingRedWindowMinutes) && <span>Approaching red</span>}
+            {task.timerMode === 'deadline' && <span>{t('task.untilDeadline')}</span>}
+            {isApproachingRed(task, approachingRedWindowMinutes) && <span>{t('plannerText.approachingRedShort')}</span>}
           </span>
+          {nearestReminder && <span id={`task-reminder-summary-${task.id}`} className={styles.reminderSummary}>{reminderCopy.scheduledFor.replace('{{time}}', formatReminderOccurrence(nearestReminder))}</span>}
+          {hasLinkedReminders && !nearestReminder && <span id={`task-reminder-summary-${task.id}`} className={styles.reminderSummary}>{reminderCopy.noFutureForTask}</span>}
       </div>
 
-        <div className={styles.time} title={getTaskTimeDescription(displayedTask)}>
+        <div className={styles.time} title={timeDescription}>
           <span className={`${styles.clock} ${urgencyClass}`}>{taskClock}</span>
           <span className={styles.status}>{timeStatus}</span>
         </div>
@@ -198,23 +284,31 @@ export function TaskRow({
               type="button"
               onClick={() => onMarkDone(task.id)}
               className={styles.doneAction}
-              aria-label="Mark as done"
+              aria-label={t('plannerText.markDone')}
               aria-describedby={`done-tooltip-${task.id}`}
               data-completing={isCompleting || undefined}
               disabled={isCompleting}
             >
               <CheckIcon size="sm" aria-hidden />
             </button>
-            <span id={`done-tooltip-${task.id}`} role="tooltip" className={styles.doneTooltip}>Mark as done</span>
+            <span id={`done-tooltip-${task.id}`} role="tooltip" className={styles.doneTooltip}>{t('plannerText.markDone')}</span>
           </div>
         )}
 
         <div className={styles.actions}>
         <button
+            ref={reminderButtonRef}
             type="button"
-            onClick={(event) => onEditReminder(task.id, event.currentTarget)}
-            className={styles.pin}
-            aria-label={`Add reminder for ${task.title}`}
+            onClick={(event) => {
+              if (!hasLinkedReminders) onEditReminder(task.id, event.currentTarget);
+              else setReminderPanelOpen((open) => !open);
+            }}
+            className={`${styles.pin} ${styles.reminderButton}`}
+            aria-label={hasLinkedReminders ? reminderCopy.inspectTaskReminders.replace('{{title}}', task.title) : t('reminder.newReminder', { title: task.title })}
+            aria-describedby={hasLinkedReminders ? `task-reminder-summary-${task.id}` : undefined}
+            aria-expanded={hasLinkedReminders ? reminderPanelOpen : undefined}
+            aria-controls={hasLinkedReminders ? `task-reminders-${task.id}` : undefined}
+            data-reminder-state={reminderButtonState}
             disabled={isCompleting || task.status !== 'active'}
         >
           <BellIcon size="sm" aria-hidden />
@@ -224,7 +318,7 @@ export function TaskRow({
             onClick={() => onTogglePin(task.id)}
             className={styles.pin}
             aria-pressed={task.status === 'active' && task.pinned === true}
-            aria-label={`${task.pinned ? 'Unpin' : 'Pin'} ${task.title}`}
+            aria-label={task.pinned ? t('plannerText.unpinTask', { title: task.title }) : t('plannerText.pinTask', { title: task.title })}
             disabled={isCompleting || task.status !== 'active'}
         >
           <PinIcon size="sm" filled={task.pinned === true} aria-hidden />
@@ -233,27 +327,27 @@ export function TaskRow({
             trigger={
               <span className={styles.overflowTrigger}>
             <MoreVerticalIcon size="sm" aria-hidden />
-            <span className="sr-only">Task options</span>
+            <span className="sr-only">{t('plannerText.taskOptions')}</span>
           </span>
             }
             align="right"
             disabled={isCompleting}
             menuClassName={styles.taskMenu}
-            focusFallback={() => document.querySelector<HTMLElement>('[aria-label="Task list"]')}
+            focusFallback={() => document.querySelector<HTMLElement>(`[aria-label="${t('plannerText.taskListResults')}"]`)}
         >
           {!isDeadline && <DropdownItem onClick={() => onResetTimer(task.id)}>
               <RestartIcon size="xs" aria-hidden />
-              Reset timer
+              {t('plannerText.resetTimer')}
             </DropdownItem>}
           {isDeadline && task.status === 'active' && (
             <DropdownItem onClick={() => onEditDeadline(task.id, rowRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]') ?? null)}>
-              Edit deadline
+              {t('plannerText.editDeadline')}
             </DropdownItem>
           )}
           {task.status === 'active' && (
             <DropdownItem onClick={() => onEditReminder(task.id, rowRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]') ?? null)}>
               <BellIcon size="xs" aria-hidden />
-              Add reminder
+              {t('reminder.newReminder')}
             </DropdownItem>
           )}
           <DropdownItem
@@ -262,32 +356,42 @@ export function TaskRow({
           >
             <PinIcon size="xs" filled={task.pinned} aria-hidden />
             <span className={task.pinned ? styles.menuPinned : undefined}>
-              {task.pinned ? 'Unpin task' : 'Pin task'}
+              {task.pinned ? t('plannerText.unpinTaskMenu') : t('plannerText.pinTaskMenu')}
             </span>
           </DropdownItem>
           {task.status === 'done' && (
             <DropdownItem onClick={() => onToggleStatus(task.id)}>
               <RestartIcon size="xs" aria-hidden />
-              Reopen
+              {t('plannerText.reopenTask')}
             </DropdownItem>
           )}
           {task.status !== 'archived' ? (
               <DropdownItem onClick={() => onArchive(task.id)}>
                 <ArchiveIcon size="xs" aria-hidden />
-                Archive task
+                {t('plannerText.archive')}
               </DropdownItem>
           ) : (
               <DropdownItem onClick={() => onRestore(task.id)}>
                 <RestoreIcon size="xs" aria-hidden />
-                Restore task
+                {t('plannerText.unarchiveTask')}
               </DropdownItem>
           )}
           <DropdownItem onClick={() => onDelete(task.id)}>
             <TrashIcon size="xs" aria-hidden />
-            Delete task
+            {t('plannerText.delete')}
           </DropdownItem>
         </Dropdown>
         </div>
+      {hasLinkedReminders && <div id={`task-reminders-${task.id}`} className={styles.reminderPanel} hidden={!reminderPanelOpen} role="group" aria-label={reminderCopy.taskReminderPanel.replace('{{title}}', task.title)}>
+        <ul className={styles.reminderPanelList}>
+          {reminderPresentations.map((presentation) => <li key={presentation.record.id} className={styles.reminderPanelItem}>
+            <span>{presentation.record.title || task.title}</span>
+            <span className={styles.reminderPanelState}>{presentation.eligible ? `${reminderCopy.scheduledFor.replace('{{time}}', formatReminderOccurrence(presentation))} · ${reminderText(i18n.resolvedLanguage ?? i18n.language).reminder[presentation.record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : presentation.record.schedule.cadence]} · ${reminderStatusText(presentation.record, reminderCopy)}` : `${reminderCopy.noFutureForTask} · ${reminderText(i18n.resolvedLanguage ?? i18n.language).reminder[presentation.record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : presentation.record.schedule.cadence]} · ${reminderStatusText(presentation.record, reminderCopy)}`}</span>
+            {isEditableReminder(presentation.record) && <button type="button" onClick={() => { setReminderPanelOpen(false); onEditReminder(task.id, reminderButtonRef.current, presentation.record); }} aria-label={reminderCopy.editTaskReminder.replace('{{title}}', presentation.record.title || task.title)}>{reminderCopy.edit}</button>}
+          </li>)}
+        </ul>
+        <button type="button" className={styles.addAnotherReminder} onClick={() => { setReminderPanelOpen(false); onEditReminder(task.id, reminderButtonRef.current); }}>{reminderCopy.addAnother}</button>
+      </div>}
       </div>
   );
 }

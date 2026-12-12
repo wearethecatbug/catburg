@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import { ChevronDownIcon } from '@/shared';
 import { NumberInput } from './NumberInput';
 import styles from '../AddTaskInput.module.css';
@@ -25,6 +26,7 @@ export function PomodoroSettings({
     onShortBreakMinChange,
     onLongBreakMinChange,
 }: PomodoroSettingsProps) {
+    const { t } = useTranslation();
     const [isExpanded, setIsExpanded] = useState(false);
     const summaryRef = useRef<HTMLButtonElement | null>(null);
     const isRevealingInvalidEditorRef = useRef(false);
@@ -46,7 +48,7 @@ export function PomodoroSettings({
     };
 
     return (
-        <section className={styles.pomodoroSettings} aria-label="Pomodoro settings">
+        <section className={styles.pomodoroSettings} aria-label={t('settingsText.mode.pomodoro')}>
             <button
                 ref={summaryRef}
                 type="button"
@@ -55,7 +57,7 @@ export function PomodoroSettings({
                 aria-controls={editorId}
                 onClick={() => setIsExpanded((current) => !current)}
             >
-                <span>Pomodoro · {workMin} min work · {shortBreakMin} min break · {cycles} sessions</span>
+                <span>{t('settingsText.mode.pomodoro')} · {workMin} {t('timerPresets.minutes').toLowerCase()} · {shortBreakMin} {t('settingsText.mode.shortBreakDuration').toLowerCase()} · {cycles} {t('settingsText.mode.workSessions').toLowerCase()}</span>
                 <ChevronDownIcon size="sm" aria-hidden />
             </button>
 
@@ -70,44 +72,44 @@ export function PomodoroSettings({
                         collapseEditor();
                     }}
                 >
-                    <legend>Pomodoro</legend>
+                    <legend>{t('settingsText.mode.pomodoro')}</legend>
                     <NumberInput
                         id="pomo-work"
-                        label="Work, min"
+                        label={t('settingsText.mode.focusDuration')}
                         value={workMin}
                         onChange={onWorkMinChange}
                         min={1}
                         max={60}
-                        ariaLabel="Work duration in minutes"
+                        ariaLabel={t('settingsText.mode.focusDurationMinutes')}
                     />
                     <NumberInput
                         id="pomo-short-break"
-                        label="Short break, min"
+                        label={t('settingsText.mode.shortBreakDuration')}
                         value={shortBreakMin}
                         onChange={onShortBreakMinChange}
                         min={1}
                         max={30}
-                        ariaLabel="Short break duration in minutes"
+                        ariaLabel={t('settingsText.mode.shortBreakDurationMinutes')}
                     />
                     <NumberInput
                         id="pomo-long-break"
-                        label="Long break, min"
+                        label={t('settingsText.mode.longBreakDuration')}
                         value={longBreakMin}
                         onChange={onLongBreakMinChange}
                         min={1}
                         max={60}
-                        ariaLabel="Long break duration in minutes"
+                        ariaLabel={t('settingsText.mode.longBreakDurationMinutes')}
                     />
                     <NumberInput
                         id="pomo-cycles"
-                        label="Work sessions"
+                        label={t('settingsText.mode.workSessions')}
                         value={cycles}
                         onChange={onCyclesChange}
                         min={1}
                         max={10}
-                        ariaLabel="Work sessions per timer"
+                        ariaLabel={t('settingsText.mode.workSessionsPerTimer')}
                     />
-                    <p>Phase transitions follow Timer Mode settings. Pause stops the current phase. Reset returns to Work 1.</p>
+                    <p>{t('settingsText.mode.pomodoroPhaseHint')}</p>
                 </fieldset>
             </div>
         </section>

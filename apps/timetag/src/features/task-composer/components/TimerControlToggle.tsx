@@ -1,4 +1,5 @@
 import React from 'react';
+import styles from './TimerControlToggle.module.css';
 
 interface TimerControlToggleProps {
     checked: boolean;
@@ -19,21 +20,19 @@ export function TimerControlToggle({
 }: TimerControlToggleProps) {
     return (
         <label
-            className={`flex items-center gap-3 p-2 border border-gray-200 rounded cursor-pointer hover:bg-white transition-colors ${
-                disabled ? 'opacity-50 cursor-not-allowed' : ''
-            }`}
+            className={`${styles.control} ${disabled ? styles.disabled : ''}`}
         >
             <input
                 type="checkbox"
                 checked={checked}
                 onChange={(e) => onChange(e.target.checked)}
                 disabled={disabled}
-                className="w-4 h-4 rounded border-gray-300 accent-blue-600 disabled:cursor-not-allowed"
+                className={styles.input}
                 aria-label={ariaLabel}
             />
-            <div className="flex-1">
-                <span className="text-xs font-medium text-gray-700">{label}</span>
-                <div className="text-xs text-gray-500">{description}</div>
+            <div className={styles.copy}>
+                <span className={styles.label}>{label}</span>
+                <div className={styles.description}>{description}</div>
             </div>
         </label>
     );

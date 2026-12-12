@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useLayoutEffect, useRef, useCallback, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Header } from '@/widgets/header';
 import {
   WorkspaceSwitch,
@@ -13,11 +14,13 @@ import {
   AddTaskInput,
   ReminderEditor,
   RemindersScreen,
-  buildReminderCancellation,
+  buildReminderDeletion,
+  buildReminderEnabled,
+  buildReminderSnooze,
   useLocalAlertDelivery,
   useNotificationPreferences,
 } from '@/features';
-import type { ReminderRecord } from '@/domain/reminder.contract';
+import type { ReminderRecord, ScheduledReminderRecord } from '@/domain/reminder.contract';
 import { generateId } from '@/domain/helpers';
 import { TaskList } from '@/widgets';
 import { useToast, Chip } from '@/shared/ui';
@@ -26,13 +29,21 @@ import { useKeyboardShortcuts } from '@/shared/hooks';
 import { useTasks } from '@/store';
 import { useThemePreference } from '@/features/theme';
 import { useTimeTagAudio } from '@/features/audio/useTimeTagAudio';
+import { getActivePlannerGenerationStrict } from '@/features/data/planner-storage';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
 import { ListChecksIcon, PanelTopIcon } from '@/shared/icons';
+import { reminderText } from '@/features/language/reminderResources';
+import { rebaseReminderEditorSave, sameReminderScheduleIntent } from '@/features/reminders/reminder-editor.model';
+import styles from './TaskListWidget.module.css';
+import { sectionsNavigationText } from './sectionsNavigationResources';
 
 /**
  * Screen assembler for the planner header, navigation, workspace, and feedback.
  */
 export function TaskListWidget() {
+  const { i18n, t } = useTranslation();
+  const reminderCopy = reminderText(i18n.resolvedLanguage ?? i18n.language).reminder;
+  const sectionCopy = sectionsNavigationText(i18n.resolvedLanguage ?? i18n.language);
   const {
     deleteTask,
     deleteSelected,
@@ -70,10 +81,25 @@ export function TaskListWidget() {
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [screen, setScreen] = useState<'tasks' | 'reminders'>('tasks');
   const [isSettingsOpen, setSettingsOpen] = useState(false);
-  const [reminderSession, setReminderSession] = useState<{ reminder?: ReminderRecord; taskId?: string; trigger: HTMLButtonElement | null } | null>(null);
+  const [reminderSession, setReminderSession] = useState<{
+    id: number;
+    reminder?: ReminderRecord;
+    taskId?: string;
+    draftTitle?: string;
+    source: 'composer' | 'tasks' | 'reminders';
+    trigger: HTMLElement | null;
+  } | null>(null);
+  const nextReminderSessionId = useRef(0);
   const [reminderActionError, setReminderActionError] = useState<string | null>(null);
-  const remindersNavRef = useRef<HTMLButtonElement>(null);
   const newReminderRef = useRef<HTMLButtonElement>(null);
+  const pendingReminderFiringReceiptsRef = useRef(new Map<string, {
+    occurrenceId: string;
+    occurredAt: string;
+    snoozeConsumed: boolean;
+    taskId?: string;
+    schedule: ScheduledReminderRecord['schedule'];
+    plannerGeneration: string | null;
+  }>());
   const isSelecting = isExplicitlySelecting || hasSelection;
   const handleSettingsVisibilityChange = useCallback((open: boolean) => {
     setSettingsOpen(open);
@@ -101,7 +127,72 @@ export function TaskListWidget() {
     selectAnimations,
     selectNightShiftLamp,
   } = useThemePreference();
-  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, audio, showToast });
+  const flushPendingReminderFiringReceipts = useCallback(() => {
+    if (persistence.kind !== 'ready') return;
+    let plannerGeneration: string | null;
+    try { plannerGeneration = getActivePlannerGenerationStrict(); } catch { return; }
+    pendingReminderFiringReceiptsRef.current.forEach((receipt, reminderId) => {
+      const current = reminders.find((candidate): candidate is ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === reminderId);
+      // Never revive a deleted/disabled record or carry a receipt across a
+      // relink/reschedule. The expected record below lets the store reject an
+      // intervening external update under its normal generation protocol.
+      if (!current || current.deleted || !current.enabled || receipt.plannerGeneration !== plannerGeneration || current.taskId !== receipt.taskId || !sameReminderScheduleIntent(current.schedule, receipt.schedule)) {
+        pendingReminderFiringReceiptsRef.current.delete(reminderId);
+        return;
+      }
+      if (current.lastFiredOccurrenceId === receipt.occurrenceId) {
+        pendingReminderFiringReceiptsRef.current.delete(reminderId);
+        return;
+      }
+      const currentFiredAt = Date.parse(current.lastFiredAt ?? '');
+      const receiptFiredAt = Date.parse(receipt.occurredAt);
+      // A replacement or peer may already contain a later receipt for the
+      // same schedule. Never move that durable cursor backwards while replaying
+      // a locally queued firing.
+      if (Number.isFinite(currentFiredAt) && (!Number.isFinite(receiptFiredAt) || currentFiredAt >= receiptFiredAt)) {
+        pendingReminderFiringReceiptsRef.current.delete(reminderId);
+        return;
+      }
+      if (current.taskId !== undefined && getTaskById(current.taskId) === undefined) {
+        pendingReminderFiringReceiptsRef.current.delete(reminderId);
+        return;
+      }
+      const saved = saveReminder({
+        ...current,
+        lastFiredOccurrenceId: receipt.occurrenceId,
+        lastFiredAt: receipt.occurredAt,
+        ...(receipt.snoozeConsumed ? { snoozeConsumedOccurrenceId: receipt.occurrenceId } : {}),
+      }, current);
+      if (saved) pendingReminderFiringReceiptsRef.current.delete(reminderId);
+    });
+  }, [getTaskById, persistence.kind, reminders, saveReminder]);
+  useEffect(() => {
+    flushPendingReminderFiringReceipts();
+  }, [flushPendingReminderFiringReceipts]);
+  const recordReminderFired = useCallback((reminderId: string, occurrenceId: string, occurredAt: string, snoozeConsumed: boolean) => {
+    const current = reminders.find((candidate): candidate is ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === reminderId);
+    if (!current || current.deleted || !current.enabled || current.lastFiredOccurrenceId === occurrenceId) return;
+    let plannerGeneration: string | null;
+    // A receipt cannot safely cross an unreadable generation boundary. Normal
+    // unsaved/write states retain it because their active generation remains
+    // readable; otherwise fail closed instead of replaying into a replacement.
+    try { plannerGeneration = getActivePlannerGenerationStrict(); } catch { return; }
+    const existing = pendingReminderFiringReceiptsRef.current.get(reminderId);
+    const existingAt = Date.parse(existing?.occurredAt ?? '');
+    const incomingAt = Date.parse(occurredAt);
+    if (!existing || !Number.isFinite(existingAt) || (Number.isFinite(incomingAt) && incomingAt >= existingAt)) {
+      pendingReminderFiringReceiptsRef.current.set(reminderId, {
+        occurrenceId,
+        occurredAt,
+        snoozeConsumed,
+        ...(current.taskId === undefined ? {} : { taskId: current.taskId }),
+        schedule: current.schedule,
+        plannerGeneration,
+      });
+    }
+    flushPendingReminderFiringReceipts();
+  }, [flushPendingReminderFiringReceipts, reminders]);
+  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, audio, showToast, onReminderFired: recordReminderFired });
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -308,10 +399,17 @@ export function TaskListWidget() {
       }
       restorePinned?.(restoredIds);
     };
-    const subject = receipt.targets.length === 1 ? `“${receipt.targets[0].title}”` : `${receipt.targets.length} tasks`;
+    const subject = receipt.targets.length === 1
+      ? t('toast.taskTitle', { title: receipt.targets[0].title })
+      : t('toast.taskCount', { count: receipt.targets.length });
+    const destination = status === 'done'
+      ? t('toast.completed')
+      : status === 'archived'
+        ? t('toast.archived')
+        : t('toast.active');
     const actions = status === 'done' && (viewCompletedGroup || receipt.targets.length === 1)
       ? [{
-        label: 'View Done',
+        label: t('toast.viewCompleted'),
         emphasis: 'quiet' as const,
         onClick: () => {
           setScreen('tasks');
@@ -336,21 +434,21 @@ export function TaskListWidget() {
         isAvailable: viewCompletedGroup
           ? undefined
           : () => getTaskById(receipt.targets[0].id)?.status === 'done',
-        unavailableMessage: 'Task is no longer in Done.',
+        unavailableMessage: t('toast.noLongerCompleted'),
       }, {
-        label: 'Undo',
+        label: t('toast.undo'),
         emphasis: 'primary' as const,
         onClick: undoLifecycle,
         isAvailable: receipt.isAvailable,
       }]
       : [{
-        label: 'Undo',
+        label: t('toast.undo'),
         emphasis: 'primary' as const,
         onClick: undoLifecycle,
         isAvailable: receipt.isAvailable,
       }];
     const showReceipt = () => {
-      showToast(`${subject} moved to ${status === 'done' ? 'Done' : status === 'archived' ? 'Archived' : 'Active'}`, actions);
+      showToast(t('toast.movedTo', { subject, status: destination }), actions);
     };
     if (toastDelayMs > 0) {
       const timer = window.setTimeout(() => {
@@ -364,7 +462,7 @@ export function TaskListWidget() {
       showReceipt();
     }
     return true;
-  }, [cancelDelayedDoneToasts, captureCompactAnchor, clearCompactAnchor, getTaskById, showToast, transitionTasks, viewTaskById, viewTaskGroup]);
+  }, [cancelDelayedDoneToasts, captureCompactAnchor, clearCompactAnchor, getTaskById, showToast, t, transitionTasks, viewTaskById, viewTaskGroup]);
   const completeRow = useCallback((id: string, exitDelayMs: number) => (
     reportLifecycle([id], 'done', false, exitDelayMs)
   ), [reportLifecycle]);
@@ -373,8 +471,8 @@ export function TaskListWidget() {
     if (task) reportLifecycle([id], task.status === 'active' ? 'done' : 'active');
   }, [reportLifecycle, state.tasks]);
   const handlePinChange = useCallback((change: PinChange) => {
-    showToast(change.pinned ? 'Task pinned' : 'Task unpinned', { label: 'Undo', emphasis: 'primary', onClick: change.undo, isAvailable: change.isUndoAvailable, unavailableMessage: 'Task changed. Undo is no longer available.' });
-  }, [showToast]);
+    showToast(change.pinned ? t('toast.taskPinned') : t('toast.taskUnpinned'), { label: t('toast.undo'), emphasis: 'primary', onClick: change.undo, isAvailable: change.isUndoAvailable, unavailableMessage: t('toast.actionCannotUndo') });
+  }, [showToast, t]);
   const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, getTaskById, handlePinChange);
   pinnedControllerRef.current = pinnedTasks;
   const hasExpandedPinnedTasks = !pinnedTasks.collapsed && pinnedTasks.pinnedTasks.length > 0;
@@ -402,16 +500,16 @@ export function TaskListWidget() {
       const undo = deleteTask(id);
       if (undo) {
         if (!getTaskById(id)) cancelDelayedDoneToasts([id]);
-        showToast(title ? `“${title}” deleted` : 'Task deleted', {
-          label: 'Undo',
+        showToast(title ? t('toast.taskDeletedNamed', { title }) : t('toast.taskDeleted'), {
+          label: t('toast.undo'),
           emphasis: 'primary',
           onClick: () => { if (undo.undo()) restorePinned?.([id]); },
           isAvailable: undo.isAvailable,
-          unavailableMessage: 'Task deleted. Undo unavailable after saved tasks changed.',
+          unavailableMessage: t('toast.deletedCannotUndo'),
         });
       }
     },
-    [cancelDelayedDoneToasts, deleteTask, getTaskById, showToast],
+    [cancelDelayedDoneToasts, deleteTask, getTaskById, showToast, t],
   );
 
   const handleDeleteSelected = useCallback(() => {
@@ -423,15 +521,15 @@ export function TaskListWidget() {
     setIsExplicitlySelecting(false);
     if (undo) {
       cancelDelayedDoneToasts(ids.filter((id) => !getTaskById(id)));
-      showToast('Tasks deleted', {
-        label: 'Undo',
+      showToast(t('toast.tasksDeleted'), {
+        label: t('toast.undo'),
         emphasis: 'primary',
         onClick: () => { if (undo.undo()) restorePinned?.(ids); },
         isAvailable: undo.isAvailable,
-        unavailableMessage: 'Tasks deleted. Undo unavailable after saved tasks changed.',
+        unavailableMessage: t('toast.tasksDeletedCannotUndo'),
       });
     }
-  }, [cancelDelayedDoneToasts, deleteSelected, getSelectedVisibleTaskIds, getTaskById, hasSelection, showToast]);
+  }, [cancelDelayedDoneToasts, deleteSelected, getSelectedVisibleTaskIds, getTaskById, hasSelection, showToast, t]);
   const selectedStatus = state.filter.status;
   const handleBulkDone = useCallback(() => {
     reportLifecycle(getSelectedVisibleTaskIds('active'), 'done', true);
@@ -461,40 +559,106 @@ export function TaskListWidget() {
   const returnSelectFocus = useCallback(() => {
     selectModeButtonRef.current?.focus({ preventScroll: true });
   }, []);
-  const openReminderEditor = useCallback((taskId?: string, trigger: HTMLButtonElement | null = null, reminder?: ReminderRecord) => {
+  const focusOpenReminderEditor = useCallback((sessionId: number) => {
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLInputElement>(`#reminder-editor-${sessionId} input[name="reminder-title"]`)?.focus({ preventScroll: true });
+    });
+  }, []);
+  const openReminderEditor = useCallback((taskId?: string, trigger: HTMLElement | null = null, reminder?: ReminderRecord) => {
     const task = taskId === undefined ? undefined : getTaskById(taskId);
     if (taskId !== undefined && (!task || task.status !== 'active')) return;
+    // An editor can contain unsaved schedule changes. Do not replace it from
+    // another bell/edit action: that could bind its local state to a different
+    // reminder before it is saved.
+    if (reminderSession) {
+      focusOpenReminderEditor(reminderSession.id);
+      return;
+    }
     setReminderActionError(null);
-    setReminderSession({ ...(reminder !== undefined ? { reminder } : {}), ...(taskId !== undefined ? { taskId } : {}), trigger });
-  }, [getTaskById]);
+    setReminderSession({
+      id: nextReminderSessionId.current += 1,
+      source: screen === 'reminders' ? 'reminders' : 'tasks',
+      ...(reminder !== undefined ? { reminder } : {}),
+      ...(taskId !== undefined ? { taskId } : {}),
+      trigger,
+    });
+  }, [focusOpenReminderEditor, getTaskById, reminderSession, screen]);
   const closeReminderEditor = useCallback(() => {
     const trigger = reminderSession?.trigger;
+    const wasComposer = reminderSession?.source === 'composer';
     setReminderSession(null);
+    if (wasComposer) return;
     requestAnimationFrame(() => {
-      if (trigger?.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
-      else if (screen === 'reminders') remindersNavRef.current?.focus({ preventScroll: true });
+      if (trigger?.isConnected && !(trigger instanceof HTMLButtonElement && trigger.disabled)) trigger.focus({ preventScroll: true });
+      else if (screen === 'reminders' && newReminderRef.current?.isConnected && !newReminderRef.current.disabled) newReminderRef.current.focus({ preventScroll: true });
       else listResultRef.current?.focus({ preventScroll: true });
     });
   }, [reminderSession, screen]);
-  const saveReminderFromEditor = useCallback((record: ReminderRecord) => {
+  const saveReminderFromEditor = useCallback((record: ReminderRecord, preservesDeliveryReceipt = false) => {
     const session = reminderSession;
     if (persistence.kind !== 'ready') return false;
     if (record.taskId !== undefined && getTaskById(record.taskId)?.status !== 'active') return false;
-    return saveReminder(record, session?.reminder ?? null);
-  }, [getTaskById, persistence.kind, reminderSession, saveReminder]);
-  const cancelReminder = useCallback((record: ReminderRecord, trigger: HTMLButtonElement) => {
+    const expected = session?.reminder ?? null;
+    const current = record.kind === 'scheduled'
+      ? reminders.find((candidate): candidate is typeof record => candidate.kind === 'scheduled' && candidate.id === record.id)
+      : undefined;
+    if (record.kind === 'scheduled' && expected?.kind === 'scheduled' && current) {
+      const rebased = rebaseReminderEditorSave(record, expected, current, preservesDeliveryReceipt);
+      if (rebased) return saveReminder(rebased.record, rebased.expected);
+    }
+    return saveReminder(record, expected);
+  }, [getTaskById, persistence.kind, reminderSession, reminders, saveReminder]);
+  const reminderEditor = reminderSession ? (
+    <ReminderEditor
+      key={reminderSession.id}
+      formId={`reminder-editor-${reminderSession.id}`}
+      variant={reminderSession.source === 'composer' ? 'composer' : 'inline'}
+      taskLinkLocked={reminderSession.source === 'tasks' && reminderSession.taskId !== undefined}
+      reminder={reminderSession.reminder}
+      taskId={reminderSession.taskId}
+      taskTitle={reminderSession.taskId === undefined ? reminderSession.draftTitle : getTaskById(reminderSession.taskId)?.title}
+      tasks={state.tasks.filter((task) => task.status === 'active').map((task) => ({ id: task.id, title: task.title }))}
+      onSave={saveReminderFromEditor}
+      onClose={closeReminderEditor}
+    />
+  ) : null;
+  const setReminderEnabled = useCallback((record: ReminderRecord, enabled: boolean, trigger: HTMLInputElement) => {
     if (record.kind !== 'scheduled') return;
     const current = reminders.find((candidate) => candidate.id === record.id);
     if (!current || current.kind !== 'scheduled') return;
-    const saved = persistence.kind === 'ready' && saveReminder(buildReminderCancellation(current, new Date().toISOString(), generateId()), current);
-    if (!saved) setReminderActionError('Cancellation could not be saved locally. Check the reminder and try again.');
+    const next = buildReminderEnabled(current, enabled, new Date().toISOString(), generateId());
+    const saved = next !== null && persistence.kind === 'ready' && saveReminder(next, current);
+    if (!saved) setReminderActionError(enabled ? reminderCopy.saveFailed : reminderCopy.cancellationSaveFailed);
     else setReminderActionError(null);
-    requestAnimationFrame(() => {
-      if (saved && trigger.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
-      else newReminderRef.current?.focus({ preventScroll: true });
-    });
-  }, [persistence.kind, reminders, saveReminder]);
+    requestAnimationFrame(() => { if (trigger.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true }); });
+  }, [persistence.kind, reminderCopy.cancellationSaveFailed, reminderCopy.saveFailed, reminders, saveReminder]);
+  const deleteReminder = useCallback((record: ReminderRecord, trigger: HTMLButtonElement) => {
+    if (record.kind !== 'scheduled') return;
+    const current = reminders.find((candidate) => candidate.id === record.id);
+    if (!current || current.kind !== 'scheduled') return;
+    const saved = persistence.kind === 'ready' && saveReminder(buildReminderDeletion(current, new Date().toISOString(), generateId()), current);
+    if (!saved) setReminderActionError(reminderCopy.cancellationSaveFailed);
+    else {
+      setReminderActionError(null);
+      setReminderSession((session) => session?.source === 'reminders' && session.reminder?.id === record.id ? null : session);
+    }
+    requestAnimationFrame(() => { if (saved) newReminderRef.current?.focus({ preventScroll: true }); else if (trigger.isConnected) trigger.focus({ preventScroll: true }); });
+  }, [persistence.kind, reminderCopy.cancellationSaveFailed, reminders, saveReminder]);
+  const snoozeReminder = useCallback((record: ReminderRecord, trigger: HTMLButtonElement) => {
+    if (record.kind !== 'scheduled') return;
+    const current = reminders.find((candidate) => candidate.id === record.id);
+    if (!current || current.kind !== 'scheduled') return;
+    const saved = persistence.kind === 'ready' && saveReminder(buildReminderSnooze(current, new Date().toISOString(), generateId()), current);
+    if (!saved) setReminderActionError(reminderCopy.saveFailed);
+    else setReminderActionError(null);
+    requestAnimationFrame(() => { if (trigger.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true }); });
+  }, [persistence.kind, reminderCopy.saveFailed, reminders, saveReminder]);
   const visibleCount = Math.min(filteredTasks.length, state.visibleTaskCount ?? 10);
+  const currentStatusLabel = state.filter.status === 'done'
+    ? t('plannerText.done')
+    : state.filter.status === 'archived'
+      ? t('plannerText.archived')
+      : t('plannerText.active');
   const allVisibleSelected = visibleCount > 0 && state.selectedIds.size === visibleCount;
 
   const disableApproachingRed = () => {
@@ -504,12 +668,23 @@ export function TaskListWidget() {
   };
 
   const handleReload = () => {
-    if (persistence.kind !== 'ready' && !window.confirm('Reloading saved tasks will discard unsaved tasks in this tab. Continue?')) return;
+    if (persistence.kind !== 'ready' && !window.confirm(t('plannerText.reloadStorageConfirm'))) return;
     reloadPersistedTasks();
   };
 
+  const selectScreen = useCallback((nextScreen: 'tasks' | 'reminders') => {
+    // Each screen owns its inline editor. Navigation explicitly cancels the
+    // local draft rather than moving it to another host.
+    setReminderSession(null);
+    setScreen(nextScreen);
+    requestAnimationFrame(() => {
+      if (nextScreen === 'reminders') contentRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+      else listResultRef.current?.focus({ preventScroll: true });
+    });
+  }, []);
+
   return (
-    <div ref={shellRef} className="timetag-shell flex flex-col h-screen bg-gray-100" data-theme={theme} data-density={density} data-motion={animations === 'off' ? 'reduced' : undefined} data-settings-open={isSettingsOpen || undefined}>
+    <div ref={shellRef} className={`${styles.scope} timetag-shell flex flex-col h-screen bg-gray-100`} data-theme={theme} data-density={density} data-motion={animations === 'off' ? 'reduced' : undefined} data-settings-open={isSettingsOpen || undefined} data-reminders-view={screen === 'reminders' && !isSettingsOpen || undefined} data-feedback-active={toasts.length > 0 || undefined}>
       <Header
         audio={audio}
         appearance={appearance}
@@ -535,27 +710,33 @@ export function TaskListWidget() {
         onNotificationPreferencesChange={updateNotificationPreferences}
         onSettingsVisibilityChange={handleSettingsVisibilityChange}
       >
-        <nav className="timetag-navigation-shell" aria-label="Task navigation">
-          <section className="timetag-navigation-reminders" aria-label="Planner sections">
+        <nav className={`${styles.sectionNavigation} timetag-navigation-shell`} aria-label={sectionCopy.navigationLabel}>
+          <div className={styles.sectionControls}>
             <button
-              ref={remindersNavRef}
               type="button"
-              className="timetag-task-toolbar-control"
-              aria-current={screen === 'reminders' ? 'page' : undefined}
-              onClick={() => {
-                setScreen('reminders');
-                requestAnimationFrame(() => contentRef.current?.scrollTo({ top: 0, behavior: 'auto' }));
-              }}
+              className={styles.sectionControl}
+              aria-current={screen === 'tasks' ? 'page' : undefined}
+              onClick={() => selectScreen('tasks')}
             >
-              Reminders
+              {sectionCopy.tasks}
             </button>
-          </section>
-          {screen === 'tasks' && <section className="timetag-navigation-workspaces" aria-label="Workspaces">
-            <WorkspaceSwitch />
-          </section>}
-          {screen === 'tasks' && <section className="timetag-navigation-statuses" aria-label="Task status">
-            <StatusFilters />
-          </section>}
+            <button
+              type="button"
+              className={styles.sectionControl}
+              aria-current={screen === 'reminders' ? 'page' : undefined}
+              onClick={() => selectScreen('reminders')}
+            >
+              {reminderCopy.screenTitle}
+            </button>
+          </div>
+          {screen === 'tasks' && <div className={styles.taskContext} aria-label={sectionCopy.taskControls}>
+            <section className="timetag-navigation-workspaces" aria-label={t('settings.sections.workspaces')}>
+              <WorkspaceSwitch />
+            </section>
+            <section className="timetag-navigation-statuses" aria-label={t('plannerText.taskStatus')}>
+              <StatusFilters />
+            </section>
+          </div>}
         </nav>
       </Header>
       <div ref={contentRef} className="timetag-content" hidden={isSettingsOpen} aria-hidden={isSettingsOpen} inert={isSettingsOpen}>
@@ -565,16 +746,16 @@ export function TaskListWidget() {
           <div className="mt-2 flex gap-2">
             {persistence.kind !== 'unsupported' && !(persistence.kind === 'unsaved' && persistence.reason === 'replace') && (
               <button type="button" onClick={retryPersistence} className="rounded border border-amber-500 px-2 py-1 font-medium">
-                {persistence.kind === 'unsaved' && persistence.reason === 'invalid' ? 'Check storage again' : 'Retry save'}
+                {persistence.kind === 'unsaved' && persistence.reason === 'invalid' ? t('plannerText.checkStorage') : t('plannerText.retryStorage')}
               </button>
             )}
             {persistence.kind === 'unsaved' && (persistence.reason === 'invalid' || persistence.reason === 'replace') && (
               <button type="button" onClick={recoverPersistedTasks} className="rounded border border-amber-500 px-2 py-1 font-medium">
-                Recover storage
+                {t('plannerText.recoverStorage')}
               </button>
             )}
             <button type="button" onClick={handleReload} className="rounded border border-amber-500 px-2 py-1 font-medium">
-              Reload saved tasks
+              {t('plannerText.reloadStorage')}
             </button>
           </div>
           </section>
@@ -587,31 +768,62 @@ export function TaskListWidget() {
             taskTitle={(taskId) => taskId === undefined ? undefined : getTaskById(taskId)?.title}
             taskIsActive={(taskId) => taskId === undefined || getTaskById(taskId)?.status === 'active'}
             newReminderRef={newReminderRef}
+            editor={reminderSession?.source === 'reminders'
+              ? { content: reminderEditor, ...(reminderSession.reminder ? { recordId: reminderSession.reminder.id } : {}) }
+              : undefined}
             onCreate={() => openReminderEditor(undefined, newReminderRef.current)}
             onEdit={(record, trigger) => openReminderEditor(record.taskId, trigger, record)}
-            onCancel={cancelReminder}
+            onToggle={setReminderEnabled}
+            onDelete={deleteReminder}
+            onSnooze={snoozeReminder}
             onBack={() => {
-              setScreen('tasks');
-              requestAnimationFrame(() => listResultRef.current?.focus({ preventScroll: true }));
+              selectScreen('tasks');
             }}
           />
         ) : null}
         <main ref={workspaceRef} className="timetag-workspace bg-white" hidden={screen !== 'tasks'} aria-hidden={screen !== 'tasks'}>
-        <section className="timetag-list-slot" aria-label="Task list" tabIndex={-1}>
-          <h2 className="sr-only">Your tasks</h2>
+        <section className="timetag-list-slot" aria-label={t('plannerText.taskList')} tabIndex={-1}>
           {/* List Controls + Composer area */}
           <div className={`timetag-list-controls py-4 space-y-3 bg-white border-b border-gray-200${hasExpandedPinnedTasks ? ' timetag-list-controls--list-track' : ''}`}>
             {/* Add Task Input (Composer) */}
             <div className="timetag-composer-slot">
-              <AddTaskInput ref={addInputRef} defaultDurationMin={defaultDurationMin} autoStartNewTasks={autoStartNewTasks} timerModePreferences={timerModePreferences} timerPresetSettings={timerPresetSettings} />
+              <AddTaskInput
+                ref={addInputRef}
+                defaultDurationMin={defaultDurationMin}
+                autoStartNewTasks={autoStartNewTasks}
+                timerModePreferences={timerModePreferences}
+                timerPresetSettings={timerPresetSettings}
+                reminderEditorOpen={reminderSession?.source === 'composer'}
+                renderReminderEditor={(modeSelector) => reminderSession?.source === 'composer' && reminderEditor
+                  ? React.cloneElement(reminderEditor, { composerModeControl: modeSelector })
+                  : null}
+                onReminderModeChange={(active, titleDraft) => {
+                  if (!active) {
+                    if (reminderSession?.source === 'composer') setReminderSession(null);
+                    return true;
+                  }
+                  if (reminderSession) {
+                    focusOpenReminderEditor(reminderSession.id);
+                    return false;
+                  }
+                  setReminderActionError(null);
+                  setReminderSession({
+                    id: nextReminderSessionId.current += 1,
+                    source: 'composer',
+                    draftTitle: titleDraft,
+                    trigger: addInputRef.current,
+                  });
+                  return true;
+                }}
+              />
             </div>
 
             {/* Search + Tools Row */}
-            <div className="timetag-task-toolbar">
+            <div className={`${styles.toolbar} timetag-task-toolbar`}>
               <div className="timetag-task-toolbar-search">
                 <SearchInput ref={searchInputRef} />
               </div>
-              <div className="timetag-task-toolbar-actions">
+              <div className={styles.actionGroup} role="group" aria-label={t('toolbar.taskTools')}>
                 <SortDropdown />
                 <FilterDropdown
                   isOpen={isFilterOpen}
@@ -627,9 +839,10 @@ export function TaskListWidget() {
                   className="timetag-task-toolbar-control timetag-task-select"
                 >
                   <ListChecksIcon size="sm" aria-hidden />
-                  Select
+                  {t('toolbar.select')}
                 </button>
-                <div className="timetag-pinned-toggle-wrap">
+              </div>
+              <div className={`${styles.pinned} timetag-pinned-toggle-wrap`}>
                   <button
                     ref={pinnedToggleRef}
                     type="button"
@@ -640,20 +853,17 @@ export function TaskListWidget() {
                     onClick={togglePinnedPanel}
                   >
                     <PanelTopIcon size="xs" aria-hidden />
-                    <span>Pinned · {pinnedTasks.pinnedTasks.length}</span>
+                    <span>{t('toolbar.pinned')} · {pinnedTasks.pinnedTasks.length}</span>
                   </button>
-                  <span id="timetag-pinned-toggle-tip" className="timetag-pinned-toggle-tip" role="tooltip" lang="en">
-                    Show or hide pinned tasks
+                  <span id="timetag-pinned-toggle-tip" className="timetag-pinned-toggle-tip" role="tooltip">
+                    {t('toolbar.showOrHidePinned')}
                   </span>
                 </div>
-
-                {/* AR Chip */}
-                {state.filter.approachingRed.enabled && (
-                  <Chip onRemove={disableApproachingRed} className="timetag-filter-chip">
-                    AR {state.filter.approachingRed.windowMinutes}m
-                  </Chip>
-                )}
-              </div>
+              {state.filter.approachingRed.enabled && (
+                <Chip onRemove={disableApproachingRed} className="timetag-filter-chip">
+                  AR {state.filter.approachingRed.windowMinutes}m
+                </Chip>
+              )}
             </div>
             <InlineFilterPanel
               isOpen={isFilterOpen}
@@ -695,6 +905,10 @@ export function TaskListWidget() {
 
             {/* Task List */}
             <div className="timetag-task-results">
+              <div className="timetag-list-heading">
+                <h2>{t('plannerText.yourTasks')}</h2>
+                <p>{filteredTasks.length} · {currentStatusLabel}</p>
+              </div>
               <TaskList
                 resultRef={listResultRef}
                 onDeleteTask={handleDeleteTask}
@@ -703,7 +917,8 @@ export function TaskListWidget() {
                 onMarkDone={completeRow}
                 animationsEnabled={animations === 'on'}
                 onRegisterPendingDoneCancellation={registerPendingDoneCancellation}
-                onEditReminder={(id, trigger) => openReminderEditor(id, trigger)}
+                onEditReminder={(id, trigger, reminder) => openReminderEditor(id, trigger, reminder)}
+                reminderEditor={reminderSession?.taskId && reminderSession.source === 'tasks' ? { taskId: reminderSession.taskId, content: reminderEditor } : null}
                 isSelecting={isSelecting}
               />
             </div>
@@ -713,15 +928,6 @@ export function TaskListWidget() {
       </div>
 
       <ToastContainer toasts={toasts} onRemove={removeToast} />
-      {reminderSession && (
-        <ReminderEditor
-          reminder={reminderSession.reminder}
-          taskId={reminderSession.taskId}
-          taskTitle={reminderSession.taskId === undefined ? undefined : getTaskById(reminderSession.taskId)?.title}
-          onSave={saveReminderFromEditor}
-          onClose={closeReminderEditor}
-        />
-      )}
     </div>
   );
 }

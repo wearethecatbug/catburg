@@ -1,6 +1,7 @@
 import type { Reminder } from './task.types';
 
-export type ReminderCadence = 'once' | 'daily' | 'weekly';
+export type ReminderCadence = 'once' | 'daily' | 'weekly' | 'monthly' | 'monthly-last-day' | 'yearly';
+export type MissingDatePolicy = 'skip' | 'last-day';
 export type ReminderRemoteState = 'pending' | 'active' | 'cancelled' | 'failed' | 'already-delivered';
 export type ReminderOperation =
   | 'create'
@@ -19,6 +20,10 @@ export interface ReminderSchedule {
   localDate: string;
   localTime: string;
   timeZone: string;
+  /** Original user-selected day. It remains stable while a shortened month is clamped. */
+  anchorDate?: string;
+  /** Missing calendar dates skip by default. The explicit alternative is the last day of that month. */
+  missingDatePolicy?: MissingDatePolicy;
   /** The exact next instant chosen for this wall-clock schedule. */
   nextOccurrenceAt: string;
 }
@@ -46,10 +51,85 @@ function localInstant(date: string, time: string, timeZone: string): number | nu
   }
   return null; // DST gap has no matching local instant; caller rejects it.
 }
+function validLocalTime(time: string): boolean {
+  if (!/^\d{2}:\d{2}$/.test(time)) return false;
+  const [hour, minute] = time.split(':').map(Number);
+  return Number.isFinite(hour) && Number.isFinite(minute) && hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+}
+function validTimeZone(timeZone: string): boolean {
+  try {
+    zoneParts(0, timeZone);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function addCalendarDays(date: string, days: number): string { const [year, month, day] = date.split('-').map(Number); const result = new Date(Date.UTC(year, month - 1, day + days)); return result.toISOString().slice(0, 10); }
+
+export function parseCalendarDate(date: string): { year: number; month: number; day: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return null;
+  const [, yearText, monthText, dayText] = match;
+  const year = Number(yearText); const month = Number(monthText); const day = Number(dayText);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day ? { year, month, day } : null;
+}
+function formatCalendarDate(year: number, month: number, day: number) { return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`; }
+function lastCalendarDay(year: number, month: number) { return new Date(Date.UTC(year, month, 0)).getUTCDate(); }
+function isCalendarCadence(cadence: ReminderCadence) { return cadence === 'monthly' || cadence === 'monthly-last-day' || cadence === 'yearly'; }
+
+function occurrenceDate(cadence: ReminderCadence, anchorDate: string, year: number, month: number, policy: MissingDatePolicy): string | null {
+  const anchor = parseCalendarDate(anchorDate);
+  if (!anchor) return null;
+  const lastDay = lastCalendarDay(year, month);
+  if (cadence === 'monthly-last-day') return formatCalendarDate(year, month, lastDay);
+  const requestedDay = anchor.day;
+  if (requestedDay <= lastDay) return formatCalendarDate(year, month, requestedDay);
+  return policy === 'last-day' ? formatCalendarDate(year, month, lastDay) : null;
+}
+
+function nextCalendarOccurrence(schedule: ReminderSchedule, now: number): ReminderSchedule | null {
+  const anchorDate = schedule.anchorDate ?? schedule.localDate;
+  const currentDate = parseCalendarDate(schedule.localDate);
+  const anchor = parseCalendarDate(anchorDate);
+  if (!currentDate || !anchor) return null;
+  const policy = schedule.missingDatePolicy ?? 'skip';
+  let year = currentDate.year;
+  let month = currentDate.month;
+  for (let attempts = 0; attempts < 4800; attempts += 1) {
+    const candidateMonth = schedule.cadence === 'yearly' ? anchor.month : month;
+    const localDate = occurrenceDate(schedule.cadence, anchorDate, year, candidateMonth, policy);
+    const persisted = Date.parse(schedule.nextOccurrenceAt);
+    if (localDate === schedule.localDate && Number.isFinite(persisted) && persisted > now) {
+      try {
+        const actual = zoneParts(persisted, schedule.timeZone);
+        // A valid later fallback-fold instant is deliberately retained, but
+        // only for the anchor-derived calendar date and selected wall time.
+        if (actual.date === schedule.localDate && actual.time === schedule.localTime) return schedule;
+      } catch {
+        return null;
+      }
+    }
+    const candidate = localDate === null ? null : localInstant(localDate, schedule.localTime, schedule.timeZone);
+    if (localDate !== null && candidate !== null && candidate > now) return {
+      ...schedule,
+      localDate,
+      anchorDate,
+      ...(schedule.cadence === 'monthly-last-day' ? {} : { missingDatePolicy: policy }),
+      nextOccurrenceAt: new Date(candidate).toISOString(),
+    };
+    if (schedule.cadence === 'yearly') year += 1;
+    else { month += 1; if (month > 12) { month = 1; year += 1; } }
+  }
+  return null;
+}
 export function nextFutureOccurrence(schedule: ReminderSchedule, nowIso: string): ReminderSchedule | null {
   const now = Date.parse(nowIso); if (!Number.isFinite(now)) return null;
   if (schedule.cadence === 'once') return Date.parse(schedule.nextOccurrenceAt) > now ? schedule : null;
+  // Calendar schedules must validate the persisted wall date against their
+  // immutable anchor too.  A future ISO instant alone is not sufficient:
+  // clamped/skip rules may otherwise silently change the selected ordinal.
+  if (isCalendarCadence(schedule.cadence)) return nextCalendarOccurrence(schedule, now);
   // A persisted instant can deliberately be the later occurrence in a fall-back
   // fold. Retain that exact choice while it is still future; localInstant() is
   // only used when selecting a new recurring occurrence.
@@ -65,10 +145,24 @@ export function nextFutureOccurrence(schedule: ReminderSchedule, nowIso: string)
   let localDate = schedule.localDate;
   let candidate = localInstant(localDate, schedule.localTime, schedule.timeZone);
   const step = schedule.cadence === 'daily' ? 1 : 7;
-  if (candidate !== null && candidate <= now) {
+  if (candidate === null || candidate <= now) {
     // A local calendar day is 23 or 25 hours around DST. Start conservatively,
     // then walk local dates so a fall-back day cannot skip an eligible occurrence.
-    const missed = Math.max(1, Math.floor((now - candidate) / (step * 86_400_000)));
+    // A historical spring-forward gap has no instant to subtract from `now`.
+    // Compare calendar days in the selected zone instead: UTC midnight can be
+    // one local day ahead in negative offsets (for example America/Nuuk).
+    let missed: number;
+    if (candidate === null) {
+      const anchorDay = Date.parse(`${localDate}T00:00:00.000Z`);
+      try {
+        const zonedToday = Date.parse(`${zoneParts(now, schedule.timeZone).date}T00:00:00.000Z`);
+        missed = Math.max(1, Math.floor((zonedToday - anchorDay) / (step * 86_400_000)));
+      } catch {
+        return null;
+      }
+    } else {
+      missed = Math.max(1, Math.floor((now - candidate) / (step * 86_400_000)));
+    }
     localDate = addCalendarDays(localDate, missed * step);
     candidate = localInstant(localDate, schedule.localTime, schedule.timeZone);
   }
@@ -88,15 +182,47 @@ export function nextFutureOccurrence(schedule: ReminderSchedule, nowIso: string)
  * letting a UI caller manufacture an ISO instant in the browser's zone.
  */
 export function buildReminderSchedule(
-  input: Pick<ReminderSchedule, 'cadence' | 'localDate' | 'localTime' | 'timeZone'>,
+  input: Pick<ReminderSchedule, 'cadence' | 'localDate' | 'localTime' | 'timeZone' | 'missingDatePolicy' | 'anchorDate'>,
   nowIso = new Date().toISOString(),
 ): ReminderSchedule | null {
   const { cadence, localDate, localTime, timeZone } = input;
-  if (!['once', 'daily', 'weekly'].includes(cadence)) return null;
-  const instant = localInstant(localDate, localTime, timeZone);
-  if (instant === null) return null;
-  const schedule: ReminderSchedule = { cadence, localDate, localTime, timeZone, nextOccurrenceAt: new Date(instant).toISOString() };
+  if (!['once', 'daily', 'weekly', 'monthly', 'monthly-last-day', 'yearly'].includes(cadence)) return null;
+  const calendar = isCalendarCadence(cadence);
+  const anchorDate = calendar ? input.anchorDate ?? localDate : undefined;
+  if (anchorDate !== undefined && !parseCalendarDate(anchorDate)) return null;
+  if (!parseCalendarDate(localDate) || !validLocalTime(localTime) || !validTimeZone(timeZone)) return null;
+  const initialDate = cadence === 'monthly-last-day'
+    ? (() => { const parsed = parseCalendarDate(localDate); return parsed ? formatCalendarDate(parsed.year, parsed.month, lastCalendarDay(parsed.year, parsed.month)) : localDate; })()
+    : localDate;
+  const initialInstant = localInstant(initialDate, localTime, timeZone);
+  // A one-time reminder has no later opportunity when its selected local time
+  // does not exist. Recurrences, however, may legitimately use a historical
+  // spring-forward gap as their anchor: nextFutureOccurrence() walks to the
+  // next real wall-clock occurrence under the selected cadence.
+  if (initialInstant === null && cadence === 'once') return null;
+  const schedule: ReminderSchedule = {
+    cadence,
+    localDate: initialDate,
+    localTime,
+    timeZone,
+    ...(anchorDate === undefined ? {} : { anchorDate }),
+    ...(calendar && cadence !== 'monthly-last-day' ? { missingDatePolicy: input.missingDatePolicy ?? 'skip' } : {}),
+    // The sentinel is never persisted for a recurrence: nextFutureOccurrence
+    // replaces it with an actual future instant, or rejects an invalid input.
+    nextOccurrenceAt: initialInstant === null ? nowIso : new Date(initialInstant).toISOString(),
+  };
   return nextFutureOccurrence(schedule, nowIso);
+}
+
+/** Previewed occurrences use the same timezone and calendar rules as delivery. */
+export function previewFutureOccurrences(schedule: ReminderSchedule, nowIso: string, count = 3): ReminderSchedule[] {
+  const preview: ReminderSchedule[] = [];
+  let current = nextFutureOccurrence(schedule, nowIso);
+  while (current && preview.length < count) {
+    preview.push(current);
+    current = current.cadence === 'once' ? null : nextFutureOccurrence(current, new Date(Date.parse(current.nextOccurrenceAt) + 1).toISOString());
+  }
+  return preview;
 }
 
 export interface ReminderRemote {
@@ -113,8 +239,20 @@ export interface ReminderRemote {
 
 export interface ScheduledReminderRecord {
   id: string;
+  /** User-facing copy for an independent reminder. Older records omit it. */
+  title?: string;
   taskId?: string;
   enabled: boolean;
+  /** A local one-occurrence deferral. It never changes the recurring anchor. */
+  snoozedUntil?: string;
+  /** Persisted open-tab receipt, used to avoid replaying an occurrence after reload. */
+  lastFiredOccurrenceId?: string;
+  lastFiredAt?: string;
+  /** One snooze is available per observed occurrence. */
+  snoozedForOccurrenceId?: string;
+  snoozeConsumedOccurrenceId?: string;
+  /** A cancellation tombstone kept only until a real transport can reconcile it. */
+  deleted?: boolean;
   kind: 'scheduled';
   schedule: ReminderSchedule;
   remote: ReminderRemote;
@@ -244,7 +382,11 @@ function commandFingerprint(command: ReminderCommand): string { return stableVal
 
 function hasCoherentSchedule(schedule: ReminderSchedule): boolean {
   try {
-    if (!schedule || !['once', 'daily', 'weekly'].includes(schedule.cadence) || typeof schedule.localDate !== 'string' || typeof schedule.localTime !== 'string' || typeof schedule.timeZone !== 'string' || typeof schedule.nextOccurrenceAt !== 'string') return false;
+    if (!schedule || !['once', 'daily', 'weekly', 'monthly', 'monthly-last-day', 'yearly'].includes(schedule.cadence) || typeof schedule.localDate !== 'string' || typeof schedule.localTime !== 'string' || typeof schedule.timeZone !== 'string' || typeof schedule.nextOccurrenceAt !== 'string') return false;
+    if (schedule.anchorDate !== undefined && !parseCalendarDate(schedule.anchorDate)) return false;
+    if (schedule.missingDatePolicy !== undefined && schedule.missingDatePolicy !== 'skip' && schedule.missingDatePolicy !== 'last-day') return false;
+    if (isCalendarCadence(schedule.cadence) && !parseCalendarDate(schedule.anchorDate ?? schedule.localDate)) return false;
+    if (!isCalendarCadence(schedule.cadence) && (schedule.anchorDate !== undefined || schedule.missingDatePolicy !== undefined)) return false;
     const instant = Date.parse(schedule.nextOccurrenceAt);
     if (!Number.isFinite(instant) || new Date(instant).toISOString() !== schedule.nextOccurrenceAt) return false;
     if (localInstant(schedule.localDate, schedule.localTime, schedule.timeZone) === null) return false;
@@ -362,7 +504,11 @@ export function createReminderContractEmulator(
         const receipt: ReminderCommandResult = { kind: 'rejected', code: 'legacy_marker' };
         return remember(command, receipt);
       }
-      if ((command.taskId !== undefined && command.taskId !== current.taskId) || (command.scheduleId !== undefined && command.scheduleId !== current.remote.scheduleId)) {
+      // A schedule may be reassigned (or made standalone) by an explicit update.
+      // Other operations remain bound to the current task identity.
+      if ((command.operation !== 'update' && command.taskId !== undefined && command.taskId !== current.taskId) ||
+        (command.operation === 'update' && command.reminder?.taskId !== command.taskId) ||
+        (command.scheduleId !== undefined && command.scheduleId !== current.remote.scheduleId)) {
         const receipt: ReminderCommandResult = { kind: 'rejected', code: 'task_owner_mismatch' };
         return remember(command, receipt);
       }
@@ -377,7 +523,7 @@ export function createReminderContractEmulator(
         const receipt: ReminderCommandResult = { kind: 'rejected', code: 'task_owner_mismatch' };
         return remember(command, receipt);
       }
-      if (command.operation === 'update' && (!command.reminder || command.reminder.kind !== 'scheduled' || command.reminder.id !== current.id || command.reminder.taskId !== current.taskId || !validSchedule(command.reminder.schedule, options.now()))) return remember(command, { kind: 'rejected', code: 'invalid_update' });
+      if (command.operation === 'update' && (!command.reminder || command.reminder.kind !== 'scheduled' || command.reminder.id !== current.id || !validSchedule(command.reminder.schedule, options.now()))) return remember(command, { kind: 'rejected', code: 'invalid_update' });
       const restoring = command.operation === 'task-undo-delete' || command.operation === 'task-reopen';
       const cancelling = command.operation === 'cancel' || command.operation === 'task-done' || command.operation === 'task-delete';
       if (cancelling && current.remote.state === 'already-delivered' && current.schedule.cadence === 'once') return remember(command, { kind: 'rejected', code: 'already_delivered' });

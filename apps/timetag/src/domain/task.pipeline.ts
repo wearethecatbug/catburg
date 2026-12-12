@@ -30,10 +30,10 @@ interface QueryTiming {
   liveDeadline: boolean;
 }
 
-const MODE_LABELS: Record<TimerMode, string> = {
-  duration: 'Duration',
-  pomodoro: 'Pomodoro',
-  deadline: 'Deadline',
+const MODE_SEARCH_ALIASES: Record<TimerMode, readonly string[]> = {
+  duration: ['timer', 'duration', 'таймер', 'длительность'],
+  pomodoro: ['pomodoro', 'помодоро'],
+  deadline: ['deadline', 'дедлайн'],
 };
 
 function validInstantMs(value: string | undefined): number | null {
@@ -94,7 +94,21 @@ function hasEffectiveDueDate(task: Task): boolean {
 function matchesWorkspaceLabel(task: Task, query: string, entries: readonly WorkspaceEntry[] | undefined): boolean {
   const knownEntry = entries?.find((entry) => entry.id === task.workspace)
     ?? DEFAULT_WORKSPACES.find((entry) => entry.id === task.workspace);
-  return knownEntry?.label.toLowerCase().includes(query) ?? false;
+  if (!knownEntry) return false;
+
+  const labels = [knownEntry.label];
+  const registeredEntries = entries ?? DEFAULT_WORKSPACES;
+  const normalizeLabel = (value: string) => value.normalize('NFKC').trim().toLocaleLowerCase();
+  const addBuiltInAlias = (alias: string) => {
+    const isClaimedByAnotherList = registeredEntries.some(
+      (entry) => entry.id !== knownEntry.id && normalizeLabel(entry.label) === normalizeLabel(alias),
+    );
+    if (!isClaimedByAnotherList) labels.push(alias);
+  };
+
+  if (knownEntry.id === 'work' && knownEntry.label === 'Work') addBuiltInAlias('Работа');
+  if (knownEntry.id === 'home' && knownEntry.label === 'Home') addBuiltInAlias('Дом');
+  return labels.some((label) => label.toLowerCase().includes(query));
 }
 
 // ============================================================================
@@ -168,7 +182,7 @@ export function applyPipeline(tasks: Task[], query: PipelineQuery): Task[] {
     result = result.filter((t) =>
       t.title.toLowerCase().includes(q) ||
       matchesWorkspaceLabel(t, q, query.workspaceEntries) ||
-      MODE_LABELS[t.timerMode].toLowerCase().includes(q),
+      MODE_SEARCH_ALIASES[t.timerMode].some((label) => label.includes(q)),
     );
   }
 

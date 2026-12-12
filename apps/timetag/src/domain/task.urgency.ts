@@ -5,17 +5,8 @@ export const URGENCY_WARN_MIN_RATIO = 0.2;
 
 const URGENCY_LEVEL_ORDER: ReadonlyArray<UrgencyLevel> = ['normal', 'warn', 'danger', 'overdue'];
 
-export const URGENCY_FILTER_LABELS: Record<UrgencyLevel, string> = {
-  normal: `Green (${Math.round(URGENCY_NORMAL_MIN_RATIO * 100)}%+)`,
-  warn: `Yellow (${Math.round(URGENCY_WARN_MIN_RATIO * 100)}-${Math.round(URGENCY_NORMAL_MIN_RATIO * 100)}%)`,
-  danger: `Red (< ${Math.round(URGENCY_WARN_MIN_RATIO * 100)}%)`,
-  overdue: 'Overdue',
-};
-
-export const URGENCY_FILTER_OPTIONS: ReadonlyArray<{ id: UrgencyLevel; label: string }> = URGENCY_LEVEL_ORDER.map((id) => ({
-  id,
-  label: URGENCY_FILTER_LABELS[id],
-}));
+/** UI labels are localized at the rendering boundary. */
+export const URGENCY_FILTER_OPTIONS: ReadonlyArray<{ id: UrgencyLevel }> = URGENCY_LEVEL_ORDER.map((id) => ({ id }));
 
 // ============================================================================
 // Urgency Calculation (pure, deterministic)

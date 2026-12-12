@@ -130,7 +130,7 @@ test('Escape closes Settings from its initial heading or focused settings contro
 
 test('Settings closes an active planner popup and owns keyboard focus through theme, lists, and sounds destinations', async () => {
   await withPage(async (page) => {
-    const sort = page.getByRole('button', { name: 'Created: newest', exact: true });
+    const sort = page.getByRole('button', { name: /^Newest first/ });
     await sort.focus();
     await page.keyboard.press('ArrowDown');
     const sortMenu = page.getByRole('menu');
@@ -406,6 +406,66 @@ test('language selection applies immediately to html and selected navigation tex
     assert.equal(await access.getByRole('tab', { name: 'Вход', exact: true }).getAttribute('aria-selected'), 'true', 'Russian account access also starts at sign in');
     await access.getByRole('tab', { name: 'Регистрация', exact: true }).click();
     await assert.doesNotReject(account.getByLabel('Имя', { exact: true }).waitFor());
+  });
+});
+
+test('the compact composer Options control follows the selected interface language', async () => {
+  await withPage(async (page) => {
+    const englishOptions = page.getByRole('button', { name: 'Show options', exact: true });
+    await englishOptions.click();
+    await page.getByRole('region', { name: 'Task options', exact: true }).waitFor();
+    await page.getByRole('region', { name: 'Task options', exact: true }).getByRole('button', { name: 'Hide options', exact: true }).filter({ hasText: 'Hide options' }).click();
+
+    const settings = await openSettings(page);
+    await openSettingsSection(settings, 'General');
+    await settings.getByRole('combobox', { name: 'Interface language', exact: true }).click();
+    await page.getByRole('option', { name: 'Russian', exact: true }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'ru');
+    await settings.getByRole('button', { name: 'Закрыть настройки', exact: true }).click();
+
+    await page.getByRole('button', { name: 'Показать параметры', exact: true }).click();
+    await page.getByRole('region', { name: 'Параметры задачи', exact: true }).waitFor();
+    await page.getByRole('region', { name: 'Параметры задачи', exact: true }).getByRole('button', { name: 'Свернуть параметры', exact: true }).filter({ hasText: 'Свернуть параметры' }).click();
+  });
+});
+
+test('mobile navigation/actions and the 760px search toolbar remain reachable without horizontal overflow', async () => {
+  for (const viewport of [{ width: 390, height: 740 }, { width: 760, height: 800 }]) {
+    await withPage(async (page) => {
+      const workspaceTabs = page.getByRole('tablist', { name: 'Lists', exact: true });
+      const search = page.getByRole('textbox', { name: 'Search tasks', exact: true });
+      const tools = page.getByRole('group', { name: 'Task tools', exact: true });
+      await assert.doesNotReject(workspaceTabs.waitFor());
+      await assert.doesNotReject(search.waitFor());
+      assert.equal(await tools.getByRole('button', { name: 'Filter', exact: true }).isVisible(), true);
+      assert.equal(await page.getByRole('button', { name: /^Pinned · 0$/ }).isVisible(), true);
+      assert.equal(await page.getByRole('button', { name: 'Add task', exact: true }).isVisible(), true);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'planner layout does not cause page-level horizontal overflow');
+    }, { viewport });
+  }
+});
+
+test('Deadline keeps exact date and time in its own picker while Options retains the separate task-context date entry', async () => {
+  await withPage(async (page) => {
+    await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Deadline', exact: true }).click();
+    const deadlineTrigger = page.getByRole('button', { name: /^Deadline:/ });
+    await deadlineTrigger.click();
+    const outer = page.getByRole('dialog', { name: 'Deadline', exact: true });
+    const custom = outer.getByRole('button', { name: 'Choose a date and time…', exact: true });
+    await custom.click();
+    const picker = page.getByRole('dialog', { name: 'Deadline date and time', exact: true });
+    await assert.doesNotReject(picker.waitFor());
+    await picker.getByRole('button', { name: 'Set deadline', exact: true }).click();
+    assert.equal(await outer.isVisible(), true, 'applying a date closes only the nested editor');
+    await page.waitForFunction((element) => document.activeElement === element, await custom.elementHandle());
+    await page.keyboard.press('Escape');
+    await page.waitForFunction((element) => document.activeElement === element, await deadlineTrigger.elementHandle());
+    await page.getByLabel('Show options', { exact: true }).click();
+    const options = page.locator('#task-composer-details');
+    await options.waitFor({ state: 'visible' });
+    assert.equal(await options.locator('#task-composer-date-time').count(), 1, 'Options retains its approved task-context date/time launcher, separate from the deadline preset picker');
+    assert.equal(await options.getByRole('button', { name: 'Timer mode', exact: true }).count(), 0, 'mode selection is not duplicated in Options');
   });
 });
 

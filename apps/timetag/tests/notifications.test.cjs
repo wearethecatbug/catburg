@@ -40,6 +40,145 @@ function reminder(id, overrides = {}) {
   };
 }
 
+test('delivery text uses authored reminder text, while an older linked record falls back to its task title', () => {
+  const standalone = reminder('passport', { title: 'Renew passport' });
+  const linked = reminder('documents', { title: 'Bring passport', taskId: 'travel-task' });
+  const olderLinked = reminder('old-documents', { taskId: 'travel-task' });
+  const [standaloneEvent] = deriveDueReminderAlertEvents([standalone], [], NOW);
+  const [linkedEvent] = deriveDueReminderAlertEvents([linked], [task('travel-task', { title: 'Prepare travel documents' })], NOW);
+  const [olderLinkedEvent] = deriveDueReminderAlertEvents([olderLinked], [task('travel-task', { title: 'Prepare travel documents' })], NOW);
+
+  assert.equal(standaloneEvent.title, 'Reminder: Renew passport', 'standalone delivery speaks the user-entered reminder text');
+  assert.equal(linkedEvent.title, 'Reminder: Bring passport', 'a task link does not erase the user-authored reminder text');
+  assert.equal(olderLinkedEvent.title, 'Reminder: Prepare travel documents', 'older linked records without the new title retain their established task-title fallback');
+  assert.equal(linkedEvent.taskId, 'travel-task');
+});
+
+test('an older already-delivered one-time schedule can deliver its one explicit local snooze', () => {
+  const snoozedAt = new Date(Date.now() + 10 * 60_000).toISOString();
+  const delivered = reminder('older-once', {
+    title: 'Call the dentist',
+    remote: { state: 'already-delivered', scheduleId: 'server-older-once', version: 2, occurrenceId: 'server-occurrence-older-once' },
+    snoozedUntil: snoozedAt,
+    snoozedForOccurrenceId: 'server-occurrence-older-once',
+  });
+  const observation = getReminderObservation(delivered, [], new Date(NOW).toISOString());
+  assert.equal(observation?.schedule.nextOccurrenceAt, snoozedAt, 'the old server receipt has one explicit local snooze observation');
+  assert.equal(deriveDueReminderAlertEvents([{ ...delivered, schedule: observation.schedule }], [], Date.parse(snoozedAt) - 1).length, 0, 'the deferral does not signal early');
+  assert.equal(deriveDueReminderAlertEvents([{ ...delivered, schedule: observation.schedule }], [], Date.parse(snoozedAt)).length, 1, 'the deferred one-time observation signals once at its local snooze instant');
+});
+
+test('a snooze remains locally deliverable at its exact due instant', () => {
+  const snoozedAt = new Date(NOW + 60_000).toISOString();
+  const delivered = reminder('snooze-boundary', {
+    remote: { state: 'already-delivered', scheduleId: 'server-snooze-boundary', version: 2, occurrenceId: 'observed-boundary' },
+    snoozedUntil: snoozedAt,
+    snoozedForOccurrenceId: 'observed-boundary',
+  });
+  const originalDateNow = Date.now;
+  Date.now = () => Date.parse(snoozedAt);
+  try {
+    assert.equal(
+      deriveDueReminderAlertEvents([{ ...delivered, schedule: { ...delivered.schedule, nextOccurrenceAt: snoozedAt } }], [], Date.parse(snoozedAt)).length,
+      1,
+      'an unconsumed snooze signals when due instead of becoming ineligible at its boundary',
+    );
+  } finally {
+    Date.now = originalDateNow;
+  }
+});
+
+test('a pending snooze retains a remote observed occurrence identity', () => {
+  const snoozedAt = new Date(NOW + 10 * 60_000).toISOString();
+  const record = reminder('remote-observation', {
+    remote: { state: 'pending', pendingOperation: 'update', scheduleId: 'server-remote-observation', version: 4, occurrenceId: 'remote-observed' },
+    snoozedUntil: snoozedAt,
+    snoozedForOccurrenceId: 'remote-observed',
+    schedule: { cadence: 'once', localDate: '2026-12-08', localTime: '12:00', timeZone: 'UTC', nextOccurrenceAt: DUE },
+  });
+  const originalDateNow = Date.now;
+  Date.now = () => NOW;
+  try {
+    assert.equal(getReminderObservation(record, [], new Date(NOW).toISOString())?.schedule.nextOccurrenceAt, snoozedAt);
+  } finally {
+    Date.now = originalDateNow;
+  }
+});
+
+test('a later snooze follows a due regular recurrence instead of being discarded', () => {
+  const record = reminder('snooze-after-regular', {
+    remote: { state: 'active', scheduleId: 'server-snooze-after-regular', version: 4, occurrenceId: 'observed-earlier' },
+    schedule: { cadence: 'daily', localDate: '2026-12-08', localTime: '12:05', timeZone: 'UTC', nextOccurrenceAt: '2026-12-08T12:05:00.000Z' },
+    lastFiredOccurrenceId: 'observed-earlier',
+    lastFiredAt: '2026-12-08T11:00:00.000Z',
+    snoozedUntil: '2026-12-08T12:10:00.000Z',
+    snoozedForOccurrenceId: 'observed-earlier',
+  });
+
+  assert.equal(
+    getReminderObservation(record, [], '2026-12-08T12:00:00.000Z')?.schedule.nextOccurrenceAt,
+    '2026-12-08T12:05:00.000Z',
+    'the canonical regular occurrence stays first',
+  );
+
+  const afterRegular = {
+    ...record,
+    lastFiredOccurrenceId: 'regular-observed',
+    lastFiredAt: '2026-12-08T12:05:00.000Z',
+  };
+  assert.equal(
+    getReminderObservation(afterRegular, [], '2026-12-08T12:05:00.000Z')?.schedule.nextOccurrenceAt,
+    afterRegular.snoozedUntil,
+    'the old occurrence snooze remains available before tomorrow\'s regular recurrence',
+  );
+});
+
+test('an observation cursor past a snooze advances a recurring schedule to its next real occurrence', () => {
+  const record = reminder('expired-snooze-recurring', {
+    remote: { state: 'active', scheduleId: 'server-expired-snooze-recurring', version: 4, occurrenceId: 'observed-before-snooze' },
+    schedule: { cadence: 'daily', localDate: '2026-12-08', localTime: '12:05', timeZone: 'UTC', nextOccurrenceAt: '2026-12-08T12:05:00.000Z' },
+    lastFiredOccurrenceId: 'observed-before-snooze',
+    lastFiredAt: '2026-12-08T11:00:00.000Z',
+    snoozedUntil: '2026-12-08T12:10:00.000Z',
+    snoozedForOccurrenceId: 'observed-before-snooze',
+  });
+
+  assert.equal(
+    getReminderObservation(record, [], '2026-12-08T12:11:00.000Z')?.schedule.nextOccurrenceAt,
+    '2026-12-09T12:05:00.000Z',
+    'a stale snooze cannot be selected again after the observation cursor has passed it',
+  );
+});
+
+test('an observation cursor past a one-time snooze has no stale fallback', () => {
+  const record = reminder('expired-snooze-once', {
+    remote: { state: 'active', scheduleId: 'server-expired-snooze-once', version: 4, occurrenceId: 'observed-before-snooze' },
+    schedule: { cadence: 'once', localDate: '2026-12-08', localTime: '12:05', timeZone: 'UTC', nextOccurrenceAt: '2026-12-08T12:05:00.000Z' },
+    lastFiredOccurrenceId: 'observed-before-snooze',
+    lastFiredAt: '2026-12-08T11:00:00.000Z',
+    snoozedUntil: '2026-12-08T12:10:00.000Z',
+    snoozedForOccurrenceId: 'observed-before-snooze',
+  });
+
+  assert.equal(getReminderObservation(record, [], '2026-12-08T12:11:00.000Z'), null);
+});
+
+test('an observation opened exactly at a snooze instant still exposes that snooze', () => {
+  const record = reminder('exact-snooze-observation', {
+    remote: { state: 'active', scheduleId: 'server-exact-snooze-observation', version: 4, occurrenceId: 'observed-before-snooze' },
+    schedule: { cadence: 'daily', localDate: '2026-12-08', localTime: '12:05', timeZone: 'UTC', nextOccurrenceAt: '2026-12-08T12:05:00.000Z' },
+    lastFiredOccurrenceId: 'observed-before-snooze',
+    lastFiredAt: '2026-12-08T11:00:00.000Z',
+    snoozedUntil: '2026-12-08T12:10:00.000Z',
+    snoozedForOccurrenceId: 'observed-before-snooze',
+  });
+
+  assert.equal(
+    getReminderObservation(record, [], '2026-12-08T12:10:00.000Z')?.schedule.nextOccurrenceAt,
+    record.snoozedUntil,
+  );
+});
+
 test('Duration produces one timer event at its first zero crossing, including elapsed overdue time', () => {
   const before = task('duration', { remainingSec: 1, lastTimerUpdateAt: new Date(NOW - 1_000).toISOString() });
   const atZero = { ...before, remainingSec: 0, updatedAt: new Date(NOW).toISOString() };

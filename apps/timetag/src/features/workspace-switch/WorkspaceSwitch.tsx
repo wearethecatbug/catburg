@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
+import { localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import type { WorkspaceType } from '@/domain/task.types';
 import { generateId } from '@/domain/helpers';
 import { useTasks } from '@/store';
@@ -32,8 +34,16 @@ function createWorkspaceId(label: string): WorkspaceType {
  * Workspaces list persisted to localStorage so user changes survive reloads.
  */
 export function WorkspaceSwitch() {
+  const { t } = useTranslation();
   const { state, setWorkspace, workspaceEntries: userWorkspaces, setWorkspaceEntries } = useTasks();
   const tabListRef = useRef<HTMLDivElement>(null);
+  const addTriggerRef = useRef<HTMLButtonElement>(null);
+  const restoreAddFocusRef = useRef(false);
+
+  // State for the creation row
+  const [isAdding, setIsAdding] = useState(false);
+  const [newWorkspaceName, setNewWorkspaceName] = useState('');
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   // Track if component is mounted (client-side) to prevent flash
   const [isMounted, setIsMounted] = useState(false);
@@ -42,9 +52,19 @@ export function WorkspaceSwitch() {
     setIsMounted(true);
   }, []);
 
-  // State for inline add input
-  const [isAdding, setIsAdding] = useState(false);
-  const [newWorkspaceName, setNewWorkspaceName] = useState('');
+  useEffect(() => {
+    if (isAdding || !restoreAddFocusRef.current) return;
+    restoreAddFocusRef.current = false;
+    addTriggerRef.current?.focus({ preventScroll: true });
+  }, [isAdding]);
+
+  const displayWorkspaceLabel = (workspace: WorkspaceTab) => {
+    if (workspace.id === 'all') return t('workspace.all');
+    return localizeBuiltInWorkspaceLabel(workspace.id, workspace.label, {
+      work: t('workspace.defaultWork'),
+      home: t('workspace.defaultHome'),
+    });
+  };
 
 
   // Combined tabs for rendering: user tabs (order preserved) + All tab
@@ -86,23 +106,24 @@ export function WorkspaceSwitch() {
   const handleToggleAdd = useCallback(() => {
     setIsAdding((prev) => !prev);
     setNewWorkspaceName('');
+    setValidationError(null);
   }, []);
 
   // Confirm add workspace
   const handleConfirmAdd = useCallback(() => {
     const label = newWorkspaceName.trim();
     if (!label) {
-      setIsAdding(false);
+      setValidationError(t('workspace.emptyName', { defaultValue: 'Enter a workspace name.' }));
       return;
     }
     const id = createWorkspaceId(label);
     if (id === ALL_TAB.id) {
-      alert('The All workspace is reserved.');
+      setValidationError(t('workspace.reserved', { defaultValue: 'The All workspace is reserved.' }));
       return;
     }
     // avoid duplicates
     if (userWorkspaces.some((w) => w.id === id)) {
-      alert('Workspace with similar name already exists.');
+      setValidationError(t('workspace.duplicate', { defaultValue: 'Workspace with similar name already exists.' }));
       return;
     }
     const next: WorkspaceTab[] = [...userWorkspaces, { id, label }];
@@ -112,7 +133,11 @@ export function WorkspaceSwitch() {
     // reset state
     setIsAdding(false);
     setNewWorkspaceName('');
-  }, [newWorkspaceName, userWorkspaces, setWorkspaceEntries, setWorkspace]);
+    setValidationError(null);
+    requestAnimationFrame(() => {
+      tabListRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    });
+  }, [newWorkspaceName, userWorkspaces, setWorkspaceEntries, setWorkspace, t]);
 
   const selectWorkspace = useCallback((id: WorkspaceType) => {
     setWorkspace(id);
@@ -121,8 +146,10 @@ export function WorkspaceSwitch() {
 
   // Cancel add
   const handleCancelAdd = useCallback(() => {
+    restoreAddFocusRef.current = true;
     setIsAdding(false);
     setNewWorkspaceName('');
+    setValidationError(null);
   }, []);
 
   // Handle Enter key in input
@@ -135,7 +162,8 @@ export function WorkspaceSwitch() {
   }, [handleConfirmAdd, handleCancelAdd]);
 
   return (
-      <div className="timetag-workspace-tabs" ref={tabListRef} role="tablist" aria-label="Workspaces">
+      <div className={`timetag-workspace-switch${isAdding ? ' timetag-workspace-switch--adding' : ''}`}>
+      <div className="timetag-workspace-tabs" ref={tabListRef} role="tablist" aria-label={t('settings.sections.workspaces')}>
         {!isMounted ? (
             // Skeleton loader during SSR/initial mount to prevent flash
             <>
@@ -159,72 +187,73 @@ export function WorkspaceSwitch() {
                                   : 'border-transparent'
                           }`}
                       >
-                        <span className="whitespace-nowrap">{ws.label}</span>
+                        <span className="whitespace-nowrap">{displayWorkspaceLabel(ws)}</span>
                       </button>
                     </div>
                 );
               })}
 
-              {/* Add button or inline input */}
+              {/* Keep the tab strip stable. The creation form is a full row below it. */}
               {!isAdding ? (
-                  <div className="timetag-workspace-add ml-2">
+                  <div className="timetag-workspace-add">
                     <button
+                        ref={addTriggerRef}
                         type="button"
-                        aria-label="Add workspace"
-                        title="Add workspace"
+                        aria-label={t('workspace.add', { defaultValue: 'Add workspace' })}
+                        title={t('workspace.add', { defaultValue: 'Add workspace' })}
                         onClick={handleToggleAdd}
-                        className="px-2 py-1 rounded text-sm text-gray-600 hover:bg-gray-100 hover:text-gray-800"
+                        className="timetag-workspace-add-trigger"
                     >
                       <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
                         <path strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M12 5v14M5 12h14" />
                       </svg>
                     </button>
                   </div>
-              ) : (
-                  <div className="timetag-workspace-adding ml-2 flex items-center gap-2 pb-2">
-                    <input
-                        type="text"
-                        value={newWorkspaceName}
-                        onChange={(e) => setNewWorkspaceName(e.target.value)}
-                        onKeyDown={handleKeyDown}
-                        placeholder="Workspace name"
-                        autoFocus
-                        className="px-2 py-1 text-sm text-gray-600 border-none outline-none bg-transparent"
-                        style={{ minWidth: '120px' }}
-                    />
-                    <button
-                        type="button"
-                        aria-label="Confirm add workspace"
-                        title="Add"
-                        onClick={handleConfirmAdd}
-                        className="text-blue-600 hover:text-blue-800"
-                    >
-                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                        <path strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                      </svg>
-                    </button>
-                    <button
-                        type="button"
-                        aria-label="Cancel add workspace"
-                        title="Cancel"
-                        onClick={handleCancelAdd}
-                        className="text-gray-400 hover:text-gray-600"
-                    >
-                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                        <path strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
-                  </div>
-              )}
+              ) : null}
 
               {/* Placeholder hint when no user workspaces and not adding */}
               {visibleUserWorkspaces.length === 0 && !isAdding && (
-                  <div className="ml-3 text-xs text-gray-400 italic">
-                    Click + to add workspace
+                  <div className="timetag-workspace-add-hint">
+                    {t('workspace.clickAdd')}
                   </div>
               )}
             </>
         )}
+      </div>
+      {isAdding && (
+        <div className="timetag-workspace-adding" role="group" aria-label={t('workspace.name', { defaultValue: 'New workspace' })}>
+          <input
+            type="text"
+            value={newWorkspaceName}
+            onChange={(e) => {
+              setNewWorkspaceName(e.target.value);
+              if (validationError) setValidationError(null);
+            }}
+            onKeyDown={handleKeyDown}
+            placeholder={t('workspace.name', { defaultValue: 'Workspace name' })}
+            aria-label={t('workspace.name', { defaultValue: 'Workspace name' })}
+            aria-invalid={validationError ? true : undefined}
+            aria-describedby={validationError ? 'timetag-workspace-name-error' : undefined}
+            autoFocus
+            className="timetag-workspace-name-input"
+          />
+          <button type="button" onClick={handleConfirmAdd} className="timetag-workspace-create">
+            {t('workspace.create', { defaultValue: 'Create' })}
+          </button>
+          <button
+            type="button"
+            aria-label={t('workspace.cancelAdd', { defaultValue: 'Cancel adding workspace' })}
+            title={t('workspace.cancelAdd', { defaultValue: 'Cancel adding workspace' })}
+            onClick={handleCancelAdd}
+            className="timetag-workspace-add-cancel"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <path strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+          {validationError && <p id="timetag-workspace-name-error" className="timetag-workspace-error" role="alert">{validationError}</p>}
+        </div>
+      )}
       </div>
   );
 }

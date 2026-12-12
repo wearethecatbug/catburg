@@ -140,6 +140,16 @@ test('versioned snapshots round-trip canonical reminders and rebuild task projec
   assert.equal(cleanV1.migrated, false, 'an already canonical v1 envelope is not rewritten on reload');
 });
 
+test('an older scheduled reminder without a display title remains a valid canonical record', () => {
+  const legacyScheduled = canonicalTaskSnapshot([task('task-a')], [scheduled('scheduled-before-title')]);
+  assert.equal(Object.hasOwn(legacyScheduled.reminders[0], 'title'), false, 'the fixture represents the pre-title persisted shape');
+
+  const decoded = decodeTaskStorage(JSON.stringify(legacyScheduled));
+  assert.ok(decoded, 'a durable record written before reminder titles existed still restores');
+  assert.equal(decoded.reminders[0].kind, 'scheduled');
+  assert.equal(decoded.reminders[0].title, undefined, 'compatibility preserves the absent field rather than manufacturing user text');
+});
+
 test('decoder rejects malformed or internally inconsistent reminder envelopes rather than partially loading them', () => {
   const valid = canonicalTaskSnapshot([task('task-a')], [scheduled('linked')]);
   const malformedSchedule = structuredClone(valid);
@@ -835,4 +845,54 @@ test('UPSERT_REMINDER compares its expected snapshot so a stale peer editor cann
   const absent = scheduled('new-absent', { taskId: undefined });
   const created = taskReducer(peerState, { type: 'UPSERT_REMINDER', payload: absent, expected: null });
   assert.equal(created.reminders.find((record) => record.id === 'new-absent'), absent, 'a create with an honestly absent expected record remains accepted');
+});
+
+test('an explicit update can move a schedule owner while stale or mismatched owner commands stay rejected', async () => {
+  const original = scheduled('move-owner', {
+    taskId: 'task-a',
+    remote: { state: 'active', scheduleId: 'schedule-move-owner', version: 3, occurrenceId: 'occurrence-move-owner' },
+  });
+  const emulator = createReminderContractEmulator({ now: () => NOW, initial: [original] });
+  const moved = {
+    ...structuredClone(original),
+    taskId: 'task-b',
+    remote: { ...original.remote, state: 'pending', pendingOperation: 'update', idempotencyKey: 'move-owner-a-to-b', intentSequence: 4, issuedAt: NOW },
+  };
+  const moveCommand = createReminderCommand(moved, 'update', NOW, 'move-owner-a-to-b');
+  const moveResult = await emulator.execute(moveCommand);
+  assert.equal(moveResult.kind, 'success');
+  assert.equal(byId(emulator, original.id).taskId, 'task-b');
+
+  const standalone = {
+    ...structuredClone(byId(emulator, original.id)),
+    taskId: undefined,
+    remote: {
+      ...byId(emulator, original.id).remote,
+      state: 'pending',
+      pendingOperation: 'update',
+      idempotencyKey: 'move-owner-b-to-standalone',
+      intentSequence: 5,
+      issuedAt: NOW,
+    },
+  };
+  const standaloneResult = await emulator.execute(createReminderCommand(standalone, 'update', NOW, 'move-owner-b-to-standalone'));
+  assert.equal(standaloneResult.kind, 'success');
+  assert.equal(byId(emulator, original.id).taskId, undefined);
+
+  const stale = {
+    ...structuredClone(original),
+    taskId: undefined,
+    remote: { ...original.remote, state: 'pending', pendingOperation: 'update', idempotencyKey: 'move-owner-stale', intentSequence: 3, issuedAt: NOW },
+  };
+  const staleResult = await emulator.execute(createReminderCommand(stale, 'update', NOW, 'move-owner-stale'));
+  assert.deepEqual(staleResult, { kind: 'rejected', code: 'stale_intent' });
+
+  const mismatched = {
+    ...structuredClone(moved),
+    taskId: undefined,
+    remote: { ...moved.remote, idempotencyKey: 'move-owner-mismatch', intentSequence: 5, issuedAt: NOW },
+  };
+  const mismatchCommand = { ...createReminderCommand(mismatched, 'update', NOW, 'move-owner-mismatch'), taskId: 'task-b' };
+  const mismatchResult = await emulator.execute(mismatchCommand);
+  assert.deepEqual(mismatchResult, { kind: 'rejected', code: 'task_owner_mismatch' });
 });
