@@ -6,6 +6,7 @@ export {
   ClockIcon,
   TimerIcon,
   SettingsIcon,
+  HeaderSettingsIcon,
   MoreVerticalIcon,
   SearchIcon,
   PlusIcon,

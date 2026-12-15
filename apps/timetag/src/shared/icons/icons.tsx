@@ -30,6 +30,15 @@ export function SettingsIcon(props: IconProps) {
   );
 }
 
+export function HeaderSettingsIcon(props: IconProps) {
+  return (
+    <IconBase {...props} viewBox="0 0 16 16">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6.5 2h3l.4 1.6 1.1.63 1.6-.43 1.5 2.6-1.2 1.13v.94l1.2 1.13-1.5 2.6-1.6-.43-1.1.63L9.5 14h-3l-.4-1.6-1.1-.63-1.6.43-1.5-2.6 1.2-1.13v-.94L1.9 6.4l1.5-2.6 1.6.43 1.1-.63L6.5 2Z" />
+      <circle cx="8" cy="8" r="2.1" strokeWidth={1.5} />
+    </IconBase>
+  );
+}
+
 export function MoreVerticalIcon(props: IconProps) {
   return (
     <IconBase {...props}>
