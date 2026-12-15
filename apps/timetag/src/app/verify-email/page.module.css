@@ -1,0 +1,107 @@
+.page:global(.timetag-shell) {
+  grid-template-rows: minmax(0, 1fr);
+  min-block-size: 100dvh;
+  height: auto;
+  overflow: auto;
+  place-items: center;
+  padding: 24px 12px;
+}
+
+.card {
+  box-sizing: border-box;
+  width: min(410px, 100%);
+  border: 1px solid var(--tt-line);
+  border-radius: 16px;
+  background: var(--tt-surface);
+  box-shadow: 0 14px 34px var(--tt-shadow-popover);
+  color: var(--tt-text);
+  padding: 24px;
+}
+
+.title {
+  margin: 0;
+  color: var(--tt-text);
+  font-size: 1.5rem;
+  line-height: 1.25;
+}
+
+.form {
+  display: grid;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.message,
+.error,
+.back {
+  margin: 1rem 0 0;
+  color: var(--tt-muted);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+
+.message {
+  overflow-wrap: anywhere;
+}
+
+.form .message,
+.form .error {
+  margin: 0;
+}
+
+.error {
+  color: var(--tt-danger);
+}
+
+.confirmButton {
+  min-block-size: 44px;
+  border: 1px solid var(--tt-primary);
+  border-radius: 0.625rem;
+  background: var(--tt-primary);
+  color: var(--tt-on-primary);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  padding: 0.625rem 1rem;
+}
+
+.confirmButton:hover:not(:disabled) {
+  background: var(--tt-primary-hover);
+}
+
+.confirmButton:active:not(:disabled) {
+  background: var(--tt-primary-active);
+}
+
+.confirmButton:disabled {
+  border-color: var(--tt-disabled-bg);
+  background: var(--tt-disabled-bg);
+  color: var(--tt-disabled-text);
+  cursor: not-allowed;
+}
+
+.back a {
+  color: var(--tt-accent);
+  text-underline-offset: 0.16em;
+}
+
+.back a:hover {
+  color: var(--tt-accent-hover);
+}
+
+.back a:focus-visible {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 430px) {
+  .page:global(.timetag-shell) {
+    padding: 12px;
+  }
+
+  .card {
+    width: min(410px, calc(100vw - 24px));
+    border-radius: 12px;
+    padding: 20px 16px;
+  }
+}

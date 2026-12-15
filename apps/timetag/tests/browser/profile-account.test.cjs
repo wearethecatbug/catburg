@@ -681,3 +681,48 @@ test('Email verification replaces a same-document obsolete fragment, posts only 
     await assert.doesNotReject(page.getByText('Email address verified.', { exact: true }).waitFor());
   }, { expectedFailedRequests: [['POST /api/account/verify', 1]] });
 });
+
+// A long valid email must remain contained before the user explicitly confirms its token.
+test('Verify email keeps a long fragment address and explicit confirmation contained at 320px', async () => {
+  let verificationPosts = 0;
+  await withPage(async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.route('**/api/account/verify', (route) => {
+      verificationPosts += 1;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: 'verified' }) });
+    });
+    const localPart = 'a'.repeat(64);
+    await page.goto(baseUrl + '/verify-email#email=' + encodeURIComponent(localPart + '@example.com') + '&token=contained-token', { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => window.location.hash === '');
+
+    const confirm = page.getByRole('button', { name: 'Verify email', exact: true });
+    await assert.doesNotReject(confirm.waitFor());
+    assert.equal(await confirm.isEnabled(), true, 'a valid fragment leaves the confirmation available');
+    const layout = await page.locator('main').evaluate((main) => {
+      const card = main.querySelector('section');
+      const form = card?.querySelector('form');
+      const message = form?.querySelector('p');
+      const button = form?.querySelector('button');
+      if (!(card instanceof HTMLElement) || !(form instanceof HTMLElement) || !(message instanceof HTMLElement) || !(button instanceof HTMLButtonElement)) throw new Error('Verification layout is incomplete');
+      const box = (element) => {
+        const rect = element.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth };
+      };
+      return { viewportWidth: window.innerWidth, documentWidth: document.documentElement.scrollWidth, card: box(card), form: box(form), message: box(message), button: box(button) };
+    });
+
+    assert.equal(verificationPosts, 0, 'reading a fragment never submits verification automatically');
+    assert.equal(layout.documentWidth, layout.viewportWidth, 'the verification page has no horizontal document overflow');
+    assert.ok(layout.form.scrollWidth <= layout.form.clientWidth, 'the confirmation form has no horizontal overflow');
+    assert.ok(layout.message.right <= layout.form.right + 0.5 && layout.message.left >= layout.form.left - 0.5, 'the long address stays inside the confirmation form');
+    assert.ok(layout.button.right <= layout.card.right + 0.5 && layout.button.left >= layout.card.left - 0.5, 'the enabled confirmation remains visible inside the card');
+
+    const verified = page.waitForResponse((response) => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/account/verify'
+      && response.status() === 200);
+    await confirm.click();
+    await verified;
+    await assert.doesNotReject(page.getByText('Email address verified.', { exact: true }).waitFor());
+    assert.equal(verificationPosts, 1, 'verification posts exactly once after the explicit confirmation');
+  });
+});

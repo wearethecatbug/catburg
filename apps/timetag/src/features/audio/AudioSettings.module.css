@@ -4,11 +4,12 @@
 
 .eventRow {
   display: grid;
-  gap: .625rem;
+  min-inline-size: 0;
+  gap: .5rem;
   margin: 0;
-  border: 1px solid var(--tt-line);
-  border-radius: .625rem;
-  padding: .75rem;
+  border: 0;
+  border-top: 1px solid var(--tt-line);
+  padding: .75rem 0;
 }
 
 .eventRow legend {
@@ -37,6 +38,52 @@
 }
 
 .controlRow select { padding: .4rem .5rem; }
+
+.audioSection input[type='range'] {
+  appearance: none;
+  width: min(100%, 16rem);
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--tt-accent);
+  background: transparent;
+}
+
+.audioSection input[type='range']::-webkit-slider-runnable-track {
+  height: .375rem;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--tt-accent) 0 var(--audio-volume, 65%), var(--tt-track) var(--audio-volume, 65%) 100%);
+}
+
+.audioSection input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: -.3125rem;
+  border: 2px solid var(--tt-surface);
+  border-radius: 50%;
+  background: var(--tt-accent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--tt-text) 22%, transparent);
+}
+
+.audioSection input[type='range']::-moz-range-track {
+  height: .375rem;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--tt-accent) 0 var(--audio-volume, 65%), var(--tt-track) var(--audio-volume, 65%) 100%);
+}
+
+.audioSection input[type='range']::-moz-range-thumb {
+  width: .75rem;
+  height: .75rem;
+  border: 2px solid var(--tt-surface);
+  border-radius: 50%;
+  background: var(--tt-accent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--tt-text) 22%, transparent);
+}
+
+.audioSection input[type='range']:focus-visible {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: 2px;
+}
 
 .previewButton,
 .secondaryButton,
@@ -68,6 +115,11 @@
 .error { color: var(--tt-danger, #a33); }
 
 .returnRow { display: flex; justify-content: flex-start; }
+
+@media (max-width: 420px) {
+  .controlRow { grid-template-columns: 1fr; }
+  .previewButton { justify-self: start; }
+}
 
 @media (hover: hover) {
   .previewButton:hover:not(:disabled),

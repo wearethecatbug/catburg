@@ -202,6 +202,9 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
   }, [clearPendingDone, pendingDoneTasks, viewKey]);
 
   const renderedTasks: RenderedTask[] = visibleTasks.map((task) => ({ task, isCompleting: false }));
+  // Replay transient departures from newest to oldest. Each snapshot keeps every
+  // row that followed it at activation, so it stays at its original position if
+  // an adjacent snapshot leaves before its own visual confirmation ends.
   [...visiblePendingDoneTasks.values()].reverse().forEach(({ task, followingTaskIds }) => {
     const insertionIndex = renderedTasks.findIndex(({ task: renderedTask }) => followingTaskIds.includes(renderedTask.id));
     renderedTasks.splice(insertionIndex < 0 ? renderedTasks.length : insertionIndex, 0, { task, isCompleting: true });

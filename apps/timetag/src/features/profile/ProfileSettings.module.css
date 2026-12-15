@@ -1,0 +1,137 @@
+.profile {
+  gap: .875rem;
+}
+
+.profileTabs,
+.credentialTabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .375rem;
+  padding: .25rem;
+  border: 1px solid var(--tt-line);
+  border-radius: .75rem;
+  background: var(--tt-soft);
+}
+
+.profile :is(.profileTab, .authControl) {
+  min-height: 2.75rem;
+}
+
+.profileTab {
+  width: 100%;
+  border-color: transparent;
+  background: transparent;
+  color: var(--tt-muted);
+}
+
+.profileTab[aria-selected='true'] {
+  border-color: var(--tt-line);
+  background: var(--tt-surface);
+  color: var(--tt-text);
+  box-shadow: 0 1px 2px var(--tt-shadow-small);
+}
+
+.profileTab:is(:hover, :focus-visible):not([aria-selected='true']) {
+  background: var(--tt-hover);
+  color: var(--tt-text);
+}
+
+.panel {
+  min-width: 0;
+  border: 1px solid var(--tt-line);
+  border-radius: .75rem;
+  padding: .875rem;
+  background: var(--tt-surface);
+}
+
+.panelHint {
+  margin: 0;
+}
+
+.stateAction,
+.credentials {
+  display: grid;
+  gap: .75rem;
+}
+
+.accountSummary {
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--tt-line);
+  border-radius: .625rem;
+}
+
+.accountRow {
+  margin: 0;
+  padding: .75rem;
+  overflow-wrap: anywhere;
+}
+
+.accountRow + .accountRow {
+  border-top: 1px solid var(--tt-line);
+}
+
+.accountRow[role='status'] {
+  color: var(--tt-accent);
+  font-weight: 600;
+}
+
+.credentialForm {
+  display: grid;
+  gap: .75rem;
+}
+
+.settingsField {
+  grid-template-columns: 1fr;
+  gap: .375rem;
+  align-items: stretch;
+}
+
+.settingsField > span {
+  color: var(--tt-text);
+  font-size: .8125rem;
+  font-weight: 600;
+}
+
+.settingsInput {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.75rem;
+  border: 1px solid var(--tt-line);
+  border-radius: .5rem;
+  padding: .625rem .75rem;
+  background: var(--tt-surface);
+  color: var(--tt-text);
+  font: inherit;
+}
+
+.settingsInput:focus-visible,
+.profile :focus-visible {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: 2px;
+}
+
+.notice {
+  margin: 0;
+}
+
+@media (max-width: 430px) {
+  .panel {
+    padding: .75rem;
+  }
+
+  .profileTabs,
+  .credentialTabs {
+    gap: .25rem;
+    padding: .1875rem;
+  }
+
+  .profile :is(.profileTab, .authControl) {
+    min-height: 2.75rem;
+    padding-inline: .5rem;
+  }
+
+  .accountRow {
+    padding: .6875rem;
+  }
+}
