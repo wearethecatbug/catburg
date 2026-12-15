@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { CheckIcon, ChevronDownIcon, CloseIcon, TimerIcon } from '@/shared';
@@ -20,6 +20,7 @@ interface DurationPickerProps {
     onChange: (valueSec: number) => void;
     presets?: readonly { label: string; minutes: number }[];
     triggerRef?: RefObject<HTMLButtonElement | null>;
+    onTriggerChange?: (node: HTMLButtonElement | null) => void;
     triggerDescribedBy?: string;
     onOpenChange?: (open: boolean) => void;
 }
@@ -87,6 +88,7 @@ export function DurationPicker({
     onChange,
     presets: suppliedPresets,
     triggerRef: externalTriggerRef,
+    onTriggerChange,
     triggerDescribedBy,
     onOpenChange,
 }: DurationPickerProps) {
@@ -144,10 +146,11 @@ export function DurationPicker({
         dialog.showModal();
     }, [isCompact, isOpen, portalRoot]);
 
-    const setDurationTriggerRef = (node: HTMLButtonElement | null) => {
+    const setDurationTriggerRef = useCallback((node: HTMLButtonElement | null) => {
         durationTriggerRef.current = node;
         if (externalTriggerRef) externalTriggerRef.current = node;
-    };
+        onTriggerChange?.(node);
+    }, [externalTriggerRef, onTriggerChange]);
     const restoreTriggerFocus = () => requestAnimationFrame(() => durationTriggerRef.current?.focus());
     const open = () => {
         setDraft(toDraft(valueSec));

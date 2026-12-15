@@ -198,6 +198,85 @@ test('active task rows keep timer, title metadata, ellipsis and primary control 
   }
 });
 
+test('desktop Sort choices fill their whole popup row and accept a click on its trailing edge', async () => {
+  await withPage(async (page) => {
+    const sort = page.getByRole('button', { name: /^Sort:/ });
+    await sort.click();
+    const menu = page.getByRole('menu');
+    const choices = menu.getByRole('menuitemradio');
+    assert.ok(await choices.count() >= 2, 'Sort exposes multiple radio choices');
+    const target = menu.getByRole('menuitemradio', { checked: false }).first();
+    const expectedLabel = await target.textContent();
+    const [menuBox, targetBox] = await Promise.all([menu.boundingBox(), target.boundingBox()]);
+    assert.ok(menuBox && targetBox, 'Sort popup and an option are measurable');
+    assert.ok(targetBox.width >= menuBox.width - 10, 'each Sort option fills the complete popup content row inside its inset');
+    await page.mouse.click(targetBox.x + targetBox.width - 4, targetBox.y + (targetBox.height / 2));
+    await menu.waitFor({ state: 'hidden' });
+    await sort.click();
+    const selected = menu.getByRole('menuitemradio', { checked: true });
+    assert.equal(await selected.count(), 1, 'trailing-edge pointer click selects exactly one Sort option');
+    assert.equal(await selected.textContent(), expectedLabel, 'trailing-edge pointer click selects its own row rather than the prior order');
+  }, { width: 1136, height: 820 });
+});
+
+test('mobile task-sheet Delete and Archive restore task-list results focus, while New reminder keeps editor focus', async () => {
+  for (const action of ['Delete', 'Archive']) {
+    await withPage(async (page) => {
+      const title = action + ' fallback task';
+      const row = await addTask(page, title);
+      const search = page.getByRole('textbox', { name: 'Search tasks', exact: true });
+      await search.fill(title);
+      await row.getByRole('button', { name: 'Task options', exact: true }).click();
+      const sheet = await visibleSheet(page);
+      await sheet.getByRole('button', { name: action, exact: true }).click();
+      await row.waitFor({ state: 'detached' });
+      const results = page.getByLabel('Matching tasks', { exact: true });
+      await results.waitFor();
+      await page.waitForFunction((element) => element === document.activeElement || element.contains(document.activeElement), await results.elementHandle());
+      assert.equal(await results.evaluate((element) => element === document.activeElement || element.contains(document.activeElement)), true, action + ' restores focus to task-list results after its trigger unmounts');
+    }, { width: 320, height: 820 });
+  }
+
+  await withPage(async (page) => {
+    const title = 'New reminder mobile focus';
+    const row = await addTask(page, title);
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    const sheet = await visibleSheet(page);
+    await sheet.getByRole('button', { name: 'New reminder', exact: true }).click();
+    const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+    const field = editor.getByLabel('What would you like to remember?', { exact: true });
+    await field.waitFor();
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.waitForFunction((element) => document.activeElement === element, await field.elementHandle());
+    assert.equal(await field.evaluate((element) => document.activeElement === element), true, 'New reminder retains focus in its editor title rather than returning it to the hidden ellipsis');
+  }, { width: 320, height: 820 });
+});
+
+test('selected mobile deadline rows keep their countdown, title, metadata, and ellipsis in separate tracks', async () => {
+  for (const width of [320, 360]) {
+    await withPage(async (page) => {
+      const title = 'Selected deadline ' + width;
+      await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Deadline', exact: true }).click();
+      const row = await addTask(page, title);
+      await page.getByRole('button', { name: 'Select', exact: true }).click();
+      await row.getByRole('checkbox', { name: 'Select ' + title, exact: true }).check();
+      const timer = row.getByText(/^\d{1,2}:\d{2}:\d{2}$/, { exact: true }).first();
+      const titleNode = row.getByText(title, { exact: true });
+      const metadata = row.getByText('Until due', { exact: true }).first();
+      const options = row.getByRole('button', { name: 'Task options', exact: true });
+      const [timerBox, titleBox, metadataBox, optionsBox] = await Promise.all([
+        timer.boundingBox(), titleNode.boundingBox(), metadata.boundingBox(), options.boundingBox(),
+      ]);
+      assert.ok(timerBox && titleBox && metadataBox && optionsBox, 'selected deadline geometry is measurable at ' + width + 'px');
+      assert.equal(overlaps(timerBox, titleBox), false, 'selected deadline timer and title do not overlap at ' + width + 'px');
+      assert.equal(overlaps(timerBox, metadataBox), false, 'selected deadline timer and metadata do not overlap at ' + width + 'px');
+      assert.equal(overlaps(titleBox, optionsBox), false, 'selected deadline title and ellipsis do not overlap at ' + width + 'px');
+      assert.ok(timerBox.x + timerBox.width <= titleBox.x, 'selected deadline countdown remains left of title at ' + width + 'px');
+    }, { width, height: 820 });
+  }
+});
+
 test('Sort has an explicit compact trigger, selected choice paint and checkmark, and composer controls retain Options at compact widths', async () => {
   await withPage(async (page) => {
     const sort = page.getByRole('button', { name: /^Sort:/ });

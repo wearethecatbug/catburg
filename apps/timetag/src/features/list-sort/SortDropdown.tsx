@@ -84,7 +84,7 @@ export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, tri
             type="button"
             role="menuitemradio"
             aria-checked={selected}
-            className="timetag-menu-item"
+            className="timetag-menu-item w-full"
             onClick={() => handleSort(option)}
           >
             <span className={`${styles.item}${selected ? ` ${styles.optionSelected}` : ''}`}>

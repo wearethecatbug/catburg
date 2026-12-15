@@ -415,12 +415,14 @@ export function PinnedTasks({
                     <span className={styles.detailSeparator} aria-hidden="true"> · </span>
                     <span>{detail(selectedTask, t)}</span>
                   </p>
-                  <h2 className={styles.title}>{selectedTask.title}</h2>
+                  <div className={styles.titleStack}>
+                    <h2 className={styles.title}>{selectedTask.title}</h2>
                     {/* Intrinsic, inert sizing keeps a short selected pin from shrinking
                         the panel before another eligible pin with a wrapped title is shown. */}
                     <span className={styles.titleSizer} aria-hidden="true">
                       {pinnedTasks.map((task) => <span key={task.id}>{task.title}</span>)}
                     </span>
+                  </div>
                   <div className={styles.metadata}>
                     {formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt, new Date(), i18n.resolvedLanguage === 'ru' ? 'ru' : 'en') && <p className={styles.meta}>{formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt, new Date(), i18n.resolvedLanguage === 'ru' ? 'ru' : 'en')}</p>}
                   </div>

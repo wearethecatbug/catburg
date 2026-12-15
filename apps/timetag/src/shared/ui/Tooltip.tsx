@@ -14,16 +14,24 @@ import styles from './Tooltip.module.css';
 
 export type TooltipPlacement = 'top' | 'right' | 'bottom' | 'left';
 
-interface TooltipProps {
+type TooltipAnchorProps = {
   /** The control remains responsible for its own stable aria-describedby reference. */
   anchorRef: RefObject<HTMLElement | null>;
+  anchor?: never;
+} | {
+  anchorRef?: never;
+  /** Track the current element when the owning control remounts. */
+  anchor: HTMLElement | null;
+};
+
+type TooltipProps = TooltipAnchorProps & {
   id: string;
   children: ReactNode;
   placement?: TooltipPlacement;
   hoverDelayMs?: number;
   /** Suppress a description while its anchor owns an open popover or dialog. */
   disabled?: boolean;
-}
+};
 
 type TooltipStyle = Pick<CSSProperties, 'left' | 'position' | 'top' | 'visibility'>;
 
@@ -56,6 +64,10 @@ function hasSameRect(previous: DOMRect | null, next: DOMRect) {
     && previous.top === next.top
     && previous.width === next.width
     && previous.height === next.height;
+}
+
+function resolveAnchor(anchor: HTMLElement | null | undefined, anchorRef: RefObject<HTMLElement | null> | undefined) {
+  return anchor ?? anchorRef?.current ?? null;
 }
 
 function resolvePosition(anchor: DOMRect, tooltip: DOMRect, preferred: TooltipPlacement) {
@@ -93,6 +105,7 @@ function resolvePosition(anchor: DOMRect, tooltip: DOMRect, preferred: TooltipPl
  */
 export function Tooltip({
   anchorRef,
+  anchor: explicitAnchor,
   id,
   children,
   placement = 'bottom',
@@ -125,21 +138,23 @@ export function Tooltip({
   useEffect(() => {
     if (disabled) {
       clearTimers();
+      anchorHoveredRef.current = false;
+      tooltipHoveredRef.current = false;
       setIsVisible(false);
       return undefined;
     }
-    const anchor = anchorRef.current;
+    const anchor = resolveAnchor(explicitAnchor, anchorRef);
     if (!anchor) return;
     setPortalRoot(
       anchor.closest<HTMLElement>('dialog[open]')
       ?? anchor.closest<HTMLElement>('.timetag-shell')
       ?? document.body,
     );
-  }, [anchorRef, disabled]);
+  }, [anchorRef, disabled, explicitAnchor]);
 
   useEffect(() => {
     if (disabled) return undefined;
-    const anchor = anchorRef.current;
+    const anchor = resolveAnchor(explicitAnchor, anchorRef);
     if (!anchor) return undefined;
 
     const hide = () => {
@@ -190,8 +205,11 @@ export function Tooltip({
       anchor.removeEventListener('focusin', showFromFocus);
       anchor.removeEventListener('focusout', scheduleHide);
       clearTimers();
+      anchorHoveredRef.current = false;
+      tooltipHoveredRef.current = false;
+      setIsVisible(false);
     };
-  }, [anchorRef, disabled, hoverDelayMs]);
+  }, [anchorRef, disabled, explicitAnchor, hoverDelayMs]);
 
   useEffect(() => {
     if (!isVisible) return undefined;
@@ -206,10 +224,11 @@ export function Tooltip({
   }, [isVisible]);
 
   useLayoutEffect(() => {
-    if (!isVisible || !tooltipRef.current || !anchorRef.current) return undefined;
+    const initialAnchor = resolveAnchor(explicitAnchor, anchorRef);
+    if (!isVisible || !tooltipRef.current || !initialAnchor) return undefined;
 
     const positionTooltip = (observedAnchorRect?: DOMRect) => {
-      const anchor = anchorRef.current;
+      const anchor = resolveAnchor(explicitAnchor, anchorRef);
       const tooltip = tooltipRef.current;
       const anchorRect = observedAnchorRect ?? anchor?.getBoundingClientRect();
       if (!anchor || !tooltip || !anchorRect || !isAnchorVisible(anchor, anchorRect)) {
@@ -228,7 +247,7 @@ export function Tooltip({
 
     let frame = 0;
     const observeAnchorPosition = () => {
-      const anchor = anchorRef.current;
+      const anchor = resolveAnchor(explicitAnchor, anchorRef);
       if (!anchor) {
         anchorRectRef.current = null;
         setIsVisible(false);
@@ -247,7 +266,7 @@ export function Tooltip({
     update();
     frame = window.requestAnimationFrame(observeAnchorPosition);
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
-    observer?.observe(anchorRef.current);
+    observer?.observe(initialAnchor);
     observer?.observe(tooltipRef.current);
     window.addEventListener('resize', update);
     window.addEventListener('scroll', update, true);
@@ -262,7 +281,7 @@ export function Tooltip({
       window.visualViewport?.removeEventListener('resize', update);
       window.visualViewport?.removeEventListener('scroll', update);
     };
-  }, [anchorRef, isVisible, placement]);
+  }, [anchorRef, explicitAnchor, isVisible, placement]);
 
   const handleTooltipPointerEnter = () => {
     tooltipHoveredRef.current = true;
@@ -270,7 +289,7 @@ export function Tooltip({
   };
   const handleTooltipPointerLeave = () => {
     tooltipHoveredRef.current = false;
-    const anchor = anchorRef.current;
+    const anchor = resolveAnchor(explicitAnchor, anchorRef);
     if (!anchorHoveredRef.current && !anchor?.matches(':focus-visible')) {
       hideTimerRef.current = window.setTimeout(() => setIsVisible(false), 150);
     }

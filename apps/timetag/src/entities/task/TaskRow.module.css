@@ -963,16 +963,22 @@ label.selectCheckbox {
     font-size: 0.6875rem;
   }
 
-  .selecting {
+  .selecting,
+  .row[data-timer-mode='deadline'].selecting {
     grid-template-columns: 32px minmax(4.25rem, max-content) minmax(0, 1fr) 44px;
     grid-template-rows: auto auto;
   }
 
-  .selecting .primaryAction { display: grid; grid-column: 1; grid-row: 1 / 3; }
-  .selecting .content { grid-column: 3; grid-row: 1 / 3; }
-  .selecting .time { grid-column: 2; grid-row: 1 / 3; width: auto; min-width: 0; text-align: start; }
-  .selecting .play { grid-column: 4; grid-row: 2; }
-  .selecting .actions { grid-column: 4; grid-row: 1; }
+  .selecting .primaryAction,
+  .row[data-timer-mode='deadline'].selecting .primaryAction { display: grid; grid-column: 1; grid-row: 1 / 3; }
+  .selecting .content,
+  .row[data-timer-mode='deadline'].selecting .content { grid-column: 3; grid-row: 1 / 3; }
+  .selecting .time,
+  .row[data-timer-mode='deadline'].selecting .time { grid-column: 2; grid-row: 1 / 3; width: auto; min-width: 0; text-align: start; }
+  .selecting .play,
+  .row[data-timer-mode='deadline'].selecting .play { grid-column: 4; grid-row: 2; }
+  .selecting .actions,
+  .row[data-timer-mode='deadline'].selecting .actions { grid-column: 4; grid-row: 1; }
 }
 
 /* The anchored menu remains the 361–480 px action pattern. The sheet starts

@@ -110,9 +110,13 @@
   flex-direction: column;
   min-width: 0;
 }
+.titleStack {
+  display: grid;
+  min-width: 0;
+}
 .title,
 .titleSizer {
-  grid-area: auto;
+  grid-area: 1 / 1;
 }
 .content .title,
 .titleSizer > span {
@@ -124,7 +128,7 @@
   letter-spacing: -0.01875rem;
 }
 .titleSizer {
-  display: none;
+  display: grid;
   visibility: hidden;
   pointer-events: none;
 }

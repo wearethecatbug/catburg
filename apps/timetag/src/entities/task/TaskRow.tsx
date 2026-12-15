@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Task } from '@/domain/task.types';
 import type { ReminderRecord } from '@/domain/reminder.contract';
 import type { TaskReminderPresentation } from '@/features/reminders/task-reminder-presentation';
@@ -81,7 +81,6 @@ export function TaskRow({
   const taskActionsButtonRef = useRef<HTMLButtonElement>(null);
   const desktopActionsButtonRef = useRef<HTMLButtonElement>(null);
   const taskActionsDialogRef = useRef<HTMLDialogElement>(null);
-  const restoreTaskActionsFocusRef = useRef(true);
   const [reminderPanelOpen, setReminderPanelOpen] = useState(false);
   const [taskActionsOpen, setTaskActionsOpen] = useState(false);
   const isDeadline = task.timerMode === 'deadline';
@@ -102,6 +101,9 @@ export function TaskRow({
   const nearestReminder = reminderPresentations.find((presentation) => presentation.eligible);
   const hasLinkedReminders = reminderPresentations.length > 0;
   const reminderButtonState = nearestReminder ? 'scheduled' : hasLinkedReminders ? 'no-future' : 'none';
+  const getReminderEditorTrigger = () => window.matchMedia('(max-width: 360px)').matches
+    ? taskActionsButtonRef.current
+    : reminderButtonRef.current;
   const isEditableReminder = (record: ReminderRecord) => record.kind === 'scheduled'
     && task.status === 'active'
     && !(record.remote.state === 'already-delivered' && record.schedule.cadence === 'once')
@@ -137,10 +139,19 @@ export function TaskRow({
     };
   }, [reminderPanelOpen]);
 
-  const closeTaskActions = (restoreFocus = true) => {
-    restoreTaskActionsFocusRef.current = restoreFocus;
+  const closeTaskActions = useCallback((restoreFocus = true) => {
+    if (restoreFocus) {
+      requestAnimationFrame(() => {
+        const trigger = window.matchMedia('(max-width: 360px)').matches
+          ? taskActionsButtonRef.current
+          : desktopActionsButtonRef.current;
+        const fallback = document.querySelector<HTMLElement>(`[aria-label="${t('plannerText.taskListResults')}"]`);
+        (trigger?.isConnected ? trigger : fallback)?.focus({ preventScroll: true });
+      });
+    }
+    setTaskActionsOpen(false);
     taskActionsDialogRef.current?.close();
-  };
+  }, [t]);
 
   useEffect(() => {
     const dialog = taskActionsDialogRef.current;
@@ -161,7 +172,7 @@ export function TaskRow({
     // shortcuts can cancel the browser's native dialog-close default.
     window.addEventListener('keydown', closeDialogOnEscape, true);
     return () => window.removeEventListener('keydown', closeDialogOnEscape, true);
-  }, [taskActionsOpen]);
+  }, [closeTaskActions, taskActionsOpen]);
 
   useEffect(() => {
     if (!taskActionsOpen) return undefined;
@@ -171,7 +182,7 @@ export function TaskRow({
     };
     narrowViewport.addEventListener('change', closeAfterResize);
     return () => narrowViewport.removeEventListener('change', closeAfterResize);
-  }, [taskActionsOpen]);
+  }, [closeTaskActions, taskActionsOpen]);
   const rawTaskClock = getTaskClock(displayedTask, 'row', {
     day: (count) => t('durationPicker.stockDay', { count }),
     hour: (count) => t('durationPicker.stockHour', { count }),
@@ -455,10 +466,10 @@ export function TaskRow({
           {reminderPresentations.map((presentation) => <li key={presentation.record.id} className={styles.reminderPanelItem}>
             <span>{presentation.record.title || task.title}</span>
             <span className={styles.reminderPanelState}>{presentation.eligible ? `${reminderCopy.scheduledFor.replace('{{time}}', formatReminderOccurrence(presentation))} · ${reminderText(i18n.resolvedLanguage ?? i18n.language).reminder[presentation.record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : presentation.record.schedule.cadence]} · ${reminderStatusText(presentation.record, reminderCopy)}` : `${reminderCopy.noFutureForTask} · ${reminderText(i18n.resolvedLanguage ?? i18n.language).reminder[presentation.record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : presentation.record.schedule.cadence]} · ${reminderStatusText(presentation.record, reminderCopy)}`}</span>
-            {isEditableReminder(presentation.record) && <button type="button" onClick={() => { setReminderPanelOpen(false); onEditReminder(task.id, reminderButtonRef.current, presentation.record); }} aria-label={reminderCopy.editTaskReminder.replace('{{title}}', presentation.record.title || task.title)}>{reminderCopy.edit}</button>}
+            {isEditableReminder(presentation.record) && <button type="button" onClick={() => { setReminderPanelOpen(false); onEditReminder(task.id, getReminderEditorTrigger(), presentation.record); }} aria-label={reminderCopy.editTaskReminder.replace('{{title}}', presentation.record.title || task.title)}>{reminderCopy.edit}</button>}
           </li>)}
         </ul>
-        <button type="button" className={styles.addAnotherReminder} onClick={() => { setReminderPanelOpen(false); onEditReminder(task.id, reminderButtonRef.current); }}>{reminderCopy.addAnother}</button>
+        <button type="button" className={styles.addAnotherReminder} onClick={() => { setReminderPanelOpen(false); onEditReminder(task.id, getReminderEditorTrigger()); }}>{reminderCopy.addAnother}</button>
       </div>}
       <dialog
         ref={taskActionsDialogRef}
@@ -471,17 +482,8 @@ export function TaskRow({
           event.preventDefault();
           closeTaskActions(true);
         }}
-        onClose={() => {
-          setTaskActionsOpen(false);
-          if (restoreTaskActionsFocusRef.current) {
-            requestAnimationFrame(() => {
-              const trigger = window.matchMedia('(max-width: 360px)').matches
-                ? taskActionsButtonRef.current
-                : desktopActionsButtonRef.current;
-              trigger?.focus({ preventScroll: true });
-            });
-          }
-          restoreTaskActionsFocusRef.current = true;
+        onClose={(event) => {
+          if (!event.currentTarget.open) setTaskActionsOpen(false);
         }}
       >
         {taskActionsOpen && (
@@ -513,10 +515,10 @@ export function TaskRow({
                   : t('reminder.newReminder', { title: task.title })}
                 aria-describedby={hasLinkedReminders ? `task-reminder-summary-${task.id}` : undefined}
                 onClick={() => {
-                closeTaskActions(!hasLinkedReminders);
-                if (hasLinkedReminders) setReminderPanelOpen(true);
-                else onEditReminder(task.id, taskActionsButtonRef.current);
-              }}><BellIcon size="xs" aria-hidden />{hasLinkedReminders ? reminderCopy.inspectTaskReminders.replace('{{title}}', task.title) : t('reminder.newReminder')}</button>}
+                  closeTaskActions(hasLinkedReminders);
+                  if (hasLinkedReminders) setReminderPanelOpen(true);
+                  else onEditReminder(task.id, taskActionsButtonRef.current);
+                }}><BellIcon size="xs" aria-hidden />{hasLinkedReminders ? reminderCopy.inspectTaskReminders.replace('{{title}}', task.title) : t('reminder.newReminder')}</button>}
               <button type="button" onClick={() => { closeTaskActions(); onTogglePin(task.id); }} disabled={task.status !== 'active'}><PinIcon size="xs" filled={task.pinned} aria-hidden />{task.pinned ? t('plannerText.unpinTaskMenu') : t('plannerText.pinTaskMenu')}</button>
               {task.status === 'done' && <button type="button" onClick={() => { closeTaskActions(); onToggleStatus(task.id); }}><RestartIcon size="xs" aria-hidden />{t('plannerText.reopenTask')}</button>}
               <span className={styles.taskActionsDivider} aria-hidden />
