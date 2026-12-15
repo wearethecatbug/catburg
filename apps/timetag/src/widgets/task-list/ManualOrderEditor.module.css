@@ -1,0 +1,30 @@
+.editorBar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin: 0 0 .75rem; padding: .75rem 1rem; border: 1px solid var(--tt-line); border-inline-start: 3px solid var(--tt-accent); border-radius: .75rem; background: var(--tt-surface); box-shadow: 0 4px 14px var(--tt-shadow-small); }
+.editorCopy { display: grid; gap: .125rem; min-width: 0; }
+.editorCopy strong { font-size: .875rem; }
+.editorCopy span { color: var(--tt-muted); font-size: .75rem; line-height: 1.35; }
+.done { flex: 0 0 auto; min-height: 2.75rem; padding: .5rem .875rem; border: 1px solid var(--tt-button-accent); border-radius: .5rem; background: var(--tt-button-accent); color: var(--tt-on-accent); font-size: .8125rem; font-weight: 600; }
+.done:focus-visible, .grip:focus-visible, .moveActions button:focus-visible, .beforeChoices button:focus-visible, .dialogFooter button:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
+.editableRow { position: relative; }
+.grip { display: grid; align-self: center; justify-self: center; place-items: center; width: 2.75rem; height: 2.75rem; min-width: 2.75rem; min-height: 2.75rem; border: 0; border-radius: .5rem; background: transparent; color: var(--tt-muted); cursor: grab; touch-action: manipulation; }
+.grip:active { cursor: grabbing; }
+.grip:hover, .grip:focus-visible { color: var(--tt-accent); background: var(--tt-hover); }
+.grip svg { width: 1.125rem; height: 1.125rem; }
+.editableRow[data-order-dragging='true'] { opacity: .48; }
+.editableRow[data-order-drop]::before, .editableRow[data-order-drop]::after { position: absolute; z-index: 2; inset-inline: 0; height: 3px; border-radius: 3px; background: var(--tt-accent); content: ''; pointer-events: none; }
+.editableRow[data-order-drop='before']::before { inset-block-start: -1px; }
+.editableRow[data-order-drop='after']::after { inset-block-end: -1px; }
+.live { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.dialog { width: min(calc(100% - 2rem), 28rem); max-width: none; max-height: min(80dvh, 38rem); padding: 0; border: 1px solid var(--tt-line); border-radius: .75rem; background: var(--tt-surface); color: var(--tt-text); box-shadow: 0 18px 48px var(--tt-shadow-small); }
+.dialog::backdrop { background: color-mix(in srgb, var(--tt-text) 28%, transparent); }
+.dialogContent { display: grid; gap: 1rem; padding: 1.25rem; overflow: auto; }
+.dialogContent h2 { font-size: 1rem; font-weight: 600; }
+.dialogTask { color: var(--tt-muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.moveActions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.moveActions button, .beforeChoices button, .dialogFooter button { min-height: 2.75rem; padding: .5rem .75rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); font-size: .8125rem; text-align: start; }
+.moveActions button:disabled { opacity: .5; cursor: default; }
+.beforeChoices { display: grid; gap: .5rem; }
+.beforeChoices h3 { font-size: .8125rem; font-weight: 600; }
+.beforeChoices button { overflow-wrap: anywhere; }
+.dialogFooter { display: flex; justify-content: flex-end; }
+@media (hover: hover) { .done:hover { filter: brightness(.96); } .moveActions button:not(:disabled):hover, .beforeChoices button:hover, .dialogFooter button:hover { background: var(--tt-hover); color: var(--tt-accent); } }
+@media (max-width: 430px) { .editorBar { align-items: flex-start; } .editorCopy span { max-width: 15rem; } }

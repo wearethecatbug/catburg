@@ -1,15 +1,24 @@
 'use client';
 
-import React from 'react';
-import { CheckIcon, Dropdown, DropdownItem, ChevronDownIcon } from '@/shared';
+import React, { useRef } from 'react';
+import { CheckIcon, Dropdown, DropdownItem, ChevronDownIcon, SortIcon } from '@/shared';
+import { Tooltip } from '@/shared/ui';
 import { useTasks } from '@/store';
 import type { SortField, SortDirection } from '@/domain/task.types';
 import styles from './SortDropdown.module.css';
 import { useTranslation } from 'react-i18next';
 
-export function SortDropdown() {
+interface SortDropdownProps {
+  isOrderEditing?: boolean;
+  onOrderEditingChange?: (editing: boolean) => void;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
+}
+
+export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, triggerRef: externalTriggerRef }: SortDropdownProps) {
   const { state, setSort } = useTasks();
   const { t } = useTranslation();
+  const localTriggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = externalTriggerRef ?? localTriggerRef;
   const sortOptions: { field: SortField; labels: Record<SortDirection, string>; defaultDirection: SortDirection }[] = [
     { field: 'myOrder', labels: { asc: t('plannerText.myOrder'), desc: t('plannerText.myOrder') }, defaultDirection: 'asc' },
     { field: 'createdAt', labels: { asc: t('plannerText.createdOldest'), desc: t('plannerText.createdNewest') }, defaultDirection: 'desc' },
@@ -20,9 +29,13 @@ export function SortDropdown() {
 
   const handleSort = (option: (typeof sortOptions)[number]) => {
     if (option.field === 'myOrder') {
-      setSort({ field: option.field, direction: state.sort.direction });
+      if (state.sort.field !== 'myOrder' || state.viewTarget) {
+        setSort({ field: option.field, direction: state.sort.direction });
+      }
+      onOrderEditingChange?.(!isOrderEditing);
       return;
     }
+    onOrderEditingChange?.(false);
     const direction: SortDirection =
       state.sort.field === option.field
         ? state.sort.direction === 'asc' ? 'desc' : 'asc'
@@ -34,16 +47,22 @@ export function SortDropdown() {
   const currentLabel = currentOption.labels[state.sort.direction];
 
   return (
-    <Dropdown
+    <>
+      <Dropdown
       trigger={
-        <span className={`${styles.trigger} timetag-task-toolbar-control`}>
-          {currentLabel}
+        <span className={`${styles.trigger} timetag-task-toolbar-control`} data-active={isOrderEditing || undefined}>
+          <SortIcon size="sm" aria-hidden />
+          <span className={styles.sortLabel}>{t('toolbar.sort')}</span>
+          <span className={styles.currentLabel}>{currentLabel}</span>
           <ChevronDownIcon size="xs" aria-hidden />
         </span>
       }
       align="left"
       className={styles.dropdown}
       menuClassName={styles.menu}
+      triggerRef={triggerRef}
+      triggerAriaLabel={`${t('toolbar.sort')}: ${currentLabel}`}
+      triggerDescribedBy="timetag-sort-current"
     >
       {sortOptions.map((option) => (
         <DropdownItem key={option.field} onClick={() => handleSort(option)}>
@@ -58,7 +77,11 @@ export function SortDropdown() {
           </span>
         </DropdownItem>
       ))}
-    </Dropdown>
+      </Dropdown>
+      <Tooltip anchorRef={triggerRef} id="timetag-sort-current" placement="bottom">
+        {currentLabel}
+      </Tooltip>
+    </>
   );
 }
 

@@ -21,6 +21,7 @@ export {
   PinIcon,
   SortIcon,
   ListChecksIcon,
+  SquareDashedMousePointerIcon,
   SlidersIcon,
   MenuIcon,
   ChevronDownIcon,

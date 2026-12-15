@@ -37,7 +37,7 @@ function stateWith(tasks, selectedIds = []) {
     workspace: 'all',
     searchQuery: '',
     selectedIds: new Set(selectedIds),
-    visibleTaskCount: 10,
+    taskPageNumber: 1,
     undoGeneration: 0,
     lifecyclePointers: new Map(),
     nextLifecycleToken: 0,
@@ -57,16 +57,16 @@ function assertSelectedIds(state, expected, message) {
   assert.deepEqual(new Set(state.selectedIds), new Set(expected), message);
 }
 
-test('Select all follows the rendered ten-row page and Show more changes the page without selecting', () => {
+test('Select all follows the current ten-row page and page navigation never carries implicit cross-page selection', () => {
   const tasks = Array.from({ length: 11 }, (_, index) => task(String(index + 1).padStart(2, '0')));
   const initial = stateWith(tasks);
   const firstSelected = taskReducer(initial, { type: 'SELECT_ALL' });
-  const expanded = taskReducer(firstSelected, { type: 'SHOW_MORE' });
-  const allSelected = taskReducer(expanded, { type: 'SELECT_ALL' });
+  const secondPage = taskReducer(firstSelected, { type: 'SET_TASK_PAGE', payload: 2 });
+  const secondPageSelected = taskReducer(secondPage, { type: 'SELECT_ALL' });
 
   assertSelectedIds(firstSelected, tasks.slice(0, 10).map(({ id }) => id), 'Select all selects only the initial ten rendered rows');
-  assertSelectedIds(expanded, tasks.slice(0, 10).map(({ id }) => id), 'Show more exposes the eleventh row without selecting it');
-  assertSelectedIds(allSelected, tasks.map(({ id }) => id), 'a second Select all includes all eleven rendered rows');
+  assertSelectedIds(secondPage, [], 'moving to page two reconciles the first-page selection instead of carrying it across pages');
+  assertSelectedIds(secondPageSelected, [tasks[10].id], 'Select all on page two selects only the actual eleventh row');
 });
 
 const commands = [

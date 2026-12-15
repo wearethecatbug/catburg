@@ -1,7 +1,19 @@
 .list {
   container-type: inline-size;
   container-name: timetag-task-list;
+  overflow: clip;
+  border: 1px solid var(--tt-line);
+  border-radius: .75rem;
+  background: var(--tt-surface);
 }
+
+.pagination { display:flex; align-items:center; justify-content:space-between; gap:.75rem; min-height:3.25rem; margin-block-start:.5rem; padding:.375rem 0; color:var(--tt-muted); font-size:.8125rem; font-variant-numeric:tabular-nums; }
+.paginationControls { display:inline-flex; align-items:center; gap:.25rem; color:var(--tt-text); white-space:nowrap; }
+.pagination button { display:grid; width:2.75rem; height:2.75rem; place-items:center; border:1px solid transparent; border-radius:.5rem; background:transparent; color:var(--tt-text); }
+.pagination button:disabled { color:var(--tt-disabled-text); cursor:default; }
+.pagination button svg { width:1rem; height:1rem; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+.paginationLive { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+@media (hover:hover) and (pointer:fine) { .pagination button:not(:disabled):hover { background:var(--tt-planner-hover, var(--tt-hover)); } }
 
 .empty {
   display: flex;

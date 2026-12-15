@@ -31,7 +31,7 @@ import { useThemePreference } from '@/features/theme';
 import { useTimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { getActivePlannerGenerationStrict } from '@/features/data/planner-storage';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
-import { IconBase, ListChecksIcon, PanelTopIcon } from '@/shared/icons';
+import { IconBase, PanelTopIcon, SquareDashedMousePointerIcon } from '@/shared/icons';
 import { reminderText } from '@/features/language/reminderResources';
 import { rebaseReminderEditorSave, sameReminderScheduleIntent } from '@/features/reminders/reminder-editor.model';
 import styles from './TaskListWidget.module.css';
@@ -64,6 +64,7 @@ export function TaskListWidget() {
     setTimerRuntime,
     selectedTimerActions,
     filteredTasks,
+    taskPage,
     state,
     setFilter,
     setSearch,
@@ -86,6 +87,7 @@ export function TaskListWidget() {
     durationPauseAtByTask,
   } = useTasks();
   const [isExplicitlySelecting, setIsExplicitlySelecting] = useState(false);
+  const [isOrderEditing, setIsOrderEditing] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [screen, setScreen] = useState<'tasks' | 'reminders'>('tasks');
   const [isSettingsOpen, setSettingsOpen] = useState(false);
@@ -100,6 +102,7 @@ export function TaskListWidget() {
   const nextReminderSessionId = useRef(0);
   const [reminderActionError, setReminderActionError] = useState<string | null>(null);
   const newReminderRef = useRef<HTMLButtonElement>(null);
+  const sortTriggerRef = useRef<HTMLButtonElement>(null);
   const pendingReminderFiringReceiptsRef = useRef(new Map<string, {
     occurrenceId: string;
     occurredAt: string;
@@ -661,7 +664,7 @@ export function TaskListWidget() {
     else setReminderActionError(null);
     requestAnimationFrame(() => { if (trigger.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true }); });
   }, [persistence.kind, reminderCopy.saveFailed, reminders, saveReminder]);
-  const visibleCount = Math.min(filteredTasks.length, state.visibleTaskCount ?? 10);
+  const visibleCount = taskPage.items.length;
   const currentStatusLabel = state.filter.status === 'done'
     ? t('plannerText.done')
     : state.filter.status === 'archived'
@@ -824,7 +827,9 @@ export function TaskListWidget() {
                 <SearchInput ref={searchInputRef} />
               </div>
               <div className={styles.actionGroup} role="group" aria-label={t('toolbar.taskTools')}>
-                <SortDropdown />
+                <SortDropdown triggerRef={sortTriggerRef} isOrderEditing={isOrderEditing} onOrderEditingChange={(editing) => {
+                  setIsOrderEditing(editing);
+                }} />
                 <FilterDropdown
                   isOpen={isFilterOpen}
                   onToggle={() => setIsFilterOpen((open) => !open)}
@@ -838,7 +843,7 @@ export function TaskListWidget() {
                   aria-pressed={isSelecting}
                   className="timetag-task-toolbar-control timetag-task-select"
                 >
-                  <ListChecksIcon size="sm" aria-hidden />
+                  <SquareDashedMousePointerIcon size="sm" aria-hidden />
                   {t('toolbar.select')}
                 </button>
               </div>
@@ -924,6 +929,11 @@ export function TaskListWidget() {
                 onEditReminder={(id, trigger, reminder) => openReminderEditor(id, trigger, reminder)}
                 reminderEditor={reminderSession?.taskId && reminderSession.source === 'tasks' ? { taskId: reminderSession.taskId, content: reminderEditor } : null}
                 isSelecting={isSelecting}
+                isOrderEditing={isOrderEditing}
+                onOrderEditingChange={(editing, restoreFocus) => {
+                  setIsOrderEditing(editing);
+                  if (!editing && restoreFocus) requestAnimationFrame(() => sortTriggerRef.current?.focus({ preventScroll: true }));
+                }}
               />
             </div>
           </div>

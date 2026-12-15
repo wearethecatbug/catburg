@@ -21,6 +21,33 @@
   place-items: center;
 }
 
+.orderControl {
+  grid-column: 1;
+  display: grid;
+  place-items: center;
+}
+
+.row:has(.orderControl):not(.selecting) {
+  grid-template-columns: max-content minmax(0, 1fr) 112px var(--tt-row-control) auto;
+}
+
+.row:has(.orderControl):not(.selecting) .content { grid-column: 2; }
+.row:has(.orderControl):not(.selecting) .time { grid-column: 3; }
+.row:has(.orderControl):not(.selecting) .play { grid-column: 4; }
+.row:has(.orderControl):not(.selecting) .actions { grid-column: 5; }
+
+/* Manual ordering adds a grip before the normal desktop tracks. Reserve a
+   separate completion track so the timer and Done controls cannot occupy the
+   same grid cell. Narrow order rows receive their own compact tracks below. */
+@container timetag-task-list (width > 480px) {
+  .row:has(.orderControl):not(.selecting) {
+    grid-template-columns: max-content minmax(0, 1fr) 112px var(--tt-row-control) var(--tt-done-control) auto;
+  }
+
+  .row:has(.orderControl):not(.selecting) .complete { grid-column: 5; }
+  .row:has(.orderControl):not(.selecting) .actions { grid-column: 6; }
+}
+
 .completedStatusAction {
   border-color: var(--tt-accent);
   background: var(--tt-accent);
@@ -75,6 +102,20 @@
 
 .row:has(.primaryAction):not(.selecting) .actions {
   grid-column: 5;
+}
+
+@container timetag-task-list (width > 480px) {
+  /* In manual order, a non-active status control needs its own track after
+     the grip. Keep the action strip in the same final desktop column. */
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) {
+    grid-template-columns: max-content 20px minmax(0, 1fr) 112px var(--tt-row-control) auto;
+  }
+
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .primaryAction { grid-column: 2; }
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .content { grid-column: 3; }
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .time { grid-column: 4; }
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .play { grid-column: 5; }
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .actions { grid-column: 6; }
 }
 
 label.selectCheckbox {
@@ -137,7 +178,21 @@ label.selectCheckbox {
 @media (hover: hover) {
   .selectCheckbox:hover :global(input[type='checkbox']:not(:checked)) {
     border-color: var(--tt-accent);
+    background: var(--tt-surface);
+  }
+
+  .selectCheckbox:hover:has(:global(input[type='checkbox']:not(:checked)))::before {
+    position: absolute;
+    z-index: 1;
+    top: 50%;
+    left: 50%;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
     background: var(--tt-soft);
+    content: '';
+    pointer-events: none;
+    transform: translate(-50%, -50%);
   }
 }
 
@@ -645,6 +700,29 @@ label.selectCheckbox {
   .row[data-timer-mode='deadline']:has(.primaryAction):not(.selecting) .content { grid-column: 2 / 4; }
   .row[data-timer-mode='deadline']:has(.primaryAction):not(.selecting) .time { grid-column: 2; }
   .row[data-timer-mode='deadline']:has(.primaryAction):not(.selecting) .actions { grid-column: 4; }
+
+  /* These follow the Deadline variants so order-mode cells stay distinct for
+     every mode. Normal mobile rows retain the preceding layout unchanged. */
+  .row:has(.orderControl):not(.selecting) {
+    grid-template-columns: max-content minmax(0, 1fr) 44px 44px 44px;
+  }
+
+  .row:has(.orderControl):not(.selecting) .orderControl { grid-column: 1; grid-row: 1; }
+  .row:has(.orderControl):not(.selecting) .content { grid-column: 2 / 4; grid-row: 1; }
+  .row:has(.orderControl):not(.selecting) .time { grid-column: 2; grid-row: 2; }
+  .row:has(.orderControl):not(.selecting) .play { grid-column: 3; grid-row: 2; }
+  .row:has(.orderControl):not(.selecting) .complete { grid-column: 4; grid-row: 2; }
+  .row:has(.orderControl):not(.selecting) .actions { grid-column: 4 / 6; grid-row: 1; }
+
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) {
+    grid-template-columns: max-content 20px minmax(0, 1fr) 44px 44px;
+  }
+
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .primaryAction { grid-column: 2; grid-row: 1; }
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .content { grid-column: 3 / 5; }
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .time { grid-column: 3; }
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .play { grid-column: 4; }
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .actions { grid-column: 5; }
 
   .pin:not(.reminderButton) {
     display: none;
