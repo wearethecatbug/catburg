@@ -200,6 +200,7 @@ export function InlineFilterPanel({
   const [isModeMenuOpen, setIsModeMenuOpen] = React.useState(false);
   const [isExtraFiltersOpen, setIsExtraFiltersOpen] = React.useState(false);
   const modeTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const timeLeftControlRef = React.useRef<HTMLDivElement>(null);
   const closeButtonRef = React.useRef<HTMLButtonElement>(null);
   const showTasksButtonRef = React.useRef<HTMLButtonElement>(null);
   const baseTaskCount = isOpen
@@ -228,6 +229,13 @@ export function InlineFilterPanel({
     onClose();
     requestAnimationFrame(() => triggerRef.current?.focus());
   };
+  const focusTimeLeftControl = () => {
+    requestAnimationFrame(() => {
+      timeLeftControlRef.current
+        ?.querySelector<HTMLButtonElement>('[role="combobox"]:not(:disabled)')
+        ?.focus();
+    });
+  };
   const toggleMode = (mode: TimerMode) =>
     setFilter({
       mode: Object.fromEntries(
@@ -240,9 +248,12 @@ export function InlineFilterPanel({
   const handleModeMenuItemKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === "Tab") {
       setIsModeMenuOpen(false);
-      if (!event.shiftKey) return;
       event.preventDefault();
-      requestAnimationFrame(() => closeButtonRef.current?.focus());
+      if (event.shiftKey) {
+        requestAnimationFrame(() => closeButtonRef.current?.focus());
+        return;
+      }
+      focusTimeLeftControl();
       return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -328,7 +339,7 @@ export function InlineFilterPanel({
               </Dropdown>
             </div>
           </div>
-          <div className={`${styles.control} ${styles.timeLeftControl}`}>
+          <div ref={timeLeftControlRef} className={`${styles.control} ${styles.timeLeftControl}`}>
             <span>{t("plannerText.timeLeftFilter")}</span>
             <ThemedSelect
               ariaLabel={t("plannerText.timeLeftFilter")}

@@ -396,7 +396,7 @@ body {
 .timetag-shell .timetag-pinned-toggle:focus-visible { outline: none; }
 .timetag-pinned-toggle:focus-visible::before { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
 @media (pointer: coarse) { .timetag-pinned-toggle { min-height: 2.75rem; } }
-.timetag-list-slot { display: flex; width: min(100%, 73.75rem); min-width: 0; min-height: 0; flex: 1 1 auto; flex-direction: column; margin-inline: auto; }
+.timetag-list-slot { display: flex; width: min(100%, 73.75rem); max-width: 73.75rem; min-width: 0; min-height: 0; flex: 1 1 auto; flex-direction: column; margin-inline: auto; }
 .timetag-workspace > .timetag-list-slot { overflow: visible; padding-bottom: 0; }
 .timetag-task-work-area { display: flex; min-width: 0; flex-direction: column; }
 .timetag-task-results { min-width: 0; flex: 0 0 auto; }

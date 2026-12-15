@@ -71,10 +71,21 @@ test('filter applies immediately, exposes count and close separately, while sear
     const mode = filters.getByRole('button', { name: /^Modes:/ });
     await mode.click();
     const modeMenu = page.getByRole('menu');
-    await modeMenu.getByRole('menuitemcheckbox', { name: 'Timer', exact: true }).click();
+    const timerMode = modeMenu.getByRole('menuitemcheckbox', { name: 'Timer', exact: true });
+    await timerMode.click();
     await assert.doesNotReject(filters.getByText('Matching: 1 of 1 tasks', { exact: true }).waitFor(), 'filter count reflects the single matching task');
+    await timerMode.focus();
+    await page.keyboard.press('Tab');
+    await modeMenu.waitFor({ state: 'hidden' });
+    const timeLeft = filters.getByRole('combobox', { name: 'Time left', exact: true });
+    await page.waitForFunction((element) => document.activeElement === element, await timeLeft.elementHandle());
+    assert.equal(await timeLeft.evaluate((element) => document.activeElement === element), true, 'forward Tab from a Modes menu item closes the portal menu and reaches Time left');
+
+    await mode.click();
+    await modeMenu.waitFor({ state: 'visible' });
     await page.keyboard.press('Escape');
     await modeMenu.waitFor({ state: 'hidden' });
+    await page.waitForFunction((element) => document.activeElement === element, await mode.elementHandle());
     assert.equal(await mode.evaluate((element) => document.activeElement === element), true, 'Escape closes the Mode menu and restores its trigger focus');
     await filters.getByRole('button', { name: 'Close filters', exact: true }).click();
     await filters.waitFor({ state: 'hidden' });

@@ -39,14 +39,21 @@ function canUseFinePointer() {
   return window.matchMedia('(hover: hover)').matches;
 }
 
-function isAnchorVisible(anchor: HTMLElement) {
-  const rect = anchor.getBoundingClientRect();
+function isAnchorVisible(anchor: HTMLElement, rect = anchor.getBoundingClientRect()) {
   return anchor.isConnected
     && anchor.getClientRects().length > 0
     && rect.bottom > 0
     && rect.right > 0
     && rect.top < window.innerHeight
     && rect.left < window.innerWidth;
+}
+
+function hasSameRect(previous: DOMRect | null, next: DOMRect) {
+  return previous !== null
+    && previous.left === next.left
+    && previous.top === next.top
+    && previous.width === next.width
+    && previous.height === next.height;
 }
 
 function resolvePosition(anchor: DOMRect, tooltip: DOMRect, preferred: TooltipPlacement) {
@@ -95,6 +102,7 @@ export function Tooltip({
   const anchorHoveredRef = useRef(false);
   const tooltipHoveredRef = useRef(false);
   const dismissedRef = useRef(false);
+  const anchorRectRef = useRef<DOMRect | null>(null);
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
   const [isVisible, setIsVisible] = useState(false);
   const [style, setStyle] = useState<TooltipStyle>({
@@ -191,32 +199,59 @@ export function Tooltip({
   useLayoutEffect(() => {
     if (!isVisible || !tooltipRef.current || !anchorRef.current) return undefined;
 
-    const update = () => {
+    const positionTooltip = (observedAnchorRect?: DOMRect) => {
       const anchor = anchorRef.current;
       const tooltip = tooltipRef.current;
-      if (!anchor || !tooltip || !isAnchorVisible(anchor)) {
+      const anchorRect = observedAnchorRect ?? anchor?.getBoundingClientRect();
+      if (!anchor || !tooltip || !anchorRect || !isAnchorVisible(anchor, anchorRect)) {
+        anchorRectRef.current = null;
         setIsVisible(false);
         return;
       }
+      anchorRectRef.current = anchorRect;
       setStyle({
         position: 'fixed',
         visibility: 'visible',
-        ...resolvePosition(anchor.getBoundingClientRect(), tooltip.getBoundingClientRect(), placement),
+        ...resolvePosition(anchorRect, tooltip.getBoundingClientRect(), placement),
       });
+    };
+    const update = () => positionTooltip();
+
+    let frame = 0;
+    const observeAnchorPosition = () => {
+      const anchor = anchorRef.current;
+      if (!anchor) {
+        anchorRectRef.current = null;
+        setIsVisible(false);
+        return;
+      }
+      const nextRect = anchor.getBoundingClientRect();
+      if (!isAnchorVisible(anchor, nextRect)) {
+        anchorRectRef.current = null;
+        setIsVisible(false);
+        return;
+      }
+      if (!hasSameRect(anchorRectRef.current, nextRect)) positionTooltip(nextRect);
+      frame = window.requestAnimationFrame(observeAnchorPosition);
     };
 
     update();
+    frame = window.requestAnimationFrame(observeAnchorPosition);
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
     observer?.observe(anchorRef.current);
     observer?.observe(tooltipRef.current);
     window.addEventListener('resize', update);
     window.addEventListener('scroll', update, true);
     window.visualViewport?.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('scroll', update);
     return () => {
+      window.cancelAnimationFrame(frame);
+      anchorRectRef.current = null;
       observer?.disconnect();
       window.removeEventListener('resize', update);
       window.removeEventListener('scroll', update, true);
       window.visualViewport?.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('scroll', update);
     };
   }, [anchorRef, isVisible, placement]);
 
