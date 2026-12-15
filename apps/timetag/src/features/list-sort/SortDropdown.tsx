@@ -29,7 +29,7 @@ export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, tri
 
   const handleSort = (option: (typeof sortOptions)[number]) => {
     if (option.field === 'myOrder') {
-      if (state.sort.field !== 'myOrder') {
+      if (state.sort.field !== 'myOrder' || state.viewTarget) {
         setSort({ field: option.field, direction: state.sort.direction });
       }
       onOrderEditingChange?.(!isOrderEditing);
