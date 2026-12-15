@@ -183,7 +183,7 @@ test('an empty task title reports an accessible error without losing the selecte
 
     await page.getByRole('button', { name: 'Show options', exact: true }).click();
     const options = page.getByRole('region', { name: 'Task options', exact: true });
-    const workspace = options.getByRole('combobox', { name: 'List', exact: true });
+    const workspace = options.getByRole('combobox', { name: 'Workspace', exact: true });
     await workspace.click();
     await page.getByRole('option', { name: 'Home', exact: true }).click();
 
@@ -216,7 +216,7 @@ test('an empty task title reports an accessible error without losing the selecte
     const russianTitle = page.getByRole('textbox', { name: 'Добавить задачу', exact: true });
     await russianTitle.fill('  ');
     await page.getByRole('button', { name: 'Добавить задачу', exact: true }).click();
-    await page.getByText('Введите название задачи.', { exact: true }).waitFor();
+    await page.getByRole('alert').filter({ hasText: 'Введите название задачи.' }).waitFor();
     await expectFocused(page, russianTitle);
   });
 });

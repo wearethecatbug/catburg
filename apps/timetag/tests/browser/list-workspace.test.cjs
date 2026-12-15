@@ -52,7 +52,7 @@ test('full-row workspace creation selects the new workspace and composer Options
 
     await page.getByRole('button', { name: 'Show options', exact: true }).click();
     const options = page.locator('#task-composer-details');
-    const workspace = options.getByRole('combobox', { name: 'List', exact: true });
+    const workspace = options.getByRole('combobox', { name: 'Workspace', exact: true });
     await workspace.click();
     await page.getByRole('option', { name: 'Studio', exact: true }).click();
     assert.match(await workspace.textContent(), /Studio/, 'the Options panel retains the selected workspace');

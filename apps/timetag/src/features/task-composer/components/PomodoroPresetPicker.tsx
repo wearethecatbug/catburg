@@ -2,8 +2,7 @@
 
 import { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDownIcon, ClockIcon } from '@/shared';
-import { pomodoroPresetLabel } from '@/features/language/presetLabels';
+import { CheckIcon, ChevronDownIcon, ClockIcon } from '@/shared';
 import { Dropdown } from '@/shared/ui';
 import type { PomodoroPreset } from '@/domain/timer.presets';
 import styles from './PomodoroPresetPicker.module.css';
@@ -113,8 +112,21 @@ export function PomodoroPresetPicker({ presets, value, selectedPresetId, onPrese
       }
     }}>
       {!customEditorOpen ? <>
+        <header className={styles.header}><h2>{t('settingsText.mode.pomodoro')}</h2></header>
         <div className={styles.presets} role="group" aria-label={t('timerPresets.visiblePomodoro')}>
-          {presets.map((preset) => <button key={preset.id} type="button" aria-pressed={preset.id === selectedPresetId} className={preset.id === selectedPresetId ? styles.selected : undefined} onClick={() => { onPresetSelect(preset); close(true); }}>{pomodoroPresetLabel(t, preset)}</button>)}
+          {presets.map((preset) => {
+            const selected = preset.id === selectedPresetId;
+            return <button key={preset.id} type="button" aria-pressed={selected} className={selected ? styles.selected : undefined} onClick={() => { onPresetSelect(preset); close(true); }}>
+              <span className={styles.presetName}>{t(`timerPresets.pomodoro.${preset.id}`)}</span>
+              <span className={styles.presetDetails}>
+                <span>{preset.workDurationMin} {t('settingsText.mode.focusDuration').toLowerCase()}</span>
+                <span>{preset.shortBreakMin} {t('settingsText.mode.shortBreakDuration').toLowerCase()}</span>
+                <span>{preset.longBreakMin} {t('settingsText.mode.longBreakDuration').toLowerCase()}</span>
+                <span>{preset.cycles} {t('settingsText.mode.workSessions').toLowerCase()}</span>
+              </span>
+              {selected && <CheckIcon className={styles.selectedCheck} size="sm" aria-hidden />}
+            </button>;
+          })}
         </div>
         <div className={styles.more}>
           <button ref={customActionRef} type="button" className={styles.textAction} onClick={openCustom}>{t('timerPresets.customLabel')}</button>

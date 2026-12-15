@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CalendarIcon, ChevronDownIcon } from '@/shared/icons';
+import { CalendarIcon, ChevronDownIcon, CloseIcon } from '@/shared/icons';
 import { parseCalendarDateInput } from '@/domain/calendar-date-input';
 import { formatLocalDateTimeInput, parseLocalDateTimeInput } from '@/domain/task.date';
 import styles from './DateTimePicker.module.css';
@@ -154,11 +154,11 @@ export function DateTimePicker({
     setManualError(false);
     setMonth({ year: next.year, month: next.month });
     requestAnimationFrame(() => {
-      // The reminder variant lives in an inline, scrollable composer. Reveal
-      // the complete staged calendar before moving focus inside its grid.
+      // Inline pickers live in scrollable editor panels. Reveal the staged
+      // calendar before moving focus inside its grid.
       // This is deliberately a visual scroll only: it does not commit draft
       // values or move keyboard focus away from the selected day.
-      if (dateOnly) panelRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (dateOnly || inline) panelRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       const selectedDay = dayRefs.current.get(localDate(next));
       if (selectedDay) selectedDay.focus();
       else manualRef.current?.focus();
@@ -253,8 +253,33 @@ export function DateTimePicker({
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
       if (event.key === 'Enter' && event.target === manualRef.current) { event.preventDefault(); event.stopPropagation(); apply(); }
     }}>
-      <header><h2 id={dateOnly ? undefined : titleId} aria-live={dateOnly ? 'polite' : undefined}>{dateOnly ? calendarLabel : label}</h2><div><button type="button" onClick={() => setMonth((current) => monthShift(current, -1))} aria-label={text('previousMonth', t('timer.previousMonth'))}>‹</button><button type="button" onClick={() => setMonth((current) => monthShift(current, 1))} aria-label={text('nextMonth', t('timer.nextMonth'))}>›</button></div></header>
-      {!dateOnly && <p className={styles.month} aria-live="polite">{calendarLabel}</p>}
+      {dateOnly ? (
+        <header>
+          <h2 aria-live="polite">{calendarLabel}</h2>
+          <div>
+            <button type="button" onClick={() => setMonth((current) => monthShift(current, -1))} aria-label={text('previousMonth', t('timer.previousMonth'))}>‹</button>
+            <button type="button" onClick={() => setMonth((current) => monthShift(current, 1))} aria-label={text('nextMonth', t('timer.nextMonth'))}>›</button>
+          </div>
+        </header>
+      ) : (
+        <header className={styles.timedHeader}>
+          <div className={styles.titleRow}>
+            <h2 id={titleId}>{label}</h2>
+            <button type="button" onClick={close} aria-label={t('common.close')}>
+              <CloseIcon size="sm" aria-hidden />
+            </button>
+          </div>
+          <div className={styles.monthNavigation}>
+            <button type="button" className={styles.previousMonth} onClick={() => setMonth((current) => monthShift(current, -1))} aria-label={text('previousMonth', t('timer.previousMonth'))}>
+              <ChevronDownIcon size="xs" aria-hidden />
+            </button>
+            <p aria-live="polite">{calendarLabel}</p>
+            <button type="button" className={styles.nextMonth} onClick={() => setMonth((current) => monthShift(current, 1))} aria-label={text('nextMonth', t('timer.nextMonth'))}>
+              <ChevronDownIcon size="xs" aria-hidden />
+            </button>
+          </div>
+        </header>
+      )}
       <div className={styles.weekdays} aria-hidden>{weekDays.map((name, index) => <span key={`${name}-${index}`}>{name}</span>)}</div>
       <div className={styles.calendar} role="grid" aria-label={calendarLabel}>
         {Array.from({ length: 6 }, (_, row) => <div key={row} role="row">{cells.slice(row * 7, row * 7 + 7).map((day, column) => {
