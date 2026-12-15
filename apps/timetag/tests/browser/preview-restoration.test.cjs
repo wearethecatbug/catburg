@@ -1,0 +1,203 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { chromium } = require('playwright');
+
+const baseUrl = process.env.TIMETAG_E2E_URL;
+if (!baseUrl) throw new Error('TIMETAG_E2E_URL must name an isolated local TimeTag server.');
+const origin = new URL(baseUrl);
+if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.port === '3003' || origin.pathname !== '/') {
+  throw new Error('TIMETAG_E2E_URL must name an isolated loopback origin and cannot target :3003.');
+}
+
+async function withPage(run, viewport) {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const context = await browser.newContext({ viewport, locale: 'en-US' });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedRequests = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error' && !message.text().includes('favicon.ico')) consoleErrors.push(message.text());
+  });
+  page.on('requestfailed', (request) => failedRequests.push([request.method(), request.url()].join(' ')));
+  await page.route('**/api/account/current', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }),
+  }));
+  await page.addInitScript(() => localStorage.setItem('timetag-language', 'en'));
+
+  try {
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => Boolean(document.querySelector('time.timetag-header-date')?.getAttribute('datetime')));
+    await run(page);
+    assert.deepEqual(pageErrors, [], 'unexpected page errors: ' + pageErrors.join('\\n'));
+    assert.deepEqual(consoleErrors, [], 'unexpected console errors: ' + consoleErrors.join('\\n'));
+    assert.deepEqual(failedRequests, [], 'unexpected failed requests: ' + failedRequests.join('\\n'));
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+}
+
+async function addTask(page, title) {
+  await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
+  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  const row = page.locator('div[data-timer-mode]').filter({ hasText: title }).first();
+  await row.waitFor();
+  return row;
+}
+
+async function pinTask(page, title) {
+  const row = await addTask(page, title);
+  await row.getByRole('button', { name: 'Task options', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Pin task', exact: true }).click();
+  await page.getByRole('button', { name: /^Pinned · 1$/ }).click();
+  const panel = page.locator('#timetag-pinned-panel');
+  await panel.waitFor({ state: 'visible' });
+  return { panel, row };
+}
+
+function isPainted(color) {
+  const rgba = color.match(/^rgba?\(([^)]+)\)$/);
+  if (!rgba) return color !== 'transparent';
+  const channels = rgba[1].split(',').map((channel) => Number(channel.trim()));
+  return channels.length < 4 || channels[3] > 0;
+}
+
+async function visibleSheet(page) {
+  const sheet = page.getByRole('dialog', { name: 'Task actions', exact: true });
+  await sheet.waitFor({ state: 'visible' });
+  return sheet;
+}
+
+test('desktop header and workspace strip share the composer column, while section navigation remains keyboard-operable and centered when compact', async () => {
+  await withPage(async (page) => {
+    const composer = page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]');
+    const lists = page.getByRole('tablist', { name: 'Lists', exact: true });
+    const status = page.locator('button').filter({ hasText: /Archived|Архив/ }).first();
+    const [composerBox, listsBox, statusBox] = await Promise.all([composer.boundingBox(), lists.boundingBox(), status.boundingBox()]);
+    assert.ok(composerBox && listsBox && statusBox, 'header, workspace strip, and composer are measurable');
+    assert.ok(Math.abs(listsBox.x - composerBox.x) <= 12, 'workspace strip begins at the composer column edge on wide desktop');
+    assert.ok(Math.abs((statusBox.x + statusBox.width) - (composerBox.x + composerBox.width)) <= 12, 'status strip ends at the composer column edge on wide desktop');
+
+    const all = lists.getByRole('tab', { name: 'All', exact: true });
+    assert.equal(await all.getAttribute('aria-selected'), 'true');
+    assert.equal(isPainted(await all.evaluate((element) => getComputedStyle(element).backgroundColor)), true, 'selected workspace has a themed filled surface, not only an underline');
+  }, { width: 2560, height: 900 });
+
+  await withPage(async (page) => {
+    const navigation = page.getByRole('navigation', { name: 'Planner sections', exact: true });
+    const tasks = navigation.getByRole('button', { name: 'Tasks', exact: true });
+    const reminders = navigation.getByRole('button', { name: 'Reminders', exact: true });
+    const navBox = await navigation.boundingBox();
+    assert.ok(navBox, 'compact header exposes the section navigation');
+    assert.ok(Math.abs((navBox.x + (navBox.width / 2)) - 346) <= 42, 'compact second-row navigation is centered rather than left-pinned');
+
+    await reminders.focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('main', { name: 'Reminders', exact: true }).waitFor();
+    assert.equal(await reminders.getAttribute('aria-current'), 'page', 'keyboard section switching activates Reminders');
+    await tasks.click();
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).waitFor();
+    assert.equal(await tasks.getAttribute('aria-current'), 'page', 'returning to Tasks restores its current-page state');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'compact header does not cause horizontal overflow');
+  }, { width: 692, height: 820 });
+});
+
+test('pinned timer keeps its compact circular control composition, reset is an icon action, and pin/unpin remains a distinct action', async () => {
+  await withPage(async (page) => {
+    const { panel, row } = await pinTask(page, 'Pinned compact timer');
+    const ring = panel.getByRole('progressbar');
+    const reset = panel.getByRole('button', { name: 'Reset', exact: true });
+    const complete = panel.getByRole('button', { name: /^(Complete|Mark as done)$/ });
+    await Promise.all([ring.waitFor(), reset.waitFor(), complete.waitFor()]);
+    const [ringBox, completeBox, resetBox] = await Promise.all([ring.boundingBox(), complete.boundingBox(), reset.boundingBox()]);
+    assert.ok(ringBox && completeBox && resetBox, 'pinned ring and compact actions are measurable');
+    assert.ok(Math.abs(ringBox.width - ringBox.height) <= 4 && ringBox.width >= 72, 'pinned countdown is a square SVG ring');
+    assert.ok(await ring.locator('circle').count() > 0, 'pinned countdown ring paints its circular progress geometry');
+    assert.ok(completeBox.x >= ringBox.x + ringBox.width - 4 && resetBox.x >= ringBox.x + ringBox.width - 4, 'Complete and Reset form a compact column beside the pinned ring at tablet width');
+    assert.equal(await reset.locator('svg').count() > 0, true, 'Reset uses an arrow icon rather than text-only decoration');
+    assert.equal(await complete.isVisible(), true, 'Complete remains visible beside the compact pinned controls');
+
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    const menu = page.getByRole('menu');
+    await menu.waitFor();
+    assert.equal(await menu.getByRole('menuitem', { name: 'Unpin task', exact: true }).count(), 1, 'the pinned task exposes a distinct unpin action');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'the 908px pinned layout remains readable without horizontal overflow');
+  }, { width: 908, height: 900 });
+});
+
+test('narrow task actions use a focus-safe bottom sheet and its pin action mutates the actual task', async () => {
+  await withPage(async (page) => {
+    const row = await addTask(page, 'Sheet action task');
+    const options = row.getByRole('button', { name: 'Task options', exact: true });
+    await options.click();
+    let sheet = await visibleSheet(page);
+    for (const name of ['Mark as done', 'New reminder', 'Pin task', 'Reset timer']) {
+      assert.equal(await sheet.getByRole('button', { name, exact: true }).count(), 1, 'sheet presents ' + name);
+    }
+    await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+    await sheet.waitFor({ state: 'hidden' });
+    assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'closing the sheet restores focus to the originating ellipsis');
+
+    await options.click();
+    sheet = await visibleSheet(page);
+    await sheet.getByRole('button', { name: 'Pin task', exact: true }).click();
+    await sheet.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: /^Pinned · 1$/ }).waitFor({ state: 'visible' });
+    assert.ok(await page.locator('#timetag-pinned-panel').getByText('Sheet action task', { exact: true }).count() >= 1, 'the bottom-sheet pin command changes the live pinned panel');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'the sheet has no narrow-screen horizontal overflow');
+  }, { width: 360, height: 820 });
+});
+
+test('Escape closes narrow task actions without losing its originating ellipsis or matching search', async () => {
+  for (const width of [320, 360]) {
+    await withPage(async (page) => {
+      const title = 'Escape task ' + width;
+      const row = await addTask(page, title);
+      const search = page.getByRole('textbox', { name: 'Search tasks', exact: true });
+      await search.fill(title);
+      const options = row.getByRole('button', { name: 'Task options', exact: true });
+      await options.click();
+      const sheet = await visibleSheet(page);
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'hidden' });
+      assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'Escape restores focus to the ' + width + 'px task ellipsis');
+      assert.equal(await search.inputValue(), title, 'Escape keeps the ' + width + 'px matching search draft');
+    }, { width, height: 820 });
+  }
+});
+
+test('Sort has an explicit compact trigger, selected choice paint and checkmark, and composer controls retain Options at compact widths', async () => {
+  await withPage(async (page) => {
+    const sort = page.getByRole('button', { name: /^Sort:/ });
+    await sort.click();
+    const menu = page.getByRole('menu');
+    const selected = menu.locator('[role="menuitemradio"], [role="menuitem"]').filter({ hasText: 'Newest first' }).first();
+    await selected.waitFor();
+    assert.equal(isPainted(await selected.evaluate((element) => getComputedStyle(element).backgroundColor)), true, 'selected sort choice receives a visible filled state');
+    assert.equal(await selected.locator('svg').count() > 0, true, 'selected sort choice carries a visible checkmark');
+  }, { width: 1136, height: 820 });
+
+  for (const width of [453, 454, 626]) {
+    await withPage(async (page) => {
+      const options = page.getByRole('button', { name: 'Show options', exact: true });
+      assert.match((await options.innerText()).trim(), /Options/, 'Options keeps its label at the label threshold');
+      const [timerBox, durationBox, optionsBox] = await Promise.all([
+        page.getByRole('button', { name: 'Timer mode', exact: true }).boundingBox(),
+        page.getByRole('button', { name: /Change timer duration/ }).boundingBox(),
+        options.boundingBox(),
+      ]);
+      assert.ok(timerBox && durationBox && optionsBox, 'composer control group is measurable');
+      assert.ok(Math.abs(timerBox.y - durationBox.y) <= 8 && Math.abs(durationBox.y - optionsBox.y) <= 8, 'Timer, duration, and Options stay together on the compact control row');
+      assert.ok(optionsBox.x - (durationBox.x + durationBox.width) <= 24, 'Options follows duration without a stranded spacer');
+    }, { width, height: 820 });
+  }
+
+  await withPage(async (page) => {
+    const sort = page.getByRole('button', { name: /^Sort:/ });
+    await sort.click();
+    await page.getByRole('menu').locator('[role="menuitemradio"], [role="menuitem"]').filter({ hasText: 'Newest first' }).first().waitFor();
+  }, { width: 373, height: 820 });
+});

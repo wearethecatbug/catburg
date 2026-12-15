@@ -21,6 +21,8 @@ interface TooltipProps {
   children: ReactNode;
   placement?: TooltipPlacement;
   hoverDelayMs?: number;
+  /** Suppress a description while its anchor owns an open popover or dialog. */
+  disabled?: boolean;
 }
 
 type TooltipStyle = Pick<CSSProperties, 'left' | 'position' | 'top' | 'visibility'>;
@@ -95,6 +97,7 @@ export function Tooltip({
   children,
   placement = 'bottom',
   hoverDelayMs = 450,
+  disabled = false,
 }: TooltipProps) {
   const tooltipRef = useRef<HTMLSpanElement>(null);
   const showTimerRef = useRef<number | null>(null);
@@ -120,6 +123,11 @@ export function Tooltip({
   };
 
   useEffect(() => {
+    if (disabled) {
+      clearTimers();
+      setIsVisible(false);
+      return undefined;
+    }
     const anchor = anchorRef.current;
     if (!anchor) return;
     setPortalRoot(
@@ -127,9 +135,10 @@ export function Tooltip({
       ?? anchor.closest<HTMLElement>('.timetag-shell')
       ?? document.body,
     );
-  }, [anchorRef]);
+  }, [anchorRef, disabled]);
 
   useEffect(() => {
+    if (disabled) return undefined;
     const anchor = anchorRef.current;
     if (!anchor) return undefined;
 
@@ -182,7 +191,7 @@ export function Tooltip({
       anchor.removeEventListener('focusout', scheduleHide);
       clearTimers();
     };
-  }, [anchorRef, hoverDelayMs]);
+  }, [anchorRef, disabled, hoverDelayMs]);
 
   useEffect(() => {
     if (!isVisible) return undefined;
@@ -267,7 +276,7 @@ export function Tooltip({
     }
   };
 
-  if (!portalRoot) return null;
+  if (!portalRoot || disabled) return null;
 
   return createPortal(
     <span

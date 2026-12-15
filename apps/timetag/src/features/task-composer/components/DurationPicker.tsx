@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { CheckIcon, ChevronDownIcon, CloseIcon, TimerIcon } from '@/shared';
@@ -19,6 +19,9 @@ interface DurationPickerProps {
     valueSec: number;
     onChange: (valueSec: number) => void;
     presets?: readonly { label: string; minutes: number }[];
+    triggerRef?: RefObject<HTMLButtonElement | null>;
+    triggerDescribedBy?: string;
+    onOpenChange?: (open: boolean) => void;
 }
 
 const PRESETS = [
@@ -79,7 +82,14 @@ function parseDraft(draft: DurationDraft): number | null {
     return seconds;
 }
 
-export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }: DurationPickerProps) {
+export function DurationPicker({
+    valueSec,
+    onChange,
+    presets: suppliedPresets,
+    triggerRef: externalTriggerRef,
+    triggerDescribedBy,
+    onOpenChange,
+}: DurationPickerProps) {
     const { t } = useTranslation();
     const [isOpen, setIsOpen] = useState(false);
     const [isCompact, setIsCompact] = useState(false);
@@ -134,15 +144,21 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
         dialog.showModal();
     }, [isCompact, isOpen, portalRoot]);
 
+    const setDurationTriggerRef = (node: HTMLButtonElement | null) => {
+        durationTriggerRef.current = node;
+        if (externalTriggerRef) externalTriggerRef.current = node;
+    };
     const restoreTriggerFocus = () => requestAnimationFrame(() => durationTriggerRef.current?.focus());
     const open = () => {
         setDraft(toDraft(valueSec));
         setError('');
         setView('presets');
         setIsOpen(true);
+        onOpenChange?.(true);
     };
     const close = (restoreFocus = false) => {
         setIsOpen(false);
+        onOpenChange?.(false);
         if (restoreFocus) restoreTriggerFocus();
     };
     const apply = (nextValueSec: number) => {
@@ -258,7 +274,7 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
     if (isCompact) {
         return (
             <>
-                <button ref={durationTriggerRef} type="button" className={styles.compactTrigger} onClick={() => isOpen ? close() : open()} aria-expanded={isOpen} aria-haspopup="dialog">
+                <button ref={setDurationTriggerRef} type="button" className={styles.compactTrigger} onClick={() => isOpen ? close() : open()} aria-expanded={isOpen} aria-haspopup="dialog" aria-describedby={triggerDescribedBy}>
                     {triggerContent}
                 </button>
                 {isOpen && portalRoot && createPortal(
@@ -299,7 +315,8 @@ export function DurationPicker({ valueSec, onChange, presets: suppliedPresets }:
             isOpen={isOpen}
             onOpen={open}
             onClose={close}
-            triggerRef={durationTriggerRef}
+            triggerRef={setDurationTriggerRef}
+            triggerDescribedBy={triggerDescribedBy}
             trigger={triggerContent}
         >
             {panel}

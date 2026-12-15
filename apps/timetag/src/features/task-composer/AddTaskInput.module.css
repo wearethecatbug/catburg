@@ -153,22 +153,26 @@
 .pomodoroConfig p { grid-column: 1 / -1; margin: 0; color: var(--tt-muted); font-size: 0.75rem; line-height: 1.4; }
 
 @container timetag-composer (max-width: 600px) {
-  .main { display: grid; grid-template-columns: minmax(5.5rem, 7rem) minmax(0, 1fr) auto auto; align-items: center; gap: 0.5rem; }
-  .title { grid-column: 1 / 4; grid-row: 1; }
+  .composer { padding: 0; }
+  .main { --composer-add-width: 4rem; display: grid; grid-template-columns: 7rem minmax(0, max-content) minmax(2.75rem, 1fr); position: relative; align-items: center; column-gap: 0.5rem; row-gap: 0.9375rem; padding: 0.5rem; }
+  .main::after { position: absolute; top: 3.75rem; right: 0.5rem; left: 0.5rem; height: 1px; background: var(--tt-line); content: ''; }
+  .title { grid-column: 1 / -1; grid-row: 1; width: auto; margin-inline-end: calc(var(--composer-add-width) + 0.5rem); }
+  .title input { min-height: 2.75rem; font-size: 1rem; }
   .actions, .settings, .trailingActions { display: contents; }
   .modeControl { grid-column: 1; grid-row: 2; }
   .modeValue { grid-column: 2; grid-row: 2; }
-  .options { grid-column: 3; grid-row: 2; }
-  .add { grid-column: 4; grid-row: 1; }
+  .options { grid-column: 3; grid-row: 2; justify-self: start; }
+  .add { grid-column: 1 / -1; grid-row: 1; justify-self: end; }
   .titleHint { grid-column: 1 / -1; grid-row: 2; width: fit-content; }
   .hasTitleHint .modeControl, .hasTitleHint .modeValue, .hasTitleHint .options { grid-row: 3; }
-  .modeControl :global([data-dropdown='task-mode-btn']) :global(button) { width: 100%; min-width: 0; padding-inline: 0.5rem; }
-  .modeValue :global(.timetag-menu-trigger), .modeValue .duration :global(.timetag-menu-trigger) { width: 100%; min-width: 0; }
+  .hasTitleHint::after { position: relative; inset: auto; grid-column: 1 / -1; grid-row: 3; align-self: start; width: auto; transform: translateY(-0.5rem); }
+  .modeControl :global([data-dropdown='task-mode-btn']) :global(button) { width: 7rem; min-width: 7rem; padding-inline: 0.5rem; justify-content: flex-start; }
+  .modeValue :global(.timetag-menu-trigger), .modeValue .duration :global(.timetag-menu-trigger) { width: 100%; min-width: 0; overflow: hidden; }
   .options :global(.timetag-composer-options-trigger) { min-width: 2.75rem; padding-inline: 0.625rem; justify-content: center; }
 }
 
 @container timetag-composer (max-width: 360px) {
-  .main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto; }
+  .main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
   .options :global(.timetag-composer-options-trigger) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .addButton { min-width: 3.5rem; justify-content: center; padding-inline: 0.5rem; }
   .addButton > :global(svg) { display: none; }

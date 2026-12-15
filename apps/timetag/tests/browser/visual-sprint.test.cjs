@@ -130,12 +130,12 @@ test('Escape closes Settings from its initial heading or focused settings contro
 
 test('Settings closes an active planner popup and owns keyboard focus through theme, lists, and sounds destinations', async () => {
   await withPage(async (page) => {
-    const sort = page.getByRole('button', { name: /^Newest first/ });
+    const sort = page.getByRole('button', { name: /^Sort: / });
     await sort.focus();
     await page.keyboard.press('ArrowDown');
     const sortMenu = page.getByRole('menu');
     await sortMenu.waitFor({ state: 'visible' });
-    const firstSortAction = sortMenu.getByRole('menuitem').first();
+    const firstSortAction = sortMenu.locator('[role="menuitemradio"], [role="menuitem"]').first();
     await page.waitForFunction((element) => document.activeElement === element, await firstSortAction.elementHandle());
 
     const settingsTrigger = page.getByRole('button', { name: 'Settings', exact: true });
