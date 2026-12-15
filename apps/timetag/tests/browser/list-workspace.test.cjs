@@ -55,6 +55,19 @@ async function waitForPaint(page, locator, expected, changed) {
   assert.fail(changed ? 'hover paint did not differ from neutral paint' : 'pointer leave did not restore neutral paint');
 }
 
+async function assertVisibleSvg(locator, message) {
+  const svg = locator.locator('svg[aria-hidden="true"]').first();
+  assert.ok(await svg.count() > 0, `${message} exposes an SVG`);
+  const metrics = await svg.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const painted = element.getBBox();
+    return { width: rect.width, height: rect.height, opacity: Number(style.opacity), display: style.display, paintedWidth: painted.width, paintedHeight: painted.height };
+  });
+  assert.ok(metrics.width > 0 && metrics.height > 0 && metrics.opacity > 0 && metrics.display !== 'none', `${message} is visibly rendered`);
+  assert.ok(metrics.paintedWidth > 0 && metrics.paintedHeight > 0, `${message} contains painted SVG geometry`);
+}
+
 test('full-row workspace creation selects the new workspace and composer Options retains it for the created task', async () => {
   await withPage(async page => {
     const tablist = page.getByRole('tablist', { name: 'Lists', exact: true });
@@ -217,4 +230,85 @@ test('pinned Start gives visible hover feedback without mutating the timer and r
     assert.equal(await waitForPaint(page, start, neutral, false), neutral, 'pointer leave restores the neutral Start paint');
     assert.equal(await start.isEnabled(), true, 'hover does not disable the primary Start control');
   }, { width: 1136, height: 800 });
+});
+
+test('Modes keeps its labelled full-width menu, glyphs, and forward Tab path across desktop and compact widths', async () => {
+  for (const width of [1136, 672, 390, 320]) {
+    await withPage(async page => {
+      await page.getByRole('button', { name: 'Filter', exact: true }).click();
+      const filters = page.getByRole('region', { name: 'Task filters', exact: true });
+      const mode = filters.getByRole('button', { name: /^Modes:/ });
+      await assertVisibleSvg(mode, `Modes chevron at ${width}px`);
+      await mode.click();
+      const menu = page.getByRole('menu');
+      await menu.waitFor({ state: 'visible' });
+      const [triggerBox, menuBox] = await Promise.all([mode.boundingBox(), menu.boundingBox()]);
+      assert.ok(triggerBox && menuBox, `Modes trigger and popup are measurable at ${width}px`);
+      assert.ok(Math.abs(menuBox.width - triggerBox.width) <= 2, `Modes popup matches its trigger width at ${width}px`);
+      const timer = menu.getByRole('menuitemcheckbox', { name: 'Timer', exact: true });
+      assert.equal(await timer.getAttribute('aria-checked'), 'false', `Timer begins unchecked at ${width}px`);
+      const timerCheckbox = timer.locator('span').first();
+      const timerCheckboxMetrics = await timerCheckbox.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return { width: rect.width, height: rect.height, borderWidth: Number.parseFloat(style.borderTopWidth) };
+      });
+      assert.ok(timerCheckboxMetrics.width >= 12 && timerCheckboxMetrics.height >= 12 && timerCheckboxMetrics.borderWidth >= 1, `Timer has a visible unchecked square at ${width}px`);
+      await assertVisibleSvg(menu.getByRole('menuitem', { name: 'All modes', exact: true }), `All modes selected check at ${width}px`);
+
+      if (width === 390) {
+        await timer.focus();
+        await page.keyboard.press('Tab');
+        await menu.waitFor({ state: 'hidden' });
+        const timeLeft = filters.getByRole('combobox', { name: 'Time left', exact: true });
+        assert.equal(await timeLeft.evaluate((element) => document.activeElement === element), true, 'forward Tab retains the established Mode-menu to Time-left focus path');
+        await mode.click();
+        await menu.waitFor({ state: 'visible' });
+        await page.keyboard.press('Escape');
+        await menu.waitFor({ state: 'hidden' });
+        assert.equal(await mode.evaluate((element) => document.activeElement === element), true, 'Escape retains the established Mode-menu focus restoration');
+      }
+
+      if (width === 672) {
+        await timer.click();
+        assert.equal(await timer.getAttribute('aria-checked'), 'true', 'selecting Timer updates its checkbox state');
+        await assertVisibleSvg(timer, 'Selected Timer check');
+      }
+    }, { width, height: 800 });
+  }
+});
+
+test('time and reminder filters expose grouped, icon-backed choices without a separate urgency row and Reset clears real selections', async () => {
+  await withPage(async page => {
+    await addTask(page, 'Filter restoration task');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    const filters = page.getByRole('region', { name: 'Task filters', exact: true });
+    const timeLeft = filters.getByRole('combobox', { name: 'Time left', exact: true });
+    await assertVisibleSvg(timeLeft, 'Time-left clock trigger');
+    await timeLeft.click();
+    const timeChoices = page.getByRole('listbox', { name: 'Time left', exact: true });
+    await timeChoices.waitFor({ state: 'visible' });
+    await timeChoices.getByText('Minutes left', { exact: true }).waitFor();
+    await timeChoices.getByText('Percent remaining', { exact: true }).waitFor();
+    await timeChoices.getByRole('option', { name: 'Time is up', exact: true }).click();
+    await timeLeft.click();
+    await timeChoices.waitFor({ state: 'visible' });
+    const selectedTime = timeChoices.getByRole('option', { name: 'Time is up', selected: true });
+    await selectedTime.waitFor();
+    await assertVisibleSvg(selectedTime, 'Selected time-left check');
+    await page.keyboard.press('Escape');
+
+    await filters.getByRole('button', { name: 'Show extra filters', exact: true }).click();
+    const reminders = filters.getByRole('combobox', { name: 'Reminders', exact: true });
+    await assertVisibleSvg(reminders, 'Reminders bell trigger');
+    assert.equal(await filters.getByText('Urgency levels', { exact: true }).count(), 0, 'extra filters no longer render a duplicate standalone Urgency levels row');
+    await reminders.click();
+    const reminderChoices = page.getByRole('listbox', { name: 'Reminders', exact: true });
+    await reminderChoices.getByRole('option', { name: 'No reminders', exact: true }).click();
+    assert.equal(await filters.getByRole('button', { name: 'Reset filters', exact: true }).isEnabled(), true, 'selecting real time and reminder filters enables Reset');
+    await filters.getByRole('button', { name: 'Reset filters', exact: true }).click();
+    await assert.doesNotReject(filters.getByText('Matching: 1 of 1 tasks', { exact: true }).waitFor(), 'Reset restores the unfiltered matching count');
+    assert.match(await timeLeft.innerText(), /Any time left/, 'Reset restores the Time-left choice');
+    assert.match(await reminders.innerText(), /Any reminders/, 'Reset restores the Reminder choice');
+  }, { width: 1136, height: 820 });
 });

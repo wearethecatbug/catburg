@@ -23,6 +23,10 @@ export interface DropdownProps {
   triggerRef?: React.Ref<HTMLButtonElement>;
   triggerAriaLabel?: string;
   triggerDescribedBy?: string;
+  /** Makes this popup match its trigger's rendered width. */
+  matchTriggerWidth?: boolean;
+  /** Optional accessible name for the default menu role. */
+  menuAriaLabel?: string;
   /**
    * Gives a form-control popover dialog semantics instead of the default
    * menu semantics. Menu keyboard navigation remains untouched for callers
@@ -46,6 +50,8 @@ export function Dropdown({
   triggerRef: externalTriggerRef,
   triggerAriaLabel,
   triggerDescribedBy,
+  matchTriggerWidth = false,
+  menuAriaLabel,
   dialogLabel,
 }: DropdownProps) {
   const [internalIsOpen, setInternalIsOpen] = useState(false);
@@ -56,7 +62,7 @@ export function Dropdown({
   const popupId = useId();
   const isDialog = dialogLabel !== undefined;
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
-  const { triggerRef, menuRef, style } = useMenuPlacement(isOpen && portalRoot !== null, align);
+  const { triggerRef, menuRef, style } = useMenuPlacement(isOpen && portalRoot !== null, align, matchTriggerWidth);
   const setTriggerRef = (node: HTMLButtonElement | null) => {
     triggerRef.current = node;
     if (typeof externalTriggerRef === 'function') externalTriggerRef(node);
@@ -64,7 +70,7 @@ export function Dropdown({
   };
   const focusFirstAction = () => {
     requestAnimationFrame(() => {
-      const first = menuRef.current?.querySelector<HTMLElement>(':is(button, input, [role="menuitem"]):not(:disabled):not([aria-disabled="true"])');
+      const first = menuRef.current?.querySelector<HTMLElement>(':is(button, input, [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]):not(:disabled):not([aria-disabled="true"])');
       if (first?.isConnected) first.focus();
     });
   };
@@ -160,7 +166,7 @@ export function Dropdown({
           onKeyDownCapture={isDialog ? undefined : (event) => moveMenuItemFocus(event, menuRef.current)}
           className={`timetag-menu z-50 min-w-[180px] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg ${menuClassName}`}
           role={isDialog ? 'dialog' : 'menu'}
-          aria-label={isDialog ? dialogLabel : undefined}
+          aria-label={isDialog ? dialogLabel : menuAriaLabel}
         >
           {React.Children.map(children, (child) =>
             React.isValidElement(child)
