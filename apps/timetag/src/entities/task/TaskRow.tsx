@@ -146,7 +146,7 @@ export function TaskRow({
           ? taskActionsButtonRef.current
           : desktopActionsButtonRef.current;
         const fallback = document.querySelector<HTMLElement>(`[aria-label="${t('plannerText.taskListResults')}"]`);
-        (trigger?.isConnected ? trigger : fallback)?.focus({ preventScroll: true });
+        (trigger?.isConnected && !trigger.disabled ? trigger : fallback)?.focus({ preventScroll: true });
       });
     }
     setTaskActionsOpen(false);

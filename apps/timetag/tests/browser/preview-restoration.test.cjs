@@ -191,6 +191,8 @@ test('active task rows keep timer, title metadata, ellipsis and primary control 
       assert.equal(overlaps(timerBox, metadataBox), false, 'timer and metadata do not overlap at ' + width + 'px');
       assert.equal(overlaps(titleBox, optionsBox), false, 'title and ellipsis do not overlap at ' + width + 'px');
       assert.equal(overlaps(metadataBox, primaryBox), false, 'metadata and primary action do not overlap at ' + width + 'px');
+      assert.equal(overlaps(primaryBox, optionsBox), false, 'primary action and ellipsis do not overlap at ' + width + 'px');
+      assert.equal(overlaps(primaryBox, titleBox), false, 'primary action and title do not overlap at ' + width + 'px');
       assert.ok(timerBox.x + timerBox.width <= titleBox.x, 'timer remains left of the title at ' + width + 'px');
       assert.ok(titleBox.x + titleBox.width <= optionsBox.x || titleBox.x + titleBox.width <= primaryBox.x, 'title retains a separate center column at ' + width + 'px');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'active row has no horizontal document overflow at ' + width + 'px');
@@ -219,8 +221,8 @@ test('desktop Sort choices fill their whole popup row and accept a click on its 
   }, { width: 1136, height: 820 });
 });
 
-test('mobile task-sheet Delete and Archive restore task-list results focus, while New reminder keeps editor focus', async () => {
-  for (const action of ['Delete', 'Archive']) {
+test('mobile task-sheet destructive and completion actions restore task-list results focus, while New reminder keeps editor focus', async () => {
+  for (const action of ['Delete', 'Archive', 'Mark as done']) {
     await withPage(async (page) => {
       const title = action + ' fallback task';
       const row = await addTask(page, title);
@@ -261,7 +263,7 @@ test('selected mobile deadline rows keep their countdown, title, metadata, and e
       const row = await addTask(page, title);
       await page.getByRole('button', { name: 'Select', exact: true }).click();
       await row.getByRole('checkbox', { name: 'Select ' + title, exact: true }).check();
-      const timer = row.getByText(/^\d{1,2}:\d{2}:\d{2}$/, { exact: true }).first();
+      const timer = row.locator(':scope > div[title]').locator('span').first();
       const titleNode = row.getByText(title, { exact: true });
       const metadata = row.getByText('Until due', { exact: true }).first();
       const options = row.getByRole('button', { name: 'Task options', exact: true });
