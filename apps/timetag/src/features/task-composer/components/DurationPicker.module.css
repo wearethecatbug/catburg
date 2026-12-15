@@ -277,10 +277,6 @@
   }
 }
 
-@container timetag-composer (max-width: 360px) {
-  .compactTrigger { gap: 0.1875rem; padding-inline: 0.25rem; }
-}
-
 .compactTrigger {
   display: inline-flex;
   min-height: 35px;
@@ -341,4 +337,8 @@
   .compactDialog .close {
     width: 2.75rem;
   }
+}
+
+@container timetag-composer (max-width: 360px) {
+  .compactTrigger { gap: 0.1875rem; padding-inline: 0.25rem; }
 }

@@ -94,6 +94,29 @@ test('composer mode glyphs stay visible on the selected trigger and preset actio
   });
 });
 
+test('Russian compact duration keeps 30 мин readable without horizontal overflow', async () => {
+  await withPage(async (page) => {
+    const duration = page.getByRole('button', { name: /^Изменить время таймера/ });
+    const visibleLabels = await duration.locator('span[aria-hidden="true"]').evaluateAll((spans) => spans
+      .map((span) => {
+        const rect = span.getBoundingClientRect();
+        const style = getComputedStyle(span);
+        return {
+          text: span.textContent?.trim(),
+          clientWidth: span.clientWidth,
+          scrollWidth: span.scrollWidth,
+          width: rect.width,
+          display: style.display,
+          visibility: style.visibility,
+        };
+      })
+      .filter((label) => label.text === '30 мин' && label.width > 0 && label.display !== 'none' && label.visibility !== 'hidden'));
+    assert.equal(visibleLabels.length, 1, 'exactly one non-screen-reader duration label is visibly rendered at 320 px');
+    assert.ok(visibleLabels[0].clientWidth >= visibleLabels[0].scrollWidth, 'the visible 30 мин label is not ellipsized');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'the compact Russian composer does not create horizontal page overflow');
+  }, { viewport: { width: 320, height: 740 }, language: 'ru' });
+});
+
 test('Timer starts compact, a custom duration is explicit, and Manage quick durations returns to the real launcher with the draft retained', async () => {
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 740 }]) {
     await withPage(async (page) => {
