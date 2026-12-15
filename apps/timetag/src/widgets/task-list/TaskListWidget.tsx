@@ -720,8 +720,7 @@ export function TaskListWidget() {
         onNightShiftLampChange={selectNightShiftLamp}
         onNotificationPreferencesChange={updateNotificationPreferences}
         onSettingsVisibilityChange={handleSettingsVisibilityChange}
-      >
-        <nav className={`${styles.sectionNavigation} timetag-navigation-shell`} aria-label={sectionCopy.navigationLabel}>
+        primaryNavigation={<nav className={`${styles.sectionNavigation} timetag-navigation-shell`} aria-label={sectionCopy.navigationLabel}>
           <div className={styles.sectionControls}>
             <button type="button" className={styles.sectionControl} aria-current={screen === 'tasks' ? 'page' : undefined} onClick={() => selectScreen('tasks')}>
               <TasksNavigationGlyph />
@@ -732,15 +731,16 @@ export function TaskListWidget() {
               {reminderCopy.screenTitle}
             </button>
           </div>
-          {screen === 'tasks' && <div className={styles.taskContext} aria-label={sectionCopy.taskControls}>
-            <section className="timetag-navigation-workspaces" aria-label={t('settings.sections.workspaces')}>
-              <WorkspaceSwitch />
-            </section>
-            <section className="timetag-navigation-statuses" aria-label={t('plannerText.taskStatus')}>
-              <StatusFilters />
-            </section>
-          </div>}
-        </nav>
+        </nav>}
+      >
+        {screen === 'tasks' && <div className={styles.taskContext} aria-label={sectionCopy.taskControls}>
+          <section className="timetag-navigation-workspaces" aria-label={t('settings.sections.workspaces')}>
+            <WorkspaceSwitch />
+          </section>
+          <section className="timetag-navigation-statuses" aria-label={t('plannerText.taskStatus')}>
+            <StatusFilters />
+          </section>
+        </div>}
       </Header>
       <div ref={contentRef} className="timetag-content" hidden={isSettingsOpen} aria-hidden={isSettingsOpen} inert={isSettingsOpen}>
         {persistence.kind !== 'ready' && (

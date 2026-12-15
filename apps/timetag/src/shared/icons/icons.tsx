@@ -131,17 +131,24 @@ export function TrashIcon(props: IconProps) {
 
 export interface PinIconProps extends IconProps {
   filled?: boolean;
+  slashed?: boolean;
 }
 
-export function PinIcon({ filled = false, ...props }: PinIconProps) {
+/** The familiar 35-degree task pin used by rows and the pinned-panel controls. */
+export function PinIcon({ filled = false, slashed = false, ...props }: PinIconProps) {
   return (
-    <IconBase {...props} fill={filled ? 'currentColor' : 'none'}>
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth={1.7}
-        d="M8.4 3.5h7.2v5.4l3 3.2v1.4H13v6.2l-1 1-1-1v-6.2H5.4v-1.4l3-3.2V3.5Z"
-      />
+    <IconBase {...props} fill="none">
+      <g transform="rotate(35 12 12)">
+        <path d="M12 15.5v6" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} />
+        <path
+          d="M8.5 3.5h7v2l-1.25 1.25v4l3.25 3.5v1.25h-11v-1.25l3.25-3.5v-4L8.5 5.5Z"
+          fill={filled ? 'currentColor' : 'none'}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth={1.8}
+        />
+      </g>
+      {slashed && <path d="m3.5 3.5 17 17" strokeLinecap="round" strokeWidth={1.8} />}
     </IconBase>
   );
 }
