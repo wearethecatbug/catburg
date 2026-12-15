@@ -31,11 +31,19 @@ import { useThemePreference } from '@/features/theme';
 import { useTimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { getActivePlannerGenerationStrict } from '@/features/data/planner-storage';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
-import { ListChecksIcon, PanelTopIcon } from '@/shared/icons';
+import { IconBase, ListChecksIcon, PanelTopIcon } from '@/shared/icons';
 import { reminderText } from '@/features/language/reminderResources';
 import { rebaseReminderEditorSave, sameReminderScheduleIntent } from '@/features/reminders/reminder-editor.model';
 import styles from './TaskListWidget.module.css';
 import { sectionsNavigationText } from './sectionsNavigationResources';
+
+function TasksNavigationGlyph() {
+  return <IconBase size="sm" aria-hidden><rect x="5" y="4.5" width="14" height="17" rx="1" strokeWidth={1.7} /><path d="M9 4.5v-2h6v2M9 10h6M9 14h6M9 18h3.5" strokeLinecap="round" strokeWidth={1.7} /></IconBase>;
+}
+
+function RemindersNavigationGlyph() {
+  return <IconBase size="sm" aria-hidden><path d="M5 17c1.1-1.4 1.5-3.2 1.5-5.2V10a5.5 5.5 0 0 1 11 0v1.8c0 2 .4 3.8 1.5 5.2ZM9.5 20a2.8 2.8 0 0 0 5 0M12 2.5v2" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} /></IconBase>;
+}
 
 /**
  * Screen assembler for the planner header, navigation, workspace, and feedback.
@@ -712,20 +720,12 @@ export function TaskListWidget() {
       >
         <nav className={`${styles.sectionNavigation} timetag-navigation-shell`} aria-label={sectionCopy.navigationLabel}>
           <div className={styles.sectionControls}>
-            <button
-              type="button"
-              className={styles.sectionControl}
-              aria-current={screen === 'tasks' ? 'page' : undefined}
-              onClick={() => selectScreen('tasks')}
-            >
+            <button type="button" className={styles.sectionControl} aria-current={screen === 'tasks' ? 'page' : undefined} onClick={() => selectScreen('tasks')}>
+              <TasksNavigationGlyph />
               {sectionCopy.tasks}
             </button>
-            <button
-              type="button"
-              className={styles.sectionControl}
-              aria-current={screen === 'reminders' ? 'page' : undefined}
-              onClick={() => selectScreen('reminders')}
-            >
+            <button type="button" className={styles.sectionControl} aria-current={screen === 'reminders' ? 'page' : undefined} onClick={() => selectScreen('reminders')}>
+              <RemindersNavigationGlyph />
               {reminderCopy.screenTitle}
             </button>
           </div>

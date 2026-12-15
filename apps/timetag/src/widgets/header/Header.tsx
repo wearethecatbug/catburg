@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CheckIcon, MonitorIcon, MoonIcon, SettingsIcon, SunIcon, UserIcon } from '@/shared';
+import { CheckIcon, IconBase, MonitorIcon, MoonIcon, HeaderSettingsIcon, SunIcon, UserIcon } from '@/shared';
 import { APPEARANCE_OPTIONS, THEME_OPTIONS, type Appearance, type Density, type ThemeId } from '@/features/theme';
 import { AppearanceSettings } from '@/features/theme/AppearanceSettings';
 import { TimerModeSettings } from '@/features/settings/TimerModeSettings';
@@ -49,12 +49,22 @@ interface HeaderProps {
   children?: React.ReactNode;
 }
 
-interface ThemeIconProps {
-  resolvedTheme: ThemeId;
+interface ThemeIconProps { resolvedTheme: ThemeId; headerTrigger?: boolean; }
+
+function HeaderSunIcon() {
+  return (
+    <IconBase className="timetag-header-sun" size="md" aria-hidden>
+      <circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none" />
+      <g strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4M4.35 4.35l2.85 2.85m9.6 9.6 2.85 2.85M19.65 4.35 16.8 7.2m-9.6 9.6-2.85 2.85" />
+      </g>
+    </IconBase>
+  );
 }
 
-function ThemeIcon({ resolvedTheme }: ThemeIconProps) {
+function ThemeIcon({ resolvedTheme, headerTrigger = false }: ThemeIconProps) {
   const dark = resolvedTheme === 'classic-dark' || resolvedTheme === 'night-shift';
+  if (!dark && headerTrigger) return <HeaderSunIcon />;
   const Icon = dark ? MoonIcon : SunIcon;
   return <Icon size="md" aria-hidden />;
 }
@@ -325,7 +335,7 @@ export function Header({
                 setThemeMenuOpen(true);
               }
             }}>
-              <ThemeIcon resolvedTheme={theme} />
+              <ThemeIcon resolvedTheme={theme} headerTrigger />
             </button>
             {isThemeMenuOpen && (
               <div ref={themeMenuRef} id="timetag-theme-menu" className="timetag-theme-menu" role="menu" aria-label={t('header.chooseStyle')} onKeyDown={(event) => {
@@ -353,14 +363,16 @@ export function Header({
             )}
           </div>
           <button ref={settingsTriggerRef} type="button" className="timetag-service-action" aria-label={t('common.settings')} aria-expanded={isSettingsOpen} aria-controls="timetag-settings-panel" onClick={toggleSettings}>
-            <SettingsIcon size="md" aria-hidden />
+            <HeaderSettingsIcon size="sm" aria-hidden />
           </button>
           <button type="button" className="timetag-header-profile-trigger" title={accountStatus === 'ready' ? t('common.profile') : t('header.accountAccess')} aria-label={accountStatus === 'ready' ? t('common.profile') : t('header.accountAccess')} aria-haspopup={accountStatus === 'signed-out' ? 'dialog' : undefined} aria-busy={accountStatus === 'loading' || undefined} onClick={(event) => openAccountMenu(event.currentTarget)}>
             <UserIcon size="md" aria-hidden />
           </button>
         </div>
       </div>
-      <div hidden={isSettingsOpen} aria-hidden={isSettingsOpen}>{children}</div>
+      <div hidden={isSettingsOpen} aria-hidden={isSettingsOpen}>
+        {children}
+      </div>
       <div ref={setAccountModalHost} className="timetag-account-modal-host" />
       <SettingsShell isOpen={isSettingsOpen} panelRef={settingsPageRef} activeSection={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}>
         <div ref={settingsRef} hidden={!isSettingsOpen}>
