@@ -237,6 +237,7 @@
   .sectionControl svg { display: block; }
   .sectionControl:hover { background: var(--tt-header-hover); color: var(--tt-header-text); }
   .sectionControl[aria-current='page'] { background: var(--tt-bg); color: var(--tt-text); }
+  .sectionControl:not([aria-current='page']):focus-visible { outline-color: var(--tt-header-text); }
   .taskContext { background: var(--tt-bg); }
   :global(.timetag-shell:is([data-theme='classic-dark'], [data-theme='night-shift'])) .sectionControl[aria-current='page'] { position: relative; }
   :global(.timetag-shell:is([data-theme='classic-dark'], [data-theme='night-shift'])) .sectionControl[aria-current='page']::after { position: absolute; inset: 0; border: 1px solid color-mix(in srgb, var(--tt-accent) 40%, var(--tt-header-background)); border-bottom: 0; border-radius: inherit; content: ''; pointer-events: none; }
