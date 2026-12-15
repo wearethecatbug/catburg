@@ -40,8 +40,8 @@
 .navigation {
   box-sizing: border-box;
   display: grid;
-  grid-template-columns: 2.125rem minmax(2.75rem, 1fr) 2.125rem;
-  width: 7rem;
+  grid-template-columns: 2.25rem minmax(2.75rem, 1fr) 2.25rem;
+  width: 7.5rem;
   padding: 1px;
   border: 1px solid var(--tt-line);
   border-radius: .5625rem;
@@ -57,6 +57,7 @@
   color: var(--tt-muted);
   transition: background-color 150ms ease, color 150ms ease;
 }
+.navigation button { width: 2.25rem; height: 2.75rem; background: transparent; }
 .navigation span {
   min-width: 2.75rem;
   font-size: 0.6875rem;
@@ -259,7 +260,9 @@
     color: var(--tt-accent);
   }
   .secondary:hover {
-    background: var(--tt-hover);
+    border-color: color-mix(in srgb, var(--tt-accent) 34%, var(--tt-line));
+    background: var(--tt-selection-bg);
+    color: var(--tt-selection-ink);
   }
 
 }
@@ -271,7 +274,7 @@
 }
 
 @container timetag-pinned-panel (max-width: 300px) {
-  .navigation { width: 7rem; }
+  .navigation { width: 7.5rem; }
   .summary {
     grid-template-columns: minmax(0, 1fr) minmax(5.5rem, max-content);
   }
@@ -316,7 +319,7 @@
 
   .navigation {
     grid-template-columns: 2.75rem minmax(2.75rem, 1fr) 2.75rem;
-    width: 8.25rem;
+    width: 8.5rem;
   }
 
   .navigation button,
@@ -329,7 +332,7 @@
 @media (max-width: 600px) {
   .navigation {
     grid-template-columns: 2.75rem minmax(2.75rem, 1fr) 2.75rem;
-    width: 8.25rem;
+    width: 8.5rem;
   }
   .navigation button,
   .unpin {

@@ -23,7 +23,7 @@ import {
 import type { ReminderRecord, ScheduledReminderRecord } from '@/domain/reminder.contract';
 import { generateId } from '@/domain/helpers';
 import { TaskList } from '@/widgets';
-import { useToast, Chip } from '@/shared/ui';
+import { useToast, Chip, Tooltip } from '@/shared/ui';
 import { ToastContainer } from '@/shared/ui/Toast';
 import { useKeyboardShortcuts } from '@/shared/hooks';
 import { useTasks } from '@/store';
@@ -855,9 +855,9 @@ export function TaskListWidget() {
                     <PanelTopIcon size="xs" aria-hidden />
                     <span>{t('toolbar.pinned')} · {pinnedTasks.pinnedTasks.length}</span>
                   </button>
-                  <span id="timetag-pinned-toggle-tip" className="timetag-pinned-toggle-tip" role="tooltip">
+                  <Tooltip anchorRef={pinnedToggleRef} id="timetag-pinned-toggle-tip" placement="bottom">
                     {t('toolbar.showOrHidePinned')}
-                  </span>
+                  </Tooltip>
                 </div>
               {state.filter.approachingRed.enabled && (
                 <Chip onRemove={disableApproachingRed} className="timetag-filter-chip">
@@ -868,6 +868,10 @@ export function TaskListWidget() {
             <InlineFilterPanel
               isOpen={isFilterOpen}
               onClose={() => setIsFilterOpen(false)}
+              onShowTasks={() => {
+                setIsFilterOpen(false);
+                requestAnimationFrame(() => listResultRef.current?.focus({ preventScroll: true }));
+              }}
               triggerRef={filterTriggerRef}
             />
             {isSelecting && (

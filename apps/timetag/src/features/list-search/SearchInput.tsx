@@ -2,9 +2,18 @@
 
 import React, { forwardRef } from 'react';
 import { useTasks } from '@/store';
-import { SearchIcon, CloseIcon } from '@/shared/icons';
+import { CloseIcon, IconBase } from '@/shared/icons';
 import { useTranslation } from 'react-i18next';
 import styles from './SearchInput.module.css';
+
+function SearchGlyph() {
+  return (
+    <IconBase size="sm" aria-hidden>
+      <circle cx="11" cy="11" r="8" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} />
+      <path d="m21 21-4.3-4.3" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} />
+    </IconBase>
+  );
+}
 
 export const SearchInput = forwardRef<HTMLInputElement>(
   function SearchInput(_props, ref) {
@@ -13,7 +22,7 @@ export const SearchInput = forwardRef<HTMLInputElement>(
 
     return (
       <div className={`${styles.search} timetag-task-search`}>
-        <SearchIcon size="sm" aria-hidden />
+        <SearchGlyph />
         <input
           ref={ref}
           type="text"

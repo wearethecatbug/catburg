@@ -232,8 +232,9 @@ export function usePinnedTasks(
   );
   const move = useCallback(
     (offset: number) => {
-      const target = pinnedTasks[selectedIndex + offset];
-      if (target) select(target.id);
+      if (pinnedTasks.length < 2) return;
+      const nextIndex = (selectedIndex + offset + pinnedTasks.length) % pinnedTasks.length;
+      select(pinnedTasks[nextIndex]?.id ?? null);
     },
     [pinnedTasks, select, selectedIndex],
   );
@@ -364,7 +365,7 @@ export function PinnedTasks({
               <button
                 type="button"
                 aria-label={t('pinned.previous')}
-                disabled={selectedIndex === 0}
+                disabled={pinnedTasks.length <= 1}
                 onClick={() => controller.move(-1)}
               >
                 ‹
@@ -375,7 +376,7 @@ export function PinnedTasks({
               <button
                 type="button"
                 aria-label={t('pinned.next')}
-                disabled={selectedIndex === pinnedTasks.length - 1}
+                disabled={pinnedTasks.length <= 1}
                 onClick={() => controller.move(1)}
               >
                 ›

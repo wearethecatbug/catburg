@@ -68,10 +68,14 @@ test('filter applies immediately, exposes count and close separately, while sear
     await page.getByRole('button', { name: 'Filter', exact: true }).click();
     const filters = page.getByRole('region', { name: 'Task filters', exact: true });
     await filters.waitFor();
-    const mode = filters.getByRole('combobox', { name: 'Mode', exact: true });
+    const mode = filters.getByRole('button', { name: /^Modes:/ });
     await mode.click();
-    await page.getByRole('option', { name: 'Timer', exact: true }).click();
-    await assert.doesNotReject(filters.getByText('Matching tasks: 1', { exact: true }).waitFor(), 'filter count reflects the single matching task');
+    const modeMenu = page.getByRole('menu');
+    await modeMenu.getByRole('menuitemcheckbox', { name: 'Timer', exact: true }).click();
+    await assert.doesNotReject(filters.getByText('Matching: 1 of 1 tasks', { exact: true }).waitFor(), 'filter count reflects the single matching task');
+    await page.keyboard.press('Escape');
+    await modeMenu.waitFor({ state: 'hidden' });
+    assert.equal(await mode.evaluate((element) => document.activeElement === element), true, 'Escape closes the Mode menu and restores its trigger focus');
     await filters.getByRole('button', { name: 'Close filters', exact: true }).click();
     await filters.waitFor({ state: 'hidden' });
     await page.getByRole('textbox', { name: 'Search tasks', exact: true }).fill('Duration list');

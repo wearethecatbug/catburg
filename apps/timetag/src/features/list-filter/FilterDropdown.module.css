@@ -1,12 +1,24 @@
 .panel {
   display: grid;
-  gap: .75rem;
+  gap: 1rem;
   min-width: 0;
-  padding: .875rem;
+  padding: 1rem;
   border: 1px solid var(--tt-line, #d1d5db);
-  border-radius: .75rem;
-  background: var(--tt-soft, #f4f7f1);
+  border-radius: 0.75rem;
+  background: #f5f8f2;
   color: var(--tt-text, #374151);
+}
+
+:global(.timetag-shell[data-theme='classic-dark']) .panel {
+  background: #332e3c;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .panel {
+  background: #f9eff1;
+}
+
+:global(.timetag-shell[data-theme='night-shift']) .panel {
+  background: #2d312b;
 }
 
 .header,
@@ -14,45 +26,298 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: .75rem;
+  gap: 0.75rem;
 }
 
-.header h2 { margin: 0; color: var(--tt-text); font-size: .875rem; font-weight: 600; }
+.panel .header {
+  margin: -1rem -1rem 0;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--tt-line);
+  background: transparent;
+}
+
+.headerCopy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.header h2 {
+  margin: 0;
+  color: var(--tt-text);
+  font-size: 0.9375rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
 .header p,
-.footer span { margin: .1875rem 0 0; color: var(--tt-muted); font-size: .6875rem; }
+.footer span {
+  margin: 0;
+  color: var(--tt-muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
 .closeButton {
   display: grid;
-  width: 2rem;
-  height: 2rem;
+  width: 2.75rem;
+  height: 2.75rem;
   flex: 0 0 auto;
   place-items: center;
   border: 0;
-  border-radius: .4375rem;
+  border-radius: 0.4375rem;
   background: transparent;
   color: var(--tt-muted);
   font-size: 1.25rem;
   line-height: 1;
 }
-.closeButton:hover { background: var(--tt-hover); color: var(--tt-text); }
+.closeButton:hover {
+  background: var(--tt-hover);
+  color: var(--tt-text);
+}
 
-.panel[hidden] { display: none; }
+.panel[hidden] {
+  display: none;
+}
 
-.panel :global(input[type='checkbox']) { accent-color: var(--tt-accent, #2563eb); }
+.count {
+  min-width: 1.125rem;
+  padding-inline: 0.25rem;
+  border-radius: 0.25rem;
+  background: var(--tt-selection-bg);
+  color: var(--tt-selection-ink);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25rem;
+  text-align: center;
+}
+.count[data-empty] {
+  background: transparent;
+  color: transparent;
+}
+.chevron {
+  margin-inline-start: 0.125rem;
+  transition: transform 150ms ease;
+}
+
+.filterTrigger {
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+}
+
+.filterTrigger[data-active] {
+  border-color: var(--tt-accent);
+  background: var(--tt-selection-bg);
+  color: var(--tt-accent);
+}
+:global(.timetag-task-toolbar-control[data-active]) .chevron {
+  transform: rotate(180deg);
+}
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3125rem;
+}
+.summaryChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2rem;
+  max-width: 100%;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--tt-line);
+  border-radius: 0.375rem;
+  background: var(--tt-surface);
+  color: var(--tt-text);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.summaryChip:hover {
+  background: var(--tt-hover);
+}
+.summaryChip:focus-visible {
+  outline: 2px solid var(--tt-focus, var(--tt-accent));
+  outline-offset: 2px;
+}
+
+.panel :global(input[type="checkbox"]) {
+  accent-color: var(--tt-accent, #2563eb);
+}
 
 .quickControls {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: .75rem;
+  gap: 0.875rem;
 }
+
+.checkRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.875rem;
+}
+
+.checkRow {
+  width: auto;
+  max-width: 100%;
+  min-height: 2.75rem;
+  align-items: center;
+}
+
 
 .control,
 .windowControl {
   display: grid;
-  gap: .25rem;
+  gap: 0.4375rem;
   min-width: min(100%, 10rem);
   color: var(--tt-muted, #6b7280);
-  font-size: .75rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.modeControl {
+  width: min(100%, 13.3125rem);
+}
+
+.timeLeftControl {
+  width: min(100%, 15.9375rem);
+}
+
+.modeMenu :global(.timetag-menu-trigger) {
+  width: 100%;
+  min-height: 2.75rem;
+  justify-content: space-between;
+  border: 1px solid var(--tt-line);
+  border-radius: 0.5rem;
+  background: var(--tt-surface);
+  color: var(--tt-text);
+  padding: 0.4375rem 0.625rem;
+  font: 500 0.875rem/1.4 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  text-align: start;
+}
+
+.panel .modeMenu :global(.timetag-menu-trigger:not(:disabled)),
+.panel .timeLeftSelect :global(.timetag-value-select-trigger:not(:disabled)) {
+  border-color: var(--tt-check-border);
+  background: var(--tt-surface);
+  color: var(--tt-text);
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .panel .modeMenu :global(.timetag-menu-trigger:not(:disabled)),
+:global(.timetag-shell[data-theme='classic-light']) .panel .timeLeftSelect :global(.timetag-value-select-trigger:not(:disabled)) {
+  border-color: #7d857e;
+}
+
+@media (hover: hover) {
+  .panel .modeMenu :global(.timetag-menu-trigger:hover:not(:disabled)),
+  .panel .timeLeftSelect :global(.timetag-value-select-trigger:hover:not(:disabled)) {
+    background: var(--tt-planner-hover);
+  }
+}
+
+.panel .modeMenu :global(.timetag-menu-trigger:active:not(:disabled)),
+.panel .timeLeftSelect :global(.timetag-value-select-trigger:active:not(:disabled)) {
+  background: var(--tt-planner-hover);
+}
+
+.panel .modeMenu :global(.timetag-menu-trigger:active:not(:disabled)) {
+  transform: none;
+}
+
+.modeMenu :global(.timetag-menu-trigger) > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:global(.timetag-shell) .modeMenuPopup:global(.timetag-menu) {
+  min-width: 0;
+}
+
+.modeMenuItem {
+  display: flex;
+  width: 100%;
+  min-height: 2.25rem;
+  align-items: center;
+  gap: 0.5625rem;
+  color: var(--tt-text);
+  font: 500 0.875rem/1.4 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+:global(.timetag-shell) .modeMenuPopup .modeMenuItem {
+  font: 500 0.875rem/1.4 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.modeResetItem {
+  justify-content: space-between;
+  margin-bottom: 0.25rem;
+  border-bottom: 1px solid var(--tt-line);
+  border-radius: 0;
+}
+
+:global(.timetag-shell) .modeMenuPopup .modeResetItem {
+  justify-content: space-between;
+  border-radius: 0;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .modeMenuPopup .modeResetItem {
+  border-bottom-color: #dedfda;
+}
+
+.modeResetItem[data-active] {
+  color: var(--tt-accent);
+}
+
+.modeResetCheck {
+  color: var(--tt-accent);
+}
+
+.modeChevronOpen {
+  transform: rotate(180deg);
+}
+
+.modeMenuCheckbox {
+  display: grid;
+  width: 1rem;
+  height: 1rem;
+  flex: 0 0 1rem;
+  place-items: center;
+  border: 1px solid var(--tt-check-border);
+  border-radius: 0.25rem;
+  background: var(--tt-surface);
+}
+
+.modeMenuCheckbox .modeMenuCheck {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.modeMenuItem[aria-checked="false"] .modeMenuCheck {
+  opacity: 0;
+}
+
+.modeMenuItem[aria-checked="true"] .modeMenuCheckbox {
+  border-color: var(--tt-accent);
+  background: var(--tt-accent);
+  color: var(--tt-on-accent);
+}
+
+.panel .timeLeftSelect :global(.timetag-value-select-trigger) {
+  min-height: 2.75rem;
+  align-items: center;
+  font: 500 0.875rem/1.4 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.timeLeftSelect :global(.timetag-value-select-value) {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5625rem;
 }
 
 .control select,
@@ -60,16 +325,29 @@
   min-height: 2.25rem;
   max-width: 100%;
   border: 1px solid var(--tt-line, #d1d5db);
-  border-radius: .5rem;
+  border-radius: 0.5rem;
   background: var(--tt-surface, #fff);
   color: var(--tt-text, #374151);
-  padding: .375rem .5rem;
-  font-size: .875rem;
+  padding: 0.375rem 0.5rem;
+  font-size: 0.875rem;
 }
 
 .control :global(.timetag-value-select),
 .windowControl :global(.timetag-value-select) {
   width: 100%;
+}
+
+.panel :global(.timetag-value-select-trigger) {
+  align-items: flex-start;
+  text-align: start;
+}
+
+.panel :global(.timetag-value-select-trigger > span:first-child) {
+  min-width: 0;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .windowControl :global(.timetag-value-select) {
@@ -82,59 +360,204 @@
   min-height: 2.25rem;
 }
 
-.clearButton {
-  min-height: 2.25rem;
-  border: 0;
-  border-radius: .5rem;
-  background: var(--tt-soft, #f3f4f6);
-  color: var(--tt-text, #374151);
-  padding: .375rem .625rem;
-  font-size: .875rem;
+.extraDisclosure {
+  display: inline-flex;
+  width: fit-content;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.375rem;
+  border: 1px solid var(--tt-line);
+  border-radius: 0.5rem;
+  background: var(--tt-surface);
+  color: var(--tt-accent);
+  padding: 0.375rem 0.625rem;
+  font: 550 0.8125rem/1.3 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
-.clearButton:hover { background: var(--tt-hover, #e5e7eb); }
-.quickControls > .clearButton { display: none; }
-.footer { padding-top: .625rem; border-top: 1px solid var(--tt-line, #d1d5db); }
-.windowControl { width: fit-content; }
-.help,
-.advanced p { margin: 0; color: var(--tt-muted, #6b7280); font-size: .75rem; }
+.extraDisclosure:hover {
+  background: var(--tt-hover);
+}
 
-.advanced { border-top: 1px solid var(--tt-line, #d1d5db); padding-top: .625rem; }
-.advanced summary { width: fit-content; cursor: pointer; color: var(--tt-text, #374151); font-size: .875rem; }
-
-.advancedContent {
+.extraControls {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1rem;
-  margin-top: .75rem;
+  gap: 0.75rem;
 }
 
-.advanced fieldset { display: grid; min-width: 0; gap: .375rem; }
-.advanced legend { margin-bottom: .25rem; color: var(--tt-muted, #6b7280); font-size: .75rem; }
+.extraPrimaryRow,
+.forecastRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.875rem;
+}
 
+.remindersControl {
+  width: min(100%, 13.75rem);
+}
+
+.remindersSelect :global(.timetag-value-select-trigger) {
+  min-height: 2.75rem;
+  align-items: center;
+  font: 500 0.875rem/1.4 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.remindersSelect :global(.timetag-value-select-value) {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+
+.extraPrimaryRow .checkControl :global(label) {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+}
+
+.forecastRow {
+  border-top: 1px solid var(--tt-line);
+  padding-top: 0.75rem;
+}
+
+.forecastRow .checkControl {
+  color: var(--tt-muted);
+  font-size: 0.8125rem;
+}
+
+.urgencyControl {
+  display: grid;
+  gap: 0.5rem;
+  color: var(--tt-text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.urgencyOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.875rem;
+}
+
+.urgencyOptions :global(label) {
+  min-height: 2rem;
+}
+
+.forecastWindow {
+  min-width: min(100%, 10rem);
+}
+
+.footer {
+  margin: 0 -1rem -1rem;
+  padding: 0.625rem 1rem 0.75rem;
+  border-top: 1px solid var(--tt-line, #d1d5db);
+}
+
+.footer > span {
+  color: var(--tt-text);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.footerActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.resetButton,
+.showTasksButton {
+  min-height: 2.75rem;
+  border-radius: 0.5rem;
+  padding: 0.375rem 0.625rem;
+}
+
+.resetButton {
+  border: 1px solid var(--tt-check-border);
+  background: var(--tt-surface);
+  color: var(--tt-accent);
+  font: 500 0.8125rem/1.3 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.resetButton:disabled {
+  border: 1px solid var(--tt-line);
+  background: var(--tt-disabled-bg);
+  color: var(--tt-disabled-text);
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .resetButton:not(:disabled):hover {
+    border-color: var(--tt-accent);
+    background: color-mix(in srgb, var(--tt-surface) 88%, var(--tt-text));
+    color: var(--tt-text);
+  }
+}
+
+.resetButton:not(:disabled):active {
+  border-color: var(--tt-accent);
+  background: var(--tt-control-active);
+}
+
+.showTasksButton {
+  border: 1px solid var(--tt-accent);
+  background: var(--tt-accent);
+  color: var(--tt-on-accent);
+  font: 550 0.875rem/1.3 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .showTasksButton {
+  border-color: #2d4b3a;
+  background-color: #2d4b3a;
+}
+
+.showTasksButton:hover {
+  filter: brightness(0.96);
+}
+.windowControl {
+  width: fit-content;
+}
 @media (max-width: 640px) {
-  .quickControls { align-items: stretch; }
+  .headerCopy {
+    align-items: flex-start;
+  }
+  .quickControls {
+    align-items: stretch;
+  }
   .control,
-  .windowControl { flex: 1 1 9rem; min-width: 0; }
+  .windowControl {
+    flex: 1 1 9rem;
+    min-width: 0;
+  }
+  .modeControl,
+  .timeLeftControl,
+  .remindersControl {
+    width: 100%;
+  }
   .control select,
-  .windowControl select { width: 100%; }
-  .advancedContent { grid-template-columns: 1fr; }
+  .windowControl select {
+    width: 100%;
+  }
+  .checkRow {
+    width: 100%;
+    align-items: stretch;
+  }
+  .footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .footerActions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 
 @media (max-width: 640px), (pointer: coarse) {
   .checkControl :global(label),
-  .advanced fieldset :global(label),
-  .panel select,
-  .clearButton,
-  .advanced summary {
+  .urgencyOptions :global(label),
+  .panel select {
     min-height: 2.75rem;
   }
 
-  .checkControl :global(label),
-  .advanced fieldset :global(label) {
-    display: flex;
-    align-items: center;
-  }
-
-  .advanced summary { line-height: 2.75rem; }
 }
