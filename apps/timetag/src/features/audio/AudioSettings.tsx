@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AlertEventKind } from '@/features/notifications/notification-events';
 import { BUILTIN_SOUNDS, isBuiltinSoundId } from './audio-catalog';
@@ -154,7 +154,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
     <section className="timetag-settings-group" aria-labelledby="timetag-audio-controls">
       <h4 id="timetag-audio-controls" tabIndex={-1}>{text('controls')}</h4>
       <label className="timetag-settings-row timetag-settings-toggle"><span>{text('mute')}</span><input type="checkbox" checked={preferences.muted} disabled={!ready} onChange={(event) => handleMuteChange(event.target.checked)} /></label>
-      <label className="timetag-settings-row"><span>{text('volume')} <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} disabled={!ready} onChange={(event) => { void updatePreference(() => update({ volume: Number(event.target.value) }), 'preferenceFailed'); }} aria-label={text('volumeLabel')} /></label>
+      <label className="timetag-settings-row"><span>{text('volume')} <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} style={{ '--audio-volume': `${preferences.volume}%` } as CSSProperties} disabled={!ready} onChange={(event) => { void updatePreference(() => update({ volume: Number(event.target.value) }), 'preferenceFailed'); }} aria-label={text('volumeLabel')} /></label>
       <p className="timetag-settings-hint">{text('volumeHelp')}</p>
     </section>
     <section className="timetag-settings-group" aria-label={text('choose')}>

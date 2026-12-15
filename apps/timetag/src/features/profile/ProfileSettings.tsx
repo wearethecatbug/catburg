@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import styles from './ProfileSettings.module.css';
 
 type Account = {
   id: string;
@@ -319,41 +320,41 @@ export function ProfileSettings({
   const credentialForm = (surface: 'settings' | 'modal') => {
     const modal = surface === 'modal';
     const selectedMode = mode === 'sign-in' ? 'sign-in' : 'register';
-    const fieldClass = modal ? 'timetag-account-field' : 'timetag-settings-row';
-    const inputClass = modal ? 'timetag-account-input' : undefined;
+    const fieldClass = modal ? 'timetag-account-field' : `timetag-settings-row ${styles.settingsField}`;
+    const inputClass = modal ? 'timetag-account-input' : styles.settingsInput;
     return (
       <>
-        <div className={modal ? 'timetag-account-tabs' : undefined} role="tablist" aria-label={t('header.accountAccess')} onKeyDown={onCredentialTabKeyDown}>
-          <button type="button" className={modal ? 'timetag-account-tab' : 'timetag-settings-inline-button'} role="tab" id="timetag-account-sign-in-tab" tabIndex={selectedMode === 'sign-in' ? 0 : -1} aria-selected={selectedMode === 'sign-in'} aria-controls="timetag-account-credentials" disabled={formBusy} onClick={() => selectCredentialMode('sign-in')}>{t('profile.signInTab')}</button>
-          <button type="button" className={modal ? 'timetag-account-tab' : 'timetag-settings-inline-button'} role="tab" id="timetag-account-sign-up-tab" tabIndex={selectedMode === 'register' ? 0 : -1} aria-selected={selectedMode === 'register'} aria-controls="timetag-account-credentials" disabled={formBusy} onClick={() => selectCredentialMode('register')}>{t('profile.signUp')}</button>
+        <div className={modal ? 'timetag-account-tabs' : styles.credentialTabs} role="tablist" aria-label={t('header.accountAccess')} onKeyDown={onCredentialTabKeyDown}>
+          <button type="button" className={modal ? 'timetag-account-tab' : `timetag-settings-inline-button ${styles.authControl}`} role="tab" id="timetag-account-sign-in-tab" tabIndex={selectedMode === 'sign-in' ? 0 : -1} aria-selected={selectedMode === 'sign-in'} aria-controls="timetag-account-credentials" disabled={formBusy} onClick={() => selectCredentialMode('sign-in')}>{t('profile.signInTab')}</button>
+          <button type="button" className={modal ? 'timetag-account-tab' : `timetag-settings-inline-button ${styles.authControl}`} role="tab" id="timetag-account-sign-up-tab" tabIndex={selectedMode === 'register' ? 0 : -1} aria-selected={selectedMode === 'register'} aria-controls="timetag-account-credentials" disabled={formBusy} onClick={() => selectCredentialMode('register')}>{t('profile.signUp')}</button>
         </div>
-        <form className={modal ? 'timetag-account-form' : undefined} role="tabpanel" id="timetag-account-credentials" aria-labelledby={selectedMode === 'sign-in' ? 'timetag-account-sign-in-tab' : 'timetag-account-sign-up-tab'} onSubmit={submitCredentials} aria-busy={isCredentialPending}>
+        <form className={modal ? 'timetag-account-form' : styles.credentialForm} role="tabpanel" id="timetag-account-credentials" aria-labelledby={selectedMode === 'sign-in' ? 'timetag-account-sign-in-tab' : 'timetag-account-sign-up-tab'} onSubmit={submitCredentials} aria-busy={isCredentialPending}>
           {mode === 'register' && <label className={fieldClass}><span>{t('profile.name')}</span><input className={inputClass} ref={nameRef} name="name" type="text" autoComplete="name" maxLength={80} value={name} onChange={(event) => setName(event.target.value)} aria-describedby={errorId} disabled={formBusy} required /></label>}
           <label className={fieldClass}><span>{t('profile.email')}</span><input className={inputClass} ref={modal ? assignModalEmailRef : emailRef} name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} aria-describedby={errorId} disabled={formBusy} required /></label>
           <label className={fieldClass}><span>{t('profile.password')}</span><span className={modal ? 'timetag-account-password' : undefined}><input className={inputClass} ref={passwordRef} name="password" type={passwordVisible ? 'text' : 'password'} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} aria-describedby={mode === 'register' ? `timetag-profile-password-hint${errorId ? ` ${errorId}` : ''}` : errorId} disabled={formBusy} minLength={mode === 'register' ? 12 : undefined} maxLength={mode === 'register' ? 256 : undefined} required />{modal && <button type="button" className="timetag-account-password-toggle" aria-label={passwordVisible ? t('profile.hidePassword') : t('profile.showPassword')} aria-pressed={passwordVisible} disabled={formBusy} onClick={() => setPasswordVisible((visible) => !visible)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.3-5.5 9.5-5.5S21.5 12 21.5 12 18.2 17.5 12 17.5 2.5 12 2.5 12Z" />{passwordVisible ? <path d="M4 4l16 16" /> : <circle cx="12" cy="12" r="2.5" />}</svg></button>}</span></label>
           {mode === 'register' && <p id="timetag-profile-password-hint" className={modal ? 'timetag-account-hint' : 'timetag-settings-hint'}>{t('profile.passwordHint')}</p>}
-          <button type="submit" className={modal ? 'timetag-account-submit' : 'timetag-settings-inline-button'} disabled={isCredentialPending}>{isCredentialPending ? t('profile.working') : mode === 'register' ? t('profile.createAccount') : t('profile.signIn')}</button>
+          <button type="submit" className={modal ? 'timetag-account-submit' : `timetag-settings-inline-button ${styles.authControl}`} disabled={isCredentialPending}>{isCredentialPending ? t('profile.working') : mode === 'register' ? t('profile.createAccount') : t('profile.signIn')}</button>
         </form>
-        {mode === 'register' && email.trim() && <button type="button" className={modal ? 'timetag-account-resend' : 'timetag-settings-inline-button'} aria-busy={pendingAction === 'resend'} disabled={pendingAction !== null} onClick={() => void requestVerification()}>{pendingAction === 'resend' ? t('profile.requesting') : t('profile.requestVerification')}</button>}
-        {notice && <p id={errorId} className={modal ? 'timetag-account-notice' : 'timetag-settings-hint'} role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.message}</p>}
+        {mode === 'register' && email.trim() && <button type="button" className={modal ? 'timetag-account-resend' : `timetag-settings-inline-button ${styles.authControl}`} aria-busy={pendingAction === 'resend'} disabled={pendingAction !== null} onClick={() => void requestVerification()}>{pendingAction === 'resend' ? t('profile.requesting') : t('profile.requestVerification')}</button>}
+        {notice && <p id={errorId} className={modal ? 'timetag-account-notice' : `timetag-settings-hint ${styles.notice}`} role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.message}</p>}
       </>
     );
   };
 
   return (
-    <section className="timetag-settings-section" id="timetag-settings-profile">
-      <div role="tablist" aria-label={t('settings.sections.profile')} onKeyDown={onProfileTabKeyDown}>
-        <button type="button" className="timetag-settings-inline-button" role="tab" id="timetag-profile-account-tab" tabIndex={activeTab === 'account' ? 0 : -1} aria-selected={activeTab === 'account'} aria-controls="timetag-profile-account-panel" onClick={() => setActiveTab('account')}>{t('profile.account')}</button>
-        <button type="button" className="timetag-settings-inline-button" role="tab" id="timetag-profile-security-tab" tabIndex={activeTab === 'security' ? 0 : -1} aria-selected={activeTab === 'security'} aria-controls="timetag-profile-security-panel" onClick={() => setActiveTab('security')}>{t('profile.security')}</button>
+    <section className={`timetag-settings-section ${styles.profile}`} id="timetag-settings-profile">
+      <div className={styles.profileTabs} role="tablist" aria-label={t('settings.sections.profile')} onKeyDown={onProfileTabKeyDown}>
+        <button type="button" className={`timetag-settings-inline-button ${styles.profileTab}`} role="tab" id="timetag-profile-account-tab" tabIndex={activeTab === 'account' ? 0 : -1} aria-selected={activeTab === 'account'} aria-controls="timetag-profile-account-panel" onClick={() => setActiveTab('account')}>{t('profile.account')}</button>
+        <button type="button" className={`timetag-settings-inline-button ${styles.profileTab}`} role="tab" id="timetag-profile-security-tab" tabIndex={activeTab === 'security' ? 0 : -1} aria-selected={activeTab === 'security'} aria-controls="timetag-profile-security-panel" onClick={() => setActiveTab('security')}>{t('profile.security')}</button>
       </div>
-      <section role="tabpanel" id="timetag-profile-security-panel" aria-labelledby="timetag-profile-security-tab" hidden={activeTab !== 'security'}>
-        <p className="timetag-settings-hint">{t('profile.securityUnavailable')}</p>
+      <section className={styles.panel} role="tabpanel" id="timetag-profile-security-panel" aria-labelledby="timetag-profile-security-tab" hidden={activeTab !== 'security'}>
+        <p className={`timetag-settings-hint ${styles.panelHint}`}>{t('profile.securityUnavailable')}</p>
       </section>
-      <section role="tabpanel" id="timetag-profile-account-panel" aria-labelledby="timetag-profile-account-tab" hidden={activeTab !== 'account'}>
-          {accountState.kind === 'loading' && <p className="timetag-settings-hint" role="status" aria-busy="true">{t('profile.loadingStatus')}</p>}
-          {accountState.kind === 'unavailable' && <div role="alert"><p className="timetag-settings-hint">{t('profile.unavailable')}</p><button type="button" className="timetag-settings-inline-button" onClick={() => void loadCurrentAccount()}>{t('profile.tryAgain')}</button></div>}
-          {accountState.kind === 'ready' && <div className="timetag-settings-group">{accountState.account.name && <p className="timetag-settings-hint">{t('profile.name')}: {accountState.account.name}</p>}<p className="timetag-settings-hint">{t('profile.email')}: {accountState.account.email}</p><p className="timetag-settings-hint" role="status">{accountState.account.emailVerified ? t('profile.verified') : t('profile.verificationPending')}</p></div>}
-          {accountState.kind === 'signed-out' && <div className="timetag-settings-group">{!accountModalOpen && credentialForm('settings')}</div>}
+      <section className={styles.panel} role="tabpanel" id="timetag-profile-account-panel" aria-labelledby="timetag-profile-account-tab" hidden={activeTab !== 'account'}>
+          {accountState.kind === 'loading' && <p className={`timetag-settings-hint ${styles.panelHint}`} role="status" aria-busy="true">{t('profile.loadingStatus')}</p>}
+          {accountState.kind === 'unavailable' && <div className={styles.stateAction} role="alert"><p className={`timetag-settings-hint ${styles.panelHint}`}>{t('profile.unavailable')}</p><button type="button" className={`timetag-settings-inline-button ${styles.authControl}`} onClick={() => void loadCurrentAccount()}>{t('profile.tryAgain')}</button></div>}
+          {accountState.kind === 'ready' && <div className={`timetag-settings-group ${styles.accountSummary}`}>{accountState.account.name && <p className={`timetag-settings-hint ${styles.accountRow}`}>{t('profile.name')}: {accountState.account.name}</p>}<p className={`timetag-settings-hint ${styles.accountRow}`}>{t('profile.email')}: {accountState.account.email}</p><p className={`timetag-settings-hint ${styles.accountRow}`} role="status">{accountState.account.emailVerified ? t('profile.verified') : t('profile.verificationPending')}</p></div>}
+          {accountState.kind === 'signed-out' && <div className={`timetag-settings-group ${styles.credentials}`}>{!accountModalOpen && credentialForm('settings')}</div>}
       </section>
       {mounted && accountModalHost && createPortal(<dialog ref={accountModalRef} className="timetag-account-dialog" aria-labelledby="timetag-account-title" onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onAccountModalClose?.(); } }} onPointerDown={(event) => {
         const dialog = accountModalRef.current;
