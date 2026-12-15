@@ -245,6 +245,9 @@ test('Modes keeps its labelled full-width menu, glyphs, and forward Tab path acr
       const [triggerBox, menuBox] = await Promise.all([mode.boundingBox(), menu.boundingBox()]);
       assert.ok(triggerBox && menuBox, `Modes trigger and popup are measurable at ${width}px`);
       assert.ok(Math.abs(menuBox.width - triggerBox.width) <= 2, `Modes popup matches its trigger width at ${width}px`);
+      const allModes = menu.getByRole('menuitem', { name: 'All modes', exact: true });
+      const allModesTextBox = await allModes.getByText('All modes', { exact: true }).boundingBox();
+      assert.ok(allModesTextBox && allModesTextBox.x - menuBox.x >= 8, `All modes keeps an 8px-or-greater inline inset at ${width}px`);
       const timer = menu.getByRole('menuitemcheckbox', { name: 'Timer', exact: true });
       assert.equal(await timer.getAttribute('aria-checked'), 'false', `Timer begins unchecked at ${width}px`);
       const timerCheckbox = timer.locator('span').first();
@@ -254,7 +257,7 @@ test('Modes keeps its labelled full-width menu, glyphs, and forward Tab path acr
         return { width: rect.width, height: rect.height, borderWidth: Number.parseFloat(style.borderTopWidth) };
       });
       assert.ok(timerCheckboxMetrics.width >= 12 && timerCheckboxMetrics.height >= 12 && timerCheckboxMetrics.borderWidth >= 1, `Timer has a visible unchecked square at ${width}px`);
-      await assertVisibleSvg(menu.getByRole('menuitem', { name: 'All modes', exact: true }), `All modes selected check at ${width}px`);
+      await assertVisibleSvg(allModes, `All modes selected check at ${width}px`);
 
       if (width === 390) {
         await timer.focus();

@@ -376,14 +376,23 @@ test('row timer actions are circular above the narrow breakpoint and retain 44px
 
       const pause = row.getByRole('button', { name: 'Pause timer', exact: true });
       await assertCircularTimerAction(pause, `Pause at ${width}px`);
+      const pauseIcon = pause.locator('svg[aria-hidden="true"]:visible');
+      assert.equal(await pauseIcon.getAttribute('fill'), 'currentColor', `Pause uses the approved filled glyph at ${width}px`);
+      assert.equal(await pauseIcon.locator('rect[stroke="none"]').count(), 2, `Pause keeps two filled bars at ${width}px`);
       await pause.click();
       const start = row.getByRole('button', { name: 'Start timer', exact: true });
       await assertCircularTimerAction(start, `Start at ${width}px`);
+      const startIcon = start.locator('svg[aria-hidden="true"]:visible');
+      assert.equal(await startIcon.getAttribute('fill'), 'currentColor', `Start uses the approved filled glyph at ${width}px`);
+      assert.equal(await startIcon.locator('path').getAttribute('d'), 'M8 5.8a.9.9 0 0 1 1.39-.75l9.2 6.2a.9.9 0 0 1 0 1.5l-9.2 6.2A.9.9 0 0 1 8 18.2Z', `Start retains its compact filled triangle at ${width}px`);
       await start.click();
       await page.clock.fastForward(6 * 60 * 1000);
       const restart = row.getByRole('button', { name: 'Restart timer', exact: true });
       await restart.waitFor();
       await assertCircularTimerAction(restart, `Restart at ${width}px`);
+      const restartIcon = restart.locator('svg[aria-hidden="true"]:visible');
+      assert.equal(await restartIcon.getAttribute('fill'), 'none', `Restart retains its outlined glyph at ${width}px`);
+      assert.equal(await restartIcon.locator('path').getAttribute('d'), 'M20 8.5a8 8 0 1 0 .25 6M20 4.5v4h-4', `Restart retains its rounded contour at ${width}px`);
     }, { width, height: 820 }, { clockTime: '2026-12-16T12:00:00.000Z' });
   }
 
@@ -398,6 +407,7 @@ test('row timer actions are circular above the narrow breakpoint and retain 44px
       assert.ok(metrics.width >= 44 && metrics.height >= 44, `very-narrow ${width}px timer action retains the 44px hit target`);
       assert.ok(Math.abs(metrics.width - metrics.height) <= 2, `very-narrow ${width}px timer action keeps a square hit area`);
       assert.ok(metrics.radius < (Math.min(metrics.width, metrics.height) / 2) - 1, `the ${width}px rounded-square remains distinct from tablet and desktop circles`);
+      assert.equal(await pause.locator('svg[aria-hidden="true"]:visible').getAttribute('fill'), 'none', `very-narrow ${width}px Pause retains the approved outline glyph`);
     }, { width, height: 820 });
   }
 });
