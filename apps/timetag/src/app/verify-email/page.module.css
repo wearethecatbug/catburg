@@ -40,6 +40,10 @@
   line-height: 1.5;
 }
 
+.message {
+  overflow-wrap: anywhere;
+}
+
 .form .message,
 .form .error {
   margin: 0;
