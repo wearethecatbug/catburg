@@ -19,7 +19,9 @@
 .main :global(input),
 .main :global(button) { min-height: 35px; }
 
-.title { flex: 1 1 12rem; min-width: 0; }
+.title { display: flex; flex: 1 1 12rem; min-width: 0; align-items: center; }
+.titleIcon { display: grid; flex: 0 0 auto; color: var(--tt-muted); }
+.title input { min-width: 0; }
 
 @container timetag-composer (width > 600px) {
   .main {
@@ -94,6 +96,8 @@
 .reminderMode .actions { flex: 1 1 100%; }
 .reminderMode .main { display: none; }
 .duration, .modeControl, .modeValue { min-width: 0; }
+.modeGlyph { width: 18px; height: 18px; flex: 0 0 auto; }
+.controlLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .addButton {
   display: inline-flex;
@@ -166,13 +170,13 @@
   .titleHint { grid-column: 1 / -1; grid-row: 2; width: fit-content; }
   .hasTitleHint .modeControl, .hasTitleHint .modeValue, .hasTitleHint .options { grid-row: 3; }
   .hasTitleHint::after { position: relative; inset: auto; grid-column: 1 / -1; grid-row: 3; align-self: start; width: auto; transform: translateY(-0.5rem); }
-  .modeControl :global([data-dropdown='task-mode-btn']) :global(button) { width: 7rem; min-width: 7rem; padding-inline: 0.5rem; justify-content: flex-start; }
+  .modeControl :global([data-dropdown='task-mode-btn']) > :global(button) { width: 100%; min-width: 0; gap: 0.25rem; padding-inline: 0.3125rem; justify-content: flex-start; font-size: 0.75rem; }
   .modeValue :global(.timetag-menu-trigger), .modeValue .duration :global(.timetag-menu-trigger) { width: 100%; min-width: 0; overflow: hidden; }
   .options :global(.timetag-composer-options-trigger) { min-width: 2.75rem; padding-inline: 0.625rem; justify-content: center; }
 }
 
 @container timetag-composer (max-width: 360px) {
-  .main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .main { grid-template-columns: minmax(7rem, 1fr) minmax(0, 1fr) auto; }
   .options :global(.timetag-composer-options-trigger) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .addButton { min-width: 3.5rem; justify-content: center; padding-inline: 0.5rem; }
   .addButton > :global(svg) { display: none; }

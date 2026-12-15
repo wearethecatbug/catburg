@@ -7,11 +7,7 @@ import type { WorkspaceType, CreateTaskInput } from '@/domain/task.types';
 import {
     PlusIcon,
     ChevronDownIcon,
-    HourglassIcon,
     SlidersIcon,
-    CalendarIcon,
-    PomodoroIcon,
-    BellIcon,
 } from '@/shared';
 import { Dropdown, DeadlinePresetPicker, DetailsPanel, PomodoroPresetPicker, type DropdownOption } from './components';
 import { DurationPicker } from './components/DurationPicker';
@@ -47,6 +43,23 @@ type TimerMode = 'duration' | 'deadline' | 'pomodoro' | 'reminder';
 type DateField = 'title' | 'deadline' | 'due';
 type PomodoroDraftField = 'cycles' | 'workDurationMin' | 'shortBreakMin' | 'longBreakMin';
 type DeadlineDraft = { kind: 'untouched' } | { kind: 'explicit'; presetId?: DeadlinePresetId };
+
+function ComposerModeIcon({ mode }: { mode: TimerMode }) {
+    return (
+        <svg className={styles.modeGlyph} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            {mode === 'duration' && <path d="M6 3.5h12M6 20.5h12M7 3.5v3.3c0 1.9 1.7 3.2 5 5.2-3.3 2-5 3.3-5 5.2v3.3M17 3.5v3.3c0 1.9-1.7 3.2-5 5.2 3.3 2 5 3.3 5 5.2v3.3" />}
+            {mode === 'pomodoro' && <>
+                <path d="M8.2 6.4C5 7 3 9.6 3 13c0 4.5 3.8 8 9 8s9-3.5 9-8c0-3.4-2-6-5.2-6.6M12 2.5v4M7.8 4.5 12 6.7l4.2-2.2M8.3 9.3 12 6.7l3.7 2.6" />
+                <path d="M6.8 12.1c-.65 1.9.1 3.9 1.6 4.9" />
+            </>}
+            {mode === 'deadline' && <>
+                <rect x="3.5" y="5" width="17" height="16" rx="2" />
+                <path d="M7.5 3v4M16.5 3v4M3.5 10h17M8 14h2M14 14h2M8 17.5h2" />
+            </>}
+            {mode === 'reminder' && <path d="M5 17c1.1-1.4 1.5-3.2 1.5-5.2V10a5.5 5.5 0 0 1 11 0v1.8c0 2 .4 3.8 1.5 5.2ZM9.5 20a2.8 2.8 0 0 0 5 0M12 2.5v2" />}
+        </svg>
+    );
+}
 
 interface TimerDraftContext {
     defaultDurationMin: number;
@@ -339,18 +352,18 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
 
     // Prepare dropdown options
     const modeOptions: DropdownOption[] = [
-        { id: 'duration', label: t('settingsText.mode.duration'), icon: <HourglassIcon size="sm" /> },
-        { id: 'pomodoro', label: t('settingsText.mode.pomodoro'), icon: <PomodoroIcon size="sm" /> },
-        { id: 'deadline', label: t('settingsText.mode.deadline'), icon: <CalendarIcon size="sm" /> },
-        { id: 'reminder', label: t('composer.reminderMode'), icon: <BellIcon size="sm" /> },
+        { id: 'duration', label: t('settingsText.mode.duration'), icon: <ComposerModeIcon mode="duration" /> },
+        { id: 'pomodoro', label: t('settingsText.mode.pomodoro'), icon: <ComposerModeIcon mode="pomodoro" /> },
+        { id: 'deadline', label: t('settingsText.mode.deadline'), icon: <ComposerModeIcon mode="deadline" /> },
+        { id: 'reminder', label: t('composer.reminderMode'), icon: <ComposerModeIcon mode="reminder" /> },
     ];
 
     const modeLabel = timerMode === 'duration' ? t('settingsText.mode.duration') : timerMode === 'deadline' ? t('settingsText.mode.deadline') : timerMode === 'pomodoro' ? t('settingsText.mode.pomodoro') : t('composer.reminderMode');
     const modeSelector = <Dropdown
         id="task-mode-btn"
         label={t('composer.timerMode')}
-        icon={null}
-        buttonContent={<><span className={styles.controlLabel}>{modeLabel}</span><ChevronDownIcon size="sm" /></>}
+        icon={<ComposerModeIcon mode={timerMode} />}
+        buttonContent={<><span className={styles.controlLabel}>{modeLabel}</span><ChevronDownIcon size="sm" aria-hidden /></>}
         options={modeOptions}
         selectedId={timerMode}
         isOpen={modeOpen}
@@ -400,8 +413,9 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
             <div className={`${styles.main}${formError?.field === 'title' ? ` ${styles.hasTitleHint}` : ''}`}>
                 {/* Title input */}
                 {timerMode !== 'reminder' && <div className={styles.title}>
-                    <label className="sr-only" htmlFor="task-title">
-                        {t('composer.taskTitle')}
+                    <label className={styles.titleIcon} htmlFor="task-title">
+                        <span className="sr-only">{t('composer.taskTitle')}</span>
+                        <PlusIcon size="sm" aria-hidden />
                     </label>
                     <input
                         id="task-title"

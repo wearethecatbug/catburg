@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { CheckIcon, ChevronDownIcon, CloseIcon, TimerIcon } from '@/shared';
+import { IconBase } from '@/shared/icons';
 import { Dropdown } from '@/shared/ui/Dropdown';
 import { resolvePlannerPortalHost } from '@/shared/ui/useMenuPlacement';
 import { DURATION_PRESETS } from '@/domain/timer.presets';
@@ -244,8 +245,18 @@ export function DurationPicker({
                 </div>
             </section>
             <div className={styles.more}>
-                <button ref={customActionRef} type="button" className={styles.customLink} aria-expanded={false} onClick={showCustom}>{t('durationPicker.customDurationAction')} <span aria-hidden>›</span></button>
-                <button type="button" className={styles.managePresets} onClick={managePresets}>{t('durationPicker.manageDurationPresets')}</button>
+                <button ref={customActionRef} type="button" className={styles.customLink} aria-expanded={false} onClick={showCustom}>
+                    {t('durationPicker.customDurationAction')}
+                    <IconBase size="sm" className={styles.presetActionIcon} aria-hidden>
+                        <path d="m9 18 6-6-6-6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </IconBase>
+                </button>
+                <button type="button" className={styles.managePresets} onClick={managePresets}>
+                    {t('durationPicker.manageDurationPresets')}
+                    <IconBase size="sm" className={styles.presetActionIcon} aria-hidden>
+                        <path d="M5 19 19 5m-7 0h7v7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </IconBase>
+                </button>
             </div>
             </> : <section className={styles.custom} aria-describedby="duration-custom-hint">
                 <p id="duration-custom-hint" className={styles.hint}>{t('durationPicker.customDurationHint')}</p>
