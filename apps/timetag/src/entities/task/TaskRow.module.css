@@ -171,27 +171,6 @@ label.selectCheckbox {
   height: 16px;
 }
 
-.doneTooltip {
-  position: absolute;
-  z-index: 2;
-  right: 50%;
-  bottom: calc(100% + 0.5rem);
-  width: max-content;
-  max-width: 12rem;
-  padding: 0.375rem 0.5rem;
-  border-radius: 0.375rem;
-  border: 1px solid var(--tt-line);
-  background: var(--tt-bg);
-  color: var(--tt-text);
-  box-shadow: 0 4px 12px var(--tt-shadow-small);
-  font-size: 0.75rem;
-  line-height: 1.1;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(50%, 2px);
-  transition: opacity 120ms ease, transform 120ms ease;
-}
-
 @media (hover: hover) {
   .row:hover .doneAction,
   .row:focus-within .doneAction {
@@ -204,23 +183,12 @@ label.selectCheckbox {
     opacity: 1;
   }
 
-  .complete:has(.doneAction:hover) .doneTooltip {
-    opacity: 1;
-    transform: translate(50%, 0);
-    transition-delay: 1500ms;
-  }
 }
 
 .complete .doneAction:focus-visible {
   background: var(--tt-hover);
   color: color-mix(in srgb, var(--tt-muted) 45%, var(--tt-accent));
   opacity: 1;
-}
-
-.complete:has(.doneAction:focus-visible) .doneTooltip {
-  opacity: 1;
-  transform: translate(50%, 0);
-  transition-delay: 0ms;
 }
 
 .doneAction[data-completing='true'] {
@@ -311,17 +279,24 @@ label.selectCheckbox {
 
 .row[data-running='true']::before {
   position: absolute;
-  inset-block: 11px;
+  inset-block-start: 50%;
   inset-inline-start: 0;
-  width: 1px;
+  width: 2px;
+  height: 32px;
+  border-radius: 1px;
   background: var(--tt-accent);
   content: '';
   pointer-events: none;
+  transform: translateY(-50%);
 }
 
 @media (hover: hover) {
   .row:not([data-running='true']):hover {
     background: var(--tt-row-hover);
+  }
+
+  :global(.timetag-shell[data-theme='classic-light']) .row:not([data-running='true']):hover {
+    background: #eeeeee;
   }
 }
 
@@ -720,8 +695,7 @@ label.selectCheckbox {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .doneAction,
-  .doneTooltip {
+  .doneAction {
     transition-duration: 0ms;
   }
 
@@ -730,8 +704,7 @@ label.selectCheckbox {
   }
 }
 
-:global(.timetag-shell[data-motion='reduced']) .doneAction,
-:global(.timetag-shell[data-motion='reduced']) .doneTooltip {
+:global(.timetag-shell[data-motion='reduced']) .doneAction {
   transition-duration: 0ms;
 }
 

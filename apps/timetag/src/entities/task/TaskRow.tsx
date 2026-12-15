@@ -24,6 +24,7 @@ import { getReadableWorkspaceLabel, getTaskClock, getTaskTimeDescription } from 
 import { formatTaskDate, isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import { useTasks } from '@/store';
+import { Tooltip } from '@/shared/ui';
 import { reminderStatusText } from '@/features/reminders/reminder-editor.model';
 import { reminderText } from '@/features/language/reminderResources';
 import styles from './TaskRow.module.css';
@@ -68,6 +69,7 @@ export function TaskRow({
                           reminderPresentations,
                           approachingRedWindowMinutes,
                         }: TaskRowProps) {
+  const doneActionRef = useRef<HTMLButtonElement>(null);
   const { workspaceEntries } = useTasks();
   const { t, i18n } = useTranslation();
   const rowRef = useRef<HTMLDivElement>(null);
@@ -281,6 +283,7 @@ export function TaskRow({
         {!isSelecting && task.status === 'active' && (
           <div className={styles.complete}>
             <button
+              ref={doneActionRef}
               type="button"
               onClick={() => onMarkDone(task.id)}
               className={styles.doneAction}
@@ -291,7 +294,7 @@ export function TaskRow({
             >
               <CheckIcon size="sm" aria-hidden />
             </button>
-            <span id={`done-tooltip-${task.id}`} role="tooltip" className={styles.doneTooltip}>{t('plannerText.markDone')}</span>
+            <Tooltip anchorRef={doneActionRef} id={`done-tooltip-${task.id}`} placement="right" hoverDelayMs={1500}>{t('plannerText.markDone')}</Tooltip>
           </div>
         )}
 
