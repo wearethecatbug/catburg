@@ -70,6 +70,10 @@ async function visibleSheet(page) {
   return sheet;
 }
 
+function overlaps(a, b) {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
 test('desktop header and workspace strip share the composer column, while section navigation remains keyboard-operable and centered when compact', async () => {
   await withPage(async (page) => {
     const composer = page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]');
@@ -165,6 +169,31 @@ test('Escape closes narrow task actions without losing its originating ellipsis 
       await sheet.waitFor({ state: 'hidden' });
       assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'Escape restores focus to the ' + width + 'px task ellipsis');
       assert.equal(await search.inputValue(), title, 'Escape keeps the ' + width + 'px matching search draft');
+    }, { width, height: 820 });
+  }
+});
+
+test('active task rows keep timer, title metadata, ellipsis and primary control in separate compact geometry', async () => {
+  for (const width of [320, 360]) {
+    await withPage(async (page) => {
+      const title = 'Active geometry ' + width;
+      const row = await addTask(page, title);
+      const timer = row.getByText(/^\d{1,2}:\d{2}(?::\d{2})?$/, { exact: true }).first();
+      const titleNode = row.getByText(title, { exact: true });
+      const metadata = row.getByText('Work', { exact: true }).first();
+      const options = row.getByRole('button', { name: 'Task options', exact: true });
+      const primary = row.getByRole('button', { name: /^(Start|Pause)( timer)?$/ });
+      const [timerBox, titleBox, metadataBox, optionsBox, primaryBox] = await Promise.all([
+        timer.boundingBox(), titleNode.boundingBox(), metadata.boundingBox(), options.boundingBox(), primary.boundingBox(),
+      ]);
+      assert.ok(timerBox && titleBox && metadataBox && optionsBox && primaryBox, 'all compact row controls are visible at ' + width + 'px');
+      assert.equal(overlaps(timerBox, titleBox), false, 'timer and title do not overlap at ' + width + 'px');
+      assert.equal(overlaps(timerBox, metadataBox), false, 'timer and metadata do not overlap at ' + width + 'px');
+      assert.equal(overlaps(titleBox, optionsBox), false, 'title and ellipsis do not overlap at ' + width + 'px');
+      assert.equal(overlaps(metadataBox, primaryBox), false, 'metadata and primary action do not overlap at ' + width + 'px');
+      assert.ok(timerBox.x + timerBox.width <= titleBox.x, 'timer remains left of the title at ' + width + 'px');
+      assert.ok(titleBox.x + titleBox.width <= optionsBox.x || titleBox.x + titleBox.width <= primaryBox.x, 'title retains a separate center column at ' + width + 'px');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'active row has no horizontal document overflow at ' + width + 'px');
     }, { width, height: 820 });
   }
 });

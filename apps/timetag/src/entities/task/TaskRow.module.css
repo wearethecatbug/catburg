@@ -910,6 +910,8 @@ label.selectCheckbox {
 
   .row:not(.selecting) .content,
   .row[data-timer-mode='deadline']:not(.selecting) .content,
+  .row:has(.primaryAction):not(.selecting) .content,
+  .row[data-timer-mode='deadline']:has(.primaryAction):not(.selecting) .content,
   .row:has(.orderControl):not(.selecting) .content,
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .content {
     grid-column: 2;
@@ -919,6 +921,8 @@ label.selectCheckbox {
 
   .row:not(.selecting) .time,
   .row[data-timer-mode='deadline']:not(.selecting) .time,
+  .row:has(.primaryAction):not(.selecting) .time,
+  .row[data-timer-mode='deadline']:has(.primaryAction):not(.selecting) .time,
   .row:has(.orderControl):not(.selecting) .time,
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .time {
     grid-column: 1;
@@ -930,6 +934,7 @@ label.selectCheckbox {
   }
 
   .row:not(.selecting) .play,
+  .row:has(.primaryAction):not(.selecting) .play,
   .row:has(.orderControl):not(.selecting) .play,
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .play {
     grid-column: 3;
@@ -939,6 +944,8 @@ label.selectCheckbox {
 
   .row:not(.selecting) .actions,
   .row[data-timer-mode='deadline']:not(.selecting) .actions,
+  .row:has(.primaryAction):not(.selecting) .actions,
+  .row[data-timer-mode='deadline']:has(.primaryAction):not(.selecting) .actions,
   .row:has(.orderControl):not(.selecting) .actions,
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .actions {
     grid-column: 3;
