@@ -9,7 +9,7 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.por
   throw new Error('TIMETAG_E2E_URL must name an isolated loopback origin and cannot target :3003.');
 }
 
-async function withPage(run, viewport) {
+async function withPage(run, viewport, { clockTime } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport, locale: 'en-US' });
   const page = await context.newPage();
@@ -25,6 +25,7 @@ async function withPage(run, viewport) {
     status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }),
   }));
   await page.addInitScript(() => localStorage.setItem('timetag-language', 'en'));
+  if (clockTime) await page.clock.install({ time: new Date(clockTime) });
 
   try {
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
@@ -72,6 +73,26 @@ async function visibleSheet(page) {
 
 function overlaps(a, b) {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+async function settleViewport(page, width, height = 820) {
+  await page.setViewportSize({ width, height });
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+async function box(locator) {
+  const result = await locator.boundingBox();
+  assert.ok(result, 'expected a measurable visible element');
+  return result;
+}
+
+async function assertCircularTimerAction(locator, name) {
+  const metrics = await locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { width: rect.width, height: rect.height, radius: Number.parseFloat(getComputedStyle(element).borderRadius) };
+  });
+  assert.ok(Math.abs(metrics.width - metrics.height) <= 2, `${name} has a square hit area`);
+  assert.ok(metrics.radius >= (Math.min(metrics.width, metrics.height) / 2) - 1, `${name} is visually circular above the very-narrow breakpoint`);
 }
 
 test('desktop header and workspace strip share the composer column, while section navigation remains keyboard-operable and centered when compact', async () => {
@@ -310,4 +331,73 @@ test('Sort has an explicit compact trigger, selected choice paint and checkmark,
     await sort.click();
     await page.getByRole('menu').locator('[role="menuitemradio"], [role="menuitem"]').filter({ hasText: 'Newest first' }).first().waitFor();
   }, { width: 373, height: 820 });
+});
+
+test('in-page resizing preserves the compact composer grouping', async () => {
+  await withPage(async (page) => {
+    const title = page.getByRole('textbox', { name: 'Add task', exact: true });
+    const add = page.getByRole('button', { name: 'Add task', exact: true });
+    const timer = page.locator('#task-mode-btn');
+    const duration = page.getByRole('button', { name: /^Change timer duration/ });
+    const options = page.getByRole('button', { name: 'Show options', exact: true });
+
+    const assertCompactComposer = async (width) => {
+      await settleViewport(page, width);
+      const [titleBox, addBox, timerBox, durationBox, optionsBox, optionsIconBox] = await Promise.all([
+        box(title), box(add), box(timer), box(duration), box(options), box(options.locator('svg[aria-hidden="true"]').first()),
+      ]);
+      assert.ok(Math.abs(titleBox.y - addBox.y) <= 8 && titleBox.x < addBox.x, `title and Add remain horizontally aligned at ${width}px`);
+      assert.ok(Math.max(timerBox.y, durationBox.y, optionsBox.y) - Math.min(timerBox.y, durationBox.y, optionsBox.y) <= 8, `Timer, duration, and Options remain on one compact row at ${width}px`);
+      assert.ok(durationBox.x - (timerBox.x + timerBox.width) >= 0 && durationBox.x - (timerBox.x + timerBox.width) <= 16, `Timer and duration keep a modest gap at ${width}px`);
+      assert.ok(optionsBox.x - (durationBox.x + durationBox.width) >= 0 && optionsBox.x - (durationBox.x + durationBox.width) <= 16, `duration and Options keep a modest gap at ${width}px`);
+      assert.ok(optionsIconBox.width >= 12 && optionsIconBox.height >= 12, `Options retains a visible icon at ${width}px`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `composer has no horizontal overflow at ${width}px`);
+    };
+
+    await assertCompactComposer(672);
+    await assertCompactComposer(480);
+    await settleViewport(page, 1136);
+    const [desktopTitle, desktopAdd] = await Promise.all([box(title), box(add)]);
+    assert.ok(Math.abs(desktopTitle.y - desktopAdd.y) <= 8 && desktopTitle.x < desktopAdd.x, 'resizing back to desktop restores the title and Add row');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, 'resizing back to desktop has no horizontal overflow');
+  }, { width: 1136, height: 820 });
+});
+
+test('row timer actions are circular above the narrow breakpoint and retain 44px rounded-square targets below it', async () => {
+  for (const width of [672, 1136]) {
+    await withPage(async (page) => {
+      const duration = page.getByRole('button', { name: /^Change timer duration/ });
+      await duration.click();
+      const picker = page.locator('[role="dialog"], dialog[open]').filter({
+        has: page.getByRole('heading', { name: 'Set timer duration', exact: true }),
+      });
+      await picker.getByRole('button', { name: '5 min', exact: true }).click();
+      const row = await addTask(page, `Circular row ${width}`);
+
+      const pause = row.getByRole('button', { name: 'Pause timer', exact: true });
+      await assertCircularTimerAction(pause, `Pause at ${width}px`);
+      await pause.click();
+      const start = row.getByRole('button', { name: 'Start timer', exact: true });
+      await assertCircularTimerAction(start, `Start at ${width}px`);
+      await start.click();
+      await page.clock.fastForward(6 * 60 * 1000);
+      const restart = row.getByRole('button', { name: 'Restart timer', exact: true });
+      await restart.waitFor();
+      await assertCircularTimerAction(restart, `Restart at ${width}px`);
+    }, { width, height: 820 }, { clockTime: '2026-12-16T12:00:00.000Z' });
+  }
+
+  for (const width of [360, 320]) {
+    await withPage(async (page) => {
+      const row = await addTask(page, `Narrow rounded-square timer ${width}`);
+      const pause = row.getByRole('button', { name: 'Pause timer', exact: true });
+      const metrics = await pause.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return { width: rect.width, height: rect.height, radius: Number.parseFloat(getComputedStyle(element).borderRadius) };
+      });
+      assert.ok(metrics.width >= 44 && metrics.height >= 44, `very-narrow ${width}px timer action retains the 44px hit target`);
+      assert.ok(Math.abs(metrics.width - metrics.height) <= 2, `very-narrow ${width}px timer action keeps a square hit area`);
+      assert.ok(metrics.radius < (Math.min(metrics.width, metrics.height) / 2) - 1, `the ${width}px rounded-square remains distinct from tablet and desktop circles`);
+    }, { width, height: 820 });
+  }
 });
