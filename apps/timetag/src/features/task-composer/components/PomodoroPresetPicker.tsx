@@ -122,7 +122,7 @@ export function PomodoroPresetPicker({ presets, value, selectedPresetId, onPrese
                 <span>{preset.workDurationMin} {t('settingsText.mode.focusDuration').toLowerCase()}</span>
                 <span>{preset.shortBreakMin} {t('settingsText.mode.shortBreakDuration').toLowerCase()}</span>
                 <span>{preset.longBreakMin} {t('settingsText.mode.longBreakDuration').toLowerCase()}</span>
-                <span>{preset.cycles} {t('settingsText.mode.workSessions').toLowerCase()}</span>
+                <span>{t('composer.pomodoroCycle', { count: preset.cycles })}</span>
               </span>
               {selected && <CheckIcon className={styles.selectedCheck} size="sm" aria-hidden />}
             </button>;
