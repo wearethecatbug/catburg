@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { moveMenuItemFocus, resolvePlannerPortalHost, useMenuPlacement } from '@/shared/ui/useMenuPlacement';
 import { CheckIcon } from '@/shared';
@@ -21,8 +21,9 @@ interface DropdownProps {
     onToggle: () => void;
     onSelect: (id: string) => void;
     onClose: () => void;
-    title?: string;
     ariaLabel?: string;
+    triggerRef?: RefObject<HTMLButtonElement | null>;
+    triggerDescribedBy?: string;
 }
 
 export function Dropdown({
@@ -36,8 +37,9 @@ export function Dropdown({
     onToggle,
     onSelect,
     onClose,
-    title,
     ariaLabel,
+    triggerRef: externalTriggerRef,
+    triggerDescribedBy,
 }: DropdownProps) {
     const wrapperRef = useRef<HTMLDivElement | null>(null);
     const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
@@ -80,6 +82,11 @@ export function Dropdown({
         setPortalRoot(resolvePlannerPortalHost(buttonRef.current));
     }, [buttonRef]);
 
+    const setButtonRef = (node: HTMLButtonElement | null) => {
+        buttonRef.current = node;
+        if (externalTriggerRef) externalTriggerRef.current = node;
+    };
+
     return (
         <div ref={wrapperRef} className="relative flex-shrink-0" data-dropdown={id}>
             <label className="sr-only" htmlFor={id}>
@@ -87,10 +94,11 @@ export function Dropdown({
             </label>
             <button
                 id={id}
-                ref={buttonRef}
+                ref={setButtonRef}
                 type="button"
                 aria-haspopup="menu"
                 aria-expanded={isOpen}
+                aria-describedby={triggerDescribedBy}
                 onClick={onToggle}
                 onKeyDown={(event) => {
                     if (event.key === 'Escape' && isOpen) {
@@ -106,7 +114,6 @@ export function Dropdown({
                     focusFirstAction();
                 }}
                 className={`timetag-menu-trigger ${styles.trigger} ${isOpen ? styles.triggerOpen : ''}`}
-                title={title}
             >
                 {icon}
                 {buttonContent}

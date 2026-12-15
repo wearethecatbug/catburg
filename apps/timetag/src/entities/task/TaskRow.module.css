@@ -671,7 +671,7 @@ label.selectCheckbox {
     grid-column: 4;
   }
 
-  .row:has(.primaryAction):not(.selecting) .reminderButton {
+  .row:has(.primaryAction):not(:has(.doneAction)):not(.selecting) .reminderButton {
     display: none;
   }
 
@@ -723,6 +723,49 @@ label.selectCheckbox {
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .time { grid-column: 3; }
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .play { grid-column: 4; }
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .actions { grid-column: 5; }
+
+  /* Active rows now carry the persistent left Complete control. They keep
+     the narrow anchored menu pattern by reserving two full targets for the
+     reminder and overflow actions, rather than treating Complete as the old
+     inactive-status branch. */
+  @media (min-width: 361px) {
+  .row:has(.primaryAction):has(.doneAction):not(.selecting) {
+    grid-template-columns: 20px minmax(0, 1fr) 44px 44px 88px;
+  }
+
+  .row:has(.primaryAction):has(.doneAction):not(.selecting) .content { grid-column: 2; }
+  .row:has(.primaryAction):has(.doneAction):not(.selecting) .time { grid-column: 3; }
+  .row:has(.primaryAction):has(.doneAction):not(.selecting) .play { grid-column: 4; }
+  .row:has(.primaryAction):has(.doneAction):not(.selecting) .actions { grid-column: 5; }
+  .row:has(.primaryAction):has(.doneAction):not(.selecting) .reminderButton { display: grid; }
+
+  .row[data-timer-mode='deadline']:has(.primaryAction):has(.doneAction):not(.selecting) {
+    grid-template-columns: 20px minmax(0, 1fr) 44px 88px;
+  }
+
+  .row[data-timer-mode='deadline']:has(.primaryAction):has(.doneAction):not(.selecting) .content { grid-column: 2; }
+  .row[data-timer-mode='deadline']:has(.primaryAction):has(.doneAction):not(.selecting) .time { grid-column: 3; }
+  .row[data-timer-mode='deadline']:has(.primaryAction):has(.doneAction):not(.selecting) .actions { grid-column: 4; }
+
+  .row:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) {
+    grid-template-columns: max-content 20px minmax(0, 1fr) 44px 44px 88px;
+  }
+
+  .row:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) .primaryAction { grid-column: 2; }
+  .row:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) .content { grid-column: 3; }
+  .row:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) .time { grid-column: 4; }
+  .row:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) .play { grid-column: 5; }
+  .row:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) .actions { grid-column: 6; }
+
+  .row[data-timer-mode='deadline']:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) {
+    grid-template-columns: max-content 20px minmax(0, 1fr) 44px 88px;
+  }
+
+  .row[data-timer-mode='deadline']:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) .primaryAction { grid-column: 2; }
+  .row[data-timer-mode='deadline']:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) .content { grid-column: 3; }
+  .row[data-timer-mode='deadline']:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) .time { grid-column: 4; }
+  .row[data-timer-mode='deadline']:has(.orderControl):has(.primaryAction):has(.doneAction):not(.selecting) .actions { grid-column: 5; }
+  }
 
   .pin:not(.reminderButton) {
     display: none;
@@ -789,3 +832,253 @@ label.selectCheckbox {
 :global(.timetag-shell[data-motion='reduced']) .row:has(.doneAction[data-completing='true']) {
   animation: none;
 }
+
+/* Completion is a persistent, left-aligned row action on desktop. Its quiet
+   resting state keeps the list scannable; the soft circular hover confirms
+   that it is the direct completion control rather than a row selection. */
+.doneAction {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--tt-muted) 58%, var(--tt-line));
+  border-radius: 999px;
+  background: var(--tt-bg);
+  color: var(--tt-accent);
+  opacity: 1;
+}
+
+.doneAction svg {
+  width: 11px;
+  height: 11px;
+}
+
+@media (hover: hover) {
+  .row:hover .doneAction,
+  .row:focus-within .doneAction {
+    opacity: 1;
+  }
+
+  .primaryAction .doneAction:hover {
+    border-color: color-mix(in srgb, var(--tt-accent) 52%, var(--tt-line));
+    background: var(--tt-soft);
+    color: var(--tt-accent);
+  }
+}
+
+.primaryAction .doneAction:focus-visible {
+  border-color: var(--tt-accent);
+  background: var(--tt-soft);
+  outline: 2px solid var(--tt-accent);
+  outline-offset: 2px;
+}
+
+.desktopMenu { display: contents; }
+.mobileActionsButton { display: none; }
+
+/* The compact card follows the approved 320–360 layout: time on the left,
+   task identity in the centre, and the primary timer/options targets on the
+   right. Non-selection lifecycle actions remain available from the sheet. */
+@media (max-width: 360px) {
+  .row,
+  .row:has(.primaryAction):not(.selecting),
+  .row[data-timer-mode='deadline'],
+  .row[data-timer-mode='deadline']:has(.primaryAction):not(.selecting),
+  .row:has(.orderControl):not(.selecting),
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) {
+    grid-template-columns: minmax(4.25rem, max-content) minmax(0, 1fr) 44px;
+    grid-template-rows: auto auto;
+    min-height: 84px;
+    gap: 0.25rem 0.5rem;
+    padding: 0.75rem;
+  }
+
+  .row:not(.selecting) .primaryAction,
+  .row:not(.selecting) .orderControl {
+    display: none;
+  }
+
+  /* Manual ordering is a separate row mode: keep its move handle reachable
+     instead of replacing it with the ordinary overflow action. */
+  .row:has(.orderControl):not(.selecting) .orderControl {
+    display: grid;
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .row:has(.orderControl):not(.selecting) .actions { display: none; }
+
+  .row:not(.selecting) .content,
+  .row[data-timer-mode='deadline']:not(.selecting) .content,
+  .row:has(.primaryAction):not(.selecting) .content,
+  .row[data-timer-mode='deadline']:has(.primaryAction):not(.selecting) .content,
+  .row:has(.orderControl):not(.selecting) .content,
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .content {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    align-self: center;
+  }
+
+  .row:not(.selecting) .time,
+  .row[data-timer-mode='deadline']:not(.selecting) .time,
+  .row:has(.primaryAction):not(.selecting) .time,
+  .row[data-timer-mode='deadline']:has(.primaryAction):not(.selecting) .time,
+  .row:has(.orderControl):not(.selecting) .time,
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .time {
+    grid-column: 1;
+    grid-row: 1 / 3;
+    align-self: center;
+    width: auto;
+    min-width: 0;
+    text-align: start;
+  }
+
+  .row:not(.selecting) .play,
+  .row:has(.primaryAction):not(.selecting) .play,
+  .row:has(.orderControl):not(.selecting) .play,
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .play {
+    grid-column: 3;
+    grid-row: 2;
+    justify-self: end;
+  }
+
+  .row:not(.selecting) .actions,
+  .row[data-timer-mode='deadline']:not(.selecting) .actions,
+  .row:has(.primaryAction):not(.selecting) .actions,
+  .row[data-timer-mode='deadline']:has(.primaryAction):not(.selecting) .actions,
+  .row:has(.orderControl):not(.selecting) .actions,
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .actions {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    align-self: start;
+  }
+
+  .clock {
+    font-size: 1.125rem;
+    line-height: 1.25rem;
+  }
+
+  .status {
+    font-size: 0.6875rem;
+  }
+
+  .selecting,
+  .row[data-timer-mode='deadline'].selecting {
+    grid-template-columns: 32px minmax(4.25rem, max-content) minmax(0, 1fr) 44px;
+    grid-template-rows: auto auto;
+  }
+
+  .selecting .primaryAction,
+  .row[data-timer-mode='deadline'].selecting .primaryAction { display: grid; grid-column: 1; grid-row: 1 / 3; }
+  .selecting .content,
+  .row[data-timer-mode='deadline'].selecting .content { grid-column: 3; grid-row: 1 / 3; }
+  .selecting .time,
+  .row[data-timer-mode='deadline'].selecting .time { grid-column: 2; grid-row: 1 / 3; width: auto; min-width: 0; text-align: start; }
+  .selecting .play,
+  .row[data-timer-mode='deadline'].selecting .play { grid-column: 4; grid-row: 2; }
+  .selecting .actions,
+  .row[data-timer-mode='deadline'].selecting .actions { grid-column: 4; grid-row: 1; }
+}
+
+/* The anchored menu remains the 361–480 px action pattern. The sheet starts
+   only at the very narrow phone breakpoint from the approved reference. */
+@media (max-width: 360px) {
+  .actions > .pin,
+  .desktopMenu { display: none; }
+
+  .mobileActionsButton {
+    display: grid;
+    width: 44px;
+    height: 32px;
+    place-items: center;
+    border-radius: 0.5rem;
+    color: var(--tt-muted);
+  }
+
+  .mobileActionsButton:focus-visible {
+    outline: 2px solid var(--tt-accent);
+    outline-offset: 2px;
+  }
+}
+
+.taskActionsDialog {
+  position: fixed;
+  inset: 0;
+  align-items: end;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.taskActionsDialog:not([open]) { display: none; }
+.taskActionsDialog[open] { display: grid; }
+
+.taskActionsDialog::backdrop {
+  background: color-mix(in srgb, var(--tt-text) 34%, transparent);
+}
+
+.taskActionsSheet {
+  width: min(100%, 31rem);
+  max-height: min(78dvh, 42rem);
+  margin-inline: auto;
+  overflow: auto;
+  border: 1px solid var(--tt-line);
+  border-radius: 1rem 1rem 0 0;
+  background: var(--tt-bg);
+  box-shadow: 0 -16px 40px var(--tt-shadow-small);
+}
+
+.taskActionsHeader {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1rem 0.75rem;
+  border-bottom: 1px solid var(--tt-line);
+}
+
+.taskActionsHeader p { margin: 0; color: var(--tt-text); font-size: 0.9375rem; font-weight: 700; }
+.taskActionsHeader span { display: block; margin-top: 0.25rem; color: var(--tt-muted); font-size: 0.75rem; overflow-wrap: anywhere; }
+
+.taskActionsClose {
+  display: grid;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  margin: -0.5rem -0.5rem 0 0;
+  place-items: center;
+  border-radius: 0.5rem;
+  color: var(--tt-muted);
+}
+
+.taskActionsClose:hover,
+.taskActionsClose:focus-visible { background: var(--tt-hover); color: var(--tt-accent); }
+.taskActionsClose:focus-visible { outline: 2px solid var(--tt-accent); outline-offset: 2px; }
+
+.taskActionsList { display: grid; padding: 0.5rem; }
+
+.taskActionsList > button {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 44px;
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.5rem;
+  color: var(--tt-text);
+  font-size: 0.875rem;
+  text-align: start;
+}
+
+.taskActionsList > button:hover,
+.taskActionsList > button:focus-visible { background: var(--tt-hover); color: var(--tt-accent); }
+.taskActionsList > button:focus-visible { outline: 2px solid var(--tt-accent); outline-offset: -2px; }
+.taskActionsList > button:disabled { opacity: 0.45; }
+.taskActionsList > button svg { flex: 0 0 auto; width: 16px; height: 16px; }
+.taskActionsDivider { height: 1px; margin: 0.5rem 0; background: var(--tt-line); }
+.taskActionsDelete { color: var(--tt-danger) !important; }

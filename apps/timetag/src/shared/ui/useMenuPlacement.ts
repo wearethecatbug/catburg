@@ -12,8 +12,9 @@ export function resolvePlannerPortalHost(trigger: HTMLElement | null): HTMLEleme
 }
 
 export function moveMenuItemFocus(event: KeyboardEvent, menu: HTMLElement | null): boolean {
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !(event.target instanceof HTMLElement) || !event.target.closest('[role="menuitem"]')) return false;
-  const items = Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled):not([aria-disabled="true"])') ?? []);
+  const menuItemSelector = ':is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"])';
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !(event.target instanceof HTMLElement) || !event.target.closest(menuItemSelector)) return false;
+  const items = Array.from(menu?.querySelectorAll<HTMLElement>(`${menuItemSelector}:not(:disabled):not([aria-disabled="true"])`) ?? []);
   const index = items.indexOf(document.activeElement as HTMLElement);
   if (!items.length || index < 0) return false;
   event.preventDefault();

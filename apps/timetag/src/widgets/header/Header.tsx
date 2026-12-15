@@ -19,6 +19,7 @@ import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { DataSettings } from '@/features/data/DataSettings';
 import { ProfileSettings } from '@/features/profile';
 import { LanguagePicker } from '@/features/language';
+import { Tooltip } from '@/shared/ui';
 import { TimerSettingsNavigation, type SettingsSection, type TimerSettingsTab } from './SettingsNavigation';
 import { SettingsShell } from './SettingsShell';
 
@@ -46,6 +47,7 @@ interface HeaderProps {
   onNightShiftLampChange: (enabled: boolean) => void;
   onNotificationPreferencesChange: (value: NotificationPreferences) => void;
   onSettingsVisibilityChange?: (open: boolean) => void;
+  primaryNavigation?: React.ReactNode;
   children?: React.ReactNode;
 }
 
@@ -111,6 +113,7 @@ export function Header({
   onNightShiftLampChange,
   onNotificationPreferencesChange,
   onSettingsVisibilityChange,
+  primaryNavigation,
   children,
 }: HeaderProps) {
   const { t, i18n } = useTranslation();
@@ -132,6 +135,7 @@ export function Header({
   const alertsSoundTriggerRef = useRef<HTMLElement | null>(null);
   const settingsReturnFocusRef = useRef<HTMLElement | null>(null);
   const accountReturnFocusRef = useRef<HTMLElement | null>(null);
+  const profileTriggerRef = useRef<HTMLButtonElement>(null);
   const [arrivedFromAlerts, setArrivedFromAlerts] = useState(false);
   const currentTheme = THEME_OPTIONS.find((option) => option.id === theme) ?? THEME_OPTIONS[0];
   const currentAppearanceLabel = t(`header.themeNames.${themeResourceKey[appearance]}`);
@@ -365,12 +369,16 @@ export function Header({
           <button ref={settingsTriggerRef} type="button" className="timetag-service-action" aria-label={t('common.settings')} aria-expanded={isSettingsOpen} aria-controls="timetag-settings-panel" onClick={toggleSettings}>
             <HeaderSettingsIcon size="sm" aria-hidden />
           </button>
-          <button type="button" className="timetag-header-profile-trigger" title={accountStatus === 'ready' ? t('common.profile') : t('header.accountAccess')} aria-label={accountStatus === 'ready' ? t('common.profile') : t('header.accountAccess')} aria-haspopup={accountStatus === 'signed-out' ? 'dialog' : undefined} aria-busy={accountStatus === 'loading' || undefined} onClick={(event) => openAccountMenu(event.currentTarget)}>
+          <button ref={profileTriggerRef} type="button" className="timetag-header-profile-trigger" aria-describedby={!isSettingsOpen && !isAccountModalOpen ? 'timetag-header-profile-tooltip' : undefined} aria-label={accountStatus === 'ready' ? t('common.profile') : t('header.accountAccess')} aria-haspopup={accountStatus === 'signed-out' ? 'dialog' : undefined} aria-busy={accountStatus === 'loading' || undefined} onClick={(event) => openAccountMenu(event.currentTarget)}>
             <UserIcon size="md" aria-hidden />
           </button>
+          {!isSettingsOpen && !isAccountModalOpen && <Tooltip anchorRef={profileTriggerRef} id="timetag-header-profile-tooltip" placement="bottom">
+            {accountStatus === 'ready' ? t('common.profile') : t('header.accountAccess')}
+          </Tooltip>}
         </div>
       </div>
       <div hidden={isSettingsOpen} aria-hidden={isSettingsOpen}>
+        {primaryNavigation && <div className="timetag-header-primary">{primaryNavigation}</div>}
         {children}
       </div>
       <div ref={setAccountModalHost} className="timetag-account-modal-host" />

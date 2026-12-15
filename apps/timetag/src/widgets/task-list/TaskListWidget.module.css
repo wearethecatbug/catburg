@@ -57,11 +57,9 @@
 }
 
 .sectionNavigation {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  display: flex;
+  justify-content: center;
   align-items: center;
-  justify-content: initial;
-  gap: .5rem 1rem;
   min-height: 0;
 }
 
@@ -73,13 +71,16 @@
 }
 
 .sectionControl {
-  min-height: 2.5rem;
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
   border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
+  border-radius: .5rem;
   background: transparent;
-  color: var(--tt-muted);
-  padding: .5rem .625rem;
+  color: var(--tt-header-muted);
+  padding: .5rem 1.125rem;
   font: inherit;
   font-size: .8125rem;
   font-weight: 600;
@@ -87,16 +88,16 @@
 }
 
 .sectionControl:hover {
-  background: var(--tt-hover);
-  color: var(--tt-text);
+  background: var(--tt-header-hover);
+  color: var(--tt-header-text);
 }
 
 .sectionControl[aria-current='page'] {
-  border-bottom-color: var(--tt-accent);
-  color: var(--tt-accent);
+  background: var(--tt-header-active);
+  color: var(--tt-header-text);
 }
 
-.sectionControl svg { display: none; }
+.sectionControl svg { display: block; }
 
 .sectionControl:focus-visible {
   outline: 2px solid var(--tt-focus);
@@ -105,11 +106,15 @@
 
 .taskContext {
   display: flex;
+  box-sizing: border-box;
+  width: min(calc(100% - 3.5rem), 73.75rem);
   min-width: 0;
+  min-height: 4rem;
   align-items: center;
+  flex-wrap: wrap;
   gap: .5rem 1rem;
-  border-inline-start: 1px solid var(--tt-line);
-  padding-inline-start: 1rem;
+  margin-inline: auto;
+  padding-block: .5rem;
 }
 
 .taskContext :global(.timetag-navigation-workspaces) {
@@ -163,6 +168,7 @@
 
 @media (max-width: 640px) {
   .sectionNavigation {
+    display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: .25rem;
     overflow: hidden;
@@ -177,6 +183,7 @@
   }
 
   .taskContext {
+    width: auto;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: .25rem;
@@ -229,9 +236,10 @@
 }
 
 @media (max-width: 920px) {
-  .sectionNavigation { grid-template-columns: minmax(0, 1fr); gap: 0; background: var(--tt-bg); }
+  .sectionNavigation { grid-template-columns: minmax(0, 1fr); gap: 0; background: var(--tt-header-background); }
   .sectionNavigation:not(:has(.taskContext)) { border-bottom: 0; }
   .scope :global(.timetag-navigation-shell) { padding-block-start: 0; padding-inline: 0; }
+  .scope :global(.timetag-header-primary) { background: var(--tt-header-background); }
   .sectionControls { box-sizing: border-box; width: 100%; min-height: calc(2.75rem + .3125rem); justify-self: stretch; justify-content: center; padding: .3125rem 2rem 0; background: var(--tt-header-background); }
   .sectionControl { display: inline-flex; flex: 0 0 auto; min-height: 2.75rem; align-items: center; justify-content: center; gap: .5rem; border: 0; border-radius: .75rem .75rem 0 0; color: var(--tt-header-muted); padding: .5rem 1.125rem; }
   .sectionControl svg { display: block; }
@@ -242,6 +250,25 @@
   .taskContext { background: var(--tt-bg); }
   :global(.timetag-shell:is([data-theme='classic-dark'], [data-theme='night-shift'])) .sectionControl[aria-current='page'] { position: relative; }
   :global(.timetag-shell:is([data-theme='classic-dark'], [data-theme='night-shift'])) .sectionControl[aria-current='page']::after { position: absolute; inset: 0; border: 1px solid color-mix(in srgb, var(--tt-accent) 40%, var(--tt-header-background)); border-bottom: 0; border-radius: inherit; content: ''; pointer-events: none; }
+}
+
+@media (min-width: 921px) {
+  .scope :global(.timetag-header-primary) {
+    position: absolute;
+    z-index: 1;
+    top: 2.5rem;
+    left: 50%;
+    transform: translate(-50%, -50%);
+  }
+
+  .scope :global(.timetag-header-primary .timetag-navigation-shell) {
+    width: auto;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
 }
 
 @media (min-width: 641px) and (max-width: 920px) {

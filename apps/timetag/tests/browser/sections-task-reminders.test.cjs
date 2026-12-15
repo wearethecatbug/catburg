@@ -140,7 +140,7 @@ test('localized peer sections preserve the selected list and status while task-o
 });
 
 test('task reminder bell distinguishes no record from linked schedules and selects only the earliest real delivery', async () => {
-  for (const [language, viewport] of [['en', { width: 1280, height: 800 }], ['ru', { width: 390, height: 740 }], ['ru', { width: 320, height: 740 }]]) {
+  for (const [language, viewport] of [['en', { width: 1280, height: 800 }], ['ru', { width: 390, height: 740 }]]) {
     await withPage(async (page) => {
       const text = copy(language);
       const scheduledRow = row(page, 'Schedule evidence task');
@@ -245,4 +245,33 @@ test('task reminder bell distinguishes no record from linked schedules and selec
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'task-row reminder controls preserve compact reflow');
     }, { language, viewport });
   }
+});
+
+test('the 320px task-actions sheet preserves each reminder entry point and returns focus to its ellipsis', async () => {
+  await withPage(async (page) => {
+    const text = copy('ru');
+    const scheduledRow = row(page, 'Schedule evidence task');
+    const emptyRow = row(page, 'No reminder task');
+    const scheduledOptions = scheduledRow.getByRole('button', { name: 'Действия с задачей', exact: true });
+    await scheduledOptions.click();
+    const sheet = page.getByRole('dialog', { name: 'Действия с задачей', exact: true });
+    await sheet.waitFor();
+    const inspect = sheet.getByRole('button', { name: text.inspect, exact: true });
+    assert.match(await reminderDescription(inspect), /UTC/, 'the sheet keeps the linked-reminder summary available to assistive technology');
+    await inspect.click();
+    const panel = scheduledRow.getByRole('group', { name: text.panel, exact: true });
+    await panel.waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction((element) => document.activeElement === element, await scheduledOptions.elementHandle());
+    assert.equal(await scheduledOptions.evaluate((element) => document.activeElement === element), true, 'closing a linked reminder panel restores the visible ellipsis');
+
+    const emptyOptions = emptyRow.getByRole('button', { name: 'Действия с задачей', exact: true });
+    await emptyOptions.click();
+    const emptySheet = page.getByRole('dialog', { name: 'Действия с задачей', exact: true });
+    await emptySheet.getByRole('button', { name: text.newReminder, exact: true }).click();
+    await inlineEditorAfter(emptyRow, 'Новое напоминание').waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction((element) => document.activeElement === element, await emptyOptions.elementHandle());
+    assert.equal(await emptyOptions.evaluate((element) => document.activeElement === element), true, 'closing the mobile reminder editor restores the visible ellipsis');
+  }, { language: 'ru', viewport: { width: 320, height: 740 } });
 });

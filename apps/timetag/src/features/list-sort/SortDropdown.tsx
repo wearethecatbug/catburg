@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useRef } from 'react';
-import { CheckIcon, Dropdown, DropdownItem, ChevronDownIcon, SortIcon } from '@/shared';
+import React, { useRef, useState } from 'react';
+import { CheckIcon, Dropdown, ChevronDownIcon, IconBase } from '@/shared';
 import { Tooltip } from '@/shared/ui';
 import { useTasks } from '@/store';
 import type { SortField, SortDirection } from '@/domain/task.types';
@@ -14,9 +14,18 @@ interface SortDropdownProps {
   triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
+function SortGlyph() {
+  return (
+    <IconBase size="sm" aria-hidden>
+      <path d="M4 7h10M4 12h7M4 17h4M18 4v16m-3-3 3 3 3-3" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} />
+    </IconBase>
+  );
+}
+
 export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, triggerRef: externalTriggerRef }: SortDropdownProps) {
   const { state, setSort } = useTasks();
   const { t } = useTranslation();
+  const [sortOpen, setSortOpen] = useState(false);
   const localTriggerRef = useRef<HTMLButtonElement>(null);
   const triggerRef = externalTriggerRef ?? localTriggerRef;
   const sortOptions: { field: SortField; labels: Record<SortDirection, string>; defaultDirection: SortDirection }[] = [
@@ -51,7 +60,7 @@ export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, tri
       <Dropdown
       trigger={
         <span className={`${styles.trigger} timetag-task-toolbar-control`} data-active={isOrderEditing || undefined}>
-          <SortIcon size="sm" aria-hidden />
+          <SortGlyph />
           <span className={styles.sortLabel}>{t('toolbar.sort')}</span>
           <span className={styles.currentLabel}>{currentLabel}</span>
           <ChevronDownIcon size="xs" aria-hidden />
@@ -62,23 +71,33 @@ export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, tri
       menuClassName={styles.menu}
       triggerRef={triggerRef}
       triggerAriaLabel={`${t('toolbar.sort')}: ${currentLabel}`}
-      triggerDescribedBy="timetag-sort-current"
+      triggerDescribedBy={sortOpen ? undefined : 'timetag-sort-current'}
+      isOpen={sortOpen}
+      onOpen={() => setSortOpen(true)}
+      onClose={() => setSortOpen(false)}
     >
-      {sortOptions.map((option) => (
-        <DropdownItem key={option.field} onClick={() => handleSort(option)}>
-          <span className={styles.item}>
-            {option.labels[state.sort.field === option.field ? state.sort.direction : option.defaultDirection]}
-            {state.sort.field === option.field && (
-              <>
+      {sortOptions.map((option) => {
+        const selected = state.sort.field === option.field;
+        return (
+          <button
+            key={option.field}
+            type="button"
+            role="menuitemradio"
+            aria-checked={selected}
+            className="timetag-menu-item w-full"
+            onClick={() => handleSort(option)}
+          >
+            <span className={`${styles.item}${selected ? ` ${styles.optionSelected}` : ''}`}>
+              {option.labels[selected ? state.sort.direction : option.defaultDirection]}
+              {selected && (
                 <CheckIcon size="sm" aria-hidden />
-                <span className="sr-only">, {t('plannerText.selected')}</span>
-              </>
-            )}
-          </span>
-        </DropdownItem>
-      ))}
+              )}
+            </span>
+          </button>
+        );
+      })}
       </Dropdown>
-      <Tooltip anchorRef={triggerRef} id="timetag-sort-current" placement="bottom">
+      <Tooltip anchorRef={triggerRef} id="timetag-sort-current" placement="bottom" disabled={sortOpen}>
         {currentLabel}
       </Tooltip>
     </>

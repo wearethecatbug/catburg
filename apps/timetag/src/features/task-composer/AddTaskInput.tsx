@@ -15,6 +15,7 @@ import {
 } from '@/shared';
 import { Dropdown, DeadlinePresetPicker, DetailsPanel, PomodoroPresetPicker, type DropdownOption } from './components';
 import { DurationPicker } from './components/DurationPicker';
+import { Tooltip } from '@/shared/ui';
 import styles from './AddTaskInput.module.css';
 import { parseLocalDateTime } from '@/domain/task.date';
 import { DEFAULT_WORKSPACES, getWorkspaceLabel, localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
@@ -121,7 +122,11 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const localInputRef = useRef<HTMLInputElement | null>(null);
     const dateInputRef = useRef<HTMLButtonElement | null>(null);
     const deadlinePickerRef = useRef<HTMLButtonElement | null>(null);
+    const modeTriggerRef = useRef<HTMLButtonElement | null>(null);
+    const [durationTrigger, setDurationTrigger] = useState<HTMLButtonElement | null>(null);
     const optionsTriggerRef = useRef<HTMLButtonElement | null>(null);
+    const addTriggerRef = useRef<HTMLButtonElement | null>(null);
+    const [durationOpen, setDurationOpen] = useState(false);
     const formErrorId = useId();
 
     useEffect(() => {
@@ -146,6 +151,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         // Wait for that committed layout before putting focus back into the
         // title field, preserving the user's draft and prior timer mode.
         requestAnimationFrame(() => localInputRef.current?.focus({ preventScroll: true }));
+    }, [timerMode]);
+
+    useEffect(() => {
+        if (timerMode !== 'duration') setDurationOpen(false);
     }, [timerMode]);
 
     // Dropdown states
@@ -348,9 +357,13 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         onToggle={() => setModeOpen((s) => !s)}
         onSelect={(id) => onModeSelect(id as TimerMode)}
         onClose={() => setModeOpen(false)}
-        title={t('composer.timerMode')}
         ariaLabel={t('composer.timerModeOptions')}
+        triggerRef={modeTriggerRef}
+        triggerDescribedBy={modeOpen ? undefined : 'task-mode-tooltip'}
     />;
+    const modeTooltip = <Tooltip anchorRef={modeTriggerRef} id="task-mode-tooltip" placement="bottom" disabled={modeOpen}>
+        {t('composer.timerMode')}
+    </Tooltip>;
 
     const currentDeadlinePreset = DEADLINE_PRESETS.find((preset) => preset.id === deadlinePresetId);
     const currentDeadlinePresetLabel = deadlineDraft.kind === 'explicit' && !deadlineDraft.presetId
@@ -416,16 +429,22 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                 <div className={styles.actions}>
                     <div className={styles.settings}>
                         <div className={styles.modeControl}>
-                            {timerMode !== 'reminder' && modeSelector}
+                        {timerMode !== 'reminder' && <>
+                            {modeSelector}
+                            {modeTooltip}
+                        </>}
                         </div>
 
                         <div className={styles.modeValue}>
                         {timerMode === 'duration' && (
                             <div className={styles.duration}>
-                                <DurationPicker valueSec={chosenDurationSec} presets={visibleDurationPresets} onChange={(value) => {
+                                <DurationPicker valueSec={chosenDurationSec} presets={visibleDurationPresets} onTriggerChange={setDurationTrigger} triggerDescribedBy={durationOpen ? undefined : 'task-duration-tooltip'} onOpenChange={setDurationOpen} onChange={(value) => {
                                     preserveTimerDraftContext();
                                     setDurationOverrideSec(value);
                                 }} />
+                                <Tooltip anchor={durationTrigger} id="task-duration-tooltip" placement="bottom" disabled={durationOpen}>
+                                    {t('durationPicker.duration')}
+                                </Tooltip>
                             </div>
                         )}
 
@@ -479,30 +498,37 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                                 aria-expanded={showDetails}
                                 aria-controls="task-composer-details"
                                 aria-label={showDetails ? t('composer.hideOptions') : t('composer.showOptions')}
-                                title={showDetails ? t('composer.hideOptions') : t('composer.showOptions')}
+                                aria-describedby={showDetails ? undefined : 'task-options-tooltip'}
                             >
                                 <SlidersIcon size="sm" aria-hidden />
                                 <span>{t('composer.options')}</span>
                             </button>
+                            <Tooltip anchorRef={optionsTriggerRef} id="task-options-tooltip" placement="bottom" disabled={showDetails}>
+                                {t('composer.showOptions')}
+                            </Tooltip>
                         </div>
 
                         {/* Add button */}
                         <div className={styles.add}>
                             <button
                                 type="submit"
+                                ref={addTriggerRef}
                                 className={`timetag-composer-add ${styles.addButton}`}
                                 aria-label={t('composer.addTask')}
-                                title={t('composer.addTask')}
+                                aria-describedby="task-add-tooltip"
                             >
                                 <PlusIcon size="sm" />
                                 <span className={styles.addLabel}>{t('common.add')}</span>
                             </button>
+                            <Tooltip anchorRef={addTriggerRef} id="task-add-tooltip" placement="bottom">
+                                {t('composer.addTask')}
+                            </Tooltip>
                         </div>
                     </div>}
                 </div>
             </div>
 
-            {timerMode === 'reminder' && renderReminderEditor?.(modeSelector)}
+            {timerMode === 'reminder' && renderReminderEditor?.(<>{modeSelector}{modeTooltip}</>)}
 
             {/* Details panel */}
             {showDetails && (
