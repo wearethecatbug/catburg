@@ -11,9 +11,16 @@
 .dateOnlyPanel { box-sizing: border-box; max-inline-size: 18rem; padding: .375rem; }
 .dateOnlyPanel header { min-height: 1.75rem; }
 .dateOnlyPanel header button { width: 1.75rem; height: 1.75rem; font-size: 1.125rem; }
-.panel header, .panel header div, .footer { display: flex; align-items: center; justify-content: space-between; gap: .375rem; }
-.panel h2, .month { margin: 0; font-size: .8125rem; font-weight: 600; }
-.month { color: var(--tt-muted); margin-top: .625rem; }
+.panel header, .footer { display: flex; align-items: center; justify-content: space-between; gap: .375rem; }
+.dateOnlyPanel header > div { display: flex; align-items: center; gap: .375rem; }
+.panel h2 { margin: 0; font-size: .8125rem; font-weight: 600; }
+.panel header.timedHeader { display: grid; gap: .375rem; }
+.titleRow { display: flex; align-items: center; justify-content: space-between; gap: .375rem; }
+.monthNavigation { display: grid; grid-template-columns: 2rem minmax(0, 1fr) 2rem; align-items: center; }
+.monthNavigation p { margin: 0; color: var(--tt-muted); font-size: .8125rem; font-weight: 600; text-align: center; }
+.monthNavigation button { display: inline-grid; place-items: center; }
+.previousMonth svg { transform: rotate(90deg); }
+.nextMonth svg { transform: rotate(-90deg); }
 .panel button { border: 1px solid transparent; border-radius: .375rem; background: transparent; color: inherit; font: inherit; }
 .panel header button { width: 2rem; height: 2rem; font-size: 1.25rem; }
 .panel button:hover { background: var(--tt-hover); }

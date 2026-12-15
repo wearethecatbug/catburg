@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { moveMenuItemFocus, resolvePlannerPortalHost, useMenuPlacement } from '@/shared/ui/useMenuPlacement';
+import { CheckIcon } from '@/shared';
 import styles from './Dropdown.module.css';
 
 export interface DropdownOption {
@@ -104,7 +105,7 @@ export function Dropdown({
                     if (!isOpen) onToggle();
                     focusFirstAction();
                 }}
-                className={`timetag-menu-trigger ${styles.trigger}`}
+                className={`timetag-menu-trigger ${styles.trigger} ${isOpen ? styles.triggerOpen : ''}`}
                 title={title}
             >
                 {icon}
@@ -145,13 +146,16 @@ export function Dropdown({
                                         option.id === selectedId ? styles.selected : ''
                                     }`}
                                 >
-                                    {option.icon ? (
-                                        <span className="inline-flex items-center gap-2">
+                                    <span className={styles.itemContent}>
+                                        {option.icon ? (
+                                        <span className={styles.itemLabel}>
                                             {option.icon} {option.label}
                                         </span>
                                     ) : (
                                         option.label
                                     )}
+                                        {option.id === selectedId && <CheckIcon size="xs" aria-hidden />}
+                                    </span>
                                 </button>
                             </li>
                         ))}

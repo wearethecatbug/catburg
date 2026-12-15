@@ -8,6 +8,7 @@ import {
     PlusIcon,
     ChevronDownIcon,
     HourglassIcon,
+    SlidersIcon,
     CalendarIcon,
     PomodoroIcon,
     BellIcon,
@@ -382,8 +383,8 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const ComposerRoot = timerMode === 'reminder' ? 'div' : 'form';
 
     return (
-        <ComposerRoot {...(timerMode === 'reminder' ? {} : { onSubmit: handleSubmit })} className={`${styles.composer} ${timerMode === 'pomodoro' ? styles.pomodoroMode : ''} ${timerMode === 'reminder' ? styles.reminderMode : ''} space-y-2`}>
-            <div className={styles.main}>
+        <ComposerRoot {...(timerMode === 'reminder' ? {} : { onSubmit: handleSubmit })} className={`${styles.composer} ${timerMode === 'pomodoro' ? styles.pomodoroMode : ''} ${timerMode === 'reminder' ? styles.reminderMode : ''}`}>
+            <div className={`${styles.main}${formError?.field === 'title' ? ` ${styles.hasTitleHint}` : ''}`}>
                 {/* Title input */}
                 {timerMode !== 'reminder' && <div className={styles.title}>
                     <label className="sr-only" htmlFor="task-title">
@@ -395,8 +396,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         type="text"
                         value={value}
                         onChange={(e) => {
-                            if (e.target.value) preserveTimerDraftContext();
-                            setValue(e.target.value);
+                            const nextValue = e.target.value;
+                            if (nextValue) preserveTimerDraftContext();
+                            setValue(nextValue);
+                            if (nextValue.trim()) clearDateFieldError('title');
                         }}
                         placeholder={t('composer.addTaskPlaceholder')}
                         className="w-full rounded-lg border-0 !bg-transparent px-3 py-2.5 text-sm text-gray-700"
@@ -405,6 +408,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         aria-describedby={formError?.field === 'title' ? formErrorId : undefined}
                     />
                 </div>}
+                {formError?.field === 'title' && <p id={formErrorId} className={styles.titleHint} role="alert">
+                    <span className={styles.titleHintMarker} aria-hidden="true">!</span>
+                    {formError.message}
+                </p>}
 
                 <div className={styles.actions}>
                     <div className={styles.settings}>
@@ -474,8 +481,8 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                                 aria-label={showDetails ? t('composer.hideOptions') : t('composer.showOptions')}
                                 title={showDetails ? t('composer.hideOptions') : t('composer.showOptions')}
                             >
+                                <SlidersIcon size="sm" aria-hidden />
                                 <span>{t('composer.options')}</span>
-                                <ChevronDownIcon size="xs" aria-hidden />
                             </button>
                         </div>
 
@@ -538,7 +545,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     formErrorId={formErrorId}
                 />
             )}
-            {formError && <p id={formErrorId} className="text-sm text-red-600" role="alert">{formError.message}</p>}
+            {formError && formError.field !== 'title' && <p id={formErrorId} className="text-sm text-red-600" role="alert">{formError.message}</p>}
         </ComposerRoot>
     );
 });

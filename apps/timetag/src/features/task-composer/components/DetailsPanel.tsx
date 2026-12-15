@@ -64,8 +64,8 @@ export function DetailsPanel({
                     <DateTimePicker id="task-composer-date-time" label={timerMode === 'deadline' ? t('timer.deadlineDateTime') : t('composer.dueDateTime')} value={timerMode === 'deadline' ? deadlineDate : dueDate} onChange={timerMode === 'deadline' ? onDeadlineDateChange : onDueDateChange} inputRef={dateInputRef} invalid={timerMode !== 'deadline' && dueInvalid} describedBy={timerMode !== 'deadline' && dueInvalid ? formErrorId : undefined} timeZone={timeZone} precision={timerMode === 'deadline' ? 'second' : 'minute'} localizedManualDate={timerMode === 'deadline'} applyLabel={timerMode === 'deadline' ? t('timer.applyDeadline') : t('composer.apply')} labels={pickerLabels} />
                 </div>
                 <div className={styles.field}>
-                    <span>{t('timer.workspace')}</span>
-                    <ThemedSelect ariaLabel={t('timer.workspace')} value={workspace} options={workspaces.map((entry) => ({ value: entry.id, label: localizeBuiltInWorkspaceLabel(entry.id, entry.label, { work: t('workspace.defaultWork'), home: t('workspace.defaultHome') }) }))} onValueChange={onWorkspaceChange} />
+                    <span>{t('composer.workspace')}</span>
+                    <ThemedSelect ariaLabel={t('composer.workspace')} value={workspace} options={workspaces.map((entry) => ({ value: entry.id, label: localizeBuiltInWorkspaceLabel(entry.id, entry.label, { work: t('workspace.defaultWork'), home: t('workspace.defaultHome') }) }))} onValueChange={onWorkspaceChange} />
                 </div>
             </div>
             <footer className={styles.footer}>

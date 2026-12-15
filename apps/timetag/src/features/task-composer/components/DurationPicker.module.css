@@ -12,7 +12,13 @@
 }
 
 .dropdown :global(.timetag-menu-trigger:hover) {
-  background: var(--tt-soft);
+  background: color-mix(in srgb, var(--tt-text) 6%, var(--tt-surface));
+}
+
+.dropdown :global(.timetag-menu-trigger[aria-expanded='true']) {
+  border-color: var(--tt-accent);
+  color: var(--tt-accent);
+  background: color-mix(in srgb, var(--tt-accent) 8%, var(--tt-surface));
 }
 
 .fullLabel,
