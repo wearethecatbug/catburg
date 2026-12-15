@@ -65,7 +65,8 @@ interface TaskState {
   sort: SortState;
   searchQuery: string;
   selectedIds: Set<string>;
-  visibleTaskCount: number;
+  /** Ephemeral page state; never part of the persisted task snapshot. */
+  taskPageNumber: number;
   undoGeneration: number;
   lifecyclePointers: Map<string, number>;
   nextLifecycleToken: number;
@@ -85,7 +86,7 @@ interface SavedListView {
   filter: FilterState;
   sort: SortState;
   searchQuery: string;
-  visibleTaskCount: number;
+  taskPageNumber: number;
 }
 
 interface SingleTaskView {
@@ -140,11 +141,21 @@ type TaskAction =
   | { type: 'SET_FILTER'; payload: Partial<FilterState> }
   | { type: 'CLEAR_FILTERS' }
   | { type: 'SET_SORT'; payload: SortState }
+  | {
+    type: 'MOVE_TASK_IN_ORDER';
+    payload: {
+      taskId: string;
+      targetId: string;
+      placement: TaskOrderPlacement;
+      pageTaskIds: readonly string[];
+      eligibleTaskIds: readonly string[];
+    };
+  }
   | { type: 'SET_SEARCH'; payload: string }
   | { type: 'CLEAR_SEARCH_AND_FILTERS' }
+  | { type: 'SET_TASK_PAGE'; payload: number }
   | { type: 'TOGGLE_SELECT'; payload: string }
   | { type: 'SELECT_ALL' }
-  | { type: 'SHOW_MORE' }
   | { type: 'CLEAR_SELECTION' }
   | { type: 'PAUSE_SELECTED'; payload: { nowIso: string } }
   | { type: 'PLAY_SELECTED'; payload: { nowIso: string } }
@@ -174,7 +185,18 @@ const initialFilter: FilterState = {
 };
 
 const initialSort: SortState = { field: 'createdAt', direction: 'desc' };
-const VISIBLE_TASK_INCREMENT = 10;
+const TASK_PAGE_SIZE = 10;
+
+type TaskOrderPlacement = 'before' | 'after';
+
+interface TaskPage {
+  number: number;
+  total: number;
+  size: number;
+  items: Task[];
+  start: number;
+  end: number;
+}
 
 const initialState: TaskState = {
   tasks: [],
@@ -184,7 +206,7 @@ const initialState: TaskState = {
   sort: initialSort,
   searchQuery: '',
   selectedIds: new Set(),
-  visibleTaskCount: VISIBLE_TASK_INCREMENT,
+  taskPageNumber: 1,
   undoGeneration: 0,
   lifecyclePointers: new Map(),
   nextLifecycleToken: 0,
@@ -205,9 +227,9 @@ const nonPersistentActionTypes = new Set<TaskAction['type']>([
   'SET_SORT',
   'SET_SEARCH',
   'CLEAR_SEARCH_AND_FILTERS',
+  'SET_TASK_PAGE',
   'TOGGLE_SELECT',
   'SELECT_ALL',
-  'SHOW_MORE',
   'CLEAR_SELECTION',
   'SHOW_TARGET',
   'SHOW_TARGETS',
@@ -592,16 +614,85 @@ function selectRenderedTasks(state: TaskState): Task[] {
   });
 }
 
-function getVisibleTaskCount(state: TaskState): number {
-  return state.visibleTaskCount ?? VISIBLE_TASK_INCREMENT;
+function getTaskPageNumber(state: TaskState): number {
+  return Number.isInteger(state.taskPageNumber) && state.taskPageNumber > 0 ? state.taskPageNumber : 1;
+}
+
+function selectTaskPage(state: TaskState, tasks = selectRenderedTasks(state)): TaskPage {
+  const total = Math.max(1, Math.ceil(tasks.length / TASK_PAGE_SIZE));
+  const number = Math.min(getTaskPageNumber(state), total);
+  const offset = (number - 1) * TASK_PAGE_SIZE;
+  const items = tasks.slice(offset, offset + TASK_PAGE_SIZE);
+  return {
+    number,
+    total,
+    size: TASK_PAGE_SIZE,
+    items,
+    start: items.length === 0 ? 0 : offset + 1,
+    end: offset + items.length,
+  };
 }
 
 function selectVisibleTasks(state: TaskState): Task[] {
-  return selectRenderedTasks(state).slice(0, getVisibleTaskCount(state));
+  return selectTaskPage(state).items;
 }
 
 function selectSelectedVisibleTasks(state: TaskState, status?: TaskStatus): Task[] {
   return selectVisibleTasks(state).filter((task) => state.selectedIds.has(task.id) && (!status || task.status === status));
+}
+
+function sameTaskIdOrder(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
+/**
+ * Manual order owns only the current page's eligible rows. The caller's page
+ * snapshot must still be current so delayed drag/dialog submissions cannot
+ * reorder a newer query, page, or filter result.
+ */
+function moveTaskInCurrentOrder(
+  state: TaskState,
+  taskId: string,
+  targetId: string,
+  placement: TaskOrderPlacement,
+  pageTaskIds: readonly string[],
+  eligibleTaskIds: readonly string[],
+): TaskState {
+  if (state.sort.field !== 'myOrder' || state.viewTarget || taskId === targetId) return state;
+
+  const currentPageTaskIds = selectVisibleTasks(state).map((task) => task.id);
+  if (!sameTaskIdOrder(pageTaskIds, currentPageTaskIds)) return state;
+
+  const eligibleIds = [...eligibleTaskIds];
+  const eligibleSet = new Set(eligibleIds);
+  if (eligibleIds.length < 2 || eligibleSet.size !== eligibleIds.length) return state;
+
+  const pageIndexes = new Map(currentPageTaskIds.map((id, index) => [id, index]));
+  let previousIndex = -1;
+  for (const id of eligibleIds) {
+    const pageIndex = pageIndexes.get(id);
+    if (pageIndex === undefined || pageIndex <= previousIndex) return state;
+    previousIndex = pageIndex;
+  }
+  if (!eligibleSet.has(taskId) || !eligibleSet.has(targetId)) return state;
+
+  const reorderedIds = eligibleIds.filter((id) => id !== taskId);
+  const targetIndex = reorderedIds.indexOf(targetId);
+  reorderedIds.splice(targetIndex + (placement === 'after' ? 1 : 0), 0, taskId);
+  if (sameTaskIdOrder(eligibleIds, reorderedIds)) return state;
+
+  const slots = state.tasks.reduce<Array<{ index: number; id: string }>>((result, task, index) => {
+    if (eligibleSet.has(task.id)) result.push({ index, id: task.id });
+    return result;
+  }, []);
+  if (slots.length !== eligibleIds.length || !sameTaskIdOrder(slots.map((slot) => slot.id), eligibleIds)) return state;
+
+  const tasksById = new Map(state.tasks.map((task) => [task.id, task]));
+  const tasks = [...state.tasks];
+  slots.forEach(({ index }, slotIndex) => {
+    tasks[index] = tasksById.get(reorderedIds[slotIndex])!;
+  });
+  return { ...state, tasks };
 }
 
 function reconcileVisibleSelection(next: TaskState): TaskState {
@@ -610,6 +701,15 @@ function reconcileVisibleSelection(next: TaskState): TaskState {
   const selectedIds = new Set([...next.selectedIds].filter((id) => visibleIds.has(id)));
   if (selectedIds.size === next.selectedIds.size) return next;
   return { ...next, selectedIds };
+}
+
+function reconcileTaskPage(next: TaskState): TaskState {
+  // Page one is valid without asking the expensive rendered-task selector to
+  // rerun filter and sort work on timer ticks. Keep legacy callers' absent
+  // value referentially stable for rejected actions as well.
+  if (next.taskPageNumber === undefined || next.taskPageNumber === 1) return next;
+  const page = selectTaskPage(next);
+  return page.number === next.taskPageNumber ? next : { ...next, taskPageNumber: page.number };
 }
 
 function reconcileTransientView(state: TaskState, next: TaskState): TaskState {
@@ -848,6 +948,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       return {
         ...state,
         filter: { ...state.filter, status: action.payload.status },
+        taskPageNumber: 1,
         selectedIds: new Set([...state.selectedIds].filter((id) => id === action.payload.id)),
         viewTarget: {
           ...action.payload,
@@ -864,11 +965,12 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
           filter: state.filter,
           sort: state.sort,
           searchQuery: state.searchQuery,
-          visibleTaskCount: getVisibleTaskCount(state),
+          taskPageNumber: getTaskPageNumber(state),
         };
       return {
         ...state,
         filter: { ...state.filter, status: action.payload.status },
+        taskPageNumber: 1,
         selectedIds: new Set(),
         viewTarget: {
           ids,
@@ -970,7 +1072,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
 
     // Query actions
     case 'SET_WORKSPACE':
-      return { ...state, workspace: action.payload, selectedIds: new Set(), viewTarget: null };
+      return { ...state, workspace: action.payload, taskPageNumber: 1, selectedIds: new Set(), viewTarget: null };
     case 'SET_WORKSPACE_ENTRIES': {
       // Registry updates may remove defaults as well as custom entries. A
       // receipt remains open, but its stale underlying tab still falls back.
@@ -980,6 +1082,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         ...state,
         workspace: 'all',
         workspaceEntries: action.payload,
+        taskPageNumber: 1,
         selectedIds: new Set(),
       };
     }
@@ -987,18 +1090,41 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       return state.queryNowMs === action.payload ? state : { ...state, queryNowMs: action.payload };
 
     case 'SET_FILTER':
-      return { ...state, filter: { ...state.filter, ...action.payload }, viewTarget: null };
+      return { ...state, filter: { ...state.filter, ...action.payload }, taskPageNumber: 1, viewTarget: null };
 
     case 'CLEAR_FILTERS':
-      return { ...state, filter: { ...initialFilter, status: state.filter.status }, viewTarget: null };
+      return { ...state, filter: { ...initialFilter, status: state.filter.status }, taskPageNumber: 1, viewTarget: null };
 
     case 'SET_SORT':
-      return { ...state, sort: action.payload, viewTarget: null };
+      return { ...state, sort: action.payload, taskPageNumber: 1, viewTarget: null };
+
+    case 'MOVE_TASK_IN_ORDER':
+      return moveTaskInCurrentOrder(
+        state,
+        action.payload.taskId,
+        action.payload.targetId,
+        action.payload.placement,
+        action.payload.pageTaskIds,
+        action.payload.eligibleTaskIds,
+      );
 
     case 'SET_SEARCH':
-      return { ...state, searchQuery: action.payload, viewTarget: null };
+      return { ...state, searchQuery: action.payload, taskPageNumber: 1, viewTarget: null };
     case 'CLEAR_SEARCH_AND_FILTERS':
-      return { ...state, filter: { ...initialFilter, status: state.filter.status }, searchQuery: '', viewTarget: null };
+      return { ...state, filter: { ...initialFilter, status: state.filter.status }, searchQuery: '', taskPageNumber: 1, viewTarget: null };
+
+    case 'SET_TASK_PAGE': {
+      const requestedPage = Number.isFinite(action.payload)
+        ? Math.max(1, Math.trunc(action.payload))
+        : 1;
+      const currentPage = state.taskPageNumber;
+
+      if (currentPage === requestedPage || (currentPage === undefined && requestedPage === 1)) {
+        return state;
+      }
+
+      return { ...state, taskPageNumber: requestedPage };
+    }
 
     // Selection
     case 'TOGGLE_SELECT': {
@@ -1013,9 +1139,6 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       const visible = selectVisibleTasks(state);
       return { ...state, selectedIds: new Set(visible.map((t) => t.id)) };
     }
-
-    case 'SHOW_MORE':
-      return { ...state, visibleTaskCount: getVisibleTaskCount(state) + VISIBLE_TASK_INCREMENT };
 
     case 'CLEAR_SELECTION':
       return { ...state, selectedIds: new Set() };
@@ -1107,7 +1230,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
 function taskReducer(state: TaskState, action: QueryStampedAction): TaskState {
   const reduced = reduceTaskAction(state, action);
   const withQueryClock = action.queryNowMs === undefined ? reduced : { ...reduced, queryNowMs: action.queryNowMs };
-  const reconciled = reconcileVisibleSelection(reconcileTransientView(state, withQueryClock));
+  const reconciled = reconcileVisibleSelection(reconcileTaskPage(reconcileTransientView(state, withQueryClock)));
   const next = shouldReconcileReminders(action) ? applyReminderLifecycle(state, reconciled, action) : reconciled;
   return lineageManagedActions.has(action.type) ? next : invalidateChangedLifecyclePointers(state, next);
 }
@@ -1127,6 +1250,7 @@ interface TaskContextValue {
   applyReminderResult: (reminderId: string, idempotencyKey: string, result: ReminderCommandResult) => void;
   saveReminder: (reminder: ReminderRecord, expected?: ReminderRecord | null) => boolean;
   filteredTasks: Task[];
+  taskPage: TaskPage;
   dispatch: React.Dispatch<TaskAction>;
   addTask: (input: CreateTaskInput) => void;
   updateTask: (id: string, updates: Partial<Task>) => void;
@@ -1142,10 +1266,17 @@ interface TaskContextValue {
   clearFilters: () => void;
   clearSearchAndFilters: () => void;
   setSort: (sort: SortState) => void;
+  moveTaskInOrder: (
+    taskId: string,
+    targetId: string,
+    placement: TaskOrderPlacement,
+    pageTaskIds: readonly string[],
+    eligibleTaskIds: readonly string[],
+  ) => boolean;
   setSearch: (query: string) => void;
+  setTaskPage: (number: number) => void;
   toggleSelect: (id: string) => void;
   selectAll: () => void;
-  showMore: () => void;
   clearSelection: () => void;
   getSelectedVisibleTaskIds: (status?: TaskStatus) => string[];
   deleteSelected: () => UndoHandle | null;
@@ -1234,6 +1365,22 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
     stateRef.current = next;
     setState(next);
+    if (action.type === 'MOVE_TASK_IN_ORDER' && next.tasks !== previous.tasks) {
+      const eligibleSet = new Set(action.payload.eligibleTaskIds);
+      const slots = previous.tasks.reduce<Array<{ index: number; token: number }>>((result, task, index) => {
+        if (!eligibleSet.has(task.id)) return result;
+        let token = taskOrdersRef.current.get(task.id);
+        if (token === undefined) {
+          token = nextTaskOrderRef.current--;
+          taskOrdersRef.current.set(task.id, token);
+        }
+        result.push({ index, token });
+        return result;
+      }, []);
+      // Preserve deleted-task holes so existing delete Undo receipts keep their
+      // original order, while the reordered tasks inherit their occupied slots.
+      slots.forEach(({ index, token }) => taskOrdersRef.current.set(next.tasks[index].id, token));
+    }
     if (persistTasks && (JSON.stringify(next.tasks) !== JSON.stringify(previous.tasks) || JSON.stringify(next.reminders) !== JSON.stringify(previous.reminders))) {
       registerLocalSnapshot(canonicalTaskSnapshot(next.tasks, next.reminders));
       persist();
@@ -1367,6 +1514,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
   // Pipeline via domain
   const filteredTasks = useMemo(() => selectRenderedTasks(state), [state]);
+  const taskPage = useMemo(() => selectTaskPage(state, filteredTasks), [filteredTasks, state]);
   const hasBaseTasks = useMemo(() => {
     if (isGroupView(state.viewTarget)) return false;
     return state.tasks.some((task) => (
@@ -1461,12 +1609,26 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const setSort = useCallback((s: SortState) => {
     return dispatchQueryAction({ type: 'SET_SORT', payload: s });
   }, [dispatchQueryAction]);
+  const moveTaskInOrder = useCallback((
+    taskId: string,
+    targetId: string,
+    placement: TaskOrderPlacement,
+    pageTaskIds: readonly string[],
+    eligibleTaskIds: readonly string[],
+  ): boolean => {
+    const before = stateRef.current;
+    const next = dispatchWithIntent({
+      type: 'MOVE_TASK_IN_ORDER',
+      payload: { taskId, targetId, placement, pageTaskIds, eligibleTaskIds },
+    });
+    return next.tasks !== before.tasks;
+  }, [dispatchWithIntent]);
   const setSearch = useCallback((q: string) => {
     return dispatchQueryAction({ type: 'SET_SEARCH', payload: q });
   }, [dispatchQueryAction]);
+  const setTaskPage = useCallback((number: number) => dispatchWithIntent({ type: 'SET_TASK_PAGE', payload: number }), [dispatchWithIntent]);
   const toggleSelect = useCallback((id: string) => dispatchWithIntent({ type: 'TOGGLE_SELECT', payload: id }), [dispatchWithIntent]);
   const selectAll = useCallback(() => dispatchWithIntent({ type: 'SELECT_ALL' }), [dispatchWithIntent]);
-  const showMore = useCallback(() => dispatchWithIntent({ type: 'SHOW_MORE' }), [dispatchWithIntent]);
   const clearSelection = useCallback(() => dispatchWithIntent({ type: 'CLEAR_SELECTION' }), [dispatchWithIntent]);
   const getSelectedVisibleTaskIds = useCallback((status?: TaskStatus) => {
     const current = stateRef.current;
@@ -1533,6 +1695,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     applyReminderResult,
     saveReminder,
     filteredTasks,
+    taskPage,
     dispatch: dispatchWithIntent,
     addTask,
     updateTask,
@@ -1548,10 +1711,11 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     clearFilters,
     clearSearchAndFilters,
     setSort,
+    moveTaskInOrder,
     setSearch,
+    setTaskPage,
     toggleSelect,
     selectAll,
-    showMore,
     clearSelection,
     getSelectedVisibleTaskIds,
     deleteSelected,

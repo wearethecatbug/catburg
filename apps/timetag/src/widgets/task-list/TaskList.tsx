@@ -8,6 +8,8 @@ import type { ReminderRecord } from '@/domain/reminder.contract';
 import { useTasks } from '@/store';
 import { getTaskReminderPresentations } from '@/features/reminders/task-reminder-presentation';
 import { ClipboardIcon } from '@/shared/icons';
+import { MoveTaskDialog, OrderGrip } from './ManualOrderEditor';
+import orderStyles from './ManualOrderEditor.module.css';
 import styles from './TaskList.module.css';
 import { useTranslation } from 'react-i18next';
 
@@ -21,6 +23,8 @@ interface TaskListProps {
   onEditReminder: (id: string, trigger: HTMLButtonElement | null, reminder?: ReminderRecord) => void;
   animationsEnabled: boolean;
   isSelecting: boolean;
+  isOrderEditing: boolean;
+  onOrderEditingChange: (editing: boolean, restoreFocus?: boolean) => void;
   reminderEditor?: { taskId: string; content: React.ReactNode } | null;
 }
 
@@ -35,7 +39,7 @@ interface DeadlineEditingSession {
   returnFocusTarget: HTMLButtonElement | null;
 }
 
-export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, animationsEnabled, isSelecting, reminderEditor = null }: TaskListProps) {
+export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, animationsEnabled, isSelecting, isOrderEditing, onOrderEditingChange, reminderEditor = null }: TaskListProps) {
   const { t } = useTranslation();
   const {
     filteredTasks,
@@ -43,7 +47,9 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     resetTimer,
     toggleSelect,
     updateTask,
-    showMore,
+    taskPage,
+    setTaskPage,
+    moveTaskInOrder,
     state,
     reminders,
     isViewingTaskGroup,
@@ -55,23 +61,23 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
   const pendingDoneTimeoutsRef = React.useRef(new Map<string, number>());
   const [deadlineEditingSession, setDeadlineEditingSession] = React.useState<DeadlineEditingSession | null>(null);
   const [pendingDoneTasks, setPendingDoneTasks] = React.useState<Map<string, { task: Task; followingTaskIds: string[]; viewKey: string }>>(() => new Map());
-  const visibleCount = state.visibleTaskCount ?? 10;
+  const [moveSession, setMoveSession] = React.useState<{ task: Task; trigger: HTMLButtonElement } | null>(null);
+  const [draggedTaskId, setDraggedTaskId] = React.useState<string | null>(null);
+  const [orderDropTarget, setOrderDropTarget] = React.useState<{ id: string; placement: 'before' | 'after' } | null>(null);
   const viewKey = JSON.stringify({
     workspace: state.workspace,
     filter: state.filter,
     sort: state.sort,
     searchQuery: state.searchQuery,
     viewTarget: state.viewTarget,
-    isSelecting,
+    isSelecting, taskPage: taskPage.number,
   });
   const visiblePendingDoneTasks = new Map(
     [...pendingDoneTasks].filter(([, pendingTask]) => pendingTask.viewKey === viewKey),
   );
 
-  const hasMore = visibleCount < filteredTasks.length;
-  const visibleTasks = filteredTasks
-    .filter((task) => !visiblePendingDoneTasks.has(task.id))
-    .slice(0, visibleCount);
+  const pageTasks = taskPage.items;
+  const visibleTasks = pageTasks.filter((task) => !visiblePendingDoneTasks.has(task.id));
   const remindersByTask = React.useMemo(() => reminders.reduce<Map<string, ReminderRecord[]>>((grouped, reminder) => {
     if (reminder.kind !== 'scheduled' || reminder.taskId === undefined) return grouped;
     const linked = grouped.get(reminder.taskId);
@@ -97,6 +103,11 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
   const handleReturn = () => {
     returnToSavedView();
     requestAnimationFrame(() => resultRef.current?.focus());
+  };
+
+  const moveToPage = (number: number) => {
+    setTaskPage(number);
+    requestAnimationFrame(() => { resultRef.current?.scrollIntoView({ block: 'start' }); resultRef.current?.focus({ preventScroll: true }); });
   };
 
   const handleClearSearchAndFilters = () => {
@@ -191,13 +202,73 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
   }, [clearPendingDone, pendingDoneTasks, viewKey]);
 
   const renderedTasks: RenderedTask[] = visibleTasks.map((task) => ({ task, isCompleting: false }));
-  // Replay transient departures from newest to oldest. Each snapshot keeps every
-  // row that followed it at activation, so it stays at its original position if
-  // an adjacent snapshot leaves before its own visual confirmation ends.
   [...visiblePendingDoneTasks.values()].reverse().forEach(({ task, followingTaskIds }) => {
     const insertionIndex = renderedTasks.findIndex(({ task: renderedTask }) => followingTaskIds.includes(renderedTask.id));
     renderedTasks.splice(insertionIndex < 0 ? renderedTasks.length : insertionIndex, 0, { task, isCompleting: true });
   });
+  renderedTasks.splice(taskPage.size);
+  const eligibleOrderTasks = renderedTasks.filter(({ isCompleting }) => !isCompleting).map(({ task }) => task);
+  const pageTaskIds = pageTasks.map((task) => task.id);
+  const eligibleTaskIds = eligibleOrderTasks.map((task) => task.id);
+
+  React.useEffect(() => {
+    if (isOrderEditing && (state.viewTarget || state.sort.field !== 'myOrder' || isSelecting || eligibleOrderTasks.length < 2)) onOrderEditingChange(false);
+  }, [eligibleOrderTasks.length, isOrderEditing, isSelecting, onOrderEditingChange, state.sort.field, state.viewTarget]);
+  const clearOrderDrag = React.useCallback(() => {
+    setDraggedTaskId(null);
+    setOrderDropTarget(null);
+  }, []);
+
+  React.useEffect(() => {
+    if (draggedTaskId && (!isOrderEditing || !eligibleTaskIds.includes(draggedTaskId))) {
+      clearOrderDrag();
+    }
+  }, [clearOrderDrag, draggedTaskId, eligibleTaskIds, isOrderEditing]);
+
+  const closeMoveSession = React.useCallback(() => {
+    const returnFocusTarget = moveSession?.trigger;
+    setMoveSession(null);
+
+    requestAnimationFrame(() => {
+      if (returnFocusTarget?.isConnected && !returnFocusTarget.disabled) {
+        returnFocusTarget.focus({ preventScroll: true });
+        return;
+      }
+
+      resultRef.current?.focus({ preventScroll: true });
+    });
+  }, [moveSession, resultRef]);
+
+  React.useEffect(() => {
+    if (!isOrderEditing) return;
+
+    const frame = requestAnimationFrame(() => {
+      resultRef.current
+        ?.querySelector<HTMLButtonElement>('[data-order-grip]')
+        ?.focus({ preventScroll: true });
+    });
+
+    return () => cancelAnimationFrame(frame);
+  }, [isOrderEditing, resultRef]);
+
+  const moveTask = React.useCallback(
+    (taskId: string, targetId: string, placement: 'before' | 'after') =>
+      moveTaskInOrder(taskId, targetId, placement, pageTaskIds, eligibleTaskIds),
+    [eligibleTaskIds, moveTaskInOrder, pageTaskIds],
+  );
+
+  const openMoveDialog = React.useCallback(
+    (task: Task, trigger: HTMLButtonElement) => {
+      if (isOrderEditing && eligibleTaskIds.includes(task.id)) {
+        setMoveSession({ task, trigger });
+      }
+    },
+    [eligibleTaskIds, isOrderEditing],
+  );
+  const getDropPlacement = (event: React.DragEvent<HTMLElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return event.clientY >= rect.top + rect.height / 2 ? 'after' : 'before';
+  };
   const handleToggleStatus = (id: string) => {
     const task = state.tasks.find((t) => t.id === id);
     if (!task) return;
@@ -264,8 +335,8 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
         )}
       </div>,
     ]
-    : renderedTasks.map(({ task, isCompleting }, index) => (
-      <TaskRow
+    : renderedTasks.map(({ task, isCompleting }, index) => {
+      const row = <TaskRow
         key={task.id}
         task={task}
         isSelected={state.selectedIds.has(task.id)}
@@ -284,8 +355,49 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
         onEditReminder={onEditReminder}
         reminderPresentations={reminderPresentationsByTask.get(task.id) ?? []}
         approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
+        orderControl={isOrderEditing && !isCompleting ? (
+          <OrderGrip
+            task={task}
+            onOpen={openMoveDialog}
+            onDragStart={(taskId, event) => {
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('text/plain', taskId);
+              setDraggedTaskId(taskId);
+            }}
+            onDragEnd={clearOrderDrag}
+          />
+        ) : undefined}
       />
-    ));
+      if (!isOrderEditing || isCompleting) return row;
+      const isDropTarget = orderDropTarget?.id === task.id;
+      return (
+        <div
+          key={task.id}
+          className={orderStyles.editableRow}
+          data-order-dragging={draggedTaskId === task.id || undefined}
+          data-order-drop={isDropTarget ? orderDropTarget.placement : undefined}
+          onDragOver={(event) => {
+            if (!draggedTaskId || draggedTaskId === task.id) return;
+
+            event.preventDefault();
+            setOrderDropTarget({ id: task.id, placement: getDropPlacement(event) });
+          }}
+          onDragLeave={() => setOrderDropTarget(null)}
+          onDrop={(event) => {
+            event.preventDefault();
+
+            const taskId = event.dataTransfer.getData('text/plain');
+            if (taskId && taskId !== task.id) {
+              moveTask(taskId, task.id, getDropPlacement(event));
+            }
+
+            clearOrderDrag();
+          }}
+        >
+          {row}
+        </div>
+      );
+    });
 
   if (reminderEditor) {
     const hostIndex = renderedTasks.findIndex(({ task }) => task.id === reminderEditor.taskId);
@@ -307,23 +419,68 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
       )}
       <div className="divide-y divide-gray-100">{listRows}</div>
 
-      {/* Pagination Control */}
-      {hasMore && (
-        <div className="flex justify-center py-4 border-t border-gray-100">
-          <button
-            type="button"
-            onClick={showMore}
-            className="px-4 py-2 text-sm text-blue-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg"
-          >
-            {t('plannerText.showMore', { count: filteredTasks.length - visibleCount })}
-          </button>
-        </div>
-      )}
     </div>
   );
 
   return <>
+    {isOrderEditing && (
+      <div className={orderStyles.editorBar}>
+        <div className={orderStyles.editorCopy}>
+          <strong>{t('plannerText.editingOrder')}</strong>
+          <span>{t('plannerText.editingOrderHint')}</span>
+        </div>
+        <button
+          type="button"
+          className={orderStyles.done}
+          onClick={() => onOrderEditingChange(false, true)}
+        >
+          {t('plannerText.doneEditingOrder')}
+        </button>
+        <p className={orderStyles.live} role="status">
+          {t('plannerText.orderEditingStarted')}
+        </p>
+      </div>
+    )}
     {content}
+    {taskPage.total > 1 && (
+      <nav className={styles.pagination} aria-label={t('plannerText.taskPages')}>
+        <span className={styles.paginationRange}>
+          {t('plannerText.taskRange', {
+            start: taskPage.start,
+            end: taskPage.end,
+            total: filteredTasks.length,
+          })}
+        </span>
+        <div className={styles.paginationControls}>
+          <button
+            type="button"
+            onClick={() => moveToPage(taskPage.number - 1)}
+            disabled={taskPage.number <= 1}
+            aria-label={t('plannerText.previousPage')}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="m9.5 3.5-4 4.5 4 4.5" />
+            </svg>
+          </button>
+          <span aria-hidden="true">
+            {t('plannerText.pageIndicator', { current: taskPage.number, total: taskPage.total })}
+          </span>
+          <span className={styles.paginationLive} role="status">
+            {t('plannerText.pageAnnouncement', { current: taskPage.number, total: taskPage.total })}
+          </span>
+          <button
+            type="button"
+            onClick={() => moveToPage(taskPage.number + 1)}
+            disabled={taskPage.number >= taskPage.total}
+            aria-label={t('plannerText.nextPage')}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="m6.5 3.5 4 4.5-4 4.5" />
+            </svg>
+          </button>
+        </div>
+      </nav>
+    )}
     {deadlineEditingSession && editingDeadlineTask && (
       <DeadlineEditor
         key={editingDeadlineTask.id}
@@ -331,6 +488,15 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
         openedTargetAt={deadlineEditingSession.openedTargetAt}
         onClose={closeDeadlineEditor}
         onSave={(id, targetAt) => updateTask(id, { targetAt })}
+      />
+    )}
+    {moveSession && (
+      <MoveTaskDialog
+        task={moveSession.task}
+        eligibleTasks={eligibleOrderTasks}
+        isAvailable={isOrderEditing && eligibleOrderTasks.some((task) => task.id === moveSession.task.id)}
+        onMove={moveTask}
+        onClose={closeMoveSession}
       />
     )}
   </>;

@@ -48,6 +48,8 @@ interface TaskRowProps {
   onEditReminder: (id: string, trigger: HTMLButtonElement | null, reminder?: ReminderRecord) => void;
   reminderPresentations: readonly TaskReminderPresentation[];
   approachingRedWindowMinutes: number;
+  /** Presentational order control supplied by the list owner. */
+  orderControl?: React.ReactNode;
 }
 
 export function TaskRow({
@@ -68,6 +70,7 @@ export function TaskRow({
                           onEditReminder,
                           reminderPresentations,
                           approachingRedWindowMinutes,
+                          orderControl,
                         }: TaskRowProps) {
   const doneActionRef = useRef<HTMLButtonElement>(null);
   const { workspaceEntries } = useTasks();
@@ -204,6 +207,7 @@ export function TaskRow({
           data-running={isVisuallyRunning}
           data-timer-mode={task.timerMode}
       >
+        {orderControl && <div className={styles.orderControl}>{orderControl}</div>}
         {(isSelecting || task.status !== 'active') && (
           <div className={`${styles.primaryAction} ${isSelecting ? styles.selectionAction : ''}`}>
             {isSelecting ? (

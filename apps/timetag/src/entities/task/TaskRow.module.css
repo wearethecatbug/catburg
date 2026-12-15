@@ -21,6 +21,21 @@
   place-items: center;
 }
 
+.orderControl {
+  grid-column: 1;
+  display: grid;
+  place-items: center;
+}
+
+.row:has(.orderControl):not(.selecting) {
+  grid-template-columns: 32px minmax(0, 1fr) 112px var(--tt-row-control) auto;
+}
+
+.row:has(.orderControl):not(.selecting) .content { grid-column: 2; }
+.row:has(.orderControl):not(.selecting) .time { grid-column: 3; }
+.row:has(.orderControl):not(.selecting) .play { grid-column: 4; }
+.row:has(.orderControl):not(.selecting) .actions { grid-column: 5; }
+
 .completedStatusAction {
   border-color: var(--tt-accent);
   background: var(--tt-accent);
@@ -137,7 +152,21 @@ label.selectCheckbox {
 @media (hover: hover) {
   .selectCheckbox:hover :global(input[type='checkbox']:not(:checked)) {
     border-color: var(--tt-accent);
+    background: var(--tt-surface);
+  }
+
+  .selectCheckbox:hover:has(:global(input[type='checkbox']:not(:checked)))::before {
+    position: absolute;
+    z-index: 1;
+    top: 50%;
+    left: 50%;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
     background: var(--tt-soft);
+    content: '';
+    pointer-events: none;
+    transform: translate(-50%, -50%);
   }
 }
 

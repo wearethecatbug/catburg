@@ -30,13 +30,13 @@ function task(id, overrides = {}) {
   };
 }
 
-function stateWith(tasks, selectedIds = [], visibleTaskCount = 10) {
+function stateWith(tasks, selectedIds = [], taskPageNumber = 1) {
   return {
     tasks,
     workspace: 'all',
     searchQuery: '',
     selectedIds: new Set(selectedIds),
-    visibleTaskCount,
+    taskPageNumber,
     undoGeneration: 0,
     lifecyclePointers: new Map(),
     nextLifecycleToken: 0,
@@ -65,8 +65,9 @@ test('group Reopen uses only selected visible Done members and one Undo restores
   const doneA = task('done-a', { status: 'done', timerStatus: 'paused', pinned: false, remainingSec: 411 });
   const doneB = task('done-b', { status: 'done', timerStatus: 'paused', pinned: false, remainingSec: 422 });
   const archived = task('archived', { status: 'archived', timerStatus: 'paused', pinned: false, remainingSec: 433 });
+  const fillers = Array.from({ length: 7 }, (_, index) => task(`reopen-filler-${index + 1}`, { pinned: false }));
   const offPageDone = task('off-page-done', { status: 'done', timerStatus: 'paused', pinned: false, remainingSec: 444 });
-  const initial = stateWith([doneA, doneB, archived, offPageDone], [doneA.id, doneB.id, archived.id, offPageDone.id], 3);
+  const initial = stateWith([doneA, doneB, archived, ...fillers, offPageDone], [doneA.id, doneB.id, archived.id, offPageDone.id]);
   const eligibleIds = selectSelectedVisibleTasks(initial, 'done').map((current) => current.id);
   const reopened = taskReducer(initial, {
     type: 'TRANSITION_TASKS',
@@ -77,7 +78,8 @@ test('group Reopen uses only selected visible Done members and one Undo restores
     payload: { records: receipt(initial, reopened, eligibleIds), generation: 0 },
   });
 
-  assert.deepEqual(eligibleIds, [doneA.id, doneB.id], 'source filtering excludes visible Archived and off-page Done rows');
+  assert.equal(initial.tasks.indexOf(offPageDone), 10, 'the untouched Done task is truly the eleventh matching row under the fixed ten-row page');
+  assert.deepEqual(eligibleIds, [doneA.id, doneB.id], 'source filtering excludes the visible Archived row and the truly off-page Done row');
   assert.equal(reopened.tasks.find((current) => current.id === doneA.id).status, 'active');
   assert.equal(reopened.tasks.find((current) => current.id === doneB.id).status, 'active');
   assert.deepEqual(reopened.tasks.find((current) => current.id === archived.id), archived, 'Archived is not a Reopen target');
@@ -92,8 +94,9 @@ test('group Restore uses only selected visible Archived members and preserves a 
   const archivedA = task('archived-a', { status: 'archived', timerStatus: 'paused', pinned: false, remainingSec: 311 });
   const archivedB = task('archived-b', { status: 'archived', timerStatus: 'paused', pinned: false, remainingSec: 322 });
   const done = task('done', { status: 'done', timerStatus: 'paused', pinned: false, remainingSec: 333 });
+  const fillers = Array.from({ length: 7 }, (_, index) => task(`restore-filler-${index + 1}`, { pinned: false }));
   const offPageArchived = task('off-page-archived', { status: 'archived', timerStatus: 'paused', pinned: false, remainingSec: 344 });
-  const initial = stateWith([archivedA, archivedB, done, offPageArchived], [archivedA.id, archivedB.id, done.id, offPageArchived.id], 3);
+  const initial = stateWith([archivedA, archivedB, done, ...fillers, offPageArchived], [archivedA.id, archivedB.id, done.id, offPageArchived.id]);
   const eligibleIds = selectSelectedVisibleTasks(initial, 'archived').map((current) => current.id);
   const restored = taskReducer(initial, {
     type: 'TRANSITION_TASKS',
@@ -108,7 +111,8 @@ test('group Restore uses only selected visible Archived members and preserves a 
     payload: { records: receipt(initial, restored, eligibleIds), generation: 0 },
   });
 
-  assert.deepEqual(eligibleIds, [archivedA.id, archivedB.id], 'source filtering excludes visible Done and off-page Archived rows');
+  assert.equal(initial.tasks.indexOf(offPageArchived), 10, 'the untouched Archived task is truly the eleventh matching row under the fixed ten-row page');
+  assert.deepEqual(eligibleIds, [archivedA.id, archivedB.id], 'source filtering excludes the visible Done row and the truly off-page Archived row');
   assert.equal(restored.tasks.find((current) => current.id === archivedA.id).status, 'active');
   assert.equal(restored.tasks.find((current) => current.id === archivedB.id).status, 'active');
   assert.deepEqual(restored.tasks.find((current) => current.id === done.id), done, 'Done is not a Restore target');

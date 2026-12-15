@@ -9,6 +9,14 @@
   white-space: nowrap;
 }
 
+.sortLabel { display: none; }
+.currentLabel { overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 400px) {
+  .currentLabel { display: none; }
+  .sortLabel { display: inline; }
+}
+
 .menu:global(.timetag-menu) {
   width: min(10.25rem, calc(100vw - 1rem)) !important;
   min-width: 0 !important;
