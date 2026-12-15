@@ -45,7 +45,7 @@
   width: 2.25rem;
   height: 1.375rem;
   margin: 0;
-  border: 1px solid var(--tt-line);
+  border: 1px solid var(--tt-muted);
   border-radius: 999px;
   background: var(--tt-track);
   cursor: pointer;
@@ -58,15 +58,31 @@
   width: .875rem;
   height: .875rem;
   border-radius: 50%;
-  background: var(--tt-surface);
+  background: var(--tt-muted);
   content: '';
-  transition: transform var(--tt-motion);
+  transition: transform 160ms ease;
 }
 
 .toggleLabel input:checked { border-color: var(--tt-accent); background: var(--tt-accent); }
 .toggleLabel input:checked::after { transform: translateX(.875rem); background: var(--tt-on-accent); }
 .toggleLabel input:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
 .toggleLabel input:disabled { cursor: not-allowed; opacity: .58; }
+
+:global(.timetag-shell[data-motion='reduced']) .toggleLabel input::after {
+  transition-duration: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toggleLabel input::after { transition-duration: 0ms; }
+}
+
+@media (forced-colors: active) {
+  .toggleLabel input { border-color: CanvasText; background: Canvas; }
+  .toggleLabel input::after { background: CanvasText; }
+  .toggleLabel input:checked { border-color: Highlight; background: Highlight; outline: 1px solid HighlightText; outline-offset: -2px; }
+  .toggleLabel input:checked::after { background: HighlightText; }
+  .toggleLabel input:checked:focus-visible { outline: 2px solid CanvasText; outline-offset: 2px; }
+}
 
 .srOnly {
   position: absolute;

@@ -93,7 +93,7 @@ export function ThemedSelect({
       else if (optionBottom > visibleBottom) listbox.scrollTop = optionBottom - listbox.clientHeight;
     });
     return () => cancelAnimationFrame(frame);
-  }, [activeIndex, menuRef, open, viewportPositioned]);
+  }, [activeIndex, menuRef, open, viewportPositioned, viewportStyle.maxHeight]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
