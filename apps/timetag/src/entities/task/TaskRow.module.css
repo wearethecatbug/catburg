@@ -722,7 +722,7 @@ label.selectCheckbox {
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .content { grid-column: 3 / 5; }
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .time { grid-column: 3; }
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .play { grid-column: 4; }
-  .row:has(.orderControl):has(.primaryAction):not(.selecting) .actions { grid-column: 4 / 6; }
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) .actions { grid-column: 5; }
 
   .pin:not(.reminderButton) {
     display: none;
