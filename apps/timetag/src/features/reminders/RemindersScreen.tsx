@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { useTranslation } from 'react-i18next';
 import type { ReminderRecord, ScheduledReminderRecord } from '@/domain/reminder.contract';
 import { nextFutureOccurrence } from '@/domain/reminder.contract';
-import { TrashIcon } from '@/shared/icons';
+import { BellIcon, TrashIcon } from '@/shared/icons';
 import { reminderStatusText } from './reminder-editor.model';
 import { reminderText } from '@/features/language/reminderResources';
 import styles from './Reminders.module.css';
@@ -127,7 +127,8 @@ export function RemindersScreen({ reminders, actionError, taskTitle, taskIsActiv
       const showOccurrenceState = Boolean(record.snoozedUntil && Date.parse(record.snoozedUntil) > now)
         || (record.remote.state === 'active' && Date.parse(record.schedule.nextOccurrenceAt) <= now);
       return <li key={record.id} className={styles.card}>
-        <div><h3>{displayTitle}</h3><p><time dateTime={displayInstant}>{formatOccurrenceTime(displayInstant, now, i18n.resolvedLanguage ?? i18n.language, record.schedule.timeZone, text)}</time> · {record.schedule.timeZone} · {text.reminder[record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : record.schedule.cadence]}{record.taskId && <> · {taskTitle(record.taskId) ?? text.reminder.linkedTaskFallback}</>}</p>{showOccurrenceState && <p className={styles.deliveryState}>{occurrence.label}</p>}<p className={styles.status} role="status">{reminderStatusText(record, text.reminder)}</p></div>
+        <div className={styles.cardIcon} aria-hidden="true"><BellIcon size="sm" /></div>
+        <div className={styles.cardCopy}><h3>{displayTitle}</h3><p><time dateTime={displayInstant}>{formatOccurrenceTime(displayInstant, now, i18n.resolvedLanguage ?? i18n.language, record.schedule.timeZone, text)}</time> · {record.schedule.timeZone} · {text.reminder[record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : record.schedule.cadence]}{record.taskId && <> · {taskTitle(record.taskId) ?? text.reminder.linkedTaskFallback}</>}</p>{showOccurrenceState && <p className={styles.deliveryState}>{occurrence.label}</p>}<p className={styles.status} role="status">{reminderStatusText(record, text.reminder)}</p></div>
         <div className={styles.cardActions}>
           <label className={styles.toggle}><input type="checkbox" role="switch" checked={record.enabled} disabled={!taskActionAvailable} aria-label={`${record.enabled ? text.reminder.disable : text.reminder.enable}: ${displayTitle}`} onChange={(event) => onToggle(record, event.target.checked, event.currentTarget)} /><span>{record.enabled ? text.reminder.on : text.reminder.off}</span></label>
           <button className={styles.iconButton} type="button" aria-label={`${text.reminder.edit}: ${displayTitle}`} onClick={(event) => onEdit(record, event.currentTarget)} disabled={!editable}><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m4 16.5-.5 4 4-.5L19 8.5 15.5 5 4 16.5Z" /><path d="m13.5 7 3.5 3.5" /></svg></button>

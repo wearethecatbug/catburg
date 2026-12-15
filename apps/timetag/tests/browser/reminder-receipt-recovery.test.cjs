@@ -160,7 +160,7 @@ test('a deleted linked reminder stays canonical while Has reminders and No remin
 
     await page.getByRole('button', { name: 'Filter', exact: true }).click();
     const filters = page.getByRole('region', { name: 'Task filters', exact: true });
-    await filters.getByText('More filters', { exact: true }).click();
+    await filters.getByRole('button', { name: 'Show extra filters', exact: true }).click();
     const reminders = filters.getByRole('combobox', { name: 'Reminders', exact: true });
     await reminders.click();
     await filters.getByRole('option', { name: 'No reminders', exact: true }).click();
@@ -174,7 +174,7 @@ test('a deleted linked reminder stays canonical while Has reminders and No remin
     assert.equal((await readSnapshot()).reminders[0].deleted, true, 'reload keeps the cancelled tombstone in canonical storage');
     await page.getByRole('button', { name: 'Filter', exact: true }).click();
     const reloadedFilters = page.getByRole('region', { name: 'Task filters', exact: true });
-    await reloadedFilters.getByText('More filters', { exact: true }).click();
+    await reloadedFilters.getByRole('button', { name: 'Show extra filters', exact: true }).click();
     const reloadedReminders = reloadedFilters.getByRole('combobox', { name: 'Reminders', exact: true });
     await reloadedReminders.click();
     await reloadedFilters.getByRole('option', { name: 'No reminders', exact: true }).click();
