@@ -46,6 +46,54 @@ async function chooseMode(page, label) {
   await page.getByRole('menuitem', { name: label, exact: true }).click();
 }
 
+async function firstSvgPathData(locator) {
+  return locator.locator('svg[aria-hidden="true"]').first().locator('path').evaluateAll((paths) => paths.map((path) => path.getAttribute('d')));
+}
+
+test('composer mode glyphs stay visible on the selected trigger and preset actions keep their distinct arrows', async () => {
+  await withPage(async (page) => {
+    const title = page.getByRole('textbox', { name: 'Add task', exact: true });
+    const titleLabel = page.locator(`label[for="${await title.getAttribute('id')}"]`);
+    assert.equal(await titleLabel.count(), 1, 'the decorative title plus remains associated with the task-title input');
+    assert.deepEqual(await firstSvgPathData(titleLabel), ['M12 4v16m8-8H4'], 'the associated title label exposes the preserved plus SVG');
+
+    const options = page.getByLabel('Show options', { exact: true });
+    const optionsIcon = options.locator('svg[aria-hidden="true"]');
+    assert.equal(await optionsIcon.getAttribute('viewBox'), '0 0 16 16', 'Options keeps its compact sliders viewBox');
+    assert.deepEqual(await firstSvgPathData(options), ['M2 3.5h2m3 0h7M2 8h6m3 0h3M2 12.5h3m3 0h6'], 'Options uses the clean three-rail sliders path');
+    assert.equal(await optionsIcon.locator('circle').count(), 3, 'Options retains one slider thumb per rail');
+
+    const modeTrigger = page.locator('#task-mode-btn');
+    const modes = [
+      ['Timer', 'M6 3.5h12M6 20.5h12M7 3.5v3.3c0 1.9 1.7 3.2 5 5.2-3.3 2-5 3.3-5 5.2v3.3M17 3.5v3.3c0 1.9-1.7 3.2-5 5.2 3.3 2 5 3.3 5 5.2v3.3'],
+      ['Pomodoro', 'M8.2 6.4C5 7 3 9.6 3 13c0 4.5 3.8 8 9 8s9-3.5 9-8c0-3.4-2-6-5.2-6.6M12 2.5v4M7.8 4.5 12 6.7l4.2-2.2M8.3 9.3 12 6.7l3.7 2.6'],
+      ['Deadline', 'M7.5 3v4M16.5 3v4M3.5 10h17M8 14h2M14 14h2M8 17.5h2'],
+      ['Reminder', 'M5 17c1.1-1.4 1.5-3.2 1.5-5.2V10a5.5 5.5 0 0 1 11 0v1.8c0 2 .4 3.8 1.5 5.2ZM9.5 20a2.8 2.8 0 0 0 5 0M12 2.5v2'],
+    ];
+
+    for (const [label, glyphPath] of modes) {
+      await modeTrigger.click();
+      const item = page.getByRole('menuitem', { name: label, exact: true });
+      assert.ok((await firstSvgPathData(item)).includes(glyphPath), `${label} keeps its restored glyph in the mode menu`);
+      await item.click();
+      assert.ok((await firstSvgPathData(modeTrigger)).includes(glyphPath), `${label} keeps the same leading glyph after selection`);
+    }
+
+    await modeTrigger.click();
+    await page.getByRole('menuitem', { name: 'Timer', exact: true }).click();
+    const duration = page.getByRole('button', { name: /^Change timer duration/ });
+    await duration.click();
+    const popup = page.locator('[role="dialog"], dialog[open]').filter({
+      has: page.getByRole('heading', { name: 'Set timer duration', exact: true }),
+    });
+    await popup.waitFor();
+    const customDuration = popup.getByRole('button', { name: 'Enter a duration…', exact: true });
+    const managePresets = popup.getByRole('button', { name: 'Manage quick durations', exact: true });
+    assert.deepEqual(await firstSvgPathData(customDuration), ['m9 18 6-6-6-6'], 'Enter a duration uses a right chevron SVG, not a text glyph');
+    assert.deepEqual(await firstSvgPathData(managePresets), ['M5 19 19 5m-7 0h7v7'], 'Manage quick durations uses the diagonal up-right SVG');
+  });
+});
+
 test('Timer starts compact, a custom duration is explicit, and Manage quick durations returns to the real launcher with the draft retained', async () => {
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 740 }]) {
     await withPage(async (page) => {

@@ -176,6 +176,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 0.5rem;
   width: 100%;
   min-height: 2.25rem;
   padding: 0.25rem 0;
@@ -188,6 +189,12 @@
   text-align: left;
   text-decoration: underline;
   text-underline-offset: 0.2em;
+}
+
+.customLink > .presetActionIcon,
+.managePresets > .presetActionIcon {
+  width: 15px;
+  height: 15px;
 }
 
 .customLink:hover,
@@ -268,6 +275,10 @@
     min-height: 2.75rem;
     font-size: 1rem;
   }
+}
+
+@container timetag-composer (max-width: 360px) {
+  .compactTrigger { gap: 0.1875rem; padding-inline: 0.25rem; }
 }
 
 .compactTrigger {

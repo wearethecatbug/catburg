@@ -205,11 +205,11 @@ export function SquareDashedMousePointerIcon(props: IconProps) {
 
 export function SlidersIcon(props: IconProps) {
   return (
-    <IconBase {...props}>
-      <path strokeLinecap="round" strokeWidth={1.7} d="M4 6h16M4 12h16M4 18h16" />
-      <circle cx="9" cy="6" r="1.5" strokeWidth={1.7} />
-      <circle cx="15" cy="12" r="1.5" strokeWidth={1.7} />
-      <circle cx="11" cy="18" r="1.5" strokeWidth={1.7} />
+    <IconBase {...props} viewBox="0 0 16 16">
+      <path strokeLinecap="round" strokeWidth={1.5} d="M2 3.5h2m3 0h7M2 8h6m3 0h3M2 12.5h3m3 0h6" />
+      <circle cx="5.5" cy="3.5" r="1.25" strokeWidth={1.5} />
+      <circle cx="9.5" cy="8" r="1.25" strokeWidth={1.5} />
+      <circle cx="6.5" cy="12.5" r="1.25" strokeWidth={1.5} />
     </IconBase>
   );
 }
