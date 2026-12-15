@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
+import { useMenuPlacement } from './useMenuPlacement';
 
 export interface ThemedSelectOption {
   value: string;
@@ -17,6 +18,8 @@ export interface ThemedSelectProps {
   onValueChange: (value: string) => void;
   disabled?: boolean;
   className?: string;
+  /** Opt in only listboxes that need viewport-aware fixed placement. */
+  viewportPositioned?: boolean;
 }
 
 /**
@@ -31,12 +34,13 @@ export function ThemedSelect({
   onValueChange,
   disabled = false,
   className = '',
+  viewportPositioned = false,
 }: ThemedSelectProps) {
   const [open, setOpen] = useState(false);
   const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));
   const [activeIndex, setActiveIndex] = useState(selectedIndex);
-  const buttonRef = useRef<HTMLButtonElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const { triggerRef: buttonRef, menuRef, style: viewportStyle } = useMenuPlacement(open && viewportPositioned);
   const listboxId = useId();
   const optionIdPrefix = useId();
   const selected = options[selectedIndex];
@@ -67,11 +71,29 @@ export function ThemedSelect({
   useEffect(() => {
     if (!open) return;
     const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) close();
+      if (!rootRef.current?.contains(event.target as Node) && !menuRef.current?.contains(event.target as Node)) close();
     };
     document.addEventListener('pointerdown', closeOnOutsidePointer);
     return () => document.removeEventListener('pointerdown', closeOnOutsidePointer);
-  }, [open]);
+  }, [menuRef, open]);
+
+  useEffect(() => {
+    if (!open || !viewportPositioned) return;
+    const frame = requestAnimationFrame(() => {
+      const listbox = menuRef.current;
+      const activeOption = listbox?.querySelector<HTMLElement>('[data-active="true"]');
+      if (!listbox || !activeOption) return;
+
+      const optionTop = activeOption.offsetTop;
+      const optionBottom = optionTop + activeOption.offsetHeight;
+      const visibleTop = listbox.scrollTop;
+      const visibleBottom = visibleTop + listbox.clientHeight;
+
+      if (optionTop < visibleTop) listbox.scrollTop = optionTop;
+      else if (optionBottom > visibleBottom) listbox.scrollTop = optionBottom - listbox.clientHeight;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeIndex, menuRef, open, viewportPositioned]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
@@ -128,7 +150,14 @@ export function ThemedSelect({
       </button>
       <span className="timetag-value-select-status" aria-live="polite">{open ? `${ariaLabel}: ${active?.label ?? ''}` : `${ariaLabel}: ${selected?.label ?? ''}`}</span>
       {open && (
-        <div id={listboxId} className="timetag-value-select-list" role="listbox" aria-label={ariaLabel}>
+        <div
+          ref={menuRef}
+          id={listboxId}
+          className="timetag-value-select-list"
+          role="listbox"
+          aria-label={ariaLabel}
+          style={viewportPositioned ? { inset: 'auto', ...viewportStyle } : undefined}
+        >
           {options.map((option, index) => (
             <button
               key={option.value}

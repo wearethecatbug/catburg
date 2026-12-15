@@ -38,6 +38,36 @@
   justify-content: center;
 }
 
+.toggleLabel input {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 2.25rem;
+  height: 1.375rem;
+  margin: 0;
+  border: 1px solid var(--tt-line);
+  border-radius: 999px;
+  background: var(--tt-track);
+  cursor: pointer;
+}
+
+.toggleLabel input::after {
+  position: absolute;
+  top: .1875rem;
+  left: .1875rem;
+  width: .875rem;
+  height: .875rem;
+  border-radius: 50%;
+  background: var(--tt-surface);
+  content: '';
+  transition: transform var(--tt-motion);
+}
+
+.toggleLabel input:checked { border-color: var(--tt-accent); background: var(--tt-accent); }
+.toggleLabel input:checked::after { transform: translateX(.875rem); background: var(--tt-on-accent); }
+.toggleLabel input:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
+.toggleLabel input:disabled { cursor: not-allowed; opacity: .58; }
+
 .srOnly {
   position: absolute;
   width: 1px;
