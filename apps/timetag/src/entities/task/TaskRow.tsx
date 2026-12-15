@@ -9,7 +9,7 @@ import {
   DropdownItem,
   Checkbox,
   CheckIcon,
-  MoreVerticalIcon,
+  IconBase,
   PinIcon,
   RestartIcon,
   ArchiveIcon,
@@ -333,7 +333,11 @@ export function TaskRow({
         <Dropdown
             trigger={
               <span className={styles.overflowTrigger}>
-            <MoreVerticalIcon size="sm" aria-hidden />
+            <IconBase size="sm" aria-hidden>
+              <circle cx="5" cy="12" r="1" strokeWidth={1.6} />
+              <circle cx="12" cy="12" r="1" strokeWidth={1.6} />
+              <circle cx="19" cy="12" r="1" strokeWidth={1.6} />
+            </IconBase>
             <span className="sr-only">{t('plannerText.taskOptions')}</span>
           </span>
             }

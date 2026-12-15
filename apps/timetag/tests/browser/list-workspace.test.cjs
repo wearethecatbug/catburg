@@ -30,6 +30,31 @@ async function addTask(page, title) {
   return page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
 }
 
+async function pinTask(page, title) {
+  const row = await addTask(page, title);
+  await row.getByRole('button', { name: 'Task options', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Pin task', exact: true }).click();
+  await page.getByRole('button', { name: /^Pinned · 1$/ }).click();
+  const pinned = page.locator('#timetag-pinned-panel');
+  await pinned.waitFor();
+  return pinned;
+}
+
+function paintedStyle(element) {
+  const style = getComputedStyle(element);
+  return [style.backgroundColor, style.borderColor, style.color, style.boxShadow, style.opacity].join('|');
+}
+
+async function waitForPaint(page, locator, expected, changed) {
+  const deadline = Date.now() + 1000;
+  while (Date.now() < deadline) {
+    const current = await locator.evaluate(paintedStyle);
+    if ((changed && current !== expected) || (!changed && current === expected)) return current;
+    await page.waitForTimeout(25);
+  }
+  assert.fail(changed ? 'hover paint did not differ from neutral paint' : 'pointer leave did not restore neutral paint');
+}
+
 test('full-row workspace creation selects the new workspace and composer Options retains it for the created task', async () => {
   await withPage(async page => {
     const tablist = page.getByRole('tablist', { name: 'Lists', exact: true });
@@ -139,4 +164,57 @@ test('filtering away an inline reminder retains its dirty draft until explicit C
     await assert.doesNotReject(visibleEditor.waitFor(), 'after an explicit discard, a different visible task can open its editor');
     assert.equal(await visibleEditor.getByLabel('What would you like to remember?', { exact: true }).inputValue(), 'Reminder next task', 'a different task starts from its own task-derived reminder title, without leaking A’s draft');
   });
+});
+
+test('Task options uses a horizontal ellipsis and retains its keyboard menu contract at narrow and desktop widths', async () => {
+  for (const width of [373, 1136]) {
+    await withPage(async page => {
+      const title = `Ellipsis ${width}`;
+      const row = await addTask(page, title);
+      const options = row.getByRole('button', { name: 'Task options', exact: true });
+      const glyph = options.locator('svg');
+      const bounds = await glyph.evaluate((element) => {
+        const { width: paintedWidth, height: paintedHeight } = element.getBBox();
+        return { paintedWidth, paintedHeight };
+      });
+      assert.ok(bounds.paintedWidth > 0 && bounds.paintedHeight > 0, 'Task options exposes a painted SVG glyph');
+      assert.ok(bounds.paintedWidth > bounds.paintedHeight, 'Task options uses a horizontal rather than vertical ellipsis glyph');
+
+      await options.focus();
+      await page.keyboard.press('Enter');
+      const menu = page.getByRole('menu');
+      await menu.waitFor({ state: 'visible' });
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden' });
+      await page.waitForFunction((element) => document.activeElement === element, await options.elementHandle());
+      assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'Escape returns focus to Task options');
+    }, { width, height: 800 });
+  }
+});
+
+test('pinned Start gives visible hover feedback without mutating the timer and restores its neutral state', async () => {
+  await withPage(async page => {
+    const pinned = await pinTask(page, 'Pinned hover task');
+    const primary = pinned.getByRole('button', { name: /^(Start|Pause)$/ });
+    await primary.waitFor();
+    if (await primary.getByText('Pause', { exact: true }).count()) {
+      await primary.click();
+    }
+    const start = pinned.getByRole('button', { name: 'Start', exact: true });
+    await start.waitFor();
+    assert.equal(await start.isEnabled(), true, 'the pinned primary Start control is enabled');
+    await page.mouse.move(0, 0);
+    await page.waitForFunction((element) => !element.matches(':hover'), await start.elementHandle());
+    const neutral = await start.evaluate(paintedStyle);
+    await start.hover();
+    await page.waitForFunction((element) => element.matches(':hover'), await start.elementHandle());
+    const hovered = await waitForPaint(page, start, neutral, true);
+    assert.notEqual(hovered, neutral, 'hover supplies visible theme-aware feedback rather than silently retaining the neutral paint');
+    assert.equal(await start.getByText('Start', { exact: true }).count(), 1, 'hover does not change the primary action to Pause');
+
+    await page.mouse.move(0, 0);
+    await page.waitForFunction((element) => !element.matches(':hover'), await start.elementHandle());
+    assert.equal(await waitForPaint(page, start, neutral, false), neutral, 'pointer leave restores the neutral Start paint');
+    assert.equal(await start.isEnabled(), true, 'hover does not disable the primary Start control');
+  }, { width: 1136, height: 800 });
 });

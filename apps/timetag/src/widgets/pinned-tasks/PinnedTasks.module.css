@@ -259,6 +259,10 @@
     background: var(--tt-hover);
     color: var(--tt-accent);
   }
+  .primary:not(:disabled):hover {
+    border-color: var(--tt-button-accent-hover);
+    background: var(--tt-button-accent-hover);
+  }
   .secondary:hover {
     border-color: color-mix(in srgb, var(--tt-accent) 34%, var(--tt-line));
     background: var(--tt-selection-bg);
