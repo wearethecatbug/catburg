@@ -31,7 +31,7 @@ import { useThemePreference } from '@/features/theme';
 import { useTimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { getActivePlannerGenerationStrict } from '@/features/data/planner-storage';
 import { PinnedTasks, type PinChange, type PinnedTaskController, usePinnedTasks } from '@/widgets/pinned-tasks';
-import { IconBase, PanelTopIcon, SquareDashedMousePointerIcon } from '@/shared/icons';
+import { IconBase, SquareDashedMousePointerIcon } from '@/shared/icons';
 import { reminderText } from '@/features/language/reminderResources';
 import { rebaseReminderEditorSave, sameReminderScheduleIntent } from '@/features/reminders/reminder-editor.model';
 import styles from './TaskListWidget.module.css';
@@ -43,6 +43,14 @@ function TasksNavigationGlyph() {
 
 function RemindersNavigationGlyph() {
   return <IconBase size="sm" aria-hidden><path d="M5 17c1.1-1.4 1.5-3.2 1.5-5.2V10a5.5 5.5 0 0 1 11 0v1.8c0 2 .4 3.8 1.5 5.2ZM9.5 20a2.8 2.8 0 0 0 5 0M12 2.5v2" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} /></IconBase>;
+}
+
+function PinnedPanelGlyph({ expanded }: { expanded: boolean }) {
+  return (
+    <IconBase size="xs" aria-hidden data-expanded={expanded || undefined}>
+      <path d="m7 9.5 5 5 5-5" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} />
+    </IconBase>
+  );
 }
 
 /**
@@ -847,23 +855,6 @@ export function TaskListWidget() {
                   {t('toolbar.select')}
                 </button>
               </div>
-              <div className={`${styles.pinned} timetag-pinned-toggle-wrap`}>
-                  <button
-                    ref={pinnedToggleRef}
-                    type="button"
-                    className="timetag-pinned-toggle"
-                    aria-expanded={!pinnedTasks.collapsed}
-                    aria-controls="timetag-pinned-panel"
-                    aria-describedby="timetag-pinned-toggle-tip"
-                    onClick={togglePinnedPanel}
-                  >
-                    <PanelTopIcon size="xs" aria-hidden />
-                    <span>{t('toolbar.pinned')} · {pinnedTasks.pinnedTasks.length}</span>
-                  </button>
-                  <Tooltip anchorRef={pinnedToggleRef} id="timetag-pinned-toggle-tip" placement="bottom">
-                    {t('toolbar.showOrHidePinned')}
-                  </Tooltip>
-                </div>
               {state.filter.approachingRed.enabled && (
                 <Chip onRemove={disableApproachingRed} className="timetag-filter-chip">
                   AR {state.filter.approachingRed.windowMinutes}m
@@ -910,6 +901,22 @@ export function TaskListWidget() {
               onToggleStatus={handlePinnedStatus}
               onResetTimer={resetTimer}
               pinnedToggleRef={pinnedToggleRef}
+              disclosure={<div className={`${styles.pinned} timetag-pinned-toggle-wrap`}>
+                <button
+                  ref={pinnedToggleRef}
+                  type="button"
+                  className="timetag-pinned-toggle"
+                  aria-label={`${t('toolbar.pinned')} · ${pinnedTasks.pinnedTasks.length}`}
+                  aria-expanded={!pinnedTasks.collapsed}
+                  aria-controls="timetag-pinned-content"
+                  aria-describedby="timetag-pinned-toggle-tip"
+                  onClick={togglePinnedPanel}
+                >
+                  <PinnedPanelGlyph expanded={!pinnedTasks.collapsed} />
+                  <span>{t('toolbar.pinned')}</span><span aria-hidden="true"> · </span><span>{pinnedTasks.pinnedTasks.length}</span>
+                </button>
+                <Tooltip anchorRef={pinnedToggleRef} id="timetag-pinned-toggle-tip">{t('toolbar.showOrHidePinned')}</Tooltip>
+              </div>}
             />
 
             {/* Task List */}

@@ -136,14 +136,26 @@ test('closing or saving a composer reminder restores the focused task control wi
 });
 
 test('global reminder and task bell both expose the same inline editor and retain their distinct linkage', async () => {
-  for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 740 }]) {
+  for (const scenario of [
+    { viewport: { width: 1280, height: 800 }, compactSheet: false },
+    { viewport: { width: 320, height: 740 }, compactSheet: true },
+  ]) {
     await withPage(async (page) => {
       const taskTitle = page.getByRole('textbox', { name: 'Add task', exact: true });
       await taskTitle.fill('Linked reminder task');
       await page.getByRole('button', { name: 'Add task', exact: true }).click();
       const row = page.getByText('Linked reminder task', { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
       const bell = row.getByRole('button', { name: 'New reminder', exact: true });
-      await bell.click();
+      let opener = bell;
+      if (scenario.compactSheet) {
+        assert.equal(await bell.count(), 0, 'the compact row does not retain a hidden duplicate reminder bell');
+        opener = row.getByRole('button', { name: 'Task options', exact: true });
+        await opener.click();
+        const sheet = page.getByRole('dialog', { name: 'Task actions', exact: true });
+        await sheet.getByRole('button', { name: 'New reminder', exact: true }).click();
+      } else {
+        await bell.click();
+      }
       // The persistent list owns the editor as a sibling row so that a dirty
       // draft survives filtering its task out. It remains one visible inline
       // form, never a global modal.
@@ -175,7 +187,7 @@ test('global reminder and task bell both expose the same inline editor and retai
       await page.waitForFunction((element) => document.activeElement === element, await create.elementHandle());
       assert.equal(await create.evaluate((element) => document.activeElement === element), true, 'cancel from the global inline editor restores focus to New reminder');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'inline reminder controls do not create horizontal overflow');
-    }, { viewport });
+    }, { viewport: scenario.viewport });
   }
 });
 

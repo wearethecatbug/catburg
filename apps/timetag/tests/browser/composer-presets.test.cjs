@@ -117,6 +117,33 @@ test('Russian compact duration keeps 30 мин readable without horizontal overf
   }, { viewport: { width: 320, height: 740 }, language: 'ru' });
 });
 
+test('the 637px composer uses one perimeter focus outline for its title and retains a visible action focus indicator', async () => {
+  await withPage(async (page) => {
+    const title = page.getByRole('textbox', { name: 'Add task', exact: true });
+    const composer = title.locator('xpath=ancestor::form[1]');
+    const focusPaint = async (locator) => locator.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        outline: `${style.outlineStyle}|${style.outlineWidth}|${style.outlineColor}|${style.outlineOffset}`,
+        shadow: style.boxShadow,
+      };
+    });
+    const isVisiblePaint = (paint) => !paint.outline.startsWith('none|') || paint.shadow !== 'none';
+
+    await title.click();
+    assert.equal(await title.evaluate((element) => document.activeElement === element), true, 'clicking the title gives the real title control focus');
+    const [composerFocus, titleFocus] = await Promise.all([focusPaint(composer), focusPaint(title)]);
+    assert.equal(isVisiblePaint(composerFocus), true, 'title focus draws one visible outline on the composer perimeter');
+    assert.equal(isVisiblePaint(titleFocus), false, 'the title textbox does not add a second nested outline');
+
+    await page.keyboard.press('Tab');
+    const nextAction = page.locator(':focus');
+    assert.equal(await nextAction.count(), 1, 'Tab leaves the title for one concrete next composer action');
+    assert.equal(await nextAction.evaluate((element) => element === document.activeElement), true, 'the next composer action receives real keyboard focus');
+    assert.equal(isVisiblePaint(await focusPaint(nextAction)), true, 'the next composer action retains its own visible keyboard-focus indicator');
+  }, { viewport: { width: 637, height: 820 } });
+});
+
 test('Timer starts compact, a custom duration is explicit, and Manage quick durations returns to the real launcher with the draft retained', async () => {
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 740 }]) {
     await withPage(async (page) => {

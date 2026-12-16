@@ -12,8 +12,12 @@
 
 .pinned {
   flex: 0 0 auto;
-  margin-inline-start: auto;
+  margin-inline-start: 0;
 }
+
+.pinned :global(.timetag-pinned-toggle) svg { width: .875rem; height: .875rem; }
+.pinned :global(.timetag-pinned-toggle[aria-expanded='false']) svg { transform: rotate(-90deg); }
+.pinned :global(.timetag-pinned-toggle):focus-visible { outline: 2px solid var(--tt-focus) !important; outline-offset: 2px; }
 
 .scope[data-reminders-view] :global(.timetag-content) {
   background: var(--tt-bg);
@@ -210,7 +214,6 @@
   .scope :global(.timetag-status-filter) { flex: 1 1 0; justify-content: center; min-height: 2.5rem; }
   .scope :global(.timetag-task-toolbar) { gap: .625rem; }
   .scope :global(.timetag-task-toolbar-search) { flex-basis: 100%; max-width: none; }
-  .scope :global(.timetag-task-toolbar > .timetag-pinned-toggle-wrap) { margin-inline-start: auto; }
   .scope :global(.timetag-workspace-adding) { grid-template-columns: minmax(0, 1fr) auto auto; }
   .scope :global(.timetag-workspace) {
     box-sizing: border-box;

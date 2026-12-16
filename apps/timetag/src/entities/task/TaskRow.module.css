@@ -1035,7 +1035,10 @@ label.selectCheckbox {
   .mobileActionsButton {
     display: grid;
     width: 44px;
-    height: 32px;
+    /* The ellipsis is the only route to task actions in this compact card.
+       Keep the visual three-dot control compact while retaining a full
+       touch target. */
+    height: 44px;
     place-items: center;
     border-radius: 0.5rem;
     color: var(--tt-muted);

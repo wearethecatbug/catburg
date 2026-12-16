@@ -140,7 +140,7 @@ test('localized peer sections preserve the selected list and status while task-o
 });
 
 test('task reminder bell distinguishes no record from linked schedules and selects only the earliest real delivery', async () => {
-  for (const [language, viewport] of [['en', { width: 1280, height: 800 }], ['ru', { width: 390, height: 740 }]]) {
+  for (const [language, viewport] of [['en', { width: 1280, height: 800 }], ['ru', { width: 611, height: 740 }]]) {
     await withPage(async (page) => {
       const text = copy(language);
       const scheduledRow = row(page, 'Schedule evidence task');

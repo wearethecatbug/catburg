@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import type { Task } from "@/domain/task.types";
 import { getActivePomodoroConfig, getDeadlineRemainingSec } from "@/domain/timer.logic";
 import { getReadableWorkspaceLabel, getTaskClock, type TaskClockFormatters } from "@/entities/task/taskTime";
@@ -11,13 +11,24 @@ import {
   CheckIcon,
   ChevronDownIcon,
   PauseIcon,
-  PinIcon,
   PlayIcon,
   RestartIcon,
+  IconBase,
+  type IconProps,
 } from "@/shared/icons";
 import styles from "./PinnedTasks.module.css";
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
+
+function PinnedGlyph({ kind, ...props }: IconProps & { kind: 'left' | 'right' | 'unpin' }) {
+  return (
+    <IconBase {...props}>
+      {kind === 'left' && <path d="m15 18-6-6 6-6" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} />}
+      {kind === 'right' && <path d="m9 18 6-6-6-6" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} />}
+      {kind === 'unpin' && <><g transform="rotate(35 12 12)"><path d="M15.5 5.5v-2h-7M14.25 6.75v4l3.25 3.5v1.25h-3M9.75 9v1.75l-3.25 3.5v1.25H10M12 17.5v4" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} /></g><path d="m3.5 3.5 17 17" strokeLinecap="round" strokeWidth={1.8} /></>}
+    </IconBase>
+  );
+}
 
 export interface PinChange {
   id: string;
@@ -259,6 +270,7 @@ interface PinnedTasksProps {
   onToggleStatus: (id: string) => void;
   onResetTimer: (id: string) => void;
   pinnedToggleRef: RefObject<HTMLButtonElement | null>;
+  disclosure: ReactNode;
 }
 function detail(task: Task, t: TFunction): string {
   if (task.timerMode === "deadline") return t('task.untilDeadline');
@@ -291,6 +303,7 @@ export function PinnedTasks({
   onToggleStatus,
   onResetTimer,
   pinnedToggleRef,
+  disclosure,
 }: PinnedTasksProps) {
   const { workspaceEntries } = useTasks();
   const { t, i18n } = useTranslation();
@@ -356,11 +369,11 @@ export function PinnedTasks({
   return (
     <section
       id="timetag-pinned-panel"
-      className={`${styles.slot} timetag-pinned-slot`}
+      className={`${styles.slot} timetag-pinned-slot${selectedTask ? '' : ` ${styles.emptySlot}`}`}
       aria-label={t('toolbar.pinned', { count: pinnedTasks.length })}
-      hidden={collapsed}
     >
       <div className={styles.header}>
+        {disclosure}
         {selectedTask && (
           <div className={styles.headerActions}>
             <div
@@ -374,7 +387,7 @@ export function PinnedTasks({
                 disabled={pinnedTasks.length <= 1}
                 onClick={() => controller.move(-1)}
               >
-                ‹
+                <PinnedGlyph kind="left" size="sm" aria-hidden />
               </button>
               <span aria-live="polite">
                 {t('pinned.position', { current: selectedIndex + 1, total: pinnedTasks.length })}
@@ -385,7 +398,7 @@ export function PinnedTasks({
                 disabled={pinnedTasks.length <= 1}
                 onClick={() => controller.move(1)}
               >
-                ›
+                <PinnedGlyph kind="right" size="sm" aria-hidden />
               </button>
             </div>
             <button
@@ -394,15 +407,15 @@ export function PinnedTasks({
               aria-label={t('plannerText.unpinTask', { title: selectedTask.title })}
               onClick={handleUnpin}
             >
-              <PinIcon size="sm" slashed aria-hidden />
+              <PinnedGlyph kind="unpin" size="sm" aria-hidden />
               <span className={styles.unpinLabel}>{t('plannerText.unpin')}</span>
             </button>
           </div>
         )}
       </div>
-        <div className={styles.body}>
+        <div id="timetag-pinned-content" className={selectedTask ? styles.body : styles.empty} hidden={collapsed}>
           {!selectedTask ? (
-            <div className={styles.empty} role="status">
+            <div role="status">
               <strong>{t('plannerText.noPinned')}</strong>
               <p>{t('plannerText.pinHelp')}</p>
             </div>
