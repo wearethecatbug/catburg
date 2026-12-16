@@ -505,6 +505,7 @@ test('keyboard Account keeps the signed-out action usable while a fresh ready se
     await page.route('**/api/account/current', async (route) => {
       currentCalls += 1;
       if (currentCalls === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 75));
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
         return;
       }
@@ -522,6 +523,7 @@ test('keyboard Account keeps the signed-out action usable while a fresh ready se
     const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
     const menu = page.getByRole('menu', { name: 'Account', exact: true });
     await assert.doesNotReject(launcher.waitFor());
+    await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
     assert.equal(currentCalls, 1, 'the header initially receives the signed-out account state');
 
     const viewport = page.viewportSize();
