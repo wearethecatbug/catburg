@@ -121,6 +121,9 @@
   margin-top: 0.25rem;
 }
 
+.body[hidden],
+.empty[hidden] { display: none; }
+
 .slot.emptySlot {
   margin-top: 0;
   padding: 0;
