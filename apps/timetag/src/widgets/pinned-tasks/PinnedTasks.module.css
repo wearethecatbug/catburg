@@ -28,11 +28,12 @@
   gap: .5rem;
   min-width: 0;
 }
-.header :global(.timetag-pinned-toggle) { min-height: 2.75rem; }
 .header :global(.timetag-pinned-toggle) {
+  min-height: 2.75rem;
   gap: .3125rem;
   border: 0;
-  padding-inline: 0;
+  border-radius: .5rem;
+  padding-inline: .375rem;
   background: transparent;
   color: var(--tt-text);
   font-size: .8125rem;
@@ -41,6 +42,10 @@
 .header :global(.timetag-pinned-toggle)::before,
 .header :global(.timetag-pinned-toggle)::after { display: none; }
 .header :global(.timetag-pinned-toggle) svg { width: .875rem; height: .875rem; }
+@media (hover: hover) {
+  .header :global(.timetag-pinned-toggle:hover) { background: var(--tt-planner-hover); }
+}
+.header :global(.timetag-pinned-toggle:active) { background: var(--tt-soft); }
 .count,
 .navigation span,
 .meta,

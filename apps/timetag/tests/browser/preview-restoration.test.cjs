@@ -183,12 +183,16 @@ test('the 970px Pinned header keeps disclosure, navigation and unpin integrated 
 
     const disclosure = page.getByRole('button', { name: /^Pinned · 2$/ });
     await disclosure.waitFor();
-    await disclosure.click();
+    if (await disclosure.getAttribute('aria-expanded') === 'true') await disclosure.click();
+    assert.equal(await disclosure.getAttribute('aria-expanded'), 'false', 'the Pinned disclosure is explicitly collapsed before checking its integrated header');
     const previous = page.getByRole('button', { name: 'Previous pinned task', exact: true });
     const next = page.getByRole('button', { name: 'Next pinned task', exact: true });
-    const unpin = page.getByRole('button', { name: /^Unpin / });
+    const unpin = page.getByRole('region', { name: 'Pinned', exact: true }).getByRole('button', { name: /^Unpin / });
     await Promise.all([previous.waitFor(), next.waitFor(), unpin.waitFor()]);
-    assert.equal(await page.getByText('Second integrated pin', { exact: true }).isVisible(), false, 'collapsing Pinned hides only its card body');
+    const contentId = await disclosure.getAttribute('aria-controls');
+    assert.ok(contentId, 'Pinned disclosure identifies the card body it controls');
+    const pinnedContent = page.locator(`#${contentId}`);
+    assert.equal(await pinnedContent.isVisible(), false, 'collapsing Pinned hides only its card body, not the matching task-list row');
 
     const [disclosureBox, previousBox, nextBox, unpinBox] = await Promise.all([box(disclosure), box(previous), box(next), box(unpin)]);
     for (const controlBox of [previousBox, nextBox, unpinBox]) {
