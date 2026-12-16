@@ -133,8 +133,10 @@ test('filter applies immediately, exposes count and close separately, while sear
 
     const row = page.getByText('Duration list task', { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
     await row.getByRole('button', { name: 'Task options', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Pin task', exact: true }).click();
-    await page.getByRole('button', { name: /^Pinned · 1$/ }).click();
+    const sheet = page.getByRole('dialog', { name: 'Task actions', exact: true });
+    await sheet.getByRole('button', { name: 'Pin task', exact: true }).click();
+    const pinnedToggle = page.getByRole('button', { name: /^Pinned · 1$/ });
+    if (await pinnedToggle.getAttribute('aria-expanded') === 'false') await pinnedToggle.click();
     const pinned = page.locator('#timetag-pinned-panel');
     await pinned.waitFor();
     assert.match(await pinned.textContent(), /Duration list task/);
@@ -179,7 +181,7 @@ test('filtering away an inline reminder retains its dirty draft until explicit C
   });
 });
 
-test('Task options uses a horizontal ellipsis and retains its keyboard menu contract at narrow and desktop widths', async () => {
+test('Task options uses a horizontal ellipsis and retains keyboard access through its compact sheet and desktop menu', async () => {
   for (const width of [373, 1136]) {
     await withPage(async page => {
       const title = `Ellipsis ${width}`;
@@ -195,12 +197,14 @@ test('Task options uses a horizontal ellipsis and retains its keyboard menu cont
 
       await options.focus();
       await page.keyboard.press('Enter');
-      const menu = page.getByRole('menu');
-      await menu.waitFor({ state: 'visible' });
+      const overlay = width <= 480
+        ? page.getByRole('dialog', { name: 'Task actions', exact: true })
+        : page.getByRole('menu');
+      await overlay.waitFor({ state: 'visible' });
       await page.keyboard.press('Escape');
-      await menu.waitFor({ state: 'hidden' });
+      await overlay.waitFor({ state: 'hidden' });
       await page.waitForFunction((element) => document.activeElement === element, await options.elementHandle());
-      assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'Escape returns focus to Task options');
+      assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'Escape returns focus to Task options from its ' + (width <= 480 ? 'compact action sheet' : 'desktop menu'));
     }, { width, height: 800 });
   }
 });

@@ -189,7 +189,7 @@ label.selectCheckbox {
     width: 9px;
     height: 9px;
     border-radius: 2px;
-    background: var(--tt-soft);
+    background: color-mix(in srgb, var(--tt-accent) 48%, var(--tt-soft));
     content: '';
     pointer-events: none;
     transform: translate(-50%, -50%);
@@ -728,7 +728,7 @@ label.selectCheckbox {
      the narrow anchored menu pattern by reserving two full targets for the
      reminder and overflow actions, rather than treating Complete as the old
      inactive-status branch. */
-  @media (min-width: 361px) {
+  @media (width > 540px) {
   .row:has(.primaryAction):has(.doneAction):not(.selecting) {
     grid-template-columns: 20px minmax(0, 1fr) 44px 44px 88px;
   }
@@ -872,13 +872,59 @@ label.selectCheckbox {
   outline-offset: 2px;
 }
 
+.primaryAction .doneAction:not(:disabled):active {
+  border-color: var(--tt-accent-active);
+  background: color-mix(in srgb, var(--tt-accent) 24%, var(--tt-soft));
+  color: var(--tt-accent-active);
+}
+
+/* Keep Start, Pause and Restart feedback owned by their task row. The states
+   consume shared theme tokens, while hover stays off coarse pointers. */
+.play :global(button[data-timer-action]) {
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.play :global(button[data-timer-action]):focus-visible {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .play :global(button[data-timer-action]:not(:disabled):not([data-running='true']):hover) {
+    border-color: var(--tt-accent);
+    background: color-mix(in srgb, var(--tt-accent) 16%, var(--tt-surface));
+    color: var(--tt-accent-active);
+  }
+
+  .play :global(button[data-timer-action][data-running='true']:not(:disabled):hover) {
+    border-color: var(--tt-accent-active);
+    background: var(--tt-accent-active);
+  }
+}
+
+.play :global(button[data-timer-action]:not(:disabled):active) {
+  transform: translateY(1px);
+}
+
+.play :global(button[data-timer-action]:not(:disabled):not([data-running='true']):active) {
+  border-color: var(--tt-accent-active);
+  background: color-mix(in srgb, var(--tt-accent) 28%, var(--tt-surface));
+  color: var(--tt-accent-active);
+}
+
+.play :global(button[data-timer-action][data-running='true']:not(:disabled):active) {
+  border-color: var(--tt-button-accent);
+  background: var(--tt-button-accent);
+}
+
 .desktopMenu { display: contents; }
 .mobileActionsButton { display: none; }
 
-/* The compact card follows the approved 320–360 layout: time on the left,
-   task identity in the centre, and the primary timer/options targets on the
-   right. Non-selection lifecycle actions remain available from the sheet. */
-@media (max-width: 360px) {
+/* A viewport can be slightly wider than a phone while the list itself is
+   narrow because of page gutters and the browser scrollbar. Match the same
+   list-container boundary that selects the narrow row tracks above. */
+@media (max-width: 540px) {
+@container timetag-task-list (max-width: 480px) {
   .row,
   .row:has(.primaryAction):not(.selecting),
   .row[data-timer-mode='deadline'],
@@ -928,6 +974,7 @@ label.selectCheckbox {
     grid-column: 1;
     grid-row: 1 / 3;
     align-self: center;
+    justify-self: stretch;
     width: auto;
     min-width: 0;
     text-align: start;
@@ -974,23 +1021,24 @@ label.selectCheckbox {
   .selecting .content,
   .row[data-timer-mode='deadline'].selecting .content { grid-column: 3; grid-row: 1 / 3; }
   .selecting .time,
-  .row[data-timer-mode='deadline'].selecting .time { grid-column: 2; grid-row: 1 / 3; width: auto; min-width: 0; text-align: start; }
+  .row[data-timer-mode='deadline'].selecting .time { grid-column: 2; grid-row: 1 / 3; justify-self: stretch; width: auto; min-width: 0; text-align: start; }
   .selecting .play,
   .row[data-timer-mode='deadline'].selecting .play { grid-column: 4; grid-row: 2; }
   .selecting .actions,
   .row[data-timer-mode='deadline'].selecting .actions { grid-column: 4; grid-row: 1; }
-}
 
-/* The anchored menu remains the 361–480 px action pattern. The sheet starts
-   only at the very narrow phone breakpoint from the approved reference. */
-@media (max-width: 360px) {
+/* The action affordance follows the card's actual container size, so the
+   visible trigger always matches the focus and dialog behavior. */
   .actions > .pin,
   .desktopMenu { display: none; }
 
   .mobileActionsButton {
     display: grid;
     width: 44px;
-    height: 32px;
+    /* The ellipsis is the only route to task actions in this compact card.
+       Keep the visual three-dot control compact while retaining a full
+       touch target. */
+    height: 44px;
     place-items: center;
     border-radius: 0.5rem;
     color: var(--tt-muted);
@@ -1000,6 +1048,7 @@ label.selectCheckbox {
     outline: 2px solid var(--tt-accent);
     outline-offset: 2px;
   }
+}
 }
 
 .taskActionsDialog {

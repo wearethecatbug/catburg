@@ -7,7 +7,11 @@
   background: var(--tt-composer-surface, var(--tt-surface));
 }
 
-.composer:focus-within { border-color: var(--tt-focus); }
+.composer:has(.title input:focus) {
+  border-color: var(--tt-focus);
+  outline: 2px solid var(--tt-focus);
+  outline-offset: -2px;
+}
 
 .main {
   display: flex;
@@ -22,6 +26,13 @@
 .title { display: flex; flex: 1 1 12rem; min-width: 0; align-items: center; }
 .titleIcon { display: grid; flex: 0 0 auto; color: var(--tt-muted); }
 .title input { min-width: 0; }
+
+/* The title belongs to the composer field; its visible focus ring stays on
+   the outer boundary and cannot overlap the adjacent Add control. */
+.composer .title input:focus {
+  outline: 0;
+  box-shadow: none;
+}
 
 @container timetag-composer (width > 600px) {
   .main {

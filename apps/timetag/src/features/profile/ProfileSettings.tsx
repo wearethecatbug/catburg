@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -24,11 +24,17 @@ type ProfileTab = 'account' | 'security';
 
 const ACCOUNT_CURRENT_URL = '/api/account/current';
 
-export type ProfileAccountStatus = AccountState['kind'];
+export type ProfileAccountState =
+  | { kind: 'loading' | 'unavailable' | 'signed-out' }
+  | { kind: 'ready'; account: Pick<Account, 'name' | 'email' | 'emailVerified'> };
+
+export interface ProfileSettingsHandle {
+  refreshAccount: () => void;
+}
 
 interface ProfileSettingsProps {
   isOpen: boolean;
-  onAccountStatusChange?: (status: ProfileAccountStatus) => void;
+  onAccountStateChange?: (state: ProfileAccountState) => void;
   focusRequest?: 'sign-in' | 'register' | 'profile' | null;
   onFocusRequestHandled?: () => void;
   accountModalOpen?: boolean;
@@ -54,15 +60,15 @@ async function readJson(response: Response): Promise<unknown> {
 }
 
 /** Account UI intentionally treats server account data as authoritative. */
-export function ProfileSettings({
+export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettingsProps>(function ProfileSettings({
   isOpen,
-  onAccountStatusChange,
+  onAccountStateChange,
   focusRequest,
   onFocusRequestHandled,
   accountModalOpen = false,
   accountModalHost = null,
   onAccountModalClose,
-}: ProfileSettingsProps) {
+}, ref) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<ProfileTab>('account');
   const [accountState, setAccountState] = useState<AccountState>({ kind: 'loading' });
@@ -127,6 +133,10 @@ export function ProfileSettings({
     }
   }, []);
 
+  useImperativeHandle(ref, () => ({
+    refreshAccount: () => void loadCurrentAccount(undefined, true),
+  }), [loadCurrentAccount]);
+
   useEffect(() => {
     const controller = new AbortController();
     // The header needs the first account result before Settings is opened.
@@ -175,8 +185,16 @@ export function ProfileSettings({
   }, [accountModalOpen, accountState.kind]);
 
   useEffect(() => {
-    onAccountStatusChange?.(accountState.kind);
-  }, [accountState.kind, onAccountStatusChange]);
+    if (accountState.kind === 'ready') {
+      onAccountStateChange?.({ kind: 'ready', account: {
+        name: accountState.account.name,
+        email: accountState.account.email,
+        emailVerified: accountState.account.emailVerified,
+      } });
+      return;
+    }
+    onAccountStateChange?.({ kind: accountState.kind });
+  }, [accountState, onAccountStateChange]);
 
   useEffect(() => {
     if (accountModalOpen && accountState.kind === 'ready') onAccountModalClose?.();
@@ -376,4 +394,4 @@ export function ProfileSettings({
       </dialog>, accountModalHost)}
     </section>
   );
-}
+});

@@ -15,8 +15,9 @@
 .card h3, .card p { margin: 0; }.card h3 { font-size: .9375rem; line-height: 1.4; }.card p { color: var(--tt-muted); font-size: .8125rem; line-height: 1.45; }.deliveryState { margin-top: .375rem !important; }.status { margin-top: .375rem !important; color: var(--tt-muted) !important; font-weight: 400; }.empty { margin: 1.25rem 0; color: var(--tt-muted); }.footnote { margin: 1rem 0 0; color: var(--tt-muted); font-size: .8125rem; }
 .editor { width: min(calc(100% - 2rem), 35rem); max-height: calc(100dvh - 2rem); overflow: auto; border: 1px solid var(--tt-line); border-radius: .875rem; background: var(--tt-surface); color: var(--tt-text); box-shadow: 0 14px 34px color-mix(in srgb, var(--tt-text) 18%, transparent); padding: 1.25rem; }
 .editor::backdrop { background: color-mix(in srgb, var(--tt-header-background) 56%, transparent); }
-.inlineEditor { width: 100%; max-height: none; box-shadow: none; }
+.inlineEditor { width: 100%; max-height: none; overflow: visible; box-shadow: none; }
 .inlineEditorRow { grid-column: 1 / -1; margin-top: .25rem; }
+.dateField { position: relative; }
 .composerEditor { padding: 0; border: 0; border-radius: 0; background: transparent; }
 .optionalFields { border: 0; }
 .optionalFields summary { width: fit-content; cursor: pointer; color: var(--tt-muted); font-size: .8125rem; }

@@ -48,6 +48,16 @@ async function addTask(page, title) {
   return row;
 }
 
+async function addDeadlineTask(page, title) {
+  await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Deadline', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
+  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  const row = page.locator('div[data-timer-mode]').filter({ hasText: title }).first();
+  await row.waitFor();
+  return row;
+}
+
 async function pinTask(page, title) {
   const row = await addTask(page, title);
   await row.getByRole('button', { name: 'Task options', exact: true }).click();
@@ -93,6 +103,18 @@ async function assertCircularTimerAction(locator, name) {
   });
   assert.ok(Math.abs(metrics.width - metrics.height) <= 2, `${name} has a square hit area`);
   assert.ok(metrics.radius >= (Math.min(metrics.width, metrics.height) / 2) - 1, `${name} is visually circular above the very-narrow breakpoint`);
+}
+
+async function expectHoverPaint(page, locator, name) {
+  const getPaint = () => locator.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return [style.backgroundColor, style.borderColor, style.color, style.boxShadow].join('|');
+  });
+  await page.mouse.move(0, 0);
+  const rest = await getPaint();
+  await locator.hover();
+  await page.waitForTimeout(120);
+  assert.notEqual(await getPaint(), rest, `${name} has visible hover feedback`);
 }
 
 test('desktop header and workspace strip share the composer column, while section navigation remains keyboard-operable and centered when compact', async () => {
@@ -153,27 +175,60 @@ test('pinned timer keeps its compact circular control composition, reset is an i
   }, { width: 908, height: 900 });
 });
 
-test('narrow task actions use a focus-safe bottom sheet and its pin action mutates the actual task', async () => {
+test('the 970px Pinned header keeps disclosure, navigation and unpin integrated after collapse', async () => {
   await withPage(async (page) => {
-    const row = await addTask(page, 'Sheet action task');
-    const options = row.getByRole('button', { name: 'Task options', exact: true });
-    await options.click();
-    let sheet = await visibleSheet(page);
-    for (const name of ['Mark as done', 'New reminder', 'Pin task', 'Reset timer']) {
-      assert.equal(await sheet.getByRole('button', { name, exact: true }).count(), 1, 'sheet presents ' + name);
-    }
-    await sheet.getByRole('button', { name: 'Close', exact: true }).click();
-    await sheet.waitFor({ state: 'hidden' });
-    assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'closing the sheet restores focus to the originating ellipsis');
+    await pinTask(page, 'First integrated pin');
+    const second = await addTask(page, 'Second integrated pin');
+    await second.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Pin task', exact: true }).click();
 
-    await options.click();
-    sheet = await visibleSheet(page);
-    await sheet.getByRole('button', { name: 'Pin task', exact: true }).click();
-    await sheet.waitFor({ state: 'hidden' });
-    await page.getByRole('button', { name: /^Pinned · 1$/ }).waitFor({ state: 'visible' });
-    assert.ok(await page.locator('#timetag-pinned-panel').getByText('Sheet action task', { exact: true }).count() >= 1, 'the bottom-sheet pin command changes the live pinned panel');
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'the sheet has no narrow-screen horizontal overflow');
-  }, { width: 360, height: 820 });
+    const disclosure = page.getByRole('button', { name: /^Pinned · 2$/ });
+    await disclosure.waitFor();
+    if (await disclosure.getAttribute('aria-expanded') === 'true') await disclosure.click();
+    assert.equal(await disclosure.getAttribute('aria-expanded'), 'false', 'the Pinned disclosure is explicitly collapsed before checking its integrated header');
+    const previous = page.getByRole('button', { name: 'Previous pinned task', exact: true });
+    const next = page.getByRole('button', { name: 'Next pinned task', exact: true });
+    const unpin = page.getByRole('region', { name: 'Pinned', exact: true }).getByRole('button', { name: /^Unpin / });
+    await Promise.all([previous.waitFor(), next.waitFor(), unpin.waitFor()]);
+    const contentId = await disclosure.getAttribute('aria-controls');
+    assert.ok(contentId, 'Pinned disclosure identifies the card body it controls');
+    const pinnedContent = page.locator(`#${contentId}`);
+    assert.equal(await pinnedContent.isVisible(), false, 'collapsing Pinned hides only its card body, not the matching task-list row');
+
+    const [disclosureBox, previousBox, nextBox, unpinBox] = await Promise.all([box(disclosure), box(previous), box(next), box(unpin)]);
+    for (const controlBox of [previousBox, nextBox, unpinBox]) {
+      assert.ok(Math.abs(controlBox.y - disclosureBox.y) <= Math.max(disclosureBox.height, controlBox.height), 'collapsed Pinned controls remain in its header row');
+    }
+    assert.ok(disclosureBox.x < previousBox.x && previousBox.x < nextBox.x && nextBox.x < unpinBox.x, 'Pinned disclosure stays at the integrated left while arrows and unpin remain on the right');
+    await expectHoverPaint(page, disclosure, 'Pinned disclosure');
+    await expectHoverPaint(page, next, 'Pinned next arrow');
+    await expectHoverPaint(page, unpin, 'Pinned unpin action');
+  }, { width: 970, height: 840 });
+});
+
+test('narrow task actions use a focus-safe bottom sheet and its pin action mutates the actual task', async () => {
+  for (const width of [360, 399, 430, 480]) {
+    await withPage(async (page) => {
+      const row = await addTask(page, 'Sheet action task ' + width);
+      const options = row.getByRole('button', { name: 'Task options', exact: true });
+      await options.click();
+      let sheet = await visibleSheet(page);
+      for (const name of ['Mark as done', 'New reminder', 'Pin task', 'Reset timer']) {
+        assert.equal(await sheet.getByRole('button', { name, exact: true }).count(), 1, 'sheet presents ' + name + ' at ' + width + 'px');
+      }
+      await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+      await sheet.waitFor({ state: 'hidden' });
+      assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'closing the sheet restores focus to the ' + width + 'px originating ellipsis');
+
+      await options.click();
+      sheet = await visibleSheet(page);
+      await sheet.getByRole('button', { name: 'Pin task', exact: true }).click();
+      await sheet.waitFor({ state: 'hidden' });
+      await page.getByRole('button', { name: /^Pinned · 1$/ }).waitFor({ state: 'visible' });
+      assert.ok(await page.locator('#timetag-pinned-panel').getByText('Sheet action task ' + width, { exact: true }).count() >= 1, 'the bottom-sheet pin command changes the live pinned panel at ' + width + 'px');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'the sheet has no narrow-screen horizontal overflow at ' + width + 'px');
+    }, { width, height: 820 });
+  }
 });
 
 test('Escape closes narrow task actions without losing its originating ellipsis or matching search', async () => {
@@ -195,7 +250,7 @@ test('Escape closes narrow task actions without losing its originating ellipsis 
 });
 
 test('active task rows keep timer, title metadata, ellipsis and primary control in separate compact geometry', async () => {
-  for (const width of [320, 360]) {
+  for (const width of [320, 360, 399, 430, 480]) {
     await withPage(async (page) => {
       const title = 'Active geometry ' + width;
       const row = await addTask(page, title);
@@ -217,6 +272,27 @@ test('active task rows keep timer, title metadata, ellipsis and primary control 
       assert.ok(timerBox.x + timerBox.width <= titleBox.x, 'timer remains left of the title at ' + width + 'px');
       assert.ok(titleBox.x + titleBox.width <= optionsBox.x || titleBox.x + titleBox.width <= primaryBox.x, 'title retains a separate center column at ' + width + 'px');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'active row has no horizontal document overflow at ' + width + 'px');
+    }, { width, height: 820 });
+  }
+});
+
+test('compact Deadline rows retain distinct time, title and ellipsis columns through 480px', async () => {
+  for (const width of [399, 430, 480]) {
+    await withPage(async (page) => {
+      const title = 'Deadline geometry ' + width;
+      const row = await addDeadlineTask(page, title);
+      const titleNode = row.getByText(title, { exact: true });
+      const options = row.getByRole('button', { name: 'Task options', exact: true });
+      const deadlineTime = row.locator('div[title]').filter({ hasText: /Until due|Overdue/ }).first();
+      const [titleBox, optionsBox, deadlineBox] = await Promise.all([titleNode.boundingBox(), options.boundingBox(), deadlineTime.boundingBox()]);
+      assert.ok(titleBox && optionsBox && deadlineBox, 'Deadline row exposes its time, title and ellipsis at ' + width + 'px');
+      assert.equal(overlaps(deadlineBox, titleBox), false, 'Deadline time does not overlap its title at ' + width + 'px');
+      assert.equal(overlaps(titleBox, optionsBox), false, 'Deadline title does not overlap its ellipsis at ' + width + 'px');
+      assert.ok(deadlineBox.x + deadlineBox.width <= titleBox.x, 'Deadline time remains in the leading compact column at ' + width + 'px');
+      await options.click();
+      const sheet = await visibleSheet(page);
+      assert.equal(await sheet.getByRole('button', { name: 'Mark as done', exact: true }).count(), 1, 'Deadline ellipsis opens the compact action sheet at ' + width + 'px');
+      await page.keyboard.press('Escape');
     }, { width, height: 820 });
   }
 });

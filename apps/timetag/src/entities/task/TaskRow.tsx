@@ -83,6 +83,10 @@ export function TaskRow({
   const taskActionsDialogRef = useRef<HTMLDialogElement>(null);
   const [reminderPanelOpen, setReminderPanelOpen] = useState(false);
   const [taskActionsOpen, setTaskActionsOpen] = useState(false);
+  const usesCompactTaskActions = useCallback(() => {
+    const trigger = taskActionsButtonRef.current;
+    return trigger !== null && getComputedStyle(trigger).display !== 'none';
+  }, []);
   const isDeadline = task.timerMode === 'deadline';
   const hasDeadlineTarget = isDeadline && isCanonicalIsoTimestamp(task.targetAt);
   const deadlineRemainingSec = isDeadline && task.status === 'active'
@@ -101,7 +105,7 @@ export function TaskRow({
   const nearestReminder = reminderPresentations.find((presentation) => presentation.eligible);
   const hasLinkedReminders = reminderPresentations.length > 0;
   const reminderButtonState = nearestReminder ? 'scheduled' : hasLinkedReminders ? 'no-future' : 'none';
-  const getReminderEditorTrigger = () => window.matchMedia('(max-width: 360px)').matches
+  const getReminderEditorTrigger = () => usesCompactTaskActions()
     ? taskActionsButtonRef.current
     : reminderButtonRef.current;
   const isEditableReminder = (record: ReminderRecord) => record.kind === 'scheduled'
@@ -125,7 +129,7 @@ export function TaskRow({
       event.preventDefault();
       setReminderPanelOpen(false);
       requestAnimationFrame(() => {
-        const trigger = window.matchMedia('(max-width: 360px)').matches
+        const trigger = usesCompactTaskActions()
           ? taskActionsButtonRef.current
           : reminderButtonRef.current;
         trigger?.focus({ preventScroll: true });
@@ -137,12 +141,12 @@ export function TaskRow({
       document.removeEventListener('pointerdown', closeFromOutside);
       document.removeEventListener('keydown', closeFromEscape);
     };
-  }, [reminderPanelOpen]);
+  }, [reminderPanelOpen, usesCompactTaskActions]);
 
   const closeTaskActions = useCallback((restoreFocus = true) => {
     if (restoreFocus) {
       requestAnimationFrame(() => {
-        const trigger = window.matchMedia('(max-width: 360px)').matches
+        const trigger = usesCompactTaskActions()
           ? taskActionsButtonRef.current
           : desktopActionsButtonRef.current;
         const fallback = document.querySelector<HTMLElement>(`[aria-label="${t('plannerText.taskListResults')}"]`);
@@ -151,7 +155,7 @@ export function TaskRow({
     }
     setTaskActionsOpen(false);
     taskActionsDialogRef.current?.close();
-  }, [t]);
+  }, [t, usesCompactTaskActions]);
 
   useEffect(() => {
     const dialog = taskActionsDialogRef.current;
@@ -176,13 +180,18 @@ export function TaskRow({
 
   useEffect(() => {
     if (!taskActionsOpen) return undefined;
-    const narrowViewport = window.matchMedia('(max-width: 360px)');
     const closeAfterResize = () => {
-      if (!narrowViewport.matches) closeTaskActions(true);
+      if (!usesCompactTaskActions()) closeTaskActions(true);
     };
-    narrowViewport.addEventListener('change', closeAfterResize);
-    return () => narrowViewport.removeEventListener('change', closeAfterResize);
-  }, [closeTaskActions, taskActionsOpen]);
+    const row = rowRef.current;
+    const observer = new ResizeObserver(closeAfterResize);
+    if (row) observer.observe(row);
+    window.addEventListener('resize', closeAfterResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', closeAfterResize);
+    };
+  }, [closeTaskActions, taskActionsOpen, usesCompactTaskActions]);
   const rawTaskClock = getTaskClock(displayedTask, 'row', {
     day: (count) => t('durationPicker.stockDay', { count }),
     hour: (count) => t('durationPicker.stockHour', { count }),

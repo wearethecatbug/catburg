@@ -550,7 +550,7 @@ test('Settings section controls keep their own keyboard navigation without a mod
 
 test('General has no blank spacer before its settings workspace at desktop or mobile widths', async () => {
   await withPage(async (page) => {
-    for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 611, height: 945 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(viewport);
       const { dialog } = await openSettings(page, { section: 'General' });
       await assert.doesNotReject(dialog.getByRole('heading', { name: 'Preferences', exact: true }).waitFor());
@@ -559,9 +559,14 @@ test('General has no blank spacer before its settings workspace at desktop or mo
       const geometry = await dialog.evaluate((panel) => {
         const back = [...panel.querySelectorAll('button')].find((button) => button.textContent?.includes('Back to tasks'))?.getBoundingClientRect();
         const layout = panel.querySelector('[class*="layout"]')?.getBoundingClientRect();
-        return back && layout ? layout.top - back.bottom : Number.POSITIVE_INFINITY;
+        const heading = panel.querySelector('#timetag-settings-page-title')?.getBoundingClientRect();
+        return {
+          layoutGap: back && layout ? layout.top - back.bottom : Number.POSITIVE_INFINITY,
+          contentGap: back && heading ? heading.top - back.bottom : Number.POSITIVE_INFINITY,
+        };
       });
-      assert.ok(geometry <= 4, `General starts directly below Back at ${viewport.width}px (gap ${geometry}px)`);
+      assert.ok(geometry.layoutGap <= 4, `General layout starts directly below Back at ${viewport.width}px (gap ${geometry.layoutGap}px)`);
+      assert.ok(geometry.contentGap <= 36, `General title remains adjacent to Back at ${viewport.width}px (gap ${geometry.contentGap}px)`);
       await closeSettingsByBack(dialog);
     }
   });
@@ -1176,6 +1181,7 @@ test('a historical visibility write restores 25 minutes after a failed 60-minute
 
 test('Timer Presets snapshots a titled composer until submission, then seeds the next draft', async () => {
   const fixedTime = new Date('2031-04-05T09:30:00.000Z');
+  const focusPresetName = 'Focus 25 focus time 5 short break duration 15 long break duration 2 focus sessions';
   await withPage(async (page) => {
     const title = composerTaskTitleControl(page);
     const selectMode = async (mode) => {
@@ -1211,7 +1217,7 @@ test('Timer Presets snapshots a titled composer until submission, then seeds the
 
     await selectMode('Pomodoro');
     assert.match(await pomodoroTrigger().innerText(), /Extended.*25 min/);
-    await expectPreset(pomodoroTrigger(), 'Pomodoro', 'Focus (2×25)', true);
+    await expectPreset(pomodoroTrigger(), 'Pomodoro', focusPresetName, true);
 
     await selectMode('Deadline');
     await expectSelectedPreset(deadlineTrigger(), 'Deadline', '1 day');
@@ -1234,7 +1240,7 @@ test('Timer Presets snapshots a titled composer until submission, then seeds the
     await expectDurationMenu(true);
     await selectMode('Pomodoro');
     assert.match(await pomodoroTrigger().innerText(), /Extended.*25 min/);
-    await expectPreset(pomodoroTrigger(), 'Pomodoro', 'Focus (2×25)', true);
+    await expectPreset(pomodoroTrigger(), 'Pomodoro', focusPresetName, true);
     await selectMode('Deadline');
     await expectSelectedPreset(deadlineTrigger(), 'Deadline', '1 day');
     await expectPreset(deadlineTrigger(), 'Deadline', '2 days', true);
@@ -1247,7 +1253,7 @@ test('Timer Presets snapshots a titled composer until submission, then seeds the
     await expectDurationMenu(false);
     await selectMode('Pomodoro');
     assert.match(await pomodoroTrigger().innerText(), /Quick.*15 min/);
-    await expectPreset(pomodoroTrigger(), 'Pomodoro', 'Focus (2×25)', false);
+    await expectPreset(pomodoroTrigger(), 'Pomodoro', focusPresetName, false);
     await selectMode('Deadline');
     await expectSelectedPreset(deadlineTrigger(), 'Deadline', '10 days');
     await expectPreset(deadlineTrigger(), 'Deadline', '2 days', false);
@@ -1706,20 +1712,38 @@ test('Done tooltip keeps delayed hover intent and immediate keyboard focus', asy
   await withPage(async (page) => {
     const row = await createActiveTask(page, 'Motion tooltip evidence');
     const done = row.getByRole('button', { name: 'Mark as done', exact: true });
-    const tooltip = row.getByRole('tooltip', { name: 'Mark as done', exact: true });
+    const tooltipId = await done.getAttribute('aria-describedby');
+    assert.ok(tooltipId, 'the Done action identifies its live tooltip through aria-describedby');
+    const tooltip = page.locator(`[id="${tooltipId}"]`).filter({ hasText: 'Mark as done' });
+    await assert.doesNotReject(tooltip.waitFor({ state: 'attached' }));
+    const anchorBox = await done.boundingBox();
+    assert.ok(anchorBox, 'the described Done action has a measurable anchor box');
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
 
+    await page.mouse.move(0, 0);
     await done.focus();
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Tab');
     assert.equal(await done.evaluate((element) => document.activeElement === element), true, 'keyboard traversal returns focus to the Done action');
-    assert.match(await tooltip.evaluate((element) => getComputedStyle(element).transitionDelay), /^0s(?:, 0s)*$/, 'keyboard focus has no tooltip intent delay');
-    await page.waitForTimeout(150);
-    assert.equal(await tooltip.evaluate((element) => getComputedStyle(element).opacity), '1', 'keyboard focus makes the tooltip visible without pointer-intent delay');
+    await assert.doesNotReject(tooltip.waitFor({ state: 'visible', timeout: 1000 }), 'keyboard focus makes the portalled tooltip visible without pointer-intent delay');
+    assert.equal(await done.evaluate((element) => element.matches(':focus-visible')), true, 'keyboard focus retains the visible focus modality that opens the tooltip immediately');
+    const tooltipBox = await tooltip.boundingBox();
+    assert.ok(tooltipBox, 'the visible portalled tooltip has a measurable box');
+    assert.ok(tooltipBox.x >= anchorBox.x + anchorBox.width && tooltipBox.x - (anchorBox.x + anchorBox.width) <= 12, 'the portalled tooltip stays beside its described Done anchor');
+    assert.ok(Math.abs((tooltipBox.y + tooltipBox.height / 2) - (anchorBox.y + anchorBox.height / 2)) <= 2, 'the portalled tooltip remains vertically aligned to its described Done anchor');
 
-    await done.blur();
-    await done.hover();
-    assert.match(await tooltip.evaluate((element) => getComputedStyle(element).transitionDelay), /^1.5s(?:, 1.5s)*$/, 'pointer hover retains the 1500 ms intent delay');
-  });
+    await page.keyboard.press('Escape');
+    await assert.doesNotReject(tooltip.waitFor({ state: 'hidden', timeout: 1000 }), 'Escape dismisses the visible tooltip');
+    assert.equal(await done.evaluate((element) => document.activeElement === element), true, 'Escape leaves focus on the described Done action');
+
+    await done.evaluate((element) => element.blur());
+    await page.mouse.move(0, 0);
+    await page.mouse.move(anchorBox.x + anchorBox.width / 2, anchorBox.y + anchorBox.height / 2);
+    await page.clock.runFor(1499);
+    assert.equal(await tooltip.isVisible(), false, 'pointer hover keeps the tooltip hidden for the first 1499 ms of the 1500 ms intent delay');
+    await page.clock.runFor(1);
+    await assert.doesNotReject(tooltip.waitFor({ state: 'visible', timeout: 1000 }), 'pointer hover reveals the tooltip at the canonical 1500 ms intent threshold');
+  }, { clock: true });
 });
 
 test('Animations chooses the approved completion receipt interval without delaying Done', async () => {

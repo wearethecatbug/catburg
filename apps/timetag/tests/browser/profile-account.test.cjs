@@ -165,6 +165,9 @@ async function openAccountModal(page) {
   await assert.doesNotReject(launcher.waitFor());
   await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
   await launcher.click();
+  const menu = page.getByRole('menu', { name: 'Account', exact: true });
+  await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+  await menu.getByRole('menuitem', { name: /Sign in/ }).click();
   const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
   return { dialog, launcher };
@@ -174,11 +177,90 @@ async function openReadyProfileFromHeader(page) {
   const launcher = page.getByRole('button', { name: 'Profile', exact: true });
   await assert.doesNotReject(launcher.waitFor());
   await launcher.click();
+  const menu = page.getByRole('menu', { name: 'Account', exact: true });
+  await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+  await menu.getByRole('menuitem', { name: /Manage profile/ }).click();
   const dialog = page.locator('#timetag-settings-panel');
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
   await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: 'Profile' }).waitFor());
   return dialog;
 }
+
+test('header account card keeps its hover bridge, keyboard escape, and signed-out dialog handoff', async () => {
+  await withPage(async ({ page }) => {
+    await page.route('**/api/account/current', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ account: null }),
+    }));
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+
+    const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
+    await launcher.hover();
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(menu.getByText('Your account', { exact: true }).waitFor());
+    await assert.doesNotReject(menu.getByText('Not signed in', { exact: true }).waitFor());
+
+    const menuBox = await menu.boundingBox();
+    assert.ok(menuBox, 'the portalled account card has a measurable hover target');
+    await page.mouse.move(menuBox.x + (menuBox.width / 2), menuBox.y + Math.min(12, menuBox.height / 2));
+    await page.waitForTimeout(220);
+    assert.equal(await menu.isVisible(), true, 'crossing from avatar to its portalled card keeps the hover menu open');
+
+    await page.mouse.click(2, 300);
+    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
+    await launcher.hover();
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    await page.keyboard.press('Escape');
+    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
+    assert.equal(await launcher.evaluate((element) => document.activeElement === element), true, 'Escape returns focus to the account launcher');
+
+    await launcher.press('ArrowDown');
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    assert.equal(await menu.getByRole('menuitem', { name: /Sign in/ }).evaluate((element) => document.activeElement === element), true, 'ArrowDown moves keyboard focus to the first account action');
+
+    await menu.getByRole('menuitem', { name: /Create account/ }).click();
+    const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
+    await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+    assert.equal(await dialog.getByRole('tab', { name: 'Sign up', exact: true }).getAttribute('aria-selected'), 'true', 'Create account opens the existing account dialog in registration mode');
+    await dialog.getByRole('button', { name: 'Close account dialog', exact: true }).click();
+    assert.equal(await launcher.evaluate((element) => document.activeElement === element), true, 'closing the account dialog returns focus to the compact-card launcher');
+  });
+});
+
+test('ready account card exposes profile details and opens Settings only through Manage profile', async () => {
+  const fixture = {
+    id: 'ready-account',
+    name: 'Fixture account',
+    email: 'fixture@example.test',
+    emailVerified: true,
+  };
+  await withPage(async ({ page }) => {
+    await page.route('**/api/account/current', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ account: fixture }),
+    }));
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(launcher.waitFor());
+    await launcher.click();
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(menu.getByText(fixture.name, { exact: true }).waitFor());
+    await assert.doesNotReject(menu.getByText(fixture.email, { exact: true }).waitFor());
+    await assert.doesNotReject(menu.getByText('Email verified', { exact: true }).waitFor());
+    assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'opening the account card does not enter Settings');
+    await menu.getByRole('menuitem', { name: /Manage profile/ }).click();
+    const settings = page.locator('#timetag-settings-panel');
+    await assert.doesNotReject(settings.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(settings.locator('#timetag-settings-page-title').filter({ hasText: 'Profile' }).waitFor());
+  }, { accountFixture: fixture });
+});
 
 async function reopenAccount(page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -336,10 +418,149 @@ test('opening Profile refreshes a cached account session without a window-focus 
     await assert.doesNotReject(page.getByRole('button', { name: 'Profile', exact: true }).waitFor());
     assert.equal(currentCalls, 1, 'the header owns the initial current-account request');
 
-    const profile = await openReadyProfileFromHeader(page);
+    const profile = await openProfileInSettings(page);
     await assert.doesNotReject(profile.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
     assert.equal(currentCalls, 2, 'opening the Profile surface refreshes the authoritative account without waiting for a window focus event');
     assert.equal(await profile.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('expired@example.test') ?? false), false, 'the expired cached account is not rendered after the open-time refresh');
+  });
+});
+
+test('keyboard Account opening refreshes a ready header session without exposing cached identity while signed-out confirmation is pending', async () => {
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    let releaseSignedOut;
+    let notifySignedOutRequest;
+    let signedOutRequestTimeout = null;
+    const delayedSignedOut = new Promise((resolve) => { releaseSignedOut = resolve; });
+    const signedOutRequestStarted = new Promise((resolve) => {
+      notifySignedOutRequest = resolve;
+    });
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      if (currentCalls === 1) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ account: { id: 'cached-ready', name: 'Cached person', email: 'cached@example.test', emailVerified: true } }),
+        });
+        return;
+      }
+      notifySignedOutRequest();
+      await delayedSignedOut;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(launcher.waitFor());
+    assert.equal(currentCalls, 1, 'the header initially receives the cached ready session');
+    assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'Settings remains closed before Account is explicitly opened');
+
+    const viewport = page.viewportSize();
+    await page.mouse.move(1, (viewport?.height ?? 800) - 1);
+    const freshRequestOrDeadline = Promise.race([
+      signedOutRequestStarted.then(() => true),
+      new Promise((resolve) => {
+        signedOutRequestTimeout = setTimeout(() => resolve(false), 2_000);
+      }),
+    ]);
+    try {
+      await launcher.press('ArrowDown');
+      await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+      assert.equal(await freshRequestOrDeadline, true, 'opening Account starts a fresh current-account request within 2 seconds');
+      assert.equal(currentCalls, 2, 'keyboard Account opening starts a fresh current-account request while the tab remains focused');
+      await assert.doesNotReject(menu.getByRole('status').filter({ hasText: 'Checking your account…' }).waitFor());
+      assert.equal(await menu.getByText('Cached person', { exact: true }).count(), 0, 'the pending card does not expose the cached account name');
+      assert.equal(await menu.getByText('cached@example.test', { exact: true }).count(), 0, 'the pending card does not expose the cached account email');
+      assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'opening Account never opens Settings while the fresh session is pending');
+
+      releaseSignedOut();
+      const signIn = menu.getByRole('menuitem', { name: /Sign in/ });
+      await assert.doesNotReject(signIn.waitFor());
+      await assert.doesNotReject(menu.getByRole('menuitem', { name: /Create account/ }).waitFor());
+      const signInHandle = await signIn.elementHandle();
+      assert.ok(signInHandle, 'the fresh Sign in action has a stable DOM target');
+      await assert.doesNotReject(
+        page.waitForFunction((element) => document.activeElement === element, signInHandle, { timeout: 1_000 }),
+        'keyboard opening transfers focus to the first signed-out account action after the result arrives',
+      );
+      assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'the signed-out result remains in the compact Account card');
+    } finally {
+      if (signedOutRequestTimeout !== null) clearTimeout(signedOutRequestTimeout);
+      releaseSignedOut();
+    }
+  });
+});
+
+test('keyboard Account keeps the signed-out action usable while a fresh ready session is pending, then focuses Manage profile', async () => {
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    let releaseReady;
+    let notifyReadyRequest;
+    let readyRequestTimeout = null;
+    const delayedReady = new Promise((resolve) => { releaseReady = resolve; });
+    const readyRequestStarted = new Promise((resolve) => { notifyReadyRequest = resolve; });
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      if (currentCalls === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 75));
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
+        return;
+      }
+      notifyReadyRequest();
+      await delayedReady;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ account: { id: 'fresh-ready', name: 'Fresh person', email: 'fresh@example.test', emailVerified: true } }),
+      });
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(launcher.waitFor());
+    await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
+    assert.equal(currentCalls, 1, 'the header initially receives the signed-out account state');
+
+    const viewport = page.viewportSize();
+    await page.mouse.move(1, (viewport?.height ?? 800) - 1);
+    const freshRequestOrDeadline = Promise.race([
+      readyRequestStarted.then(() => true),
+      new Promise((resolve) => {
+        readyRequestTimeout = setTimeout(() => resolve(false), 2_000);
+      }),
+    ]);
+    try {
+      await launcher.press('ArrowDown');
+      await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+      assert.equal(await freshRequestOrDeadline, true, 'opening Account starts a fresh authoritative request from the cached signed-out state');
+      assert.equal(currentCalls, 2, 'keyboard Account opening performs exactly one fresh read while signed out');
+      const signIn = menu.getByRole('menuitem', { name: /Sign in/ });
+      await assert.doesNotReject(signIn.waitFor());
+      assert.equal(await signIn.isEnabled(), true, 'the signed-out Sign in action remains enabled while the ready response is pending');
+      const signInHandle = await signIn.elementHandle();
+      assert.ok(signInHandle, 'the pending signed-out action has a stable DOM target');
+      await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, signInHandle, { timeout: 1_000 }));
+
+      releaseReady();
+      const manageProfile = menu.getByRole('menuitem', { name: /Manage profile/ });
+      await assert.doesNotReject(manageProfile.waitFor());
+      assert.equal(await signIn.count(), 0, 'the fresh ready session replaces the stale signed-out action');
+      const manageProfileHandle = await manageProfile.elementHandle();
+      assert.ok(manageProfileHandle, 'the fresh ready action has a stable DOM target');
+      await assert.doesNotReject(
+        page.waitForFunction((element) => document.activeElement === element, manageProfileHandle, { timeout: 1_000 }),
+        'the fresh ready result transfers keyboard focus to Manage profile',
+      );
+      assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'the ready result remains in the compact Account card');
+    } finally {
+      if (readyRequestTimeout !== null) clearTimeout(readyRequestTimeout);
+      releaseReady();
+    }
   });
 });
 
@@ -623,7 +844,7 @@ test('closing during a delayed Profile refresh leaves the next account opening a
 
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await waitForHeaderHydration(page);
-    const profile = await openReadyProfileFromHeader(page);
+    const profile = await openProfileInSettings(page);
     await assert.doesNotReject(profile.getByText('Checking your account…', { exact: true }).waitFor());
     await profile.getByRole('button', { name: 'Close settings', exact: true }).click();
     await assert.doesNotReject(profile.waitFor({ state: 'hidden' }));

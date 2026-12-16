@@ -101,8 +101,7 @@
 @container (max-width: 640px) {
   .backRow { padding-inline: .75rem; }
   .layout { grid-template-columns: 1fr; border-inline: 0; }
-  .sidebar { display: block; min-height: auto; padding: 1rem .75rem 0; border-inline-end: 0; border-bottom: 1px solid var(--tt-line); }
-  .sidebarTitle, .deviceNote, .sidebar :global(.timetag-settings-navigation) { display: none; }
+  .sidebar { display: none; }
   .content { padding: 1.25rem .75rem max(1.5rem, env(safe-area-inset-bottom)); }
   .contentHeader { margin-bottom: 1rem; }
   .mobilePicker { display: grid; gap: .375rem; margin-bottom: 1rem; color: var(--tt-muted); font-size: .75rem; }

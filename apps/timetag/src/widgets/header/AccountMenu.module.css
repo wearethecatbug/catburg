@@ -1,0 +1,54 @@
+.root { position: relative; }
+
+.root :global(.timetag-menu-trigger) {
+  display: grid;
+  width: 2.75rem;
+  min-width: 2.75rem;
+  height: 2.75rem;
+  margin-inline-start: .5rem;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--tt-header-hover);
+  color: var(--tt-header-text);
+}
+
+.root :global(.timetag-menu-trigger:hover),
+.root :global(.timetag-menu-trigger:focus-visible),
+.root :global(.timetag-menu-trigger[aria-expanded='true']) { background: var(--tt-header-active); color: var(--tt-header-text); }
+.root :global(.timetag-menu-trigger:focus-visible) { outline: 2px solid currentColor; outline-offset: 2px; }
+.root :global(.timetag-menu-trigger[aria-busy='true']) { opacity: .68; }
+.root :global(.timetag-menu-trigger > svg) { width: 1.0625rem; height: 1.0625rem; }
+
+.menu {
+  z-index: 70;
+  width: min(18.375rem, calc(100vw - 1rem));
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: .375rem;
+  border: 1px solid var(--tt-line);
+  border-radius: .875rem;
+  background: var(--tt-surface);
+  color: var(--tt-text);
+  box-shadow: 0 12px 28px var(--tt-shadow-menu);
+}
+
+.summary { display: grid; gap: .1875rem; margin-bottom: .375rem; padding: .75rem .6875rem .8125rem; border-bottom: 1px solid var(--tt-line); color: var(--tt-muted); font-size: .75rem; line-height: 1.35; overflow-wrap: anywhere; }
+.summary strong { color: var(--tt-text); font-size: .875rem; font-weight: 550; }
+.accountStatus { color: var(--tt-accent); }
+
+.menu :global(.timetag-menu-item) { display: block; width: 100%; min-height: 2.875rem; padding: .6875rem .625rem; border-radius: .5625rem; color: var(--tt-text); text-align: start; }
+.menu :global(.timetag-menu-item:hover),
+.menu :global(.timetag-menu-item:focus-visible) { background: var(--tt-hover); color: var(--tt-text); }
+.row { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) .875rem; align-items: center; gap: .6875rem; min-width: 0; }
+.icon, .chevron { display: grid; place-items: center; color: var(--tt-muted); }
+.icon svg, .chevron svg { width: 1.125rem; height: 1.125rem; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
+.copy { display: grid; gap: .125rem; min-width: 0; }
+.copy strong { color: var(--tt-text); font-size: .875rem; font-weight: 550; line-height: 1.25; }
+.copy span { color: var(--tt-muted); font-size: .75rem; line-height: 1.35; overflow-wrap: anywhere; }
+.chevron { justify-self: end; }
+
+@media (max-width: 760px) {
+  .root :global(.timetag-menu-trigger) { margin-inline-start: 0; }
+}

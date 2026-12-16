@@ -1,1 +1,1 @@
-export { ProfileSettings } from './ProfileSettings';
+export { ProfileSettings, type ProfileAccountState } from './ProfileSettings';

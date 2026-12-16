@@ -362,9 +362,22 @@
   letter-spacing: 0.02em;
 }
 
-.timeLeftMenu :global(.timetag-value-select-option:hover:not(:disabled)),
-.remindersMenu :global(.timetag-value-select-option:hover:not(:disabled)) {
-  background: var(--tt-hover);
+.timeLeftMenu :global(.timetag-value-select-option:hover:not([aria-selected='true']):not(:disabled)),
+.remindersMenu :global(.timetag-value-select-option:hover:not([aria-selected='true']):not(:disabled)) {
+  background: var(--tt-planner-hover);
+}
+
+.timeLeftMenu :global(.timetag-value-select-option[aria-selected='true']),
+.remindersMenu :global(.timetag-value-select-option[aria-selected='true']) {
+  background: var(--tt-selection-bg);
+  color: var(--tt-selection-ink);
+  font-weight: 600;
+}
+
+.timeLeftMenu :global(.timetag-value-select-option[data-active='true']:not([aria-selected='true'])),
+.remindersMenu :global(.timetag-value-select-option[data-active='true']:not([aria-selected='true'])) {
+  background: var(--tt-planner-hover);
+  box-shadow: inset 0 0 0 1px var(--tt-check-border);
 }
 
 .timeLeftMenu :global(.timetag-value-select-check),
