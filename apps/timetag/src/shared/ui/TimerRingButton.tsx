@@ -67,12 +67,14 @@ export function TimerRingButton({
             className={[
                 'inline-grid shrink-0 place-items-center rounded-[10px] border transition-colors min-[361px]:rounded-full',
                 isRunning
-                    ? 'border-[var(--tt-button-accent)] bg-[var(--tt-button-accent)] text-[var(--tt-on-accent)] min-[361px]:border-[var(--tt-accent)] min-[361px]:bg-[var(--tt-accent)] min-[361px]:enabled:hover:border-[var(--tt-accent-active)] min-[361px]:enabled:hover:bg-[var(--tt-accent-active)]'
+                    ? 'border-[var(--tt-button-accent)] bg-[var(--tt-button-accent)] text-[var(--tt-on-accent)] min-[361px]:border-[var(--tt-accent)] min-[361px]:bg-[var(--tt-accent)]'
                     : isOverdue
                         ? 'border-[var(--tt-line)] bg-[var(--tt-surface)] text-[var(--tt-danger)]'
-                        : 'border-[var(--tt-line)] bg-[var(--tt-surface)] text-[var(--tt-accent)] min-[361px]:bg-[var(--tt-hover)] min-[361px]:enabled:hover:border-[var(--tt-accent)] min-[361px]:enabled:hover:bg-[var(--tt-surface)] min-[361px]:enabled:hover:text-[var(--tt-accent-active)]',
-                disabled ? 'cursor-not-allowed opacity-60' : !isRunning && 'hover:bg-[var(--tt-hover)]',
+                        : 'border-[var(--tt-line)] bg-[var(--tt-surface)] text-[var(--tt-accent)] min-[361px]:bg-[var(--tt-hover)]',
+                disabled ? 'cursor-not-allowed opacity-60' : '',
             ].join(' ')}
+            data-timer-action
+            data-running={isRunning || undefined}
         >
             <RowTimerIcon kind={isRunning ? 'pause' : isRestart || isOverdue ? 'restart' : 'play'} />
         </button>

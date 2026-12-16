@@ -15,16 +15,6 @@
   margin-inline-start: auto;
 }
 
-/* Reminders do not need an empty receipt rail. Keep feedback interactive and
- * bounded when it exists, but return that space to the readable screen otherwise. */
-.scope[data-reminders-view]:not([data-feedback-active]) {
-  grid-template-rows: auto minmax(0, 1fr) 0;
-}
-
-.scope[data-reminders-view][data-feedback-active] {
-  grid-template-rows: auto minmax(0, 1fr) fit-content(var(--tt-feedback-reserve-effective));
-}
-
 .scope[data-reminders-view] :global(.timetag-content) {
   background: var(--tt-bg);
 }

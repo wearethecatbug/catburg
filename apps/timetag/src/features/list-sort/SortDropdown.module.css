@@ -38,12 +38,12 @@
 
 .menu:global(.timetag-menu) :global(.timetag-menu-item):has(.optionSelected) {
   color: var(--tt-text);
-  background: color-mix(in srgb, var(--tt-accent) 12%, var(--tt-surface)) !important;
+  background: var(--tt-selection-bg) !important;
 }
 
 .menu:global(.timetag-menu) :global(.timetag-menu-item):not(:has(.optionSelected)):hover,
 .menu:global(.timetag-menu) :global(.timetag-menu-item):not(:has(.optionSelected)):focus-visible {
-  background: color-mix(in srgb, var(--tt-text) 6%, var(--tt-surface)) !important;
+  background: var(--tt-planner-hover) !important;
 }
 
 .item {

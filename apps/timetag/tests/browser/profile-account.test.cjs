@@ -165,6 +165,9 @@ async function openAccountModal(page) {
   await assert.doesNotReject(launcher.waitFor());
   await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
   await launcher.click();
+  const menu = page.getByRole('menu', { name: 'Account', exact: true });
+  await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+  await menu.getByRole('menuitem', { name: /Sign in/ }).click();
   const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
   return { dialog, launcher };
@@ -174,11 +177,90 @@ async function openReadyProfileFromHeader(page) {
   const launcher = page.getByRole('button', { name: 'Profile', exact: true });
   await assert.doesNotReject(launcher.waitFor());
   await launcher.click();
+  const menu = page.getByRole('menu', { name: 'Account', exact: true });
+  await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+  await menu.getByRole('menuitem', { name: /Manage profile/ }).click();
   const dialog = page.locator('#timetag-settings-panel');
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
   await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: 'Profile' }).waitFor());
   return dialog;
 }
+
+test('header account card keeps its hover bridge, keyboard escape, and signed-out dialog handoff', async () => {
+  await withPage(async ({ page }) => {
+    await page.route('**/api/account/current', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ account: null }),
+    }));
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+
+    const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
+    await launcher.hover();
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(menu.getByText('Your account', { exact: true }).waitFor());
+    await assert.doesNotReject(menu.getByText('Not signed in', { exact: true }).waitFor());
+
+    const menuBox = await menu.boundingBox();
+    assert.ok(menuBox, 'the portalled account card has a measurable hover target');
+    await page.mouse.move(menuBox.x + (menuBox.width / 2), menuBox.y + Math.min(12, menuBox.height / 2));
+    await page.waitForTimeout(220);
+    assert.equal(await menu.isVisible(), true, 'crossing from avatar to its portalled card keeps the hover menu open');
+
+    await page.mouse.click(2, 300);
+    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
+    await launcher.hover();
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    await page.keyboard.press('Escape');
+    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
+    assert.equal(await launcher.evaluate((element) => document.activeElement === element), true, 'Escape returns focus to the account launcher');
+
+    await launcher.press('ArrowDown');
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    assert.equal(await menu.getByRole('menuitem', { name: /Sign in/ }).evaluate((element) => document.activeElement === element), true, 'ArrowDown moves keyboard focus to the first account action');
+
+    await menu.getByRole('menuitem', { name: /Create account/ }).click();
+    const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
+    await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+    assert.equal(await dialog.getByRole('tab', { name: 'Sign up', exact: true }).getAttribute('aria-selected'), 'true', 'Create account opens the existing account dialog in registration mode');
+    await dialog.getByRole('button', { name: 'Close account dialog', exact: true }).click();
+    assert.equal(await launcher.evaluate((element) => document.activeElement === element), true, 'closing the account dialog returns focus to the compact-card launcher');
+  });
+});
+
+test('ready account card exposes profile details and opens Settings only through Manage profile', async () => {
+  const fixture = {
+    id: 'ready-account',
+    name: 'Fixture account',
+    email: 'fixture@example.test',
+    emailVerified: true,
+  };
+  await withPage(async ({ page }) => {
+    await page.route('**/api/account/current', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ account: fixture }),
+    }));
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(launcher.waitFor());
+    await launcher.click();
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(menu.getByText(fixture.name, { exact: true }).waitFor());
+    await assert.doesNotReject(menu.getByText(fixture.email, { exact: true }).waitFor());
+    await assert.doesNotReject(menu.getByText('Email verified', { exact: true }).waitFor());
+    assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'opening the account card does not enter Settings');
+    await menu.getByRole('menuitem', { name: /Manage profile/ }).click();
+    const settings = page.locator('#timetag-settings-panel');
+    await assert.doesNotReject(settings.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(settings.locator('#timetag-settings-page-title').filter({ hasText: 'Profile' }).waitFor());
+  }, { accountFixture: fixture });
+});
 
 async function reopenAccount(page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();

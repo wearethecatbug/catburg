@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CheckIcon, IconBase, MonitorIcon, MoonIcon, HeaderSettingsIcon, SunIcon, UserIcon } from '@/shared';
+import { CheckIcon, IconBase, MonitorIcon, MoonIcon, HeaderSettingsIcon, SunIcon } from '@/shared';
 import { APPEARANCE_OPTIONS, THEME_OPTIONS, type Appearance, type Density, type ThemeId } from '@/features/theme';
 import { AppearanceSettings } from '@/features/theme/AppearanceSettings';
 import { TimerModeSettings } from '@/features/settings/TimerModeSettings';
@@ -17,11 +17,11 @@ import { NotificationSettings, type NotificationPreferences } from '@/features/n
 import { AudioSettings } from '@/features/audio/AudioSettings';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { DataSettings } from '@/features/data/DataSettings';
-import { ProfileSettings } from '@/features/profile';
+import { ProfileSettings, type ProfileAccountState } from '@/features/profile';
 import { LanguagePicker } from '@/features/language';
-import { Tooltip } from '@/shared/ui';
 import { TimerSettingsNavigation, type SettingsSection, type TimerSettingsTab } from './SettingsNavigation';
 import { SettingsShell } from './SettingsShell';
+import { AccountMenu } from './AccountMenu';
 
 interface HeaderProps {
   appearance: Appearance;
@@ -120,12 +120,13 @@ export function Header({
   const [localDay, setLocalDay] = useState<{ dateTime: string; label: string } | null>(null);
   const [isThemeMenuOpen, setThemeMenuOpen] = useState(false);
   const [isSettingsOpen, setSettingsOpen] = useState(false);
+  const [accountMenuDismissSignal, setAccountMenuDismissSignal] = useState(0);
   const [isAccountModalOpen, setAccountModalOpen] = useState(false);
   const [accountModalHost, setAccountModalHost] = useState<HTMLElement | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('timer');
   const [timerSettingsTab, setTimerSettingsTab] = useState<TimerSettingsTab>('behavior');
   const [notificationSettingsTab, setNotificationSettingsTab] = useState<'delivery' | 'sounds'>('delivery');
-  const [accountStatus, setAccountStatus] = useState<'loading' | 'unavailable' | 'signed-out' | 'ready'>('loading');
+  const [accountState, setAccountState] = useState<ProfileAccountState>({ kind: 'loading' });
   const [profileFocusRequest, setProfileFocusRequest] = useState<'sign-in' | 'register' | 'profile' | null>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
   const themeTriggerRef = useRef<HTMLButtonElement>(null);
@@ -135,7 +136,7 @@ export function Header({
   const alertsSoundTriggerRef = useRef<HTMLElement | null>(null);
   const settingsReturnFocusRef = useRef<HTMLElement | null>(null);
   const accountReturnFocusRef = useRef<HTMLElement | null>(null);
-  const profileTriggerRef = useRef<HTMLButtonElement>(null);
+  const accountTriggerRef = useRef<HTMLButtonElement>(null);
   const [arrivedFromAlerts, setArrivedFromAlerts] = useState(false);
   const currentTheme = THEME_OPTIONS.find((option) => option.id === theme) ?? THEME_OPTIONS[0];
   const currentAppearanceLabel = t(`header.themeNames.${themeResourceKey[appearance]}`);
@@ -201,6 +202,10 @@ export function Header({
   useEffect(() => { onSettingsVisibilityChange?.(isSettingsOpen); }, [isSettingsOpen, onSettingsVisibilityChange]);
 
   useEffect(() => {
+    if (isSettingsOpen || isThemeMenuOpen) setAccountMenuDismissSignal((signal) => signal + 1);
+  }, [isSettingsOpen, isThemeMenuOpen]);
+
+  useEffect(() => {
     const openProfileFromHash = () => {
       if (window.location.hash !== '#timetag-settings-profile') return;
       openSettings('profile');
@@ -236,17 +241,13 @@ export function Header({
     setProfileFocusRequest(mode ?? 'profile');
   };
 
-  const openAccountMenu = (trigger: HTMLElement) => {
-    if (accountStatus === 'ready' || accountStatus === 'unavailable') {
-      openProfile('profile', trigger);
-      return;
-    }
-    accountReturnFocusRef.current = trigger;
-    setProfileFocusRequest('sign-in');
+  const openAccountDialog = (mode: 'sign-in' | 'register') => {
+    accountReturnFocusRef.current = accountTriggerRef.current;
+    setProfileFocusRequest(mode);
     setAccountModalOpen(true);
   };
 
-  const closeAccountMenu = () => {
+  const closeAccountDialog = () => {
     setAccountModalOpen(false);
     requestAnimationFrame(() => {
       const returnTarget = accountReturnFocusRef.current;
@@ -369,12 +370,16 @@ export function Header({
           <button ref={settingsTriggerRef} type="button" className="timetag-service-action" aria-label={t('common.settings')} aria-expanded={isSettingsOpen} aria-controls="timetag-settings-panel" onClick={toggleSettings}>
             <HeaderSettingsIcon size="sm" aria-hidden />
           </button>
-          <button ref={profileTriggerRef} type="button" className="timetag-header-profile-trigger" aria-describedby={!isSettingsOpen && !isAccountModalOpen ? 'timetag-header-profile-tooltip' : undefined} aria-label={accountStatus === 'ready' ? t('common.profile') : t('header.accountAccess')} aria-haspopup={accountStatus === 'signed-out' ? 'dialog' : undefined} aria-busy={accountStatus === 'loading' || undefined} onClick={(event) => openAccountMenu(event.currentTarget)}>
-            <UserIcon size="md" aria-hidden />
-          </button>
-          {!isSettingsOpen && !isAccountModalOpen && <Tooltip anchorRef={profileTriggerRef} id="timetag-header-profile-tooltip" placement="bottom">
-            {accountStatus === 'ready' ? t('common.profile') : t('header.accountAccess')}
-          </Tooltip>}
+          <AccountMenu
+            account={accountState}
+            triggerRef={accountTriggerRef}
+            dismissSignal={accountMenuDismissSignal}
+            suppressHover={isThemeMenuOpen}
+            onRequestExplicitOpen={() => setThemeMenuOpen(false)}
+            onSignIn={() => openAccountDialog('sign-in')}
+            onRegister={() => openAccountDialog('register')}
+            onManageProfile={() => openProfile('profile', accountTriggerRef.current)}
+          />
         </div>
       </div>
       <div hidden={isSettingsOpen} aria-hidden={isSettingsOpen}>
@@ -404,7 +409,7 @@ export function Header({
               <div hidden={settingsSection !== 'audio'}>{isSettingsOpen && settingsSection === 'audio' && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}</div>
               <div hidden={settingsSection !== 'data'}><DataSettings isOpen={isSettingsOpen} /></div>
               <div hidden={settingsSection !== 'workspaces'}><WorkspaceSettings /></div>
-              <div hidden={settingsSection !== 'profile'}><ProfileSettings isOpen={isAccountModalOpen || (isSettingsOpen && settingsSection === 'profile')} accountModalOpen={isAccountModalOpen} accountModalHost={accountModalHost} onAccountModalClose={closeAccountMenu} onAccountStatusChange={setAccountStatus} focusRequest={profileFocusRequest} onFocusRequestHandled={() => setProfileFocusRequest(null)} /></div>
+              <div hidden={settingsSection !== 'profile'}><ProfileSettings isOpen={isAccountModalOpen || (isSettingsOpen && settingsSection === 'profile')} accountModalOpen={isAccountModalOpen} accountModalHost={accountModalHost} onAccountModalClose={closeAccountDialog} onAccountStateChange={setAccountState} focusRequest={profileFocusRequest} onFocusRequestHandled={() => setProfileFocusRequest(null)} /></div>
         </div>
       </SettingsShell>
     </header>

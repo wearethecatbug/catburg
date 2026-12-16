@@ -550,7 +550,7 @@ test('Settings section controls keep their own keyboard navigation without a mod
 
 test('General has no blank spacer before its settings workspace at desktop or mobile widths', async () => {
   await withPage(async (page) => {
-    for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 611, height: 945 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(viewport);
       const { dialog } = await openSettings(page, { section: 'General' });
       await assert.doesNotReject(dialog.getByRole('heading', { name: 'Preferences', exact: true }).waitFor());
@@ -559,9 +559,14 @@ test('General has no blank spacer before its settings workspace at desktop or mo
       const geometry = await dialog.evaluate((panel) => {
         const back = [...panel.querySelectorAll('button')].find((button) => button.textContent?.includes('Back to tasks'))?.getBoundingClientRect();
         const layout = panel.querySelector('[class*="layout"]')?.getBoundingClientRect();
-        return back && layout ? layout.top - back.bottom : Number.POSITIVE_INFINITY;
+        const heading = panel.querySelector('#timetag-settings-page-title')?.getBoundingClientRect();
+        return {
+          layoutGap: back && layout ? layout.top - back.bottom : Number.POSITIVE_INFINITY,
+          contentGap: back && heading ? heading.top - back.bottom : Number.POSITIVE_INFINITY,
+        };
       });
-      assert.ok(geometry <= 4, `General starts directly below Back at ${viewport.width}px (gap ${geometry}px)`);
+      assert.ok(geometry.layoutGap <= 4, `General layout starts directly below Back at ${viewport.width}px (gap ${geometry.layoutGap}px)`);
+      assert.ok(geometry.contentGap <= 36, `General title remains adjacent to Back at ${viewport.width}px (gap ${geometry.contentGap}px)`);
       await closeSettingsByBack(dialog);
     }
   });

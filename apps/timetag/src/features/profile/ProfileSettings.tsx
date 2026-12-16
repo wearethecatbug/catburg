@@ -24,11 +24,13 @@ type ProfileTab = 'account' | 'security';
 
 const ACCOUNT_CURRENT_URL = '/api/account/current';
 
-export type ProfileAccountStatus = AccountState['kind'];
+export type ProfileAccountState =
+  | { kind: 'loading' | 'unavailable' | 'signed-out' }
+  | { kind: 'ready'; account: Pick<Account, 'name' | 'email' | 'emailVerified'> };
 
 interface ProfileSettingsProps {
   isOpen: boolean;
-  onAccountStatusChange?: (status: ProfileAccountStatus) => void;
+  onAccountStateChange?: (state: ProfileAccountState) => void;
   focusRequest?: 'sign-in' | 'register' | 'profile' | null;
   onFocusRequestHandled?: () => void;
   accountModalOpen?: boolean;
@@ -56,7 +58,7 @@ async function readJson(response: Response): Promise<unknown> {
 /** Account UI intentionally treats server account data as authoritative. */
 export function ProfileSettings({
   isOpen,
-  onAccountStatusChange,
+  onAccountStateChange,
   focusRequest,
   onFocusRequestHandled,
   accountModalOpen = false,
@@ -175,8 +177,16 @@ export function ProfileSettings({
   }, [accountModalOpen, accountState.kind]);
 
   useEffect(() => {
-    onAccountStatusChange?.(accountState.kind);
-  }, [accountState.kind, onAccountStatusChange]);
+    if (accountState.kind === 'ready') {
+      onAccountStateChange?.({ kind: 'ready', account: {
+        name: accountState.account.name,
+        email: accountState.account.email,
+        emailVerified: accountState.account.emailVerified,
+      } });
+      return;
+    }
+    onAccountStateChange?.({ kind: accountState.kind });
+  }, [accountState, onAccountStateChange]);
 
   useEffect(() => {
     if (accountModalOpen && accountState.kind === 'ready') onAccountModalClose?.();
