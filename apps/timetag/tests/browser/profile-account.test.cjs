@@ -842,7 +842,7 @@ test('closing during a delayed Profile refresh leaves the next account opening a
 
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await waitForHeaderHydration(page);
-    const profile = await openReadyProfileFromHeader(page);
+    const profile = await openProfileInSettings(page);
     await assert.doesNotReject(profile.getByText('Checking your account…', { exact: true }).waitFor());
     await profile.getByRole('button', { name: 'Close settings', exact: true }).click();
     await assert.doesNotReject(profile.waitFor({ state: 'hidden' }));
