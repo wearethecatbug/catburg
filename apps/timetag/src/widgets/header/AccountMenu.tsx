@@ -47,6 +47,8 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
   const closeTimer = useRef<number | null>(null);
   const openedByHover = useRef(false);
   const focusFreshAction = useRef(false);
+  const focusedAction = useRef<HTMLButtonElement | null>(null);
+  const previousAccountKind = useRef(account.kind);
   const popupId = useId();
   const { triggerRef, menuRef, style } = useMenuPlacement(isOpen && portalRoot !== null, 'right');
   const ready = account.kind === 'ready' ? account.account : null;
@@ -61,6 +63,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
     cancelClose();
     openedByHover.current = false;
     focusFreshAction.current = false;
+    focusedAction.current = null;
     setOpen(false);
     if (restoreFocus) requestAnimationFrame(() => triggerRef.current?.focus());
   }, [cancelClose, triggerRef]);
@@ -92,7 +95,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
   }, [menuRef]);
 
   useEffect(() => {
-    if (!isOpen || !focusFreshAction.current || account.kind === 'loading') return;
+    if (!isOpen || style.visibility !== 'visible' || !focusFreshAction.current || account.kind === 'loading') return;
     const activeElement = document.activeElement;
     if (activeElement !== triggerRef.current && !menuRef.current?.contains(activeElement)) {
       focusFreshAction.current = false;
@@ -102,6 +105,27 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
     if (!menuItem) return;
     focusFreshAction.current = false;
     menuItem.focus();
+  }, [account.kind, isOpen, menuRef, style.visibility, triggerRef]);
+
+  useEffect(() => {
+    const previousKind = previousAccountKind.current;
+    previousAccountKind.current = account.kind;
+    if (!isOpen || previousKind === account.kind || !focusedAction.current) return;
+
+    const remembered = focusedAction.current;
+    const rememberedStillExists = remembered.isConnected && menuRef.current?.contains(remembered);
+    if (rememberedStillExists) return;
+
+    const activeElement = document.activeElement;
+    if (activeElement !== document.body && activeElement !== triggerRef.current) {
+      focusedAction.current = null;
+      return;
+    }
+    if (account.kind === 'loading') return;
+
+    const replacement = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    focusedAction.current = null;
+    replacement?.focus();
   }, [account.kind, isOpen, menuRef, triggerRef]);
 
   useEffect(() => {
@@ -123,6 +147,13 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
       document.removeEventListener('keydown', closeOnEscape);
     };
   }, [close, isOpen, menuRef, triggerRef]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const refreshOnWindowFocus = () => onRequestRefresh();
+    window.addEventListener('focus', refreshOnWindowFocus);
+    return () => window.removeEventListener('focus', refreshOnWindowFocus);
+  }, [isOpen, onRequestRefresh]);
 
   useEffect(() => () => cancelClose(), [cancelClose]);
 
@@ -193,6 +224,15 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
           style={style}
           onPointerEnter={cancelClose}
           onPointerLeave={scheduleHoverClose}
+          onFocusCapture={(event) => {
+            const action = (event.target as HTMLElement).closest<HTMLButtonElement>("button[role='menuitem']");
+            if (action && menuRef.current?.contains(action)) focusedAction.current = action;
+          }}
+          onBlurCapture={(event) => {
+            const action = (event.target as HTMLElement).closest<HTMLButtonElement>("button[role='menuitem']");
+            const nextTarget = event.relatedTarget;
+            if (action && nextTarget instanceof Node && nextTarget !== triggerRef.current && !menuRef.current?.contains(nextTarget)) focusedAction.current = null;
+          }}
           onKeyDown={(event) => {
             if (event.key === 'Tab') {
               close(false);

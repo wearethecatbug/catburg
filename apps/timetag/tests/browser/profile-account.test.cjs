@@ -430,11 +430,10 @@ test('keyboard Account opening refreshes a ready header session without exposing
     let currentCalls = 0;
     let releaseSignedOut;
     let notifySignedOutRequest;
-    let signedOutRequestTimeout;
+    let signedOutRequestTimeout = null;
     const delayedSignedOut = new Promise((resolve) => { releaseSignedOut = resolve; });
-    const signedOutRequestStarted = new Promise((resolve, reject) => {
+    const signedOutRequestStarted = new Promise((resolve) => {
       notifySignedOutRequest = resolve;
-      signedOutRequestTimeout = setTimeout(() => reject(new Error('opening Account did not start a fresh current-account request within 2 seconds')), 2_000);
     });
     await page.route('**/api/account/current', async (route) => {
       currentCalls += 1;
@@ -461,27 +460,105 @@ test('keyboard Account opening refreshes a ready header session without exposing
 
     const viewport = page.viewportSize();
     await page.mouse.move(1, (viewport?.height ?? 800) - 1);
-    await launcher.press('ArrowDown');
-    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
-    await signedOutRequestStarted;
-    clearTimeout(signedOutRequestTimeout);
-    assert.equal(currentCalls, 2, 'keyboard Account opening starts a fresh current-account request while the tab remains focused');
-    await assert.doesNotReject(menu.getByRole('status').filter({ hasText: 'Checking your account…' }).waitFor());
-    assert.equal(await menu.getByText('Cached person', { exact: true }).count(), 0, 'the pending card does not expose the cached account name');
-    assert.equal(await menu.getByText('cached@example.test', { exact: true }).count(), 0, 'the pending card does not expose the cached account email');
-    assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'opening Account never opens Settings while the fresh session is pending');
+    const freshRequestOrDeadline = Promise.race([
+      signedOutRequestStarted.then(() => true),
+      new Promise((resolve) => {
+        signedOutRequestTimeout = setTimeout(() => resolve(false), 2_000);
+      }),
+    ]);
+    try {
+      await launcher.press('ArrowDown');
+      await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+      assert.equal(await freshRequestOrDeadline, true, 'opening Account starts a fresh current-account request within 2 seconds');
+      assert.equal(currentCalls, 2, 'keyboard Account opening starts a fresh current-account request while the tab remains focused');
+      await assert.doesNotReject(menu.getByRole('status').filter({ hasText: 'Checking your account…' }).waitFor());
+      assert.equal(await menu.getByText('Cached person', { exact: true }).count(), 0, 'the pending card does not expose the cached account name');
+      assert.equal(await menu.getByText('cached@example.test', { exact: true }).count(), 0, 'the pending card does not expose the cached account email');
+      assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'opening Account never opens Settings while the fresh session is pending');
 
-    releaseSignedOut();
-    const signIn = menu.getByRole('menuitem', { name: /Sign in/ });
-    await assert.doesNotReject(signIn.waitFor());
-    await assert.doesNotReject(menu.getByRole('menuitem', { name: /Create account/ }).waitFor());
-    const signInHandle = await signIn.elementHandle();
-    assert.ok(signInHandle, 'the fresh Sign in action has a stable DOM target');
-    await assert.doesNotReject(
-      page.waitForFunction((element) => document.activeElement === element, signInHandle, { timeout: 1_000 }),
-      'keyboard opening transfers focus to the first signed-out account action after the result arrives',
-    );
-    assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'the signed-out result remains in the compact Account card');
+      releaseSignedOut();
+      const signIn = menu.getByRole('menuitem', { name: /Sign in/ });
+      await assert.doesNotReject(signIn.waitFor());
+      await assert.doesNotReject(menu.getByRole('menuitem', { name: /Create account/ }).waitFor());
+      const signInHandle = await signIn.elementHandle();
+      assert.ok(signInHandle, 'the fresh Sign in action has a stable DOM target');
+      await assert.doesNotReject(
+        page.waitForFunction((element) => document.activeElement === element, signInHandle, { timeout: 1_000 }),
+        'keyboard opening transfers focus to the first signed-out account action after the result arrives',
+      );
+      assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'the signed-out result remains in the compact Account card');
+    } finally {
+      if (signedOutRequestTimeout !== null) clearTimeout(signedOutRequestTimeout);
+      releaseSignedOut();
+    }
+  });
+});
+
+test('keyboard Account keeps the signed-out action usable while a fresh ready session is pending, then focuses Manage profile', async () => {
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    let releaseReady;
+    let notifyReadyRequest;
+    let readyRequestTimeout = null;
+    const delayedReady = new Promise((resolve) => { releaseReady = resolve; });
+    const readyRequestStarted = new Promise((resolve) => { notifyReadyRequest = resolve; });
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      if (currentCalls === 1) {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
+        return;
+      }
+      notifyReadyRequest();
+      await delayedReady;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ account: { id: 'fresh-ready', name: 'Fresh person', email: 'fresh@example.test', emailVerified: true } }),
+      });
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(launcher.waitFor());
+    assert.equal(currentCalls, 1, 'the header initially receives the signed-out account state');
+
+    const viewport = page.viewportSize();
+    await page.mouse.move(1, (viewport?.height ?? 800) - 1);
+    const freshRequestOrDeadline = Promise.race([
+      readyRequestStarted.then(() => true),
+      new Promise((resolve) => {
+        readyRequestTimeout = setTimeout(() => resolve(false), 2_000);
+      }),
+    ]);
+    try {
+      await launcher.press('ArrowDown');
+      await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+      assert.equal(await freshRequestOrDeadline, true, 'opening Account starts a fresh authoritative request from the cached signed-out state');
+      assert.equal(currentCalls, 2, 'keyboard Account opening performs exactly one fresh read while signed out');
+      const signIn = menu.getByRole('menuitem', { name: /Sign in/ });
+      await assert.doesNotReject(signIn.waitFor());
+      assert.equal(await signIn.isEnabled(), true, 'the signed-out Sign in action remains enabled while the ready response is pending');
+      const signInHandle = await signIn.elementHandle();
+      assert.ok(signInHandle, 'the pending signed-out action has a stable DOM target');
+      await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, signInHandle, { timeout: 1_000 }));
+
+      releaseReady();
+      const manageProfile = menu.getByRole('menuitem', { name: /Manage profile/ });
+      await assert.doesNotReject(manageProfile.waitFor());
+      assert.equal(await signIn.count(), 0, 'the fresh ready session replaces the stale signed-out action');
+      const manageProfileHandle = await manageProfile.elementHandle();
+      assert.ok(manageProfileHandle, 'the fresh ready action has a stable DOM target');
+      await assert.doesNotReject(
+        page.waitForFunction((element) => document.activeElement === element, manageProfileHandle, { timeout: 1_000 }),
+        'the fresh ready result transfers keyboard focus to Manage profile',
+      );
+      assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'the ready result remains in the compact Account card');
+    } finally {
+      if (readyRequestTimeout !== null) clearTimeout(readyRequestTimeout);
+      releaseReady();
+    }
   });
 });
 
