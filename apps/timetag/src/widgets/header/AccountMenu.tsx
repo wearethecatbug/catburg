@@ -101,7 +101,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
     const menuItem = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
     if (!menuItem) return;
     focusFreshAction.current = false;
-    requestAnimationFrame(() => menuItem.focus());
+    menuItem.focus();
   }, [account.kind, isOpen, menuRef, triggerRef]);
 
   useEffect(() => {

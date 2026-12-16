@@ -418,7 +418,7 @@ test('opening Profile refreshes a cached account session without a window-focus 
     await assert.doesNotReject(page.getByRole('button', { name: 'Profile', exact: true }).waitFor());
     assert.equal(currentCalls, 1, 'the header owns the initial current-account request');
 
-    const profile = await openReadyProfileFromHeader(page);
+    const profile = await openProfileInSettings(page);
     await assert.doesNotReject(profile.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
     assert.equal(currentCalls, 2, 'opening the Profile surface refreshes the authoritative account without waiting for a window focus event');
     assert.equal(await profile.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('expired@example.test') ?? false), false, 'the expired cached account is not rendered after the open-time refresh');
@@ -459,6 +459,8 @@ test('keyboard Account opening refreshes a ready header session without exposing
     assert.equal(currentCalls, 1, 'the header initially receives the cached ready session');
     assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'Settings remains closed before Account is explicitly opened');
 
+    const viewport = page.viewportSize();
+    await page.mouse.move(1, (viewport?.height ?? 800) - 1);
     await launcher.press('ArrowDown');
     await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
     await signedOutRequestStarted;
@@ -473,7 +475,12 @@ test('keyboard Account opening refreshes a ready header session without exposing
     const signIn = menu.getByRole('menuitem', { name: /Sign in/ });
     await assert.doesNotReject(signIn.waitFor());
     await assert.doesNotReject(menu.getByRole('menuitem', { name: /Create account/ }).waitFor());
-    assert.equal(await signIn.evaluate((element) => document.activeElement === element), true, 'keyboard opening transfers focus to the first signed-out account action after the result arrives');
+    const signInHandle = await signIn.elementHandle();
+    assert.ok(signInHandle, 'the fresh Sign in action has a stable DOM target');
+    await assert.doesNotReject(
+      page.waitForFunction((element) => document.activeElement === element, signInHandle, { timeout: 1_000 }),
+      'keyboard opening transfers focus to the first signed-out account action after the result arrives',
+    );
     assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'the signed-out result remains in the compact Account card');
   });
 });
