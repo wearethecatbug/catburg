@@ -1,11 +1,14 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { CheckIcon, ChevronDownIcon } from '@/shared/icons';
 import { useMenuPlacement } from './useMenuPlacement';
 
 export interface ThemedSelectOption {
   value: string;
   label: string;
+  /** Consecutive options with the same group are exposed as one semantic group. */
+  group?: string;
   disabled?: boolean;
 }
 
@@ -15,10 +18,16 @@ export interface ThemedSelectProps {
   options: readonly ThemedSelectOption[];
   /** Optional compact visual label; assistive status still announces the option label. */
   selectedLabel?: string;
+  /** Optional icon displayed before the selected value. */
+  leadingIcon?: ReactNode;
   onValueChange: (value: string) => void;
   disabled?: boolean;
   className?: string;
-  /** Opt in only listboxes that need viewport-aware fixed placement. */
+  menuClassName?: string;
+  /** Filter-only option presentation; default callers retain their existing text UI. */
+  showSelectedCheck?: boolean;
+  useSvgChevron?: boolean;
+  /** Existing opt-in fixed placement for legacy consumers. */
   viewportPositioned?: boolean;
 }
 
@@ -31,9 +40,13 @@ export function ThemedSelect({
   value,
   options,
   selectedLabel,
+  leadingIcon,
   onValueChange,
   disabled = false,
   className = '',
+  menuClassName = '',
+  showSelectedCheck = false,
+  useSvgChevron = false,
   viewportPositioned = false,
 }: ThemedSelectProps) {
   const [open, setOpen] = useState(false);
@@ -62,11 +75,16 @@ export function ThemedSelect({
   };
 
   const close = () => setOpen(false);
+  const restoreTriggerFocus = () => requestAnimationFrame(() => buttonRef.current?.focus({ preventScroll: viewportPositioned }));
   const commitActive = () => {
     if (!active || active.disabled) return;
     onValueChange(active.value);
     close();
   };
+
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
 
   useEffect(() => {
     if (!open) return;
@@ -83,14 +101,12 @@ export function ThemedSelect({
       const listbox = menuRef.current;
       const activeOption = listbox?.querySelector<HTMLElement>('[data-active="true"]');
       if (!listbox || !activeOption) return;
-
       const optionTop = activeOption.offsetTop;
       const optionBottom = optionTop + activeOption.offsetHeight;
-      const visibleTop = listbox.scrollTop;
-      const visibleBottom = visibleTop + listbox.clientHeight;
-
-      if (optionTop < visibleTop) listbox.scrollTop = optionTop;
-      else if (optionBottom > visibleBottom) listbox.scrollTop = optionBottom - listbox.clientHeight;
+      if (optionTop < listbox.scrollTop) listbox.scrollTop = optionTop;
+      else if (optionBottom > listbox.scrollTop + listbox.clientHeight) {
+        listbox.scrollTop = optionBottom - listbox.clientHeight;
+      }
     });
     return () => cancelAnimationFrame(frame);
   }, [activeIndex, menuRef, open, viewportPositioned, viewportStyle.maxHeight]);
@@ -129,6 +145,61 @@ export function ThemedSelect({
     }
   };
 
+  const renderOption = (option: ThemedSelectOption, index: number) => (
+    <button
+      key={option.value}
+      id={`${optionIdPrefix}-${option.value}`}
+      type="button"
+      role="option"
+      aria-selected={option.value === value}
+      disabled={option.disabled}
+      className="timetag-value-select-option"
+      data-active={index === activeIndex || undefined}
+      onPointerMove={() => !option.disabled && setActiveIndex(index)}
+      onClick={() => {
+        if (option.disabled) return;
+        onValueChange(option.value);
+        close();
+        restoreTriggerFocus();
+      }}
+    >
+      <span>{option.label}</span>
+      {showSelectedCheck && option.value === value && <CheckIcon className="timetag-value-select-check" size="sm" aria-hidden />}
+    </button>
+  );
+
+  const groupedOptions = options.reduce<Array<{ label?: string; options: Array<{ option: ThemedSelectOption; index: number }> }>>((groups, option, index) => {
+    const previous = groups.at(-1);
+    if (previous && previous.label === option.group) previous.options.push({ option, index });
+    else groups.push({ label: option.group, options: [{ option, index }] });
+    return groups;
+  }, []);
+
+  const listbox = (
+    <div
+      ref={viewportPositioned ? menuRef : undefined}
+      id={listboxId}
+      className={`timetag-value-select-list ${menuClassName}`}
+      role="listbox"
+      aria-label={ariaLabel}
+      style={viewportPositioned ? { inset: 'auto', ...viewportStyle } : undefined}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        restoreTriggerFocus();
+      }}
+    >
+      {groupedOptions.map((group) => group.label ? (
+        <div key={`${group.label}-${group.options[0]?.option.value}`} className="timetag-value-select-group" role="group" aria-label={group.label}>
+          <span className="timetag-value-select-group-label" aria-hidden="true">{group.label}</span>
+          {group.options.map(({ option, index }) => renderOption(option, index))}
+        </div>
+      ) : group.options.map(({ option, index }) => renderOption(option, index)))}
+    </div>
+  );
+
   return (
     <div ref={rootRef} className={`timetag-value-select ${className}`}>
       <button
@@ -145,42 +216,11 @@ export function ThemedSelect({
         onClick={() => (open ? close() : openAtSelection())}
         onKeyDown={handleKeyDown}
       >
-        <span>{selectedLabel ?? selected?.label}</span>
-        <span className="timetag-value-select-chevron" aria-hidden="true">⌄</span>
+        {leadingIcon ? <span className="timetag-value-select-value">{leadingIcon}<span>{selectedLabel ?? selected?.label}</span></span> : <span>{selectedLabel ?? selected?.label}</span>}
+        {useSvgChevron ? <ChevronDownIcon className="timetag-value-select-chevron" size="sm" aria-hidden /> : <span className="timetag-value-select-chevron" aria-hidden="true">⌄</span>}
       </button>
       <span className="timetag-value-select-status" aria-live="polite">{open ? `${ariaLabel}: ${active?.label ?? ''}` : `${ariaLabel}: ${selected?.label ?? ''}`}</span>
-      {open && (
-        <div
-          ref={menuRef}
-          id={listboxId}
-          className="timetag-value-select-list"
-          role="listbox"
-          aria-label={ariaLabel}
-          style={viewportPositioned ? { inset: 'auto', ...viewportStyle } : undefined}
-        >
-          {options.map((option, index) => (
-            <button
-              key={option.value}
-              id={`${optionIdPrefix}-${option.value}`}
-              type="button"
-              role="option"
-              aria-selected={option.value === value}
-              disabled={option.disabled}
-              className="timetag-value-select-option"
-              data-active={index === activeIndex || undefined}
-              onPointerMove={() => !option.disabled && setActiveIndex(index)}
-              onClick={() => {
-                if (option.disabled) return;
-                onValueChange(option.value);
-                close();
-                requestAnimationFrame(() => buttonRef.current?.focus());
-              }}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-      )}
+      {open && listbox}
     </div>
   );
 }

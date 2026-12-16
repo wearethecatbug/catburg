@@ -21,6 +21,23 @@ function FunnelGlyph() {
   );
 }
 
+function TimeLeftGlyph({ className }: { className?: string }) {
+  return (
+    <IconBase className={className} aria-hidden>
+      <circle cx="12" cy="12" r="7" />
+      <path d="M12 7v5l3.25 2" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} />
+    </IconBase>
+  );
+}
+
+function ReminderGlyph({ className }: { className?: string }) {
+  return (
+    <IconBase className={className} aria-hidden>
+      <path d="M5 17c1.1-1.4 1.5-3.2 1.5-5.2V10a5.5 5.5 0 0 1 11 0v1.8c0 2 .4 3.8 1.5 5.2ZM9.5 20a2.8 2.8 0 0 0 5 0M12 2.5v2" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} />
+    </IconBase>
+  );
+}
+
 export const TASK_FILTERS_PANEL_ID = "timetag-task-filters";
 
 const AR_WINDOWS = [5, 10, 30];
@@ -316,6 +333,8 @@ export function InlineFilterPanel({
               <Dropdown
                 className={styles.modeMenu}
                 menuClassName={styles.modeMenuPopup}
+                menuAriaLabel={t("plannerText.modes")}
+                matchTriggerWidth
                 triggerRef={modeTriggerRef}
                 triggerAriaLabel={`${t("plannerText.modes")}: ${modeTriggerLabel}`}
                 closeOnSelect={false}
@@ -345,6 +364,11 @@ export function InlineFilterPanel({
               ariaLabel={t("plannerText.timeLeftFilter")}
               value={state.filter.timeBand ?? "any"}
               className={styles.timeLeftSelect}
+              menuClassName={styles.timeLeftMenu}
+              leadingIcon={<TimeLeftGlyph className={styles.timeLeftIcon} />}
+              showSelectedCheck
+              useSvgChevron
+              viewportPositioned
               disabled={!isOpen}
               onValueChange={(value) =>
                 setFilter({ timeBand: value as TaskTimeBand })
@@ -385,6 +409,11 @@ export function InlineFilterPanel({
                   ariaLabel={t("filter.reminders")}
                   value={state.filter.hasReminders ?? "any"}
                   className={styles.remindersSelect}
+                  menuClassName={styles.remindersMenu}
+                  leadingIcon={<ReminderGlyph className={styles.reminderIcon} />}
+                  showSelectedCheck
+                  useSvgChevron
+                  viewportPositioned
                   disabled={!isExtraFiltersOpen}
                   onValueChange={(value) =>
                     setFilter({ hasReminders: value as "any" | "yes" | "no" })
@@ -442,32 +471,6 @@ export function InlineFilterPanel({
                   />
                 </div>
               )}
-            </div>
-            <div className={styles.urgencyControl}>
-              <span id="timetag-urgency-filter-label">
-                {t("plannerText.urgencyLevels")}
-              </span>
-              <div
-                className={styles.urgencyOptions}
-                role="group"
-                aria-labelledby="timetag-urgency-filter-label"
-              >
-                {URGENCY_FILTER_OPTIONS.map(({ id }) => (
-                  <Checkbox
-                    key={id}
-                    checked={Boolean(state.filter.urgency[id])}
-                    onChange={() =>
-                      setFilter({
-                        urgency: {
-                          ...state.filter.urgency,
-                          [id]: !state.filter.urgency[id],
-                        },
-                      })
-                    }
-                    label={t(`urgency.${id}`)}
-                  />
-                ))}
-              </div>
             </div>
           </div>
         )}

@@ -26,7 +26,11 @@ export function moveMenuItemFocus(event: KeyboardEvent, menu: HTMLElement | null
   return true;
 }
 
-export function useMenuPlacement(isOpen: boolean, align: 'left' | 'right' = 'left') {
+export function useMenuPlacement(
+  isOpen: boolean,
+  align: 'left' | 'right' = 'left',
+  matchTriggerWidth = false,
+) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<MenuStyle>({
@@ -51,7 +55,7 @@ export function useMenuPlacement(isOpen: boolean, align: 'left' | 'right' = 'lef
       // scrollHeight excludes borders. Placement must compare the complete
       // border-box popup with the available viewport space.
       const naturalHeight = menu.scrollHeight + verticalBorder;
-      const naturalWidth = menu.scrollWidth;
+      const menuWidth = matchTriggerWidth ? triggerRect.width : menu.scrollWidth;
       const below = window.innerHeight - triggerRect.bottom - 8;
       // Reserve both the viewport edge and the trigger-to-menu gap above.
       const above = Math.max(0, triggerRect.top - 16);
@@ -61,9 +65,9 @@ export function useMenuPlacement(isOpen: boolean, align: 'left' | 'right' = 'lef
       const openDownward = naturalHeight <= below || topEdgeFallback;
       const availableHeight = Math.max(0, openDownward ? below : above);
       const unclampedLeft = align === 'right'
-        ? triggerRect.right - naturalWidth
+        ? triggerRect.right - menuWidth
         : triggerRect.left;
-      const left = Math.max(8, Math.min(unclampedLeft, window.innerWidth - naturalWidth - 8));
+      const left = Math.max(8, Math.min(unclampedLeft, window.innerWidth - menuWidth - 8));
       const top = openDownward
         ? triggerRect.bottom + 8
         : Math.max(8, triggerRect.top - Math.min(naturalHeight, availableHeight) - 8);
@@ -75,7 +79,7 @@ export function useMenuPlacement(isOpen: boolean, align: 'left' | 'right' = 'lef
         maxHeight: Math.max(0, availableHeight),
         maxWidth: 'calc(100vw - 16px)',
         visibility: 'visible',
-        width: 'max-content',
+        width: matchTriggerWidth ? triggerRect.width : 'max-content',
       });
     };
 
@@ -89,7 +93,7 @@ export function useMenuPlacement(isOpen: boolean, align: 'left' | 'right' = 'lef
       window.removeEventListener('scroll', updatePlacement, true);
       observer?.disconnect();
     };
-  }, [align, isOpen]);
+  }, [align, isOpen, matchTriggerWidth]);
 
   return useMemo(() => ({ menuRef, style, triggerRef }), [style]);
 }
