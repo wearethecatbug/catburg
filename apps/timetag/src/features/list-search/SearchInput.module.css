@@ -8,6 +8,10 @@
   border-color: var(--tt-focus);
 }
 
+.search:focus-within > svg {
+  color: var(--tt-accent);
+}
+
 @media (hover: hover) {
   .search:not(:focus-within):hover {
     border-color: var(--tt-check-border, var(--tt-line));

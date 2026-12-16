@@ -66,13 +66,23 @@ async function withPage(run, { fixedTime, clock = false, initScript, initScriptA
 }
 
 async function openSettings(page, { section, timerTab } = {}) {
-  const trigger = page.getByRole('button', { name: 'Settings', exact: true });
+  const directTrigger = page.getByRole('button', { name: 'Settings', exact: true });
+  let trigger = directTrigger;
+  let returnFocus = directTrigger;
+  if (!await directTrigger.isVisible()) {
+    const accountLauncher = page.getByRole('button', { name: /^(Open profile|Profile)$/ });
+    await accountLauncher.click();
+    const accountMenu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(accountMenu.waitFor({ state: 'visible' }));
+    trigger = accountMenu.getByRole('menuitem', { name: 'Settings', exact: true });
+    returnFocus = accountLauncher;
+  }
   await trigger.click();
   const dialog = page.locator('section#timetag-settings-panel[aria-label="Settings"]');
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
   if (section) await selectSettingsSection(dialog, section);
   if (timerTab) await selectTimerSettingsTab(dialog, timerTab);
-  return { dialog, trigger };
+  return { dialog, trigger: returnFocus };
 }
 
 async function selectSettingsSection(dialog, name) {
@@ -503,6 +513,90 @@ test('Appearance stays reachable at narrow and desktop widths without duplicate 
       await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
       assert.equal(await trigger.evaluate((element) => document.activeElement === element), true);
     }
+  });
+});
+
+test('mobile header moves language and Settings into Account without overflow or focus loss', async () => {
+  await withPage(async (page) => {
+    const navigation = page.getByRole('navigation', { name: 'Planner sections', exact: true });
+    const theme = page.getByRole('button', { name: /^Change theme\. Current theme:/ });
+    const account = page.getByRole('button', { name: /^(Open profile|Profile)$/ });
+
+    for (const width of [320, 390, 480]) {
+      await page.setViewportSize({ width, height: 740 });
+      await assert.doesNotReject(account.waitFor());
+      assert.equal(await page.getByRole('button', { name: 'Settings', exact: true }).isVisible(), false, `${width}px hides the direct Settings action`);
+      assert.equal(await page.locator('.timetag-header-inner > .timetag-header-actions .timetag-language-picker').isVisible(), false, `${width}px hides the direct language picker`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${width}px header does not cause horizontal overflow`);
+
+      const tasks = navigation.getByRole('button', { name: 'Tasks', exact: true });
+      const reminders = navigation.getByRole('button', { name: 'Reminders', exact: true });
+      const [identityBox, themeBox, accountBox, navigationBox, tasksBox, remindersBox] = await Promise.all([
+        page.locator('.timetag-header-identity').boundingBox(),
+        theme.boundingBox(),
+        account.boundingBox(),
+        navigation.boundingBox(),
+        tasks.boundingBox(),
+        reminders.boundingBox(),
+      ]);
+      assert.ok(identityBox && themeBox && accountBox && navigationBox && tasksBox && remindersBox, `${width}px header controls are measurable`);
+      assert.ok(identityBox.y < themeBox.y + themeBox.height && themeBox.y < identityBox.y + identityBox.height, `${width}px theme overlaps the brand row vertically`);
+      assert.ok(identityBox.y < accountBox.y + accountBox.height && accountBox.y < identityBox.y + identityBox.height, `${width}px Account overlaps the brand row vertically`);
+      assert.ok(themeBox.x + themeBox.width <= accountBox.x || accountBox.x + accountBox.width <= themeBox.x, `${width}px theme and Account do not overlap horizontally`);
+      assert.ok(themeBox.y < navigationBox.y && accountBox.y < navigationBox.y, `${width}px theme and Account stay in the brand row above section navigation`);
+      const navLeft = Math.min(tasksBox.x, remindersBox.x);
+      const navRight = Math.max(tasksBox.x + tasksBox.width, remindersBox.x + remindersBox.width);
+      assert.ok(Math.abs(((navLeft + navRight) / 2) - width / 2) <= 8, `${width}px Tasks and Reminders stay centered as a pair on their own row`);
+
+      await account.click();
+      const accountMenu = page.getByRole('menu', { name: 'Account', exact: true });
+      await assert.doesNotReject(accountMenu.waitFor({ state: 'visible' }));
+      const settings = accountMenu.getByRole('menuitem', { name: 'Settings', exact: true });
+      const russian = accountMenu.getByRole('menuitemradio', { name: 'Russian', exact: true });
+      await assert.doesNotReject(settings.waitFor());
+      await assert.doesNotReject(russian.waitFor());
+      await page.keyboard.press('Escape');
+      await assert.doesNotReject(accountMenu.waitFor({ state: 'hidden' }));
+      assert.equal(await account.evaluate((element) => document.activeElement === element), true, `${width}px Escape returns focus from Account utilities to its launcher`);
+
+      const opened = await openSettings(page);
+      await page.keyboard.press('Escape');
+      await assert.doesNotReject(opened.dialog.waitFor({ state: 'hidden' }));
+      assert.equal(await account.evaluate((element) => document.activeElement === element), true, `${width}px closing Account-launched Settings restores the profile launcher`);
+    }
+
+    await page.setViewportSize({ width: 480, height: 740 });
+    await account.click();
+    const compactMenu = page.getByRole('menu', { name: 'Account', exact: true });
+    const russian = compactMenu.getByRole('menuitemradio', { name: 'Russian', exact: true });
+    await assert.doesNotReject(russian.waitFor());
+    await russian.click();
+    await page.waitForFunction(() => document.documentElement.lang === 'ru');
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => document.documentElement.lang === 'ru');
+    assert.equal(await page.locator('.timetag-header-inner > .timetag-header-actions .timetag-language-picker').isVisible(), false, 'a persisted compact language choice does not restore the direct picker');
+
+    await page.setViewportSize({ width: 481, height: 740 });
+    const directSettings = page.getByRole('button', { name: 'Настройки', exact: true });
+    await assert.doesNotReject(directSettings.waitFor());
+    assert.equal(await directSettings.isVisible(), true, '481px restores the direct Settings action');
+    assert.equal(await page.locator('.timetag-header-inner > .timetag-header-actions .timetag-language-picker').isVisible(), true, '481px restores the direct language picker');
+    await directSettings.focus();
+    await page.setViewportSize({ width: 480, height: 740 });
+    const compactAccount = page.getByRole('button', { name: /^(Открыть профиль|Профиль)$/ });
+    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, await compactAccount.elementHandle()));
+    assert.equal(await compactAccount.evaluate((element) => document.activeElement === element), true, 'shrinking while direct Settings owns focus transfers focus to Account');
+
+    await compactAccount.click();
+    const compactUtilities = page.getByRole('menu', { name: 'Аккаунт', exact: true });
+    const compactRussian = compactUtilities.getByRole('menuitemradio', { name: 'Русский', exact: true });
+    await assert.doesNotReject(compactRussian.waitFor());
+    await compactRussian.focus();
+    assert.equal(await compactRussian.evaluate((element) => document.activeElement === element), true, 'the compact language utility receives real keyboard focus before growing');
+    await page.setViewportSize({ width: 481, height: 740 });
+    await assert.doesNotReject(compactUtilities.waitFor({ state: 'hidden' }), 'growing closes the obsolete compact Account menu');
+    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, await compactAccount.elementHandle()));
+    assert.equal(await compactAccount.evaluate((element) => document.activeElement === element), true, 'growing while a compact utility owns focus returns it to the Account launcher rather than body');
   });
 });
 

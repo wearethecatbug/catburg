@@ -58,12 +58,21 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     clearSearchAndFilters,
   } = useTasks();
   const [reminderOpenedAtIso, setReminderOpenedAtIso] = React.useState(() => new Date().toISOString());
+  const [usesMidWidthClock, setUsesMidWidthClock] = React.useState(false);
   const pendingDoneTimeoutsRef = React.useRef(new Map<string, number>());
   const [deadlineEditingSession, setDeadlineEditingSession] = React.useState<DeadlineEditingSession | null>(null);
   const [pendingDoneTasks, setPendingDoneTasks] = React.useState<Map<string, { task: Task; followingTaskIds: string[]; viewKey: string }>>(() => new Map());
   const [moveSession, setMoveSession] = React.useState<{ task: Task; trigger: HTMLButtonElement } | null>(null);
   const [draggedTaskId, setDraggedTaskId] = React.useState<string | null>(null);
   const [orderDropTarget, setOrderDropTarget] = React.useState<{ id: string; placement: 'before' | 'after' } | null>(null);
+
+  React.useEffect(() => {
+    const range = window.matchMedia('(min-width: 525px) and (max-width: 640px)');
+    const sync = () => setUsesMidWidthClock(range.matches);
+    sync();
+    range.addEventListener('change', sync);
+    return () => range.removeEventListener('change', sync);
+  }, []);
   const viewKey = JSON.stringify({
     workspace: state.workspace,
     filter: state.filter,
@@ -358,6 +367,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
         onEditReminder={onEditReminder}
         reminderPresentations={reminderPresentationsByTask.get(task.id) ?? []}
         approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
+        usesMidWidthClock={usesMidWidthClock}
         orderControl={isOrderEditing && !isCompleting ? (
           <OrderGrip
             task={task}

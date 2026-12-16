@@ -9,9 +9,9 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.por
   throw new Error('TIMETAG_E2E_URL must name an isolated loopback origin and cannot target :3003.');
 }
 
-async function withPage(run, viewport, { clockTime } = {}) {
+async function withPage(run, viewport, { clockTime, language = 'en' } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const context = await browser.newContext({ viewport, locale: 'en-US' });
+  const context = await browser.newContext({ viewport, locale: language === 'ru' ? 'ru-RU' : 'en-US' });
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
@@ -24,7 +24,7 @@ async function withPage(run, viewport, { clockTime } = {}) {
   await page.route('**/api/account/current', (route) => route.fulfill({
     status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }),
   }));
-  await page.addInitScript(() => localStorage.setItem('timetag-language', 'en'));
+  await page.addInitScript((value) => localStorage.setItem('timetag-language', value), language);
   if (clockTime) await page.clock.install({ time: new Date(clockTime) });
 
   try {
@@ -115,6 +115,67 @@ async function expectHoverPaint(page, locator, name) {
   await locator.hover();
   await page.waitForTimeout(120);
   assert.notEqual(await getPaint(), rest, `${name} has visible hover feedback`);
+}
+
+const selectionCopy = {
+  en: {
+    group: 'Selected task actions',
+    select: 'Select visible tasks',
+    clear: 'Clear selection',
+    exit: 'Exit selection',
+    start: 'Start',
+    pause: 'Pause',
+    reset: 'Reset',
+    complete: 'Mark as complete',
+    archive: 'Archive',
+    remove: 'Delete',
+    toolbarSelect: 'Select',
+    add: 'Add task',
+  },
+  ru: {
+    group: 'Действия с выбранными задачами',
+    select: 'Выбрать видимые задачи',
+    clear: 'Снять выделение',
+    exit: 'Завершить выбор',
+    start: 'Запустить',
+    pause: 'Пауза',
+    reset: 'Сбросить',
+    complete: 'Выполнить выбранные задачи',
+    archive: 'В архив',
+    remove: 'Удалить',
+    toolbarSelect: 'Выбрать',
+    add: 'Добавить задачу',
+  },
+};
+
+async function addLocalizedTask(page, language, title) {
+  const copy = selectionCopy[language];
+  await page.getByRole('textbox', { name: copy.add, exact: true }).fill(title);
+  await page.getByRole('button', { name: copy.add, exact: true }).click();
+  const row = page.locator('div[data-timer-mode]').filter({ hasText: title }).first();
+  await row.waitFor();
+  return row;
+}
+
+async function openSelection(page, language, title = 'Selection layout task') {
+  const copy = selectionCopy[language];
+  await addLocalizedTask(page, language, title);
+  await addLocalizedTask(page, language, title + ' second');
+  await page.getByRole('button', { name: copy.toolbarSelect, exact: true }).click();
+  const selection = page.getByRole('group', { name: copy.group, exact: true });
+  const controls = {
+    visible: selection.getByRole('button', { name: copy.select, exact: true }),
+    clear: selection.getByRole('button', { name: copy.clear, exact: true }),
+    exit: selection.getByRole('button', { name: copy.exit, exact: true }),
+    start: selection.getByRole('button', { name: copy.start, exact: true }),
+    pause: selection.getByRole('button', { name: copy.pause, exact: true }),
+    reset: selection.getByRole('button', { name: copy.reset, exact: true }),
+    complete: selection.getByRole('button', { name: copy.complete, exact: true }),
+    archive: selection.getByRole('button', { name: copy.archive, exact: true }),
+    remove: selection.getByRole('button', { name: copy.remove, exact: true }),
+  };
+  await Promise.all([selection.waitFor(), ...Object.values(controls).map((control) => control.waitFor())]);
+  return { selection, controls, copy };
 }
 
 test('desktop header and workspace strip share the composer column, while section navigation remains keyboard-operable and centered when compact', async () => {
@@ -484,6 +545,266 @@ test('row timer actions are circular above the narrow breakpoint and retain 44px
       assert.ok(Math.abs(metrics.width - metrics.height) <= 2, `very-narrow ${width}px timer action keeps a square hit area`);
       assert.ok(metrics.radius < (Math.min(metrics.width, metrics.height) / 2) - 1, `the ${width}px rounded-square remains distinct from tablet and desktop circles`);
       assert.equal(await pause.locator('svg[aria-hidden="true"]:visible').getAttribute('fill'), 'none', `very-narrow ${width}px Pause retains the approved outline glyph`);
+    }, { width, height: 820 });
+  }
+});
+
+test('selection actions preserve the compact neutral toolbar, explicit visible-selection states, and themed action feedback', async () => {
+  const readToken = async (page, token) => page.locator('.timetag-shell').evaluate((shell, variableName) => {
+    const probe = document.createElement('span');
+    probe.style.color = `var(${variableName})`;
+    shell.append(probe);
+    const value = getComputedStyle(probe).color;
+    probe.remove();
+    return value;
+  }, token);
+
+  await withPage(async (page) => {
+    const first = await addTask(page, 'Selection first');
+    await addTask(page, 'Selection second');
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+
+    const selection = page.getByRole('group', { name: 'Selected task actions', exact: true });
+    const visible = selection.locator('button').filter({ hasText: /^Select visible$/ }).first();
+    const clear = selection.getByRole('button', { name: 'Clear selection', exact: true });
+    const exit = selection.getByRole('button', { name: 'Exit selection', exact: true });
+    const complete = selection.getByRole('button', { name: /^(Mark as complete|Complete)$/ });
+    const remove = selection.getByRole('button', { name: 'Delete', exact: true });
+    await Promise.all([selection.waitFor(), visible.waitFor(), clear.waitFor(), exit.waitFor(), complete.waitFor(), remove.waitFor()]);
+    assert.equal(await visible.getAttribute('aria-label'), 'Select visible tasks', 'the compact Select visible label retains its descriptive accessible name');
+
+    const [surface, selectedSurface] = await Promise.all([readToken(page, '--tt-surface'), readToken(page, '--tt-selection-bg')]);
+    const barPaint = await selection.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { background: style.backgroundColor, borderTopWidth: style.borderTopWidth, borderTopColor: style.borderTopColor };
+    });
+    assert.equal(barPaint.background, surface, 'selection actions use the themed neutral surface rather than the selection fill');
+    assert.notEqual(barPaint.background, selectedSurface, 'selection actions are not rendered as a solid selected-state block');
+    assert.equal(barPaint.borderTopWidth, '1px', 'selection actions retain their subtle one-pixel boundary');
+
+    const visibleRest = await visible.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { background: style.backgroundColor, borderTopWidth: style.borderTopWidth };
+    });
+    assert.equal(visibleRest.borderTopWidth, '0px', 'Select visible is a flat checkbox control, not an enclosed button');
+    assert.equal(await visible.locator('[data-state="empty"]').count(), 1, 'Select visible begins with an empty marker');
+    await visible.hover();
+    assert.notEqual(await visible.locator('[data-state="empty"]').evaluate((element) => getComputedStyle(element, '::after').content), 'none', 'hovering an empty Select visible marker paints the compact inner fill');
+
+    assert.equal(await visible.getAttribute('aria-pressed'), 'false', 'empty visible selection exposes the false pressed state');
+    await first.getByRole('checkbox', { name: 'Select Selection first', exact: true }).check();
+    assert.match((await selection.locator('[aria-live="polite"]').textContent()) ?? '', /^1\s*\/\s*2\s+selected$/i, 'the compact count reports selected and visible tasks');
+    assert.equal(await visible.locator('[data-state="mixed"]').count(), 1, 'one selected task produces the partial marker');
+    assert.equal(await visible.getAttribute('aria-pressed'), 'mixed', 'partial visible selection exposes the mixed pressed state');
+    await visible.click();
+    assert.match((await selection.locator('[aria-live="polite"]').textContent()) ?? '', /^2\s*\/\s*2\s+selected$/i, 'Select visible reports the fully selected visible set');
+    assert.equal(await visible.locator('[data-state="checked"]').count(), 1, 'Select visible exposes its checked marker once all visible tasks are selected');
+    assert.equal(await visible.getAttribute('aria-pressed'), 'true', 'all visible tasks selected exposes the true pressed state');
+    await visible.click();
+    assert.match((await selection.locator('[aria-live="polite"]').textContent()) ?? '', /^0\s*\/\s*2\s+selected$/i, 'clearing Select visible returns to the empty count');
+    assert.equal(await visible.locator('[data-state="empty"]').count(), 1, 'clearing Select visible returns the marker to empty');
+    assert.equal(await clear.isDisabled(), true, 'Clear selection is unavailable when nothing is selected');
+
+    await first.getByRole('checkbox', { name: 'Select Selection first', exact: true }).check();
+    const controls = selection.getByRole('button');
+    const controlCount = await controls.count();
+    for (let index = 0; index < controlCount; index += 1) {
+      const rect = await box(controls.nth(index));
+      assert.ok(rect.height >= 44, `selection control ${index + 1} keeps a 44px minimum hit target at 745px`);
+    }
+    const [countBox, visibleBox, clearBox, exitBox, completeBox] = await Promise.all([
+      box(selection.locator('[aria-live="polite"]')), box(visible), box(clear), box(exit), box(complete),
+    ]);
+    for (const upperControl of [visibleBox, clearBox, exitBox]) {
+      assert.ok(Math.abs(upperControl.y - countBox.y) <= 12, 'count, visible selection, Clear and Exit remain in the upper row at 745px');
+    }
+    assert.ok(completeBox.y >= countBox.y + 40, 'bulk commands begin on their own row below the selection status');
+
+    const deletePaint = await remove.evaluate((element) => getComputedStyle(element).borderTopColor);
+    assert.equal(deletePaint, await readToken(page, '--tt-danger'), 'Delete retains the themed danger outline');
+    const readPaint = (locator) => locator.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return `${style.backgroundColor}|${style.borderTopColor}|${style.color}`;
+    });
+    const completeRest = await readPaint(complete);
+    await complete.hover();
+    const completeHover = await readPaint(complete);
+    assert.notEqual(completeHover, completeRest, 'enabled Complete gains a themed green hover state from its neutral rest state');
+    const completePressBox = await box(complete);
+    await page.mouse.move(completePressBox.x + (completePressBox.width / 2), completePressBox.y + (completePressBox.height / 2));
+    await page.mouse.down();
+    assert.notEqual(await readPaint(complete), completeHover, 'enabled Complete gains a distinct themed press state beyond hover');
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, 'the 745px selection toolbar has no horizontal overflow');
+  }, { width: 745, height: 820 });
+
+  await withPage(async (page) => {
+    await addTask(page, 'Narrow selection first');
+    await addTask(page, 'Narrow selection second');
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    const selection = page.getByRole('group', { name: 'Selected task actions', exact: true });
+    const clear = selection.getByRole('button', { name: 'Clear selection', exact: true });
+    const exit = selection.getByRole('button', { name: 'Exit selection', exact: true });
+    const visible = selection.locator('button').filter({ hasText: /^Select visible$/ }).first();
+    await Promise.all([selection.waitFor(), clear.waitFor(), exit.waitFor(), visible.waitFor()]);
+    const [clearBox, exitBox, visibleBox] = await Promise.all([box(clear), box(exit), box(visible)]);
+    assert.ok(Math.abs(clearBox.y - exitBox.y) <= 12, 'Clear and Exit remain grouped together after narrow reflow');
+    assert.ok(clearBox.y >= visibleBox.y, 'narrow reflow keeps quiet controls below or alongside the visible-selection status without overlap');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, 'the narrow selection toolbar has no horizontal overflow');
+  }, { width: 390, height: 820 });
+});
+
+test('selection toolbar reflows commands without losing the quiet pair, Exit feedback, or keyboard order', async () => {
+  const sameLine = (first, second) => Math.abs(first.y - second.y) <= 12;
+  const noOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+  for (const [language, width] of [['en', 1248], ['ru', 1248], ['en', 875]]) {
+    await withPage(async (page) => {
+      const { selection, controls } = await openSelection(page, language, 'Wide ' + language + ' ' + width);
+      const [bar, count, visible, clear, exit, start, remove] = await Promise.all([
+        box(selection),
+        box(selection.locator('[aria-live="polite"]')),
+        box(controls.visible),
+        box(controls.clear),
+        box(controls.exit),
+        box(controls.start),
+        box(controls.remove),
+      ]);
+      assert.ok(bar.height <= 76, language + ' ' + width + 'px selection panel is a single compact row');
+      for (const control of [visible, clear, exit, start, remove]) assert.ok(control.height >= 44, language + ' ' + width + 'px controls keep 44px targets');
+      for (const control of [visible, clear, exit, start, remove]) assert.ok(sameLine(count, control), language + ' ' + width + 'px keeps status, commands, and quiet actions on one line');
+      assert.ok(count.x < start.x && start.x < clear.x && clear.x < exit.x, language + ' ' + width + 'px keeps commands visually between selection state and the quiet pair');
+      assert.equal(await noOverflow(page), true, language + ' ' + width + 'px selection toolbar has no horizontal overflow');
+    }, { width, height: 820 }, { language });
+  }
+
+  for (const [language, width] of [['en', 745], ['en', 521], ['ru', 521]]) {
+    await withPage(async (page) => {
+      const { selection, controls } = await openSelection(page, language, 'Medium selection ' + language + ' ' + width);
+    const [bar, count, visible, clear, exit, start, pause, reset, complete, archive, remove] = await Promise.all([
+      box(selection),
+      box(selection.locator('[aria-live="polite"]')),
+      box(controls.visible),
+      box(controls.clear),
+      box(controls.exit),
+      box(controls.start),
+      box(controls.pause),
+      box(controls.reset),
+      box(controls.complete),
+      box(controls.archive),
+      box(controls.remove),
+    ]);
+    for (const control of [visible, clear, exit]) assert.ok(sameLine(count, control), language + ' ' + width + 'px keeps Select visible and the quiet pair in the header row');
+    const commands = [start, pause, reset, complete, archive, remove];
+    for (const command of commands) assert.ok(sameLine(start, command), language + ' ' + width + 'px keeps every active command in one dedicated second row');
+    for (const compactCommand of [pause, reset, remove]) {
+      assert.ok(Math.abs(compactCommand.width - start.width) <= 2, language + ' ' + width + 'px gives Start, Pause, Reset, and Delete the same compact width');
+    }
+    assert.ok(Math.abs(complete.width - archive.width) <= 2, language + ' ' + width + 'px gives Complete and Archive equal widths');
+    assert.ok(complete.width >= start.width + 8, language + ' ' + width + 'px makes Complete and Archive modestly wider than compact commands');
+    const gaps = [pause.x - (start.x + start.width), reset.x - (pause.x + pause.width), complete.x - (reset.x + reset.width), archive.x - (complete.x + complete.width), remove.x - (archive.x + archive.width)];
+    for (const gap of gaps) assert.ok(Math.abs(gap - gaps[0]) <= 2, language + ' ' + width + 'px keeps matching gaps across the full-width command row');
+    assert.ok(Math.abs(start.x - bar.x) <= 20, language + ' ' + width + 'px command row starts at the selection content edge');
+    assert.ok(Math.abs((bar.x + bar.width) - (remove.x + remove.width)) <= 20, language + ' ' + width + 'px command row reaches the selection content edge');
+    assert.ok(start.y >= count.y + 40, language + ' ' + width + 'px starts contextual commands together below the header row');
+    assert.equal(await noOverflow(page), true, language + ' ' + width + 'px selection toolbar has no horizontal overflow');
+    }, { width, height: 820 }, { language });
+  }
+
+  for (const [language, width] of [['en', 390], ['ru', 390], ['en', 320], ['ru', 320]]) {
+    await withPage(async (page) => {
+      const { controls } = await openSelection(page, language, 'Narrow ' + language + ' ' + width);
+      const commands = await Promise.all([
+        box(controls.start),
+        box(controls.pause),
+        box(controls.reset),
+        box(controls.complete),
+        box(controls.archive),
+        box(controls.remove),
+      ]);
+      const [clear, exit] = await Promise.all([box(controls.clear), box(controls.exit)]);
+      assert.ok(sameLine(clear, exit), language + ' ' + width + 'px keeps Clear and Exit together');
+      assert.ok(sameLine(commands[0], commands[1]) && sameLine(commands[1], commands[2]), language + ' ' + width + 'px keeps Start, Pause, and Reset together');
+      assert.ok(sameLine(commands[3], commands[4]) && sameLine(commands[4], commands[5]), language + ' ' + width + 'px keeps Complete, Archive, and Delete together');
+      assert.ok(commands[3].y >= commands[0].y + 40, language + ' ' + width + 'px moves the second active command group to its own row');
+      for (const row of [commands.slice(0, 3), commands.slice(3)]) {
+        assert.ok(Math.abs(row[0].width - row[1].width) <= 2 && Math.abs(row[1].width - row[2].width) <= 2, language + ' ' + width + 'px makes each three-command mobile row equal-width');
+        assert.ok(Math.abs(row[0].x - commands[0].x) <= 2, language + ' ' + width + 'px aligns both three-command mobile rows to the same left edge');
+        assert.ok(Math.abs((row[2].x + row[2].width) - (commands[2].x + commands[2].width)) <= 2, language + ' ' + width + 'px aligns both three-command mobile rows to the same right edge');
+      }
+      for (const control of [...commands, clear, exit]) assert.ok(control.height >= 44, language + ' ' + width + 'px keeps every selection control tappable');
+      assert.equal(await noOverflow(page), true, language + ' ' + width + 'px selection toolbar has no horizontal overflow');
+    }, { width, height: 820 }, { language });
+  }
+
+  for (const theme of ['classic-light', 'classic-dark']) {
+    await withPage(async (page) => {
+      const { controls } = await openSelection(page, 'en', 'Exit ' + theme);
+      await page.locator('.timetag-shell').evaluate((shell, selectedTheme) => shell.setAttribute('data-theme', selectedTheme), theme);
+      const paint = () => controls.exit.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return [style.backgroundColor, style.borderColor, style.color].join('|');
+      });
+      const exitRest = await controls.exit.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { borderTopWidth: style.borderTopWidth, outlineStyle: style.outlineStyle, boxShadow: style.boxShadow };
+      });
+      assert.equal(exitRest.borderTopWidth, '0px', theme + ' Exit selection remains borderless at rest');
+      const exitIcon = controls.exit.locator('svg[aria-hidden="true"]:visible');
+      assert.equal(await exitIcon.count(), 1, theme + ' Exit selection exposes one decorative close icon');
+      const iconMetrics = await exitIcon.evaluate((icon) => {
+        const rect = icon.getBoundingClientRect();
+        return { width: rect.width, height: rect.height };
+      });
+      assert.ok(iconMetrics.width <= 16 && iconMetrics.height <= 16, theme + ' Exit selection uses a small close icon');
+      const rest = await paint();
+      await controls.exit.hover();
+      await page.waitForTimeout(180);
+      const hover = await paint();
+      assert.notEqual(hover, rest, theme + ' Exit selection has visible hover feedback');
+      const exitBox = await box(controls.exit);
+      await page.mouse.move(exitBox.x + (exitBox.width / 2), exitBox.y + (exitBox.height / 2));
+      await page.mouse.down();
+      await page.waitForTimeout(180);
+      const press = await paint();
+      await page.mouse.move(exitBox.x + exitBox.width + 10, exitBox.y + exitBox.height + 10);
+      await page.mouse.up();
+      assert.notEqual(press, hover, theme + ' Exit selection has a distinct pressed state');
+      assert.equal(await controls.clear.isDisabled(), true, theme + ' Clear remains disabled until a task is selected');
+    }, { width: 745, height: 820 });
+  }
+
+  for (const width of [1248, 320]) {
+    await withPage(async (page) => {
+      const { selection, controls, copy } = await openSelection(page, 'en', 'Keyboard ' + width);
+      await controls.visible.click();
+      await controls.visible.focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), copy.clear, width + 'px Tab reaches Clear after Select visible');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), copy.exit, width + 'px Tab reaches Exit after Clear');
+      assert.equal(await controls.exit.evaluate((element) => element === document.activeElement), true, width + 'px Exit selection receives keyboard focus after Tab');
+      const focusPaint = await controls.exit.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth, boxShadow: style.boxShadow };
+      });
+      assert.ok((focusPaint.outlineStyle !== 'none' && focusPaint.outlineWidth !== '0px') || focusPaint.boxShadow !== 'none', width + 'px Exit selection has a visible keyboard focus treatment');
+      await page.keyboard.press('Tab');
+      const contextualCommands = [controls.start, controls.pause, controls.reset, controls.complete, controls.archive, controls.remove];
+      const firstEnabled = (await Promise.all(contextualCommands.map(async (command) => ({
+        command,
+        disabled: await command.isDisabled(),
+        ariaDisabled: await command.getAttribute('aria-disabled'),
+      })))).find(({ disabled, ariaDisabled }) => !disabled && ariaDisabled !== 'true')?.command;
+      assert.ok(firstEnabled, width + 'px has an enabled contextual command after selecting a task');
+      assert.equal(await firstEnabled.evaluate((element) => document.activeElement === element), true, width + 'px Tab reaches the first enabled task command after Exit');
+      await controls.exit.focus();
+      await page.keyboard.press('Enter');
+      await selection.waitFor({ state: 'hidden' });
+      const toolbarSelect = page.getByRole('button', { name: copy.toolbarSelect, exact: true });
+      await page.waitForFunction((element) => document.activeElement === element, await toolbarSelect.elementHandle());
+      assert.equal(await toolbarSelect.evaluate((element) => document.activeElement === element), true, width + 'px Exit restores focus to Select');
     }, { width, height: 820 });
   }
 });

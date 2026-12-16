@@ -1,15 +1,22 @@
 .bar {
-  --bulk-control-size: 35px;
+  --bulk-control-size: 44px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'status quiet'
+    'commands commands';
+  align-items: center;
   gap: .5rem;
-  padding: .625rem;
+  padding: .75rem;
+  border: 1px solid var(--tt-line);
   border-radius: .625rem;
-  background: var(--tt-selection-bg);
+  background: var(--tt-surface);
   color: var(--tt-text);
 }
 
-.statusRow { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: .375rem .5rem; min-width: 0; }
-.commandRow { display: flex; flex-wrap: wrap; gap: .375rem; }
+.statusRow { grid-area: status; display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: .375rem .5rem; min-width: 0; }
+.commandRow { grid-area: commands; display: flex; flex-wrap: wrap; gap: .375rem; min-width: 0; }
+.commandGroup { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: .375rem; min-width: 0; }
 .count { white-space: nowrap; color: var(--tt-selection-ink); font-size: .75rem; font-weight: 600; line-height: 1.25rem; }
 
 .action,
@@ -27,26 +34,33 @@
 }
 .action:not(:disabled):hover, .quietAction:not(:disabled):hover, .selectVisible:not(:disabled):hover { background: var(--tt-hover); }
 .action:disabled, .quietAction:disabled, .selectVisible:disabled { color: var(--tt-muted); opacity: .58; }
+.action:disabled { background: var(--tt-disabled-bg, var(--tt-soft)); opacity: 1; }
 .mutation { background: var(--tt-surface); }
 
-.quietActions { display: inline-flex; flex: 0 0 auto; flex-wrap: nowrap; gap: .25rem; margin-inline-start: auto; }
+.quietActions { grid-area: quiet; display: inline-flex; flex: 0 0 auto; flex-wrap: nowrap; justify-self: end; gap: .25rem; }
 .quietAction,
-.exit { min-height: var(--bulk-control-size); border: 0; border-radius: 7px; background: transparent; color: var(--tt-text); padding: 0 .4375rem; font-size: .75rem; line-height: 1.25rem; }
+.exit { min-height: var(--bulk-control-size); border: 0; border-radius: 7px; background: transparent; color: var(--tt-text); padding: 0 .4375rem; font-size: .75rem; line-height: 1.25rem; transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease; }
+.exit { display: inline-flex; align-items: center; gap: .3125rem; font-weight: 400; }
+@media (hover: hover) { .exit:hover { background: var(--tt-planner-hover, var(--tt-hover)); } }
+.exit:active { background: var(--tt-control-active); transition-duration: 0s; }
 .action:focus-visible, .quietAction:focus-visible, .exit:focus-visible, .selectVisible:focus-visible { outline: 2px solid var(--tt-accent); outline-offset: 2px; }
 
-.selectVisible { display: inline-flex; align-items: center; gap: .4375rem; }
+.selectVisible { display: inline-flex; align-items: center; gap: .4375rem; padding-inline: 0; border: 0; background: transparent; }
+.selectVisible:not(:disabled):hover { background: transparent; }
 .selectMark { position: relative; width: 1.125rem; height: 1.125rem; border: 1.5px solid var(--tt-check-border, var(--tt-muted)); border-radius: .25rem; background: var(--tt-surface); }
 .selectMark[data-state='checked'], .selectMark[data-state='mixed'] { border-color: var(--tt-selection); background: var(--tt-selection); }
 .selectMark[data-state='checked']::after { position: absolute; inset: .15rem .32rem .22rem; border: solid var(--tt-on-accent); border-width: 0 2px 2px 0; content: ''; transform: rotate(45deg); }
 .selectMark[data-state='mixed']::after { position: absolute; inset: 50% .22rem auto; height: 2px; background: var(--tt-on-accent); content: ''; transform: translateY(-50%); }
 @media (hover: hover) {
   .selectVisible:not(:disabled):hover .selectMark[data-state='empty'] { border-color: var(--tt-selection); }
-  .selectVisible:not(:disabled):hover .selectMark[data-state='empty']::after { position: absolute; inset: .25rem; border-radius: .125rem; background: var(--tt-soft); content: ''; }
+  .selectVisible:not(:disabled):hover .selectMark[data-state='empty']::after { position: absolute; inset: .25rem; border-radius: .125rem; background: color-mix(in srgb, var(--tt-selection) 55%, var(--tt-surface)); content: ''; }
 }
 
-.complete:not(:disabled):hover { border-color: color-mix(in srgb, var(--tt-selection) 45%, var(--tt-line)); background: var(--tt-soft); }
+@media (hover: hover) {
+  .complete:not(:disabled):hover { border-color: color-mix(in srgb, var(--tt-selection) 45%, var(--tt-line)); background: var(--tt-soft); }
+}
 .complete:not(:disabled):active { border-color: var(--tt-selection); background: var(--tt-selection); color: var(--tt-on-accent); }
-.delete { border-color: var(--tt-danger); color: var(--tt-danger); }
+.delete:not(:disabled) { border-color: var(--tt-danger); color: var(--tt-danger); }
 .delete:not(:disabled):hover { border-color: var(--tt-danger); background: color-mix(in srgb, var(--tt-danger) 12%, var(--tt-surface)); color: var(--tt-danger); }
 
 .startControl { position: relative; display: inline-flex; max-width: 100%; }
@@ -56,8 +70,98 @@
 @media (hover: hover) { .startControl:hover .startHint { opacity: 1; transform: none; visibility: visible; } }
 
 @media (pointer: coarse) {
-  .bar { --bulk-control-size: 44px; }
   .action, .quietAction, .exit, .selectVisible { min-width: var(--bulk-control-size); }
   .startHint { position: static; width: auto; max-width: min(18rem, 100%); margin-inline-start: .25rem; opacity: 1; pointer-events: auto; transform: none; visibility: visible; }
 }
-@media (max-width: 360px) { .quietActions { width: 100%; margin-inline-start: 0; } }
+
+@media (min-width: 800px) {
+  .bar:lang(en) {
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    grid-template-areas: 'status commands quiet';
+  }
+  .bar:lang(en) .commandRow { justify-self: center; }
+}
+
+@media (min-width: 960px) {
+  .bar:lang(ru) {
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    grid-template-areas: 'status commands quiet';
+  }
+  .bar:lang(ru) .commandRow { justify-self: center; }
+}
+
+@media (max-width: 520px) {
+  .timerCommands,
+  .lifecycleCommands { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .timerCommands .action,
+  .lifecycleCommands .action,
+  .timerCommands .startControl { width: 100%; }
+}
+
+/* At intermediate widths the active actions form one balanced row. Their two
+   wrappers remain in the DOM for mobile grouping, but are flattened here. */
+@media (min-width: 521px) and (max-width: 799px) {
+  .bar:lang(en) .commandRow:has(.timerCommands) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) repeat(2, minmax(0, 1.2fr)) minmax(0, 1fr);
+    width: 100%;
+  }
+  .bar:lang(en) .commandRow:has(.timerCommands) .timerCommands,
+  .bar:lang(en) .commandRow:has(.timerCommands) .lifecycleCommands { display: contents; }
+  .bar:lang(en) .commandRow:has(.timerCommands) .action,
+  .bar:lang(en) .commandRow:has(.timerCommands) .startControl { min-width: 0; width: 100%; }
+  .bar:lang(en) .commandRow:has(.timerCommands) .action { padding-inline: .35rem; }
+}
+
+@media (min-width: 521px) and (max-width: 959px) {
+  .bar:lang(ru) .commandRow:has(.timerCommands) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) repeat(2, minmax(0, 1.2fr)) minmax(0, 1fr);
+    width: 100%;
+  }
+  .bar:lang(ru) .commandRow:has(.timerCommands) .timerCommands,
+  .bar:lang(ru) .commandRow:has(.timerCommands) .lifecycleCommands { display: contents; }
+  .bar:lang(ru) .commandRow:has(.timerCommands) .action,
+  .bar:lang(ru) .commandRow:has(.timerCommands) .startControl { min-width: 0; width: 100%; }
+  .bar:lang(ru) .commandRow:has(.timerCommands) .action { padding-inline: .35rem; }
+}
+
+/* A permanently visible coarse-pointer hint must retain its readable inline
+   layout rather than being squeezed into one intermediate grid cell. */
+@media (pointer: coarse) and (min-width: 521px) and (max-width: 799px) {
+  .bar:lang(en) .commandRow:has(.timerCommands):has(.startHint) .startControl { display: contents; }
+  .bar:lang(en) .commandRow:has(.timerCommands):has(.startHint) .startHint { grid-column: 1 / -1; grid-row: 2; justify-self: start; margin-inline-start: 0; }
+}
+
+@media (pointer: coarse) and (min-width: 521px) and (max-width: 959px) {
+  .bar:lang(ru) .commandRow:has(.timerCommands):has(.startHint) .startControl { display: contents; }
+  .bar:lang(ru) .commandRow:has(.timerCommands):has(.startHint) .startHint { grid-column: 1 / -1; grid-row: 2; justify-self: start; margin-inline-start: 0; }
+}
+
+@media (pointer: coarse) and (max-width: 520px) {
+  .commandRow:has(.startHint) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .commandRow:has(.startHint) .timerCommands,
+  .commandRow:has(.startHint) .lifecycleCommands,
+  .commandRow:has(.startHint) .startControl { display: contents; }
+  .commandRow:has(.startHint) .startHint { grid-column: 1 / -1; grid-row: 3; justify-self: start; margin-inline-start: 0; }
+}
+
+@media (max-width: 420px) {
+  .bar:lang(ru) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'status'
+      'quiet'
+      'commands';
+  }
+}
+
+@media (max-width: 360px) {
+  .bar {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'status'
+      'quiet'
+      'commands';
+  }
+}

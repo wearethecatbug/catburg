@@ -61,11 +61,11 @@ export function DetailsPanel({
             <div className={styles.context}>
                 <div className={styles.field}>
                     <span>{timerMode === 'deadline' ? t('timer.deadlineDateTime') : t('composer.dueDateOptional')} <small>{timeZone}</small></span>
-                    <DateTimePicker id="task-composer-date-time" label={timerMode === 'deadline' ? t('timer.deadlineDateTime') : t('composer.dueDateTime')} value={timerMode === 'deadline' ? deadlineDate : dueDate} onChange={timerMode === 'deadline' ? onDeadlineDateChange : onDueDateChange} inputRef={dateInputRef} invalid={timerMode !== 'deadline' && dueInvalid} describedBy={timerMode !== 'deadline' && dueInvalid ? formErrorId : undefined} timeZone={timeZone} precision={timerMode === 'deadline' ? 'second' : 'minute'} localizedManualDate={timerMode === 'deadline'} applyLabel={timerMode === 'deadline' ? t('timer.applyDeadline') : t('composer.apply')} labels={pickerLabels} />
+                    <DateTimePicker id="task-composer-date-time" label={timerMode === 'deadline' ? t('timer.deadlineDateTime') : t('composer.dueDateTime')} value={timerMode === 'deadline' ? deadlineDate : dueDate} onChange={timerMode === 'deadline' ? onDeadlineDateChange : onDueDateChange} inputRef={dateInputRef} invalid={timerMode !== 'deadline' && dueInvalid} describedBy={timerMode !== 'deadline' && dueInvalid ? formErrorId : undefined} timeZone={timeZone} precision={timerMode === 'deadline' ? 'second' : 'minute'} localizedManualDate={timerMode === 'deadline'} applyLabel={timerMode === 'deadline' ? t('timer.applyDeadline') : t('composer.apply')} labels={pickerLabels} className={timerMode === 'deadline' ? undefined : styles.dueDatePicker} trailingCalendarIcon={timerMode !== 'deadline'} />
                 </div>
                 <div className={styles.field}>
                     <span>{t('composer.workspace')}</span>
-                    <ThemedSelect ariaLabel={t('composer.workspace')} value={workspace} options={workspaces.map((entry) => ({ value: entry.id, label: localizeBuiltInWorkspaceLabel(entry.id, entry.label, { work: t('workspace.defaultWork'), home: t('workspace.defaultHome') }) }))} onValueChange={onWorkspaceChange} />
+                    <ThemedSelect ariaLabel={t('composer.workspace')} value={workspace} options={workspaces.map((entry) => ({ value: entry.id, label: localizeBuiltInWorkspaceLabel(entry.id, entry.label, { work: t('workspace.defaultWork'), home: t('workspace.defaultHome') }) }))} onValueChange={onWorkspaceChange} className={styles.workspaceSelect} menuClassName={styles.workspaceMenu} showSelectedCheck useSvgChevron />
                 </div>
             </div>
             <footer className={styles.footer}>

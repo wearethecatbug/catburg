@@ -21,7 +21,7 @@ import {
 } from '@/shared';
 import { getUrgencyLevel, isApproachingRed } from '@/domain/task.urgency';
 import { getActivePomodoroConfig, getDeadlineRemainingSec } from '@/domain/timer.logic';
-import { getReadableWorkspaceLabel, getTaskClock, getTaskTimeDescription } from './taskTime';
+import { getCompactTaskClock, getReadableWorkspaceLabel, getTaskClock, getTaskTimeDescription } from './taskTime';
 import { formatTaskDate, isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import { useTasks } from '@/store';
@@ -51,6 +51,8 @@ interface TaskRowProps {
   approachingRedWindowMinutes: number;
   /** Presentational order control supplied by the list owner. */
   orderControl?: React.ReactNode;
+  /** One list-level viewport subscription keeps this row's compact clock in sync. */
+  usesMidWidthClock?: boolean;
 }
 
 export function TaskRow({
@@ -72,6 +74,7 @@ export function TaskRow({
                           reminderPresentations,
                           approachingRedWindowMinutes,
                           orderControl,
+                          usesMidWidthClock = false,
                         }: TaskRowProps) {
   const doneActionRef = useRef<HTMLButtonElement>(null);
   const { workspaceEntries } = useTasks();
@@ -80,6 +83,7 @@ export function TaskRow({
   const reminderButtonRef = useRef<HTMLButtonElement>(null);
   const taskActionsButtonRef = useRef<HTMLButtonElement>(null);
   const desktopActionsButtonRef = useRef<HTMLButtonElement>(null);
+  const timeTooltipRef = useRef<HTMLSpanElement>(null);
   const taskActionsDialogRef = useRef<HTMLDialogElement>(null);
   const [reminderPanelOpen, setReminderPanelOpen] = useState(false);
   const [taskActionsOpen, setTaskActionsOpen] = useState(false);
@@ -87,10 +91,11 @@ export function TaskRow({
     const trigger = taskActionsButtonRef.current;
     return trigger !== null && getComputedStyle(trigger).display !== 'none';
   }, []);
+  const now = new Date();
   const isDeadline = task.timerMode === 'deadline';
   const hasDeadlineTarget = isDeadline && isCanonicalIsoTimestamp(task.targetAt);
   const deadlineRemainingSec = isDeadline && task.status === 'active'
-    ? getDeadlineRemainingSec(task.targetAt, new Date().toISOString(), Boolean(task.timerControls?.allowOverdue))
+    ? getDeadlineRemainingSec(task.targetAt, now.toISOString(), Boolean(task.timerControls?.allowOverdue))
     : null;
   const displayedTask = deadlineRemainingSec === null ? task : { ...task, remainingSec: deadlineRemainingSec };
   const workspaceLabel = getReadableWorkspaceLabel(task.workspace, workspaceEntries, (id) => t('workspace.unknown', { id }));
@@ -99,7 +104,7 @@ export function TaskRow({
     home: t('workspace.defaultHome'),
   });
 
-  const taskDate = formatTaskDate(task.timerMode === 'deadline' ? task.targetAt : task.dueAt, new Date(), i18n.resolvedLanguage === 'ru' ? 'ru' : 'en');
+  const taskDate = formatTaskDate(task.timerMode === 'deadline' ? task.targetAt : task.dueAt, now, i18n.resolvedLanguage === 'ru' ? 'ru' : 'en');
   const reminderCopy = reminderText(i18n.resolvedLanguage ?? i18n.language).reminder;
   const locale = (i18n.resolvedLanguage ?? i18n.language).toLowerCase().startsWith('ru') ? 'ru' : 'en';
   const nearestReminder = reminderPresentations.find((presentation) => presentation.eligible);
@@ -192,14 +197,22 @@ export function TaskRow({
       window.removeEventListener('resize', closeAfterResize);
     };
   }, [closeTaskActions, taskActionsOpen, usesCompactTaskActions]);
-  const rawTaskClock = getTaskClock(displayedTask, 'row', {
-    day: (count) => t('durationPicker.stockDay', { count }),
-    hour: (count) => t('durationPicker.stockHour', { count }),
-    minute: (count) => t('durationPicker.stockMinutes', { count }),
-  });
+  const displayedClock = usesMidWidthClock
+    ? getCompactTaskClock(displayedTask, {
+      day: (count) => locale === 'ru' ? `${count}д` : `${count}d`,
+      hour: (count) => locale === 'ru' ? `${count}ч` : `${count}h`,
+      minute: (count) => locale === 'ru' ? `${count}м` : `${count}m`,
+      month: (count) => locale === 'ru' ? `${count}мес` : `${count}mo`,
+      year: (count) => locale === 'ru' ? `${count}г` : `${count}y`,
+    }, now)
+    : getTaskClock(displayedTask, 'row', {
+      day: (count) => t('durationPicker.stockDay', { count }),
+      hour: (count) => t('durationPicker.stockHour', { count }),
+      minute: (count) => t('durationPicker.stockMinutes', { count }),
+    });
   // Keep the established Pomodoro compact zero while Mode expiry states use
   // their explicit 00:00 display contract.
-  const taskClock = task.timerMode === 'pomodoro' && rawTaskClock === '00:00' ? '0:00' : rawTaskClock;
+  const taskClock = task.timerMode === 'pomodoro' && displayedClock === '00:00' ? '0:00' : displayedClock;
   const isTimerDisabled = task.status !== 'active';
   const isRestartable = task.status === 'active' && task.timerStatus === 'expired' && task.timerMode !== 'deadline';
   const isOverdueDeadline = task.status === 'active'
@@ -250,12 +263,19 @@ export function TaskRow({
       const hours = Math.floor((wholeSeconds % 86_400) / 3_600);
       const minutes = Math.floor((wholeSeconds % 3_600) / 60);
       const remainder = wholeSeconds % 60;
-      const parts = [
-        days && t('durationPicker.stockDay', { count: days }),
-        hours && t('durationPicker.stockHour', { count: hours }),
-        minutes && t('durationPicker.stockMinutes', { count: minutes }),
-        remainder && t('durationPicker.stockSecond', { count: remainder }),
-      ].filter(Boolean);
+      const parts = usesMidWidthClock
+        ? [
+          t('durationPicker.stockDay', { count: days }),
+          t('durationPicker.stockHour', { count: hours }),
+          t('durationPicker.stockMinutes', { count: minutes }),
+          t('durationPicker.stockSecond', { count: remainder }),
+        ]
+        : [
+          days && t('durationPicker.stockDay', { count: days }),
+          hours && t('durationPicker.stockHour', { count: hours }),
+          minutes && t('durationPicker.stockMinutes', { count: minutes }),
+          remainder && t('durationPicker.stockSecond', { count: remainder }),
+        ].filter(Boolean);
       const duration = parts.join(' ') || t('durationPicker.stockSecond', { count: 0 });
       return negative ? `-${duration}` : duration;
     },
@@ -278,6 +298,7 @@ export function TaskRow({
           className={`${styles.row} grid gap-x-3 gap-y-2 px-4 transition-colors ${isSelecting ? styles.selecting : ''}`}
           data-running={isVisuallyRunning}
           data-timer-mode={task.timerMode}
+          data-midwidth-time={usesMidWidthClock || undefined}
       >
         {orderControl && <div className={styles.orderControl}>{orderControl}</div>}
         <div className={`${styles.primaryAction} ${isSelecting ? styles.selectionAction : ''}`}>
@@ -346,9 +367,19 @@ export function TaskRow({
           {hasLinkedReminders && !nearestReminder && <span id={`task-reminder-summary-${task.id}`} className={styles.reminderSummary}>{reminderCopy.noFutureForTask}</span>}
       </div>
 
-        <div className={styles.time} title={timeDescription}>
-          <span className={`${styles.clock} ${urgencyClass}`}>{taskClock}</span>
+        <div className={styles.time} title={usesMidWidthClock ? undefined : timeDescription}>
+          <span
+            ref={timeTooltipRef}
+            className={`${styles.clock} ${urgencyClass}`}
+            tabIndex={usesMidWidthClock ? 0 : undefined}
+            aria-describedby={usesMidWidthClock ? `task-time-tooltip-${task.id}` : undefined}
+          >{taskClock}</span>
           <span className={styles.status}>{timeStatus}</span>
+          {usesMidWidthClock && (
+            <Tooltip anchorRef={timeTooltipRef} id={`task-time-tooltip-${task.id}`} placement="top">
+              {timeDescription}
+            </Tooltip>
+          )}
         </div>
 
         {!isDeadline && <div className={styles.play}>

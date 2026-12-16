@@ -1,5 +1,5 @@
 .row {
-  background: var(--tt-bg);
+  background: var(--tt-surface);
   --tt-row-control: 35px;
   --tt-done-control: 28px;
   align-items: center;
@@ -46,6 +46,23 @@
 
   .row:has(.orderControl):not(.selecting) .complete { grid-column: 5; }
   .row:has(.orderControl):not(.selecting) .actions { grid-column: 6; }
+}
+
+/* The approved 525–640 viewport keeps the desktop rail even when page gutters
+   make the list itself narrower than 480px. Manual order still needs a
+   separate grip and completion track in that constrained in-band case. */
+@media (width >= 525px) and (width <= 640px) {
+  @container timetag-task-list (max-width: 480px) {
+    .row:has(.orderControl):has(.primaryAction):not(.selecting) {
+      grid-template-columns: max-content 20px minmax(0, 1fr) 112px var(--tt-row-control) auto;
+    }
+
+    .row:has(.orderControl):has(.primaryAction):not(.selecting) .primaryAction { grid-column: 2; }
+    .row:has(.orderControl):has(.primaryAction):not(.selecting) .content { grid-column: 3; }
+    .row:has(.orderControl):has(.primaryAction):not(.selecting) .time { grid-column: 4; }
+    .row:has(.orderControl):has(.primaryAction):not(.selecting) .play { grid-column: 5; }
+    .row:has(.orderControl):has(.primaryAction):not(.selecting) .actions { grid-column: 6; }
+  }
 }
 
 .completedStatusAction {
@@ -283,6 +300,23 @@ label.selectCheckbox {
   line-height: 1.5rem;
   letter-spacing: -0.025em;
   overflow-wrap: anywhere;
+}
+
+/* At the intermediate phone/tablet width the usual desktop tracks already
+   reserve the same right rail for timer and Deadline rows. Keep each compact
+   duration whole there: the abbreviated calendar units avoid a wrapped clock
+   without moving controls into a different column. */
+.row[data-midwidth-time='true'] .clock {
+  font-size: 1.125rem;
+  letter-spacing: -0.02em;
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+
+.row[data-midwidth-time='true'] .clock:focus-visible {
+  outline: 2px solid var(--tt-accent);
+  outline-offset: 3px;
+  border-radius: 0.25rem;
 }
 
 .status {
@@ -588,6 +622,7 @@ label.selectCheckbox {
   color: var(--tt-danger);
 }
 
+@media (width < 525px), (width > 640px) {
 @container timetag-task-list (max-width: 480px) {
   .row {
     grid-template-columns: minmax(0, 1fr) 44px 44px 44px;
@@ -786,6 +821,7 @@ label.selectCheckbox {
     height: 44px;
   }
 }
+}
 
 @media (pointer: coarse) {
   .row {
@@ -872,6 +908,20 @@ label.selectCheckbox {
   outline-offset: 2px;
 }
 
+/* The completion control needs a card-surface hover when its row is already
+   tinted as running; the ordinary row keeps its quieter soft feedback. */
+@media (hover: hover) {
+  .row:where([data-running='true']) .primaryAction .doneAction:where(:not(:disabled)):hover {
+    border-color: var(--tt-accent);
+    background: var(--tt-surface);
+  }
+}
+
+.row:where([data-running='true']) .primaryAction .doneAction:where(:not(:disabled)):focus-visible {
+  border-color: var(--tt-accent);
+  background: var(--tt-surface);
+}
+
 .primaryAction .doneAction:not(:disabled):active {
   border-color: var(--tt-accent-active);
   background: color-mix(in srgb, var(--tt-accent) 24%, var(--tt-soft));
@@ -892,7 +942,7 @@ label.selectCheckbox {
 @media (hover: hover) and (pointer: fine) {
   .play :global(button[data-timer-action]:not(:disabled):not([data-running='true']):hover) {
     border-color: var(--tt-accent);
-    background: color-mix(in srgb, var(--tt-accent) 16%, var(--tt-surface));
+    background: var(--tt-surface);
     color: var(--tt-accent-active);
   }
 
@@ -923,7 +973,9 @@ label.selectCheckbox {
 /* A viewport can be slightly wider than a phone while the list itself is
    narrow because of page gutters and the browser scrollbar. Match the same
    list-container boundary that selects the narrow row tracks above. */
-@media (max-width: 540px) {
+/* 525–640 px keeps the stable desktop time rail with abbreviated clock copy.
+   The two-line phone card begins below that approved range. */
+@media (width < 525px) {
 @container timetag-task-list (max-width: 480px) {
   .row,
   .row:has(.primaryAction):not(.selecting),

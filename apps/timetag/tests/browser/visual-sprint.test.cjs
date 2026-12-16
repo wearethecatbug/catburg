@@ -42,7 +42,14 @@ async function withPage(run, { viewport = { width: 1280, height: 800 }, language
 }
 
 async function openSettings(page) {
-  const trigger = page.getByRole('button', { name: 'Settings', exact: true });
+  let trigger = page.getByRole('button', { name: 'Settings', exact: true });
+  if (!await trigger.isVisible()) {
+    const account = page.getByRole('button', { name: /^(Open profile|Profile)$/ });
+    await account.click();
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await menu.waitFor({ state: 'visible' });
+    trigger = menu.getByRole('menuitem', { name: 'Settings', exact: true });
+  }
   const dialog = page.locator('#timetag-settings-panel');
   for (let attempt = 0; attempt < 3 && !await dialog.isVisible(); attempt += 1) {
     await trigger.click();

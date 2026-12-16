@@ -4,6 +4,7 @@
 .dateOnlyRoot { display: contents; }
 .trigger { display: inline-flex; width: 100%; min-width: 0; min-height: 35px; align-items: center; gap: .45rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); padding: .5rem .625rem; font: inherit; font-size: .75rem; text-align: left; }
 .trigger > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trailingCalendarIcon { flex: 0 0 auto; }
 .trigger[data-invalid='true'] { border-color: var(--tt-danger); }
 .trigger:focus-visible, .panel :focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
 .panel { position: absolute; z-index: 80; right: 0; width: min(20rem, calc(100vw - 2rem)); margin-top: .375rem; border: 1px solid var(--tt-line); border-radius: .75rem; background: var(--tt-surface); color: var(--tt-text); box-shadow: 0 12px 28px var(--tt-shadow-small); padding: .75rem; }

@@ -120,6 +120,10 @@ export function TaskListWidget() {
     plannerGeneration: string | null;
   }>());
   const isSelecting = isExplicitlySelecting || hasSelection;
+  const handleOrderEditingChange = useCallback((editing: boolean, restoreFocus = false) => {
+    setIsOrderEditing(editing);
+    if (!editing && restoreFocus) requestAnimationFrame(() => sortTriggerRef.current?.focus({ preventScroll: true }));
+  }, []);
   const handleSettingsVisibilityChange = useCallback((open: boolean) => {
     setSettingsOpen(open);
     if (open) setIsFilterOpen(false);
@@ -795,7 +799,7 @@ export function TaskListWidget() {
         <main ref={workspaceRef} className="timetag-workspace bg-white" hidden={screen !== 'tasks'} aria-hidden={screen !== 'tasks'}>
         <section className="timetag-list-slot" aria-label={t('plannerText.taskList')} tabIndex={-1}>
           {/* List Controls + Composer area */}
-          <div className={`timetag-list-controls py-4 space-y-3 bg-white border-b border-gray-200${hasExpandedPinnedTasks ? ' timetag-list-controls--list-track' : ''}`}>
+          <div className={`timetag-list-controls py-4 space-y-3 bg-white${hasExpandedPinnedTasks ? ' timetag-list-controls--list-track' : ''}`}>
             {/* Add Task Input (Composer) */}
             <div className="timetag-composer-slot">
               <AddTaskInput
@@ -835,9 +839,12 @@ export function TaskListWidget() {
                 <SearchInput ref={searchInputRef} />
               </div>
               <div className={styles.actionGroup} role="group" aria-label={t('toolbar.taskTools')}>
-                <SortDropdown triggerRef={sortTriggerRef} isOrderEditing={isOrderEditing} onOrderEditingChange={(editing) => {
-                  setIsOrderEditing(editing);
-                }} />
+                <SortDropdown
+                  triggerRef={sortTriggerRef}
+                  isOrderEditing={isOrderEditing}
+                  editDisabled={isSelecting || (!state.viewTarget && visibleCount < 2)}
+                  onOrderEditingChange={handleOrderEditingChange}
+                />
                 <FilterDropdown
                   isOpen={isFilterOpen}
                   onToggle={() => setIsFilterOpen((open) => !open)}
@@ -937,10 +944,7 @@ export function TaskListWidget() {
                 reminderEditor={reminderSession?.taskId && reminderSession.source === 'tasks' ? { taskId: reminderSession.taskId, content: reminderEditor } : null}
                 isSelecting={isSelecting}
                 isOrderEditing={isOrderEditing}
-                onOrderEditingChange={(editing, restoreFocus) => {
-                  setIsOrderEditing(editing);
-                  if (!editing && restoreFocus) requestAnimationFrame(() => sortTriggerRef.current?.focus({ preventScroll: true }));
-                }}
+                onOrderEditingChange={handleOrderEditingChange}
               />
             </div>
           </div>

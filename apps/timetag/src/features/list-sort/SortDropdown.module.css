@@ -61,6 +61,16 @@
   color: var(--tt-accent);
 }
 
+.divider {
+  height: 1px;
+  margin: .25rem .375rem;
+  background: var(--tt-line);
+}
+
+.editOrder {
+  color: var(--tt-accent) !important;
+}
+
 @media (pointer: coarse) {
   .menu:global(.timetag-menu) :global(.timetag-menu-item) {
     min-height: 2.75rem;

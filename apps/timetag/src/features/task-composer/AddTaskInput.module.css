@@ -25,7 +25,7 @@
 
 .title { display: flex; flex: 1 1 12rem; min-width: 0; align-items: center; }
 .titleIcon { display: grid; flex: 0 0 auto; color: var(--tt-muted); }
-.title input { min-width: 0; }
+.title input { min-width: 0; min-height: 2.75rem; font-size: 1rem; }
 
 /* The title belongs to the composer field; its visible focus ring stays on
    the outer boundary and cannot overlap the adjacent Add control. */
@@ -169,7 +169,8 @@
 
 @container timetag-composer (max-width: 600px) {
   .composer { padding: 0; }
-  .main { --composer-add-width: 4rem; display: grid; grid-template-columns: 7rem minmax(0, max-content) minmax(2.75rem, 1fr); position: relative; align-items: center; column-gap: 0.5rem; row-gap: 0.9375rem; padding: 0.5rem; }
+  .main { --composer-add-width: 5rem; display: grid; grid-template-columns: 7rem minmax(0, max-content) minmax(2.75rem, 1fr); position: relative; align-items: center; column-gap: 0.5rem; row-gap: 0.9375rem; padding: 0.5rem; }
+  .main:lang(ru) { --composer-add-width: 7.5rem; }
   .main::after { position: absolute; top: 3.75rem; right: 0.5rem; left: 0.5rem; height: 1px; background: var(--tt-line); content: ''; }
   .title { grid-column: 1 / -1; grid-row: 1; width: auto; margin-inline-end: calc(var(--composer-add-width) + 0.5rem); }
   .title input { min-height: 2.75rem; font-size: 1rem; }
@@ -187,7 +188,8 @@
 }
 
 @container timetag-composer (max-width: 360px) {
-  .main { grid-template-columns: minmax(7rem, 1fr) minmax(0, 1fr) auto; }
+  .main { --composer-add-width: 4rem; grid-template-columns: minmax(7rem, 1fr) minmax(0, 1fr) auto; }
+  .main:lang(ru) { --composer-add-width: 5.5rem; }
   .options :global(.timetag-composer-options-trigger) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .addButton { min-width: 3.5rem; justify-content: center; padding-inline: 0.5rem; }
   .addButton > :global(svg) { display: none; }

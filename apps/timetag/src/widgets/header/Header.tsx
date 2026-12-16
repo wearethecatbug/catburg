@@ -120,6 +120,7 @@ export function Header({
   const [localDay, setLocalDay] = useState<{ dateTime: string; label: string } | null>(null);
   const [isThemeMenuOpen, setThemeMenuOpen] = useState(false);
   const [isSettingsOpen, setSettingsOpen] = useState(false);
+  const [compactHeaderControls, setCompactHeaderControls] = useState<boolean | null>(null);
   const [accountMenuDismissSignal, setAccountMenuDismissSignal] = useState(0);
   const [isAccountModalOpen, setAccountModalOpen] = useState(false);
   const [accountModalHost, setAccountModalHost] = useState<HTMLElement | null>(null);
@@ -129,6 +130,8 @@ export function Header({
   const [accountState, setAccountState] = useState<ProfileAccountState>({ kind: 'loading' });
   const [profileFocusRequest, setProfileFocusRequest] = useState<'sign-in' | 'register' | 'profile' | null>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
+  const languageHeaderControlRef = useRef<HTMLSpanElement>(null);
+  const compactAccountControlsRef = useRef<HTMLDivElement>(null);
   const themeTriggerRef = useRef<HTMLButtonElement>(null);
   const themeMenuRef = useRef<HTMLDivElement>(null);
   const settingsPageRef = useRef<HTMLElement>(null);
@@ -170,6 +173,25 @@ export function Header({
   }, [isThemeMenuOpen]);
 
   useEffect(() => {
+    const mediaQuery = window.matchMedia('(max-width: 480px)');
+    const syncCompactHeaderControls = () => {
+      const activeElement = document.activeElement;
+      const activeDesktopControl = activeElement === settingsTriggerRef.current || languageHeaderControlRef.current?.contains(activeElement);
+      const activeCompactControl = compactAccountControlsRef.current?.contains(activeElement);
+      if (mediaQuery.matches && activeDesktopControl) accountTriggerRef.current?.focus();
+      if (!mediaQuery.matches && activeCompactControl) {
+        setAccountMenuDismissSignal((signal) => signal + 1);
+        accountTriggerRef.current?.focus();
+      }
+      setCompactHeaderControls(mediaQuery.matches);
+    };
+
+    syncCompactHeaderControls();
+    mediaQuery.addEventListener('change', syncCompactHeaderControls);
+    return () => mediaQuery.removeEventListener('change', syncCompactHeaderControls);
+  }, []);
+
+  useEffect(() => {
     if (!isThemeMenuOpen) return;
     const frame = requestAnimationFrame(() => {
       themeMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
@@ -196,9 +218,12 @@ export function Header({
     setSettingsOpen(false);
     onSettingsVisibilityChange?.(false);
     setArrivedFromAlerts(false);
-    if (restoreFocus)
-      requestAnimationFrame(() => (returnTarget?.isConnected ? returnTarget : settingsTriggerRef.current)?.focus());
-  }, [onSettingsVisibilityChange]);
+    if (restoreFocus) requestAnimationFrame(() => {
+      const compactNow = compactHeaderControls || window.matchMedia('(max-width: 480px)').matches;
+      const visibleReturnTarget = returnTarget?.isConnected && returnTarget.getClientRects().length > 0 ? returnTarget : null;
+      (visibleReturnTarget ?? (compactNow ? accountTriggerRef.current : settingsTriggerRef.current))?.focus();
+    });
+  }, [compactHeaderControls, onSettingsVisibilityChange]);
 
   useEffect(() => { onSettingsVisibilityChange?.(isSettingsOpen); }, [isSettingsOpen, onSettingsVisibilityChange]);
 
@@ -314,7 +339,7 @@ export function Header({
 
   return (
     <header className="timetag-header bg-white">
-      <div className="timetag-header-inner">
+      <div className="timetag-header-inner" data-header-ready={compactHeaderControls !== null}>
         <div className="timetag-header-identity">
           <span className="timetag-header-logo" aria-hidden="true">
             <svg className="timetag-header-mark" viewBox="0 0 40 40" fill="none" focusable="false">
@@ -331,7 +356,7 @@ export function Header({
         </div>
 
         <div className="timetag-header-actions">
-          <LanguagePicker variant="header" />
+          {!compactHeaderControls && <span ref={languageHeaderControlRef} className="timetag-header-language-control"><LanguagePicker variant="header" /></span>}
           {theme === 'night-shift' && (
             <button type="button" className={`timetag-night-lamp ${nightShiftLampOn ? 'timetag-night-lamp--on' : ''}`} aria-pressed={nightShiftLampOn} aria-label={nightShiftLampOn ? t('header.nightLampOn') : t('header.nightLampOff')} onClick={() => onNightShiftLampChange(!nightShiftLampOn)} />
           )}
@@ -375,9 +400,9 @@ export function Header({
               </div>
             )}
           </div>
-          <button ref={settingsTriggerRef} type="button" className="timetag-service-action" aria-label={t('common.settings')} aria-expanded={isSettingsOpen} aria-controls="timetag-settings-panel" onClick={toggleSettings}>
-            <HeaderSettingsIcon size="sm" aria-hidden />
-          </button>
+          {!compactHeaderControls && <button ref={settingsTriggerRef} type="button" className="timetag-service-action timetag-header-desktop-settings" aria-label={t('common.settings')} aria-expanded={isSettingsOpen} aria-controls="timetag-settings-panel" onClick={toggleSettings}>
+              <HeaderSettingsIcon size="sm" aria-hidden />
+            </button>}
           <AccountMenu
             account={accountState}
             triggerRef={accountTriggerRef}
@@ -388,6 +413,9 @@ export function Header({
             onSignIn={() => openAccountDialog('sign-in')}
             onRegister={() => openAccountDialog('register')}
             onManageProfile={() => openProfile('profile', accountTriggerRef.current)}
+            compactHeaderControls={compactHeaderControls === true}
+            compactControlsRef={compactAccountControlsRef}
+            onOpenSettings={() => openSettings('timer', accountTriggerRef.current)}
           />
         </div>
       </div>

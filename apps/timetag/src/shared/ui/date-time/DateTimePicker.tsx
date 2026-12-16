@@ -31,6 +31,9 @@ export interface DateTimePickerProps {
   iconOnly?: boolean;
   /** Renders the calendar inside an enclosing popup so its footer remains in that popup's scroll area. */
   inline?: boolean;
+  /** An opt-in compact presentation for fields that reserve the trailing edge for the calendar affordance. */
+  trailingCalendarIcon?: boolean;
+  className?: string;
   applyLabel?: string;
   labels?: Labels;
   /** For a picker nested in another popup, restore focus to that popup's real launcher. */
@@ -96,7 +99,7 @@ function parseManualCalendarParts(value: string, language: string | undefined): 
 
 /** App-owned ISO-local picker. Target-date validation stays with the owning task or reminder contract. */
 export function DateTimePicker({
-  id, label, value, onChange, inputRef, invalid = false, describedBy, timeZone, precision = 'second', dateOnly = false, localizedManualDate = false, iconOnly = false, inline = false, applyLabel, labels = {}, onRequestClose, open: controlledOpen, onOpenChange,
+  id, label, value, onChange, inputRef, invalid = false, describedBy, timeZone, precision = 'second', dateOnly = false, localizedManualDate = false, iconOnly = false, inline = false, trailingCalendarIcon = false, className = '', applyLabel, labels = {}, onRequestClose, open: controlledOpen, onOpenChange,
 }: DateTimePickerProps) {
   const { t, i18n } = useTranslation();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -244,10 +247,10 @@ export function DateTimePicker({
   const draftInMonth = draft.year === month.year && draft.month === month.month;
   const tabbableDay = draftInMonth ? draft.day : Math.min(draft.day, daysInMonth(month.year, month.month));
 
-  return <div className={`${styles.root} ${dateOnly ? styles.dateOnlyRoot : ''} ${inline ? styles.inlineRoot : ''}`} data-invalid={invalid || undefined}>
+  return <div className={`${styles.root} ${dateOnly ? styles.dateOnlyRoot : ''} ${inline ? styles.inlineRoot : ''} ${className}`} data-invalid={invalid || undefined}>
     <label className="sr-only" htmlFor={id}>{label}</label>
     <button id={id} ref={triggerRef} type="button" className={styles.trigger} data-invalid={invalid || undefined} aria-expanded={isOpen} aria-haspopup="dialog" aria-describedby={describedBy} onClick={() => setOpen(!isOpen)}>
-      <CalendarIcon size="sm" aria-hidden /> {!iconOnly && <><span>{displayValue}</span><ChevronDownIcon size="xs" aria-hidden /></>}
+      {iconOnly ? <CalendarIcon size="sm" aria-hidden /> : trailingCalendarIcon ? <><span>{displayValue}</span><CalendarIcon className={styles.trailingCalendarIcon} size="sm" aria-hidden /></> : <><CalendarIcon size="sm" aria-hidden /><span>{displayValue}</span><ChevronDownIcon size="xs" aria-hidden /></>}
     </button>
     {isOpen && <div ref={panelRef} className={`${styles.panel} ${dateOnly ? styles.dateOnlyPanel : ''} ${inline ? styles.inlinePanel : ''}`} role="dialog" aria-modal="false" {...(dateOnly ? { 'aria-label': label } : { 'aria-labelledby': titleId })} onKeyDown={(event) => {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }

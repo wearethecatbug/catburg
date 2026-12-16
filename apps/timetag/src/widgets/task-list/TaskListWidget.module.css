@@ -264,6 +264,14 @@
   }
 }
 
+@media (min-width: 1024px) {
+  .scope :global(.timetag-task-work-area--rail > .timetag-task-results > .timetag-list-heading) {
+    min-height: 2.75rem;
+    align-items: center;
+    padding-block: 0;
+  }
+}
+
 @media (min-width: 641px) and (max-width: 920px) {
   .taskContext { margin-inline: 1.75rem; }
 }
