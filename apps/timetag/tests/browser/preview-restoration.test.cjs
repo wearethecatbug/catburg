@@ -110,6 +110,7 @@ async function expectHoverPaint(page, locator, name) {
     const style = getComputedStyle(element);
     return [style.backgroundColor, style.borderColor, style.color, style.boxShadow].join('|');
   });
+  await page.mouse.move(0, 0);
   const rest = await getPaint();
   await locator.hover();
   await page.waitForTimeout(120);
