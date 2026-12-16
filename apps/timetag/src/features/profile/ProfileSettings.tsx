@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -27,6 +27,10 @@ const ACCOUNT_CURRENT_URL = '/api/account/current';
 export type ProfileAccountState =
   | { kind: 'loading' | 'unavailable' | 'signed-out' }
   | { kind: 'ready'; account: Pick<Account, 'name' | 'email' | 'emailVerified'> };
+
+export interface ProfileSettingsHandle {
+  refreshAccount: () => void;
+}
 
 interface ProfileSettingsProps {
   isOpen: boolean;
@@ -56,7 +60,7 @@ async function readJson(response: Response): Promise<unknown> {
 }
 
 /** Account UI intentionally treats server account data as authoritative. */
-export function ProfileSettings({
+export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettingsProps>(function ProfileSettings({
   isOpen,
   onAccountStateChange,
   focusRequest,
@@ -64,7 +68,7 @@ export function ProfileSettings({
   accountModalOpen = false,
   accountModalHost = null,
   onAccountModalClose,
-}: ProfileSettingsProps) {
+}, ref) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<ProfileTab>('account');
   const [accountState, setAccountState] = useState<AccountState>({ kind: 'loading' });
@@ -128,6 +132,10 @@ export function ProfileSettings({
       setAccountState({ kind: 'unavailable' });
     }
   }, []);
+
+  useImperativeHandle(ref, () => ({
+    refreshAccount: () => void loadCurrentAccount(undefined, true),
+  }), [loadCurrentAccount]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -386,4 +394,4 @@ export function ProfileSettings({
       </dialog>, accountModalHost)}
     </section>
   );
-}
+});

@@ -425,6 +425,59 @@ test('opening Profile refreshes a cached account session without a window-focus 
   });
 });
 
+test('keyboard Account opening refreshes a ready header session without exposing cached identity while signed-out confirmation is pending', async () => {
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    let releaseSignedOut;
+    let notifySignedOutRequest;
+    let signedOutRequestTimeout;
+    const delayedSignedOut = new Promise((resolve) => { releaseSignedOut = resolve; });
+    const signedOutRequestStarted = new Promise((resolve, reject) => {
+      notifySignedOutRequest = resolve;
+      signedOutRequestTimeout = setTimeout(() => reject(new Error('opening Account did not start a fresh current-account request within 2 seconds')), 2_000);
+    });
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      if (currentCalls === 1) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ account: { id: 'cached-ready', name: 'Cached person', email: 'cached@example.test', emailVerified: true } }),
+        });
+        return;
+      }
+      notifySignedOutRequest();
+      await delayedSignedOut;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(launcher.waitFor());
+    assert.equal(currentCalls, 1, 'the header initially receives the cached ready session');
+    assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'Settings remains closed before Account is explicitly opened');
+
+    await launcher.press('ArrowDown');
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    await signedOutRequestStarted;
+    clearTimeout(signedOutRequestTimeout);
+    assert.equal(currentCalls, 2, 'keyboard Account opening starts a fresh current-account request while the tab remains focused');
+    await assert.doesNotReject(menu.getByRole('status').filter({ hasText: 'Checking your account…' }).waitFor());
+    assert.equal(await menu.getByText('Cached person', { exact: true }).count(), 0, 'the pending card does not expose the cached account name');
+    assert.equal(await menu.getByText('cached@example.test', { exact: true }).count(), 0, 'the pending card does not expose the cached account email');
+    assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'opening Account never opens Settings while the fresh session is pending');
+
+    releaseSignedOut();
+    const signIn = menu.getByRole('menuitem', { name: /Sign in/ });
+    await assert.doesNotReject(signIn.waitFor());
+    await assert.doesNotReject(menu.getByRole('menuitem', { name: /Create account/ }).waitFor());
+    assert.equal(await signIn.evaluate((element) => document.activeElement === element), true, 'keyboard opening transfers focus to the first signed-out account action after the result arrives');
+    assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'the signed-out result remains in the compact Account card');
+  });
+});
+
 test('Profile tabs retain both controlled panels, one visible panel, and keyboard roving focus', async () => {
   await withPage(async ({ page }) => {
     await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));

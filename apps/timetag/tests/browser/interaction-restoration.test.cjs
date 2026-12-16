@@ -49,18 +49,34 @@ function visualState(locator) {
   });
 }
 
+async function settlePaint(page) {
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
 async function expectInteractivePaint(page, control, name) {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.mouse.move(0, 0);
+  await settlePaint(page);
   const rest = await visualState(control);
   await control.hover();
-  await page.waitForTimeout(120);
+  await settlePaint(page);
   const hover = await visualState(control);
   assert.notEqual(hover, rest, `${name} has an observable hover state`);
 
+  await page.mouse.move(0, 0);
+  await settlePaint(page);
   await control.focus();
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
+  await settlePaint(page);
+  assert.equal(await control.evaluate((element) => element.matches(':focus-visible')), true, `${name} reaches actual keyboard :focus-visible state`);
   const focus = await visualState(control);
-  assert.notEqual(focus, rest, `${name} has an observable keyboard-focus state`);
+  const focusPaint = await control.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return style.outlineStyle !== 'none' || style.outlineWidth !== '0px' || style.boxShadow !== 'none';
+  });
+  assert.equal(focusPaint, true, `${name} has a visible keyboard-focus outline or focus paint`);
+  assert.notEqual(focus, hover, `${name} focus paint remains distinct from hover after the pointer leaves`);
 
   const controlBox = await control.boundingBox();
   assert.ok(controlBox, `${name} has a measurable press target`);

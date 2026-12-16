@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type R
 import { useTranslation } from 'react-i18next';
 import { UserIcon } from '@/shared';
 import { moveMenuItemFocus, resolvePlannerPortalHost, useMenuPlacement } from '@/shared/ui/useMenuPlacement';
-import type { ProfileAccountState } from '@/features/profile';
+import type { ProfileAccountState } from '@/features/profile/ProfileSettings';
 import styles from './AccountMenu.module.css';
 
 interface AccountMenuProps {
@@ -14,6 +14,7 @@ interface AccountMenuProps {
   dismissSignal: number;
   suppressHover: boolean;
   onRequestExplicitOpen: () => void;
+  onRequestRefresh: () => void;
   onSignIn: () => void;
   onRegister: () => void;
   onManageProfile: () => void;
@@ -39,12 +40,13 @@ function canHover() {
   return typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 }
 
-export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSignal, suppressHover, onRequestExplicitOpen, onSignIn, onRegister, onManageProfile }: AccountMenuProps) {
+export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSignal, suppressHover, onRequestExplicitOpen, onRequestRefresh, onSignIn, onRegister, onManageProfile }: AccountMenuProps) {
   const { t } = useTranslation();
   const [isOpen, setOpen] = useState(false);
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
   const closeTimer = useRef<number | null>(null);
   const openedByHover = useRef(false);
+  const focusFreshAction = useRef(false);
   const popupId = useId();
   const { triggerRef, menuRef, style } = useMenuPlacement(isOpen && portalRoot !== null, 'right');
   const ready = account.kind === 'ready' ? account.account : null;
@@ -58,6 +60,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
   const close = useCallback((restoreFocus = false) => {
     cancelClose();
     openedByHover.current = false;
+    focusFreshAction.current = false;
     setOpen(false);
     if (restoreFocus) requestAnimationFrame(() => triggerRef.current?.focus());
   }, [cancelClose, triggerRef]);
@@ -73,9 +76,10 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
     cancelClose();
     if (isOpen) return;
     openedByHover.current = fromHover;
+    onRequestRefresh();
     setPortalRoot(resolvePlannerPortalHost(triggerRef.current));
     setOpen(true);
-  }, [cancelClose, isOpen, triggerRef]);
+  }, [cancelClose, isOpen, onRequestRefresh, triggerRef]);
 
   const setTrigger = useCallback((node: HTMLButtonElement | null) => {
     triggerRef.current = node;
@@ -86,6 +90,19 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
   const focusFirstAction = useCallback(() => {
     requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus());
   }, [menuRef]);
+
+  useEffect(() => {
+    if (!isOpen || !focusFreshAction.current || account.kind === 'loading') return;
+    const activeElement = document.activeElement;
+    if (activeElement !== triggerRef.current && !menuRef.current?.contains(activeElement)) {
+      focusFreshAction.current = false;
+      return;
+    }
+    const menuItem = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    if (!menuItem) return;
+    focusFreshAction.current = false;
+    requestAnimationFrame(() => menuItem.focus());
+  }, [account.kind, isOpen, menuRef, triggerRef]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -154,10 +171,14 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
           openedByHover.current = false;
           cancelClose();
           if (!isOpen) {
+            focusFreshAction.current = true;
             onRequestExplicitOpen();
             open(false);
+          } else if (account.kind === 'loading') {
+            focusFreshAction.current = true;
+          } else {
+            focusFirstAction();
           }
-          focusFirstAction();
         }}
       >
         <UserIcon size="md" aria-hidden />

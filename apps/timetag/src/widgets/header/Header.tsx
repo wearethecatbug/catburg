@@ -17,7 +17,7 @@ import { NotificationSettings, type NotificationPreferences } from '@/features/n
 import { AudioSettings } from '@/features/audio/AudioSettings';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { DataSettings } from '@/features/data/DataSettings';
-import { ProfileSettings, type ProfileAccountState } from '@/features/profile';
+import { ProfileSettings, type ProfileAccountState, type ProfileSettingsHandle } from '@/features/profile/ProfileSettings';
 import { LanguagePicker } from '@/features/language';
 import { TimerSettingsNavigation, type SettingsSection, type TimerSettingsTab } from './SettingsNavigation';
 import { SettingsShell } from './SettingsShell';
@@ -137,6 +137,7 @@ export function Header({
   const settingsReturnFocusRef = useRef<HTMLElement | null>(null);
   const accountReturnFocusRef = useRef<HTMLElement | null>(null);
   const accountTriggerRef = useRef<HTMLButtonElement>(null);
+  const profileSettingsRef = useRef<ProfileSettingsHandle>(null);
   const [arrivedFromAlerts, setArrivedFromAlerts] = useState(false);
   const currentTheme = THEME_OPTIONS.find((option) => option.id === theme) ?? THEME_OPTIONS[0];
   const currentAppearanceLabel = t(`header.themeNames.${themeResourceKey[appearance]}`);
@@ -246,6 +247,13 @@ export function Header({
     setProfileFocusRequest(mode);
     setAccountModalOpen(true);
   };
+
+  const refreshAccountMenu = useCallback(() => {
+    // Do not show a cached signed-in identity while a new server-authoritative
+    // read is in flight. Signed-out actions stay usable during their refresh.
+    setAccountState((current) => current.kind === 'ready' ? { kind: 'loading' } : current);
+    profileSettingsRef.current?.refreshAccount();
+  }, []);
 
   const closeAccountDialog = () => {
     setAccountModalOpen(false);
@@ -376,6 +384,7 @@ export function Header({
             dismissSignal={accountMenuDismissSignal}
             suppressHover={isThemeMenuOpen}
             onRequestExplicitOpen={() => setThemeMenuOpen(false)}
+            onRequestRefresh={refreshAccountMenu}
             onSignIn={() => openAccountDialog('sign-in')}
             onRegister={() => openAccountDialog('register')}
             onManageProfile={() => openProfile('profile', accountTriggerRef.current)}
@@ -409,7 +418,7 @@ export function Header({
               <div hidden={settingsSection !== 'audio'}>{isSettingsOpen && settingsSection === 'audio' && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}</div>
               <div hidden={settingsSection !== 'data'}><DataSettings isOpen={isSettingsOpen} /></div>
               <div hidden={settingsSection !== 'workspaces'}><WorkspaceSettings /></div>
-              <div hidden={settingsSection !== 'profile'}><ProfileSettings isOpen={isAccountModalOpen || (isSettingsOpen && settingsSection === 'profile')} accountModalOpen={isAccountModalOpen} accountModalHost={accountModalHost} onAccountModalClose={closeAccountDialog} onAccountStateChange={setAccountState} focusRequest={profileFocusRequest} onFocusRequestHandled={() => setProfileFocusRequest(null)} /></div>
+              <div hidden={settingsSection !== 'profile'}><ProfileSettings ref={profileSettingsRef} isOpen={isAccountModalOpen || (isSettingsOpen && settingsSection === 'profile')} accountModalOpen={isAccountModalOpen} accountModalHost={accountModalHost} onAccountModalClose={closeAccountDialog} onAccountStateChange={setAccountState} focusRequest={profileFocusRequest} onFocusRequestHandled={() => setProfileFocusRequest(null)} /></div>
         </div>
       </SettingsShell>
     </header>
