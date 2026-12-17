@@ -413,7 +413,12 @@ export function PinnedTasks({
           </div>
         )}
       </div>
-        <div id="timetag-pinned-content" className={selectedTask ? styles.body : styles.empty} hidden={collapsed}>
+        <div
+          id="timetag-pinned-content"
+          className={selectedTask ? styles.body : styles.empty}
+          data-pinned-timer-mode={selectedTask?.timerMode}
+          hidden={collapsed}
+        >
           {!selectedTask ? (
             <div role="status">
               <strong>{t('plannerText.noPinned')}</strong>
@@ -423,11 +428,6 @@ export function PinnedTasks({
             <>
               <div className={styles.summary}>
                 <div className={styles.content}>
-                  <p className={styles.kicker}>
-                    <span>{selectedWorkspaceLabel}</span>
-                    <span className={styles.detailSeparator} aria-hidden="true"> · </span>
-                    <span>{detail(selectedTask, t)}</span>
-                  </p>
                   <div className={styles.titleStack}>
                     <h2 className={styles.title}>{selectedTask.title}</h2>
                     {/* Intrinsic, inert sizing keeps a short selected pin from shrinking
@@ -436,6 +436,11 @@ export function PinnedTasks({
                       {pinnedTasks.map((task) => <span key={task.id}>{task.title}</span>)}
                     </span>
                   </div>
+                  <p className={styles.kicker}>
+                    <span>{selectedWorkspaceLabel}</span>
+                    <span className={styles.detailSeparator} aria-hidden="true"> · </span>
+                    <span>{detail(selectedTask, t)}</span>
+                  </p>
                   <div className={styles.metadata}>
                     {formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt, new Date(), i18n.resolvedLanguage === 'ru' ? 'ru' : 'en') && <p className={styles.meta}>{formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt, new Date(), i18n.resolvedLanguage === 'ru' ? 'ru' : 'en')}</p>}
                   </div>
@@ -453,6 +458,20 @@ export function PinnedTasks({
                   >
                     <circle className={styles.ringTrack} cx="110" cy="110" r="95" />
                     <circle className={styles.ringValue} cx="110" cy="110" r="95" strokeDasharray="596.9026" strokeDashoffset={ringOffset} data-active={ringValue > 0 || undefined} />
+                  </svg>
+                  <svg
+                    className={styles.linearProgress}
+                    viewBox="0 0 100 4"
+                    preserveAspectRatio="none"
+                    role="progressbar"
+                    aria-label={t('plannerText.timeRemaining')}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(ringValue * 100)}
+                    aria-valuetext={selectedClock}
+                  >
+                    <rect className={styles.linearTrack} x="0" y="0" width="100" height="4" rx="2" />
+                    <rect className={styles.linearValue} x="0" y="0" width={ringValue * 100} height="4" rx="2" data-active={ringValue > 0 || undefined} />
                   </svg>
                   <strong
                     data-long-time={selectedClock.length > 8}
@@ -477,7 +496,7 @@ export function PinnedTasks({
                 <div className={styles.primaryActions}>
                   {selectedTask.timerMode !== "deadline" && <button
                     type="button"
-                    className={styles.primary}
+                    className={`${styles.primary} ${styles.timerAction}`}
                     onClick={handleTimerAction}
                     disabled={selectedTask.status !== 'active'}
                   >
@@ -485,7 +504,7 @@ export function PinnedTasks({
                   </button>}
                   <button
                     type="button"
-                    className={styles.secondary}
+                    className={`${styles.secondary} ${styles.completeAction}`}
                     onClick={() => onToggleStatus(selectedTask.id)}
                   >
                     <CheckIcon size="xs" aria-hidden />{t('plannerText.markDone')}
@@ -494,12 +513,14 @@ export function PinnedTasks({
                 <div className={styles.quietActions}>
                   {selectedTask.timerMode !== "deadline" && <button
                     type="button"
+                    className={styles.resetAction}
                     onClick={() => onResetTimer(selectedTask.id)}
                   >
                     <RestartIcon size="sm" className={styles.resetIcon} aria-hidden />{t('plannerText.reset')}
                   </button>}
                   <button
                     type="button"
+                    className={styles.detailsAction}
                     aria-expanded={showDetails}
                     aria-controls="pinned-task-details"
                     onClick={() => {

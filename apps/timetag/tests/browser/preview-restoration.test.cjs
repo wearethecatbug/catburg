@@ -236,6 +236,92 @@ test('pinned timer keeps its compact circular control composition, reset is an i
   }, { width: 908, height: 900 });
 });
 
+test('Pinned keeps the approved linear, middle, and tablet card compositions through its interior breakpoints', async () => {
+  await withPage(async (page) => {
+    const longLocalizedTitle = 'Подготовить развёрнутый черновик отчёта для проектной встречи и сверить материалы';
+    const { panel } = await pinTask(page, longLocalizedTitle);
+    const title = panel.getByRole('heading', { name: longLocalizedTitle, exact: true });
+    const progress = panel.getByRole('progressbar');
+    const timerAction = panel.getByRole('button', { name: /^(Start|Pause|Restart)$/ });
+    const complete = panel.getByRole('button', { name: /^(Complete|Mark as done)$/ });
+    const reset = panel.getByRole('button', { name: 'Reset', exact: true });
+    const details = panel.getByRole('button', { name: 'Details', exact: true });
+    await Promise.all([title.waitFor(), progress.waitFor(), timerAction.waitFor(), complete.waitFor(), reset.waitFor(), details.waitFor()]);
+
+    for (const width of [320, 480]) {
+      await settleViewport(page, width);
+      const liveTimeValue = await progress.getAttribute('aria-valuetext');
+      assert.ok(liveTimeValue, `at ${width}px the Pinned progressbar names the live timer value`);
+      const liveTime = panel.getByText(liveTimeValue, { exact: true });
+      const liveStatus = panel.getByText(/^(Ready|Running|Paused|Time is up|Overdue|Counting down|Set deadline)$/, { exact: true });
+      await Promise.all([liveTime.waitFor(), liveStatus.waitFor()]);
+      assert.equal(await panel.getByRole('progressbar').count(), 1, `at ${width}px exactly one Pinned progressbar is exposed`);
+      const [narrowPanel, narrowTitle, narrowTime, narrowStatus, narrowProgress, narrowTimer, narrowComplete, narrowReset, narrowDetails] = await Promise.all([
+        box(panel), box(title), box(liveTime), box(liveStatus), box(progress), box(timerAction), box(complete), box(reset), box(details),
+      ]);
+      assert.ok(narrowTitle.y < narrowTime.y && narrowTitle.y < narrowStatus.y, `at ${width}px title and metadata precede the timer row`);
+      assert.ok(narrowTime.x < narrowTimer.x && narrowStatus.x < narrowTimer.x, `at ${width}px the live time and status remain left of the timer action`);
+      assert.ok(narrowTimer.y <= narrowTime.y + 2 && narrowTimer.y + narrowTimer.height >= narrowStatus.y + narrowStatus.height - 2, `at ${width}px the timer action shares the live time/status row`);
+      assert.ok(narrowProgress.y >= Math.max(narrowStatus.y + narrowStatus.height, narrowTimer.y + narrowTimer.height) - 1, `at ${width}px progress follows the timer row`);
+      assert.ok(narrowProgress.height >= 4 && narrowProgress.height <= 6, `at ${width}px progress is a 4–5px linear track`);
+      assert.ok(narrowProgress.width >= narrowPanel.width - 40 && narrowProgress.width >= narrowProgress.height * 20, `at ${width}px progress is a continuous near-full-width bar`);
+      const ratio = Number(await progress.getAttribute('aria-valuenow'));
+      assert.ok(Number.isFinite(ratio) && ratio >= 0 && ratio <= 100, `at ${width}px the linear bar exposes a bounded live remaining ratio`);
+      assert.match(await progress.getAttribute('aria-valuetext') ?? '', /^\d+(?::\d{2}){1,2}$/, `at ${width}px the linear bar exposes the full timer value`);
+      assert.ok(narrowComplete.y > narrowProgress.y && narrowReset.y > narrowProgress.y && narrowDetails.y > narrowProgress.y, `at ${width}px Complete, Reset, and Details remain reachable below progress`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `at ${width}px Pinned does not create horizontal overflow`);
+    }
+
+    await timerAction.focus();
+    await settleViewport(page, 480);
+    assert.equal(await timerAction.evaluate((element) => document.activeElement === element), true, 'the timer action retains focus while the narrow linear layout reflows');
+    await settleViewport(page, 481);
+    assert.equal(await timerAction.evaluate((element) => document.activeElement === element), true, 'the same timer action retains focus across the 480px boundary');
+
+    for (const width of [481, 525, 650]) {
+      await settleViewport(page, width);
+      assert.equal(await panel.getByRole('progressbar').count(), 1, `at ${width}px only the circular Pinned progressbar is exposed`);
+      const [middleTitle, middleRing, middleTimer, middleComplete, middleReset, middleDetails] = await Promise.all([
+        box(title), box(progress), box(timerAction), box(complete), box(reset), box(details),
+      ]);
+      assert.ok(middleTitle.x + middleTitle.width <= middleRing.x + 2, `at ${width}px the title stays in the left upper track`);
+      assert.ok(Math.abs(middleRing.width - middleRing.height) <= 2 && middleRing.width >= 146 && middleRing.width <= 150, `at ${width}px the middle ring is 148px square`);
+      assert.ok(middleTimer.y >= middleRing.y + middleRing.height - 1 && Math.abs(middleTimer.y - middleComplete.y) <= 2, `at ${width}px primary actions move into one lower row`);
+      assert.ok(Math.abs(middleTimer.width - middleComplete.width) <= 2, `at ${width}px the two primary actions have equal widths`);
+      assert.ok(middleReset.y > middleTimer.y && middleDetails.y > middleComplete.y, `at ${width}px Reset and Details remain below the primary row`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `at ${width}px Pinned does not create horizontal overflow`);
+    }
+
+    await settleViewport(page, 651);
+    const [tabletTitle, tabletRing, tabletTimer, tabletComplete, tabletReset] = await Promise.all([
+      box(title), box(progress), box(timerAction), box(complete), box(reset),
+    ]);
+    assert.ok(tabletTitle.width >= 154, 'at 651px the long localized title keeps the protected 156px track');
+    assert.ok(tabletTitle.x + tabletTitle.width <= tabletRing.x + 2 && tabletRing.x + tabletRing.width <= tabletTimer.x + 2, 'at 651px copy, ring, and actions return to three columns');
+    assert.ok(Math.abs(tabletRing.width - tabletRing.height) <= 2 && tabletRing.width >= 166, 'at 651px the tablet ring returns to 168px');
+    assert.ok(tabletComplete.y > tabletTimer.y && tabletReset.y > tabletComplete.y, 'at 651px primary controls are vertical with Reset below them');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, 'at 651px the three-column card has no horizontal overflow');
+  }, { width: 650, height: 900 });
+
+  await withPage(async (page) => {
+    const title = 'Deadline Pinned action composition';
+    const row = await addDeadlineTask(page, title);
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Pin task', exact: true }).click();
+    await page.getByRole('button', { name: /^Pinned · 1$/ }).click();
+    const panel = page.getByRole('region', { name: 'Pinned', exact: true });
+    const complete = panel.getByRole('button', { name: /^(Complete|Mark as done)$/ });
+    await Promise.all([panel.waitFor(), complete.waitFor()]);
+    for (const width of [480, 525]) {
+      await settleViewport(page, width);
+      assert.equal(await panel.getByRole('button', { name: /^(Start|Pause|Restart)$/ }).count(), 0, `a Deadline keeps its single Complete primary action at ${width}px`);
+      assert.equal(await panel.getByRole('button', { name: 'Reset', exact: true }).count(), 0, `a Deadline does not gain a timer Reset action at ${width}px`);
+      assert.equal(await panel.getByRole('progressbar').count(), 1, `a Deadline has one accessible progress indicator at ${width}px`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `the Deadline Pinned card has no horizontal overflow at ${width}px`);
+    }
+  }, { width: 525, height: 900 });
+});
+
 test('the 970px Pinned header keeps disclosure, navigation and unpin integrated after collapse', async () => {
   await withPage(async (page) => {
     await pinTask(page, 'First integrated pin');
@@ -265,6 +351,63 @@ test('the 970px Pinned header keeps disclosure, navigation and unpin integrated 
     await expectHoverPaint(page, next, 'Pinned next arrow');
     await expectHoverPaint(page, unpin, 'Pinned unpin action');
   }, { width: 970, height: 840 });
+});
+
+test('Pinned becomes a stable desktop rail at 921px while narrow layouts remain stacked', async () => {
+  await withPage(async (page) => {
+    await pinTask(page, 'Responsive Pinned rail');
+    const results = page.getByLabel('Matching tasks', { exact: true });
+    const disclosure = page.getByRole('button', { name: /^Pinned · 1$/ });
+    const panel = page.getByRole('region', { name: 'Pinned', exact: true });
+    await Promise.all([results.waitFor(), disclosure.waitFor(), panel.waitFor()]);
+
+    const contentId = await disclosure.getAttribute('aria-controls');
+    assert.ok(contentId, 'Pinned disclosure identifies the body that changes between stacked and rail layouts');
+    const pinnedContent = page.locator(`#${contentId}`);
+
+    await settleViewport(page, 920);
+    const [narrowResults, narrowPanel] = await Promise.all([box(results), box(panel)]);
+    assert.ok(Math.abs(narrowResults.x - narrowPanel.x) <= 2, 'at 920px Pinned remains in the same stacked column as task results');
+    assert.ok(Math.abs(narrowResults.width - narrowPanel.width) <= 2, 'at 920px Pinned does not reserve a separate right rail');
+
+    await settleViewport(page, 921);
+    const [railResults, railPanel, expandedContent] = await Promise.all([box(results), box(panel), box(pinnedContent)]);
+    assert.ok(railResults.x + railResults.width <= railPanel.x, 'at 921px task results are left of the Pinned rail');
+    assert.ok(railPanel.x - (railResults.x + railResults.width) >= 18 && railPanel.x - (railResults.x + railResults.width) <= 22, 'the 921px rail uses a 20px gap');
+    assert.ok(railPanel.width >= 310 && railPanel.width <= 314, 'the 921px Pinned rail is 312px wide');
+    assert.ok(Math.abs(railResults.y - expandedContent.y) <= 2, 'expanded task and Pinned cards align at their top edge in the desktop rail');
+
+    await disclosure.click();
+    assert.equal(await disclosure.getAttribute('aria-expanded'), 'false', 'Pinned can collapse without leaving the desktop rail');
+    assert.equal(await pinnedContent.isVisible(), false, 'collapse hides the Pinned body');
+    const [collapsedResults, collapsedPanel] = await Promise.all([box(results), box(panel)]);
+    assert.ok(Math.abs(collapsedResults.x - railResults.x) <= 1 && Math.abs(collapsedResults.width - railResults.width) <= 1, 'collapsing Pinned does not shift or widen task results');
+    assert.ok(collapsedPanel.x >= collapsedResults.x + collapsedResults.width + 18, 'collapsed Pinned header stays in the right rail');
+
+    await disclosure.click();
+    await pinnedContent.waitFor({ state: 'visible' });
+    const [reopenedResults, reopenedContent] = await Promise.all([box(results), box(pinnedContent)]);
+    assert.ok(Math.abs(reopenedResults.y - reopenedContent.y) <= 2, 're-expanding restores aligned card tops');
+
+    await settleViewport(page, 1101);
+    const [wideResults, widePanel] = await Promise.all([box(results), box(panel)]);
+    assert.ok(widePanel.width >= 334 && widePanel.width <= 338, 'above 1100px the Pinned rail is 336px wide');
+    assert.ok(widePanel.x - (wideResults.x + wideResults.width) >= 22 && widePanel.x - (wideResults.x + wideResults.width) <= 26, 'above 1100px the rail uses a 24px gap');
+
+    await settleViewport(page, 920);
+    const [returnedResults, returnedPanel] = await Promise.all([box(results), box(panel)]);
+    assert.ok(Math.abs(returnedResults.x - returnedPanel.x) <= 2 && Math.abs(returnedResults.width - returnedPanel.width) <= 2, 'resizing back below 921px restores the stacked flow');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, 'the threshold transition has no horizontal overflow');
+  }, { width: 920, height: 900 });
+
+  await withPage(async (page) => {
+    const results = page.getByLabel('Matching tasks', { exact: true });
+    const panel = page.getByRole('region', { name: 'Pinned', exact: true });
+    await results.waitFor();
+    await settleViewport(page, 921);
+    const [resultsBox, panelBox] = await Promise.all([box(results), box(panel)]);
+    assert.ok(Math.abs(resultsBox.x - panelBox.x) <= 2 && Math.abs(resultsBox.width - panelBox.width) <= 2, 'zero pinned tasks keep Pinned in the full-width flow instead of reserving an empty rail');
+  }, { width: 921, height: 900 });
 });
 
 test('narrow task actions use a focus-safe bottom sheet and its pin action mutates the actual task', async () => {

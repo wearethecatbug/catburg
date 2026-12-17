@@ -1,6 +1,6 @@
 .search {
   min-height: 2.5rem;
-  border: 1px solid var(--tt-line);
+  border: 1px solid var(--tt-check-border, var(--tt-line));
   background: var(--tt-surface);
 }
 
@@ -10,12 +10,6 @@
 
 .search:focus-within > svg {
   color: var(--tt-accent);
-}
-
-@media (hover: hover) {
-  .search:not(:focus-within):hover {
-    border-color: var(--tt-check-border, var(--tt-line));
-  }
 }
 
 @media (pointer: coarse) {
