@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-module.cjs');
 
@@ -23,6 +24,33 @@ function task(overrides = {}) {
     updatedAt: '2026-12-07T05:00:00.000Z',
     ...overrides,
   };
+}
+
+function compactDeadlineClockIn(zone, { now, targetAt, remainingSec, expectedOffsetMinutes }) {
+  const helperPath = path.join(appRoot, 'tests', 'helpers', 'load-typescript-module.cjs');
+  const fixture = task({
+    timerMode: 'deadline',
+    timerStatus: 'running',
+    targetAt,
+    remainingSec,
+  });
+  const script = [
+    `process.env.TZ = ${JSON.stringify(zone)};`,
+    `const { loadTypeScriptModule } = require(${JSON.stringify(helperPath)});`,
+    `const subject = loadTypeScriptModule(${JSON.stringify(taskTimePath)});`,
+    `const task = ${JSON.stringify(fixture)};`,
+    `const now = new Date(${JSON.stringify(now)});`,
+    `process.stdout.write(JSON.stringify({ clock: subject.getCompactTaskClock(task, undefined, now), offset: now.getTimezoneOffset() }));`,
+  ].join(' ');
+  const result = spawnSync(process.execPath, ['-e', script], {
+    cwd: appRoot,
+    env: { ...process.env, TZ: zone },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.offset, expectedOffsetMinutes, `fixture must run in ${zone}`);
+  return output.clock;
 }
 
 test('long Deadline clocks have deliberate row and Pinned precisions', () => {
@@ -162,4 +190,28 @@ test('mid-width Deadline calendar arithmetic does not create a twelfth remainder
   });
 
   assert.equal(getCompactTaskClock(oneDayBeforeFourYears, undefined, from), '3y 11mo 30d');
+});
+
+test('mid-width Deadline keeps an exact 24-hour interval through the New York fall-back hour', () => {
+  assert.equal(
+    compactDeadlineClockIn('America/New_York', {
+      now: '2026-11-01T06:30:00.000Z',
+      targetAt: '2026-11-02T06:30:00.000Z',
+      remainingSec: 24 * 60 * 60,
+      expectedOffsetMinutes: 300,
+    }),
+    '1d 0h',
+  );
+});
+
+test('mid-width Deadline recognizes a Sydney wall-clock month without a DST hour remainder', () => {
+  assert.equal(
+    compactDeadlineClockIn('Australia/Sydney', {
+      now: '2023-10-29T15:30:00.000Z',
+      targetAt: '2023-11-29T15:30:00.000Z',
+      remainingSec: 31 * 24 * 60 * 60,
+      expectedOffsetMinutes: -660,
+    }),
+    '1mo 0d 0h',
+  );
 });

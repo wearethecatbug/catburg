@@ -41,13 +41,23 @@ const APPROXIMATE_MONTH_DAYS = 30;
 const APPROXIMATE_YEAR_MONTHS = 12;
 
 function addCalendarMonthsClamped(source: Date, count: number) {
-  const date = new Date(source);
-  const originalDay = date.getDate();
-  date.setDate(1);
-  date.setMonth(date.getMonth() + count);
-  const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-  date.setDate(Math.min(originalDay, lastDay));
-  return date;
+  // A zero-month anniversary must be an exact copy: re-setting its local
+  // fields can choose a different instant in an autumn DST overlap.
+  if (count === 0) return new Date(source);
+
+  const rawMonth = source.getMonth() + count;
+  const targetYear = source.getFullYear() + Math.floor(rawMonth / APPROXIMATE_YEAR_MONTHS);
+  const targetMonth = ((rawMonth % APPROXIMATE_YEAR_MONTHS) + APPROXIMATE_YEAR_MONTHS) % APPROXIMATE_YEAR_MONTHS;
+  const daysInTargetMonth = targetMonth === 1
+    ? (targetYear % 4 === 0 && (targetYear % 100 !== 0 || targetYear % 400 === 0) ? 29 : 28)
+    : [3, 5, 8, 10].includes(targetMonth) ? 30 : 31;
+
+  // Update the final local date fields in one operation. Moving the source
+  // through day one first can normalize an otherwise valid hour when that
+  // intermediate date is a DST transition.
+  const result = new Date(source);
+  result.setFullYear(targetYear, targetMonth, Math.min(source.getDate(), daysInTargetMonth));
+  return result;
 }
 
 function getCalendarParts(from: Date, to: Date, totalSeconds: number) {
