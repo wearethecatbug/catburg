@@ -522,6 +522,10 @@ label.selectCheckbox {
     background: var(--tt-hover);
     color: var(--tt-accent);
   }
+
+  .reminderButton:not(:disabled):hover {
+    background: color-mix(in srgb, var(--tt-accent) 16%, var(--tt-surface));
+  }
 }
 
 .pin:not(:disabled):active,
@@ -878,8 +882,8 @@ label.selectCheckbox {
   margin: 0;
   border: 1px solid color-mix(in srgb, var(--tt-muted) 58%, var(--tt-line));
   border-radius: 999px;
-  background: var(--tt-bg);
-  color: var(--tt-accent);
+  background: transparent;
+  color: var(--tt-muted);
   opacity: 1;
 }
 
@@ -940,9 +944,14 @@ label.selectCheckbox {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .play :global(button[data-timer-action]:not(:disabled):not([data-running='true']):hover) {
+  :where(.row:hover) .play :global(button[data-timer-action]:not(:disabled):not([data-running='true'])) {
     border-color: var(--tt-accent);
     background: var(--tt-surface);
+  }
+
+  .play :global(button[data-timer-action]:not(:disabled):not([data-running='true']):hover) {
+    border-color: var(--tt-accent);
+    background: color-mix(in srgb, var(--tt-accent) 16%, var(--tt-surface));
     color: var(--tt-accent-active);
   }
 
