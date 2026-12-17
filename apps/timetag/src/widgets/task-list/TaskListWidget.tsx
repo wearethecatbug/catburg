@@ -120,6 +120,10 @@ export function TaskListWidget() {
     plannerGeneration: string | null;
   }>());
   const isSelecting = isExplicitlySelecting || hasSelection;
+  const handleOrderEditingChange = useCallback((editing: boolean, restoreFocus = false) => {
+    setIsOrderEditing(editing);
+    if (!editing && restoreFocus) requestAnimationFrame(() => sortTriggerRef.current?.focus({ preventScroll: true }));
+  }, []);
   const handleSettingsVisibilityChange = useCallback((open: boolean) => {
     setSettingsOpen(open);
     if (open) setIsFilterOpen(false);
@@ -494,7 +498,9 @@ export function TaskListWidget() {
   }, [showToast, t]);
   const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, getTaskById, handlePinChange);
   pinnedControllerRef.current = pinnedTasks;
-  const hasExpandedPinnedTasks = !pinnedTasks.collapsed && pinnedTasks.pinnedTasks.length > 0;
+  // Keep the desktop rail stable while its panel body is collapsed. The disclosure
+  // only changes the panel contents; it must not move the task list underneath it.
+  const hasPinnedTasks = pinnedTasks.pinnedTasks.length > 0;
   const togglePinnedPanel = useCallback(() => {
     clearCompactAnchor();
     pinnedTasks.toggleCollapsed();
@@ -795,7 +801,7 @@ export function TaskListWidget() {
         <main ref={workspaceRef} className="timetag-workspace bg-white" hidden={screen !== 'tasks'} aria-hidden={screen !== 'tasks'}>
         <section className="timetag-list-slot" aria-label={t('plannerText.taskList')} tabIndex={-1}>
           {/* List Controls + Composer area */}
-          <div className={`timetag-list-controls py-4 space-y-3 bg-white border-b border-gray-200${hasExpandedPinnedTasks ? ' timetag-list-controls--list-track' : ''}`}>
+          <div className={`timetag-list-controls pt-3 pb-4 space-y-3 bg-white${hasPinnedTasks ? ' timetag-list-controls--list-track' : ''}`}>
             {/* Add Task Input (Composer) */}
             <div className="timetag-composer-slot">
               <AddTaskInput
@@ -835,9 +841,12 @@ export function TaskListWidget() {
                 <SearchInput ref={searchInputRef} />
               </div>
               <div className={styles.actionGroup} role="group" aria-label={t('toolbar.taskTools')}>
-                <SortDropdown triggerRef={sortTriggerRef} isOrderEditing={isOrderEditing} onOrderEditingChange={(editing) => {
-                  setIsOrderEditing(editing);
-                }} />
+                <SortDropdown
+                  triggerRef={sortTriggerRef}
+                  isOrderEditing={isOrderEditing}
+                  editDisabled={isSelecting || (!state.viewTarget && visibleCount < 2)}
+                  onOrderEditingChange={handleOrderEditingChange}
+                />
                 <FilterDropdown
                   isOpen={isFilterOpen}
                   onToggle={() => setIsFilterOpen((open) => !open)}
@@ -893,7 +902,7 @@ export function TaskListWidget() {
             )}
           </div>
 
-          <div className={`timetag-task-work-area${hasExpandedPinnedTasks ? ' timetag-task-work-area--rail' : ''}`}>
+          <div className={`timetag-task-work-area${hasPinnedTasks ? ' timetag-task-work-area--rail' : ''}`}>
             <PinnedTasks
               controller={pinnedTasks}
               onBeforeLayoutChange={clearCompactAnchor}
@@ -937,10 +946,7 @@ export function TaskListWidget() {
                 reminderEditor={reminderSession?.taskId && reminderSession.source === 'tasks' ? { taskId: reminderSession.taskId, content: reminderEditor } : null}
                 isSelecting={isSelecting}
                 isOrderEditing={isOrderEditing}
-                onOrderEditingChange={(editing, restoreFocus) => {
-                  setIsOrderEditing(editing);
-                  if (!editing && restoreFocus) requestAnimationFrame(() => sortTriggerRef.current?.focus({ preventScroll: true }));
-                }}
+                onOrderEditingChange={handleOrderEditingChange}
               />
             </div>
           </div>

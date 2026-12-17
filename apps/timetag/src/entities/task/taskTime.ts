@@ -10,6 +10,11 @@ export interface TaskClockFormatters {
   minute: (count: number) => string;
 }
 
+export interface CompactTaskClockFormatters extends TaskClockFormatters {
+  month: (count: number) => string;
+  year: (count: number) => string;
+}
+
 export interface TaskTimeCopy {
   breakCycle: (current: number, total: number) => string;
   workCycle: (current: number, total: number) => string;
@@ -24,6 +29,80 @@ const defaultClockFormatters: TaskClockFormatters = {
   hour: (count) => `${count}h`,
   minute: (count) => `${count}m`,
 };
+
+const defaultCompactClockFormatters: CompactTaskClockFormatters = {
+  ...defaultClockFormatters,
+  month: (count) => `${count}mo`,
+  year: (count) => `${count}y`,
+};
+
+const DAY_SECONDS = 86_400;
+const APPROXIMATE_MONTH_DAYS = 30;
+const APPROXIMATE_YEAR_MONTHS = 12;
+
+function addCalendarMonthsClamped(source: Date, count: number) {
+  // A zero-month anniversary must be an exact copy: re-setting its local
+  // fields can choose a different instant in an autumn DST overlap.
+  if (count === 0) return new Date(source);
+
+  const rawMonth = source.getMonth() + count;
+  const targetYear = source.getFullYear() + Math.floor(rawMonth / APPROXIMATE_YEAR_MONTHS);
+  const targetMonth = ((rawMonth % APPROXIMATE_YEAR_MONTHS) + APPROXIMATE_YEAR_MONTHS) % APPROXIMATE_YEAR_MONTHS;
+  const daysInTargetMonth = targetMonth === 1
+    ? (targetYear % 4 === 0 && (targetYear % 100 !== 0 || targetYear % 400 === 0) ? 29 : 28)
+    : [3, 5, 8, 10].includes(targetMonth) ? 30 : 31;
+
+  // Update the final local date fields in one operation. Moving the source
+  // through day one first can normalize an otherwise valid hour when that
+  // intermediate date is a DST transition.
+  const result = new Date(source);
+  result.setFullYear(targetYear, targetMonth, Math.min(source.getDate(), daysInTargetMonth));
+  return result;
+}
+
+function getCalendarParts(from: Date, to: Date, totalSeconds: number) {
+  let totalMonths = Math.max(0, (to.getFullYear() - from.getFullYear()) * APPROXIMATE_YEAR_MONTHS + to.getMonth() - from.getMonth());
+  let anniversary = addCalendarMonthsClamped(from, totalMonths);
+  while (totalMonths > 0 && anniversary > to) {
+    totalMonths -= 1;
+    anniversary = addCalendarMonthsClamped(from, totalMonths);
+  }
+
+  // Derive the residual from the same rounded task seconds the row displays.
+  // That keeps a Deadline exactly at the 24-hour threshold from flickering to
+  // “0d 23h” because the wall clock still has fractional milliseconds.
+  const consumedSeconds = Math.floor((anniversary.getTime() - from.getTime()) / 1000);
+  const remainingSeconds = Math.max(0, totalSeconds - consumedSeconds);
+  return {
+    years: Math.floor(totalMonths / APPROXIMATE_YEAR_MONTHS),
+    months: totalMonths % APPROXIMATE_YEAR_MONTHS,
+    days: Math.floor(remainingSeconds / DAY_SECONDS),
+    hours: Math.floor((remainingSeconds % DAY_SECONDS) / 3600),
+  };
+}
+
+function getFixedDurationParts(seconds: number) {
+  let remainingDays = Math.floor(seconds / DAY_SECONDS);
+  const years = Math.floor(remainingDays / (APPROXIMATE_MONTH_DAYS * APPROXIMATE_YEAR_MONTHS));
+  remainingDays %= APPROXIMATE_MONTH_DAYS * APPROXIMATE_YEAR_MONTHS;
+  const months = Math.floor(remainingDays / APPROXIMATE_MONTH_DAYS);
+  remainingDays %= APPROXIMATE_MONTH_DAYS;
+  return {
+    years,
+    months,
+    days: remainingDays,
+    hours: Math.floor((seconds % DAY_SECONDS) / 3600),
+  };
+}
+
+function formatCompactParts(
+  parts: { years: number; months: number; days: number; hours: number },
+  formatters: CompactTaskClockFormatters,
+) {
+  if (parts.years > 0) return `${formatters.year(parts.years)} ${formatters.month(parts.months)} ${formatters.day(parts.days)}`;
+  if (parts.months > 0) return `${formatters.month(parts.months)} ${formatters.day(parts.days)} ${formatters.hour(parts.hours)}`;
+  return `${formatters.day(parts.days)} ${formatters.hour(parts.hours)}`;
+}
 
 /** Keeps unknown stored IDs intelligible without altering workspace identity. */
 export function getReadableWorkspaceLabel(
@@ -75,6 +154,48 @@ export function getTaskClock(
     return `+${overtimeClock}`;
   }
   return task.remainingSec < 0 ? `-${clock}` : clock;
+}
+
+/**
+ * Compact, scan-friendly clock for the mid-width task list. The default row
+ * and Pinned clocks deliberately retain their existing precision contracts.
+ * Deadline months/years follow the viewer's calendar; fixed durations use the
+ * explicit 30-day/12-month approximation of the fixed seconds it stores.
+ */
+export function getCompactTaskClock(
+  task: Task,
+  formatters: CompactTaskClockFormatters = defaultCompactClockFormatters,
+  now = new Date(),
+): string {
+  if (task.timerMode === 'deadline' && !isCanonicalIsoTimestamp(task.targetAt)) return '—';
+  if (task.timerMode === 'pomodoro') return formatMmSs(task.remainingSec);
+  if (
+    task.remainingSec === 0
+    && task.timerStatus === 'expired'
+    && (task.timerMode === 'duration' || task.timerMode === 'deadline')
+  ) return '00:00';
+
+  const seconds = Math.abs(Math.trunc(task.remainingSec));
+  if (seconds < DAY_SECONDS) return getTaskClock(task);
+
+  const durationOvertime = task.timerMode === 'duration' && task.remainingSec < 0;
+  const deadlineOverdue = task.timerMode === 'deadline' && task.remainingSec < 0;
+  const calendarTarget = task.timerMode === 'deadline' ? new Date(task.targetAt ?? '') : null;
+  const calendarReference = calendarTarget && Number.isFinite(calendarTarget.getTime())
+    ? task.status === 'active'
+      ? now
+      : new Date(calendarTarget.getTime() - task.remainingSec * 1000)
+    : null;
+  const parts = calendarTarget && calendarReference && Number.isFinite(calendarReference.getTime())
+    ? getCalendarParts(
+      calendarTarget < calendarReference ? calendarTarget : calendarReference,
+      calendarTarget < calendarReference ? calendarReference : calendarTarget,
+      seconds,
+    )
+    : getFixedDurationParts(seconds);
+  const clock = formatCompactParts(parts, formatters);
+  const approximate = task.timerMode === 'duration' && (parts.years > 0 || parts.months > 0) ? '≈' : '';
+  return durationOvertime ? `+${approximate}${clock}` : deadlineOverdue ? `-${clock}` : `${approximate}${clock}`;
 }
 
 export function getTaskTimeDescription(task: Task, copy?: TaskTimeCopy): string {

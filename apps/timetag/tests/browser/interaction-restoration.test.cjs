@@ -49,8 +49,41 @@ function visualState(locator) {
   });
 }
 
-async function settlePaint(page) {
+async function settlePaint(page, control) {
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  if (control) {
+    await control.evaluate(async (element) => {
+      await Promise.allSettled(
+        element.getAnimations()
+          .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+          .map((animation) => animation.finished),
+      );
+    });
+  }
+}
+
+async function resolvedThemeColor(locator, token) {
+  return locator.evaluate((element, property) => {
+    const probe = document.createElement('span');
+    probe.style.color = `var(${property})`;
+    probe.hidden = true;
+    element.append(probe);
+    const value = getComputedStyle(probe).color;
+    probe.remove();
+    return value;
+  }, token);
+}
+
+async function resolvedThemeMix(locator, expression) {
+  return locator.evaluate((element, value) => {
+    const probe = document.createElement('span');
+    probe.style.color = value;
+    probe.hidden = true;
+    element.append(probe);
+    const resolved = getComputedStyle(probe).color;
+    probe.remove();
+    return resolved;
+  }, expression);
 }
 
 async function expectInteractivePaint(page, control, name) {
@@ -94,6 +127,57 @@ test('desktop row actions and planner controls expose distinct interaction and s
     await expectInteractivePaint(page, row.getByRole('button', { name: 'Mark as done', exact: true }), 'row completion');
     await expectInteractivePaint(page, row.getByRole('button', { name: 'Pause timer', exact: true }), 'row timer');
 
+    const statusFilters = page.locator('.timetag-status-filters');
+    await statusFilters.waitFor();
+    const statusLine = await resolvedThemeColor(statusFilters, '--tt-line');
+    const statusFrame = await statusFilters.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        borderTopWidth: style.borderTopWidth,
+        borderRightWidth: style.borderRightWidth,
+        borderBottomWidth: style.borderBottomWidth,
+        borderLeftWidth: style.borderLeftWidth,
+        borderTopColor: style.borderTopColor,
+        borderRightColor: style.borderRightColor,
+        borderBottomColor: style.borderBottomColor,
+        borderLeftColor: style.borderLeftColor,
+      };
+    });
+    assert.deepEqual(statusFrame, {
+      borderTopWidth: '1px', borderRightWidth: '1px', borderBottomWidth: '1px', borderLeftWidth: '1px',
+      borderTopColor: statusLine, borderRightColor: statusLine, borderBottomColor: statusLine, borderLeftColor: statusLine,
+    }, 'the three task-status pills share the actual 1px theme line frame');
+    assert.equal(await statusFilters.locator(':scope > button.timetag-status-filter').count(), 3, 'the shared status frame encloses every task-status pill');
+
+    const pause = row.getByRole('button', { name: 'Pause timer', exact: true });
+    await pause.click();
+    const reminder = row.getByRole('button', { name: 'New reminder', exact: true });
+    await reminder.waitFor();
+    const reminderTint = await resolvedThemeMix(row, 'color-mix(in srgb, var(--tt-accent) 16%, var(--tt-surface))');
+    const reminderAccent = await resolvedThemeColor(row, '--tt-accent');
+    const reminderPaint = () => reminder.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { background: style.backgroundColor, color: style.color };
+    });
+
+    await page.mouse.move(0, 0);
+    await settlePaint(page, reminder);
+    const reminderRest = await reminderPaint();
+    await row.getByText('Interaction restoration task', { exact: true }).hover();
+    await settlePaint(page, reminder);
+    assert.equal(await reminder.evaluate((element) => element.matches(':hover')), false, 'the row-only probe stays off the reminder bell');
+    const reminderRowHover = await reminderPaint();
+    const rowBackground = await row.evaluate((element) => getComputedStyle(element).backgroundColor);
+
+    await reminder.hover();
+    await settlePaint(page, reminder);
+    const reminderDirectHover = await reminderPaint();
+    assert.equal(reminderDirectHover.background, reminderTint, 'direct reminder-bell hover uses the dedicated accent tint instead of the paused row gray');
+    assert.equal(reminderDirectHover.color, reminderAccent, 'direct reminder-bell hover keeps the accent glyph');
+    assert.notEqual(reminderDirectHover.background, rowBackground, 'direct reminder-bell hover remains visible over the paused task-row background');
+    assert.notDeepEqual(reminderDirectHover, reminderRowHover, 'direct reminder-bell hover remains distinct from row-only hover');
+    assert.notDeepEqual(reminderDirectHover, reminderRest, 'direct reminder-bell hover changes the bell paint from rest');
+
     const sort = page.getByRole('button', { name: /^Sort:/ });
     await sort.click();
     const sortMenu = page.getByRole('menu');
@@ -136,6 +220,52 @@ test('desktop row actions and planner controls expose distinct interaction and s
     const selectedActions = page.getByRole('group', { name: 'Selected task actions', exact: true });
     await selectedActions.waitFor();
     assert.equal(await select.getAttribute('aria-pressed'), 'true', 'Select reports that multi-select mode is active');
+  }, { width: 1280, height: 800 });
+});
+
+test('a non-running timer keeps neutral, row-hover, and direct-hover circle states distinct', async () => {
+  await withPage(async (page) => {
+    const title = 'Timer circle hover restoration task';
+    const row = await addTask(page, title);
+    const pause = row.getByRole('button', { name: 'Pause timer', exact: true });
+    await pause.click();
+    const start = row.getByRole('button', { name: 'Start timer', exact: true });
+    await start.waitFor();
+
+    const surface = await resolvedThemeColor(row, '--tt-surface');
+    const hover = await resolvedThemeColor(row, '--tt-hover');
+    const accent = await resolvedThemeColor(row, '--tt-accent');
+    const directTint = await resolvedThemeMix(row, 'color-mix(in srgb, var(--tt-accent) 16%, var(--tt-surface))');
+    const paint = () => start.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { background: style.backgroundColor, border: style.borderTopColor };
+    });
+
+    await page.mouse.move(0, 0);
+    await settlePaint(page, start);
+    const rest = await paint();
+    assert.equal(rest.background, hover, 'a paused Start control keeps its neutral circular background at rest');
+
+    await row.getByText(title, { exact: true }).hover();
+    await settlePaint(page, start);
+    assert.equal(await row.evaluate((element) => element.matches(':hover')), true, 'the task label establishes row hover');
+    assert.equal(await start.evaluate((element) => element.matches(':hover')), false, 'the row-hover probe stays off the timer circle');
+    const rowHover = await paint();
+    assert.equal(rowHover.background, surface, 'row hover gives a non-running timer the light card surface instead of blending into the row');
+    assert.equal(rowHover.border, accent, 'row hover gives a non-running timer the accent border');
+    assert.notEqual(rowHover.background, rest.background, 'row-hover feedback remains distinct from the neutral timer circle');
+
+    await start.hover();
+    await settlePaint(page, start);
+    const directHover = await paint();
+    assert.equal(directHover.background, directTint, 'direct Start hover restores the dedicated green timer tint');
+    assert.equal(directHover.border, accent, 'direct Start hover restores the accent border');
+    assert.notEqual(directHover.background, rowHover.background, 'direct Start hover remains distinct from row-hover feedback');
+    assert.notEqual(directHover.background, rest.background, 'direct Start hover remains distinct from the neutral timer circle');
+
+    await page.mouse.move(0, 0);
+    await settlePaint(page, start);
+    assert.deepEqual(await paint(), rest, 'leaving the row restores the original neutral non-running timer circle');
   }, { width: 1280, height: 800 });
 });
 

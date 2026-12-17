@@ -207,8 +207,8 @@
   color: var(--tt-text);
 }
 
-:global(.timetag-shell[data-theme='classic-light']) .panel .modeMenu :global(.timetag-menu-trigger:not(:disabled)),
-:global(.timetag-shell[data-theme='classic-light']) .panel .timeLeftSelect :global(.timetag-value-select-trigger:not(:disabled)) {
+:global(.timetag-shell[data-theme='classic-light']) .panel .modeMenu :global(.timetag-menu-trigger:not(:disabled):not([aria-expanded='true']):not(:active)),
+:global(.timetag-shell[data-theme='classic-light']) .panel .timeLeftSelect :global(.timetag-value-select-trigger:not(:disabled):not([aria-expanded='true']):not(:active)) {
   border-color: #7d857e;
 }
 
@@ -219,13 +219,14 @@
   }
 }
 
-.panel .modeMenu :global(.timetag-menu-trigger:active:not(:disabled)),
-.panel .timeLeftSelect :global(.timetag-value-select-trigger:active:not(:disabled)) {
-  background: var(--tt-planner-hover);
-}
-
 .panel .modeMenu :global(.timetag-menu-trigger:active:not(:disabled)) {
   transform: none;
+}
+
+.panel .modeMenu :global(.timetag-menu-trigger:is([aria-expanded='true'], :active):not(:disabled)),
+.panel .timeLeftSelect :global(.timetag-value-select-trigger:is([aria-expanded='true'], :active):not(:disabled)) {
+  border-color: var(--tt-accent);
+  background: var(--tt-surface);
 }
 
 .modeMenu :global(.timetag-menu-trigger) > span:first-child {
@@ -272,8 +273,10 @@
   border-bottom-color: #dedfda;
 }
 
-.modeResetItem[data-active] {
-  color: var(--tt-accent);
+.modeResetItem[data-active],
+.modeMenuItem[aria-checked="true"] {
+  background: transparent;
+  color: var(--tt-selection-ink);
 }
 
 .modeResetCheck {
@@ -362,21 +365,33 @@
   letter-spacing: 0.02em;
 }
 
-.timeLeftMenu :global(.timetag-value-select-option:hover:not([aria-selected='true']):not(:disabled)),
-.remindersMenu :global(.timetag-value-select-option:hover:not([aria-selected='true']):not(:disabled)) {
-  background: var(--tt-planner-hover);
-}
-
-.timeLeftMenu :global(.timetag-value-select-option[aria-selected='true']),
-.remindersMenu :global(.timetag-value-select-option[aria-selected='true']) {
-  background: var(--tt-selection-bg);
+.timeLeftMenu :global(.timetag-value-select-option[aria-selected='true']) {
+  background: transparent;
   color: var(--tt-selection-ink);
   font-weight: 600;
 }
 
-.timeLeftMenu :global(.timetag-value-select-option[data-active='true']:not([aria-selected='true'])),
-.remindersMenu :global(.timetag-value-select-option[data-active='true']:not([aria-selected='true'])) {
-  background: var(--tt-planner-hover);
+.timeLeftMenu :global(.timetag-value-select-option[data-active='true']:not(:disabled)) {
+  background: transparent;
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  :global(.timetag-shell) .modeMenuPopup .modeResetItem:not([data-active]):hover:not(:disabled),
+  :global(.timetag-shell) .modeMenuPopup .modeMenuItem[aria-checked="false"]:hover:not(:disabled),
+  .timeLeftMenu :global(.timetag-value-select-option:hover:not([aria-selected='true']):not(:disabled)) {
+    background: var(--tt-planner-hover);
+    box-shadow: none;
+  }
+
+  :global(.timetag-shell) .modeMenuPopup .modeResetItem[data-active]:hover:not(:disabled),
+  :global(.timetag-shell) .modeMenuPopup .modeMenuItem[aria-checked="true"]:hover:not(:disabled),
+  .timeLeftMenu :global(.timetag-value-select-option[aria-selected='true']:hover:not(:disabled)) {
+    background: transparent;
+  }
+}
+
+.timeLeftSelect :global(.timetag-value-select-trigger:focus-visible) ~ .timeLeftMenu :global(.timetag-value-select-option[data-active='true']:not(:hover):not(:disabled)) {
   box-shadow: inset 0 0 0 1px var(--tt-check-border);
 }
 
@@ -469,12 +484,50 @@
   font: 500 0.875rem/1.4 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
+/* Reminders is a selected value, not a persistent green action. Keep the
+   trigger surface steady while its list is open; the shared accent border
+   continues to communicate the expanded state. */
+.remindersSelect :global(.timetag-value-select-trigger:is([aria-expanded='true'], :active):not(:disabled)) {
+  background: var(--tt-surface);
+}
+
+@media (hover: hover) {
+  .remindersSelect :global(.timetag-value-select-trigger:hover:not([aria-expanded='true']):not(:active):not(:disabled)) {
+    background: var(--tt-planner-hover);
+  }
+}
+
 .remindersSelect :global(.timetag-value-select-value) {
   display: inline-flex;
   min-width: 0;
   align-items: center;
   gap: 0.5rem;
   white-space: nowrap;
+}
+
+/* The selected value is identified by its themed text and check rather than a
+   second green block. Pointer hover remains a soft neutral affordance. */
+.remindersMenu :global(.timetag-value-select-option[aria-selected='true']:not(:disabled)) {
+  background: transparent;
+  color: var(--tt-selection-ink);
+  font-weight: 600;
+}
+
+.remindersMenu :global(.timetag-value-select-option[data-active='true']:not(:disabled)) {
+  background: transparent;
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .remindersMenu :global(.timetag-value-select-option:hover:not(:disabled)) {
+    background: var(--tt-planner-hover);
+    box-shadow: none;
+  }
+}
+
+/* Use the keyboard's active descendant while focus stays on the trigger. */
+.remindersSelect :global(.timetag-value-select-trigger:focus-visible) ~ .remindersMenu :global(.timetag-value-select-option[data-active='true']:not(:hover):not(:disabled)) {
+  box-shadow: inset 0 0 0 1px var(--tt-check-border);
 }
 
 .extraPrimaryRow .checkControl :global(label) {

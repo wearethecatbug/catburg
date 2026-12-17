@@ -1,5 +1,6 @@
 .toolbar {
   align-items: center;
+  padding-block-start: 0.75rem;
 }
 
 .actionGroup {
@@ -261,6 +262,15 @@
     padding: 0;
     border: 0;
     background: transparent;
+  }
+}
+
+@media (min-width: 921px) {
+  .scope :global(.timetag-task-work-area--rail > .timetag-task-results > .timetag-list-heading) {
+    min-height: 2.75rem;
+    align-items: center;
+    padding-block: 0;
+    margin-bottom: .75rem;
   }
 }
 

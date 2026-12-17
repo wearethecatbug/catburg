@@ -173,6 +173,7 @@
   margin-top: 0.375rem;
 }
 .kicker {
+  order: -1;
   min-width: 0;
   margin-bottom: .3125rem;
   color: var(--tt-muted);
@@ -220,6 +221,10 @@
 .ringTrack { stroke: var(--tt-track, var(--tt-line)); }
 .ringValue { stroke: var(--tt-accent); stroke-linecap: round; }
 .ringValue:not([data-active]) { visibility: hidden; }
+.linearProgress { display: none; }
+.linearTrack { fill: var(--tt-track, var(--tt-line)); }
+.linearValue { fill: var(--tt-accent); }
+.linearValue:not([data-active]) { visibility: hidden; }
 .clock strong {
   position: relative;
   z-index: 1;
@@ -354,7 +359,18 @@
   }
 }
 
-@container timetag-pinned-panel (max-width: 360px) {
+@media (max-width: 380px) {
+  .body { padding: 1rem; }
+  .summary {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+  .clock {
+    width: 10.5rem;
+    height: 10.5rem;
+    margin-inline: auto;
+    text-align: center;
+  }
   .content .title,
   .titleSizer > span {
     font-size: 0.9375rem;
@@ -365,23 +381,12 @@
   .clock strong[data-long-time="true"] {
     font-size: 1.5rem;
   }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-  .primaryActions,
-  .quietActions {
-    display: flex;
-    width: auto;
-  }
-  .primaryActions {
-    flex: 1 1 100%;
-  }
-  .quietActions {
-    flex: 1 1 100%;
-    width: 100%;
-  }
+  .clock span { margin: 0; }
+  .actions { margin-top: 1rem; }
+  .primaryActions { gap: 0.5rem; }
+  .primary,
+  .secondary,
+  .quietActions button { min-height: 2.75rem; }
 }
 
 @media (max-height: 600px) and (min-width: 821px) {
@@ -425,43 +430,158 @@
   }
 }
 
-@container timetag-pinned-panel (min-width: 480px) {
-  .body {
-    display: grid;
-    grid-template-areas:
-      "summary actions"
-      "details details";
-    grid-template-columns: minmax(0, 1fr) clamp(10.5rem, 29%, 12.0625rem);
-    column-gap: clamp(1rem, 2.2vw, 1.5rem);
-    row-gap: .75rem;
-    align-items: center;
-    padding: 1.125rem;
-  }
-  .summary { grid-area: summary; grid-template-columns: minmax(0, 1fr) 168px; align-items: center; gap: 1.125rem; }
-  .clock { width: 168px; height: 168px; text-align: center; }
-  .clock strong { width: auto; font-size: 2rem; }
-  .clock span { margin: 0; }
-  .actions { grid-area: actions; display: block; margin: 0; align-self: center; }
-  .primaryActions { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(2.75rem, auto)); width: 100%; }
-  .secondary { grid-row: 2; }
-  .quietActions button { gap: .25rem; padding-inline: .125rem; }
-  .details { grid-area: details; margin-top: 0; }
-}
-
 @container timetag-pinned-panel (max-width: 479px) {
   .headerActions { gap: .125rem; }
   .navigation button, .unpin { width: 2rem; height: 2.75rem; }
   .navigation span { min-width: 1.5rem; }
+}
+
+@media (min-width: 381px) and (max-width: 650px) {
   .body { padding: 1rem; }
   .summary { grid-template-columns: minmax(0, 1fr) 9.25rem; gap: .75rem; }
   .clock { width: 9.25rem; height: 9.25rem; text-align: center; }
   .clock strong { width: auto; font-size: 1.75rem; }
   .clock span { margin: 0; }
   .actions { margin-top: 1rem; }
+  .primaryActions { gap: 0.5rem; }
+  .primary,
+  .secondary,
+  .quietActions button { min-height: 2.75rem; }
 }
 
-@media (min-width: 1024px) {
-  :global(.timetag-task-work-area--rail) .body { min-height: 0; margin-top: 0; padding: 1rem; }
+@media (max-width: 480px) {
+  .body {
+    display: grid;
+    grid-template-areas:
+      "content content content"
+      "time timerAction timerAction"
+      "status timerAction timerAction"
+      "progress progress progress"
+      "complete reset detailsAction";
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: .5rem .625rem;
+    padding: 1rem;
+  }
+  .summary,
+  .clock,
+  .actions,
+  .primaryActions,
+  .quietActions { display: contents; }
+  .content { grid-area: content; }
+  .content .title,
+  .titleSizer > span { font-size: 1rem; }
+  .kicker { order: 1; margin-top: .3125rem; margin-bottom: 0; }
+  .metadata { order: 2; margin-top: .1875rem; }
+  .ring { display: none; }
+  .linearProgress {
+    display: block;
+    grid-area: progress;
+    width: 100%;
+    height: .3125rem;
+    overflow: hidden;
+  }
+  .clock strong {
+    grid-area: time;
+    position: static;
+    width: auto;
+    text-align: start;
+    font-size: 1.75rem;
+    letter-spacing: -0.05em;
+  }
+  .clock strong[data-long-time="true"] { font-size: 1.375rem; }
+  .clock span {
+    grid-area: status;
+    position: static;
+    margin: -.375rem 0 0;
+    text-align: start;
+  }
+  .timerAction {
+    grid-area: timerAction;
+    min-width: 5.875rem;
+    min-height: 2.75rem;
+    align-self: center;
+    justify-self: end;
+  }
+  .completeAction {
+    grid-area: complete;
+    min-height: 2.75rem;
+  }
+  .resetAction {
+    grid-area: reset;
+    min-height: 2.75rem;
+  }
+  .detailsAction {
+    grid-area: detailsAction;
+    min-height: 2.75rem;
+  }
+  .quietActions button,
+  .quietActions button:last-child {
+    min-width: 0;
+    margin-inline-start: 0;
+    padding-inline: .375rem;
+  }
+  .details { grid-column: 1 / -1; margin: 0; }
+  .body[data-pinned-timer-mode="deadline"] {
+    grid-template-areas:
+      "content content"
+      "time time"
+      "status status"
+      "progress progress"
+      "complete detailsAction";
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+@media (max-width: 350px) {
+  .navigation { width: auto; }
+  .body {
+    grid-template-areas:
+      "content content"
+      "time timerAction"
+      "status timerAction"
+      "progress progress"
+      "complete complete"
+      "reset detailsAction";
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+@media (min-width: 651px) and (max-width: 920px) {
+  .body { padding: 1rem; }
+  .summary { grid-template-columns: minmax(0, 1fr) 9.25rem; gap: .75rem; }
+  .clock { width: 9.25rem; height: 9.25rem; text-align: center; }
+  .clock strong { width: auto; font-size: 1.75rem; }
+  .clock span { margin: 0; }
+  .actions { margin-top: 1rem; }
+
+  @container timetag-pinned-panel (min-width: 580px) {
+    .body {
+      display: grid;
+      grid-template-areas:
+        "summary actions"
+        "details details";
+      /* 46% of the flexible title/action space; 5.875rem accounts for the
+         168px ring, the two gaps and their proportional share. */
+      grid-template-columns: minmax(21.375rem, 1fr) minmax(11.25rem, calc(46% - 5.875rem));
+      column-gap: clamp(1rem, 2.2vw, 1.5rem);
+      row-gap: .75rem;
+      align-items: center;
+      padding: 1.125rem;
+    }
+    .summary { grid-area: summary; grid-template-columns: minmax(9.75rem, 1fr) 168px; align-items: center; gap: 1.125rem; }
+    .clock { width: 168px; height: 168px; text-align: center; }
+    .clock strong { width: auto; font-size: 2rem; }
+    .clock span { margin: 0; }
+    .actions { grid-area: actions; display: block; margin: 0; align-self: center; }
+    .primaryActions { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(2.75rem, auto)); width: 100%; }
+    .secondary { grid-row: 2; }
+    .quietActions button { gap: .25rem; padding-inline: .125rem; }
+    .details { grid-area: details; margin-top: 0; }
+  }
+}
+
+@media (min-width: 921px) {
+  :global(.timetag-task-work-area--rail) .body { min-height: 0; margin-top: .75rem; padding: 1rem; }
   :global(.timetag-task-work-area--rail) .summary { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
   :global(.timetag-task-work-area--rail) .clock { width: 11rem; height: 11rem; margin-inline: auto; text-align: center; }
   :global(.timetag-task-work-area--rail) .clock strong { width: auto; font-size: 2.25rem; }

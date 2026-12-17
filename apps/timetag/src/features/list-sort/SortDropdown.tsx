@@ -10,7 +10,8 @@ import { useTranslation } from 'react-i18next';
 
 interface SortDropdownProps {
   isOrderEditing?: boolean;
-  onOrderEditingChange?: (editing: boolean) => void;
+  onOrderEditingChange?: (editing: boolean, restoreFocus?: boolean) => void;
+  editDisabled?: boolean;
   triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
@@ -22,7 +23,7 @@ function SortGlyph() {
   );
 }
 
-export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, triggerRef: externalTriggerRef }: SortDropdownProps) {
+export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, editDisabled = false, triggerRef: externalTriggerRef }: SortDropdownProps) {
   const { state, setSort } = useTasks();
   const { t } = useTranslation();
   const [sortOpen, setSortOpen] = useState(false);
@@ -41,7 +42,6 @@ export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, tri
       if (state.sort.field !== 'myOrder' || state.viewTarget) {
         setSort({ field: option.field, direction: state.sort.direction });
       }
-      onOrderEditingChange?.(!isOrderEditing);
       return;
     }
     onOrderEditingChange?.(false);
@@ -50,6 +50,18 @@ export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, tri
         ? state.sort.direction === 'asc' ? 'desc' : 'asc'
         : option.defaultDirection;
     setSort({ field: option.field, direction });
+  };
+
+  const handleEditOrder = () => {
+    if (isOrderEditing) {
+      onOrderEditingChange?.(false, true);
+      return;
+    }
+    if (editDisabled) return;
+    if (state.sort.field !== 'myOrder' || state.viewTarget) {
+      setSort({ field: 'myOrder', direction: 'asc' });
+    }
+    onOrderEditingChange?.(true);
   };
 
   const currentOption = sortOptions.find((option) => option.field === state.sort.field) ?? sortOptions[0];
@@ -96,6 +108,17 @@ export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, tri
           </button>
         );
       })}
+      <div className={styles.divider} role="separator" />
+      <button
+        type="button"
+        role="menuitem"
+        className={`timetag-menu-item w-full ${styles.editOrder}`}
+        disabled={editDisabled && !isOrderEditing}
+        aria-disabled={editDisabled && !isOrderEditing || undefined}
+        onClick={handleEditOrder}
+      >
+        {isOrderEditing ? t('plannerText.finishEditingOrder') : t('plannerText.editOrder')}
+      </button>
       </Dropdown>
       <Tooltip anchorRef={triggerRef} id="timetag-sort-current" placement="bottom" disabled={sortOpen}>
         {currentLabel}
