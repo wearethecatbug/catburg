@@ -180,7 +180,7 @@ test('Settings closes an active planner popup and owns keyboard focus through th
   });
 });
 
-test('the signed-out round header account launcher opens a standalone accessible account dialog at desktop and narrow widths', async () => {
+test('the signed-out round header account launcher opens its accessible account dialog through Sign in at desktop and narrow widths', async () => {
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 800 }]) {
     await withPage(async (page) => {
       const header = page.locator('.timetag-header');
@@ -189,6 +189,9 @@ test('the signed-out round header account launcher opens a standalone accessible
       const launcher = header.getByRole('button', { name: 'Open profile', exact: true });
       await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
       await launcher.click();
+      const accountMenu = page.getByRole('menu', { name: 'Account', exact: true });
+      await accountMenu.waitFor({ state: 'visible' });
+      await accountMenu.getByRole('menuitem', { name: /^Sign in/ }).click();
       const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
       await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
       const access = dialog.getByRole('tablist', { name: 'Open profile', exact: true });
@@ -407,6 +410,9 @@ test('language selection applies immediately to html and selected navigation tex
     const launcher = page.getByRole('button', { name: 'Открыть профиль', exact: true });
     await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
     await launcher.click();
+    const accountMenu = page.getByRole('menu', { name: 'Аккаунт', exact: true });
+    await accountMenu.waitFor({ state: 'visible' });
+    await accountMenu.getByRole('menuitem', { name: /^Войти/ }).click();
     const account = page.getByRole('dialog', { name: 'Аккаунт TimeTag', exact: true });
     await assert.doesNotReject(account.waitFor({ state: 'visible' }));
     const access = account.getByRole('tablist', { name: 'Открыть профиль', exact: true });

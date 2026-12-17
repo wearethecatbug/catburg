@@ -90,6 +90,18 @@ async function settleViewport(page, width, height = 820) {
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
+async function settleControlPaint(locator) {
+  await locator.evaluate(async (element) => {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    const transitions = element.getAnimations({ subtree: false }).filter((animation) => {
+      const timing = animation.effect?.getTiming();
+      return Number.isFinite(Number(timing?.duration)) && Number(timing.duration) > 0 && timing?.iterations !== Infinity;
+    });
+    await Promise.all(transitions.map((animation) => animation.finished.catch(() => undefined)));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+}
+
 async function box(locator) {
   const result = await locator.boundingBox();
   assert.ok(result, 'expected a measurable visible element');
@@ -763,6 +775,7 @@ test('selection actions preserve the compact neutral toolbar, explicit visible-s
     }
     assert.ok(completeBox.y >= countBox.y + 40, 'bulk commands begin on their own row below the selection status');
 
+    await Promise.all([settleControlPaint(remove), settleControlPaint(complete)]);
     const deletePaint = await remove.evaluate((element) => getComputedStyle(element).borderTopColor);
     assert.equal(deletePaint, await readToken(page, '--tt-danger'), 'Delete retains the themed danger outline');
     const readPaint = (locator) => locator.evaluate((element) => {
@@ -771,11 +784,13 @@ test('selection actions preserve the compact neutral toolbar, explicit visible-s
     });
     const completeRest = await readPaint(complete);
     await complete.hover();
+    await settleControlPaint(complete);
     const completeHover = await readPaint(complete);
     assert.notEqual(completeHover, completeRest, 'enabled Complete gains a themed green hover state from its neutral rest state');
     const completePressBox = await box(complete);
     await page.mouse.move(completePressBox.x + (completePressBox.width / 2), completePressBox.y + (completePressBox.height / 2));
     await page.mouse.down();
+    await settleControlPaint(complete);
     assert.notEqual(await readPaint(complete), completeHover, 'enabled Complete gains a distinct themed press state beyond hover');
     await page.mouse.move(0, 0);
     await page.mouse.up();
