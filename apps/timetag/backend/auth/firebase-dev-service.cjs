@@ -1,5 +1,5 @@
 const crypto = require('node:crypto');
-const { AuthUnavailableError, normalizeEmail, parseOrigin, validPassword } = require('./service.cjs');
+const { AuthUnavailableError, normalizeDisplayName, normalizeEmail, parseOrigin, validPassword } = require('./service.cjs');
 
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8 * 1000;

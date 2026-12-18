@@ -171,6 +171,93 @@ test('Firebase Dev HTTP adapter retains a bounded legacy label and only resends 
   }
 });
 
+test('Firebase Dev HTTP adapter registers a new account through the provider and issues an opaque session', async () => {
+  const authOrigin = 'http://127.0.0.1:43198';
+  const authProjectId = 'timetag-register';
+  const accountId = 'firebase-new-account';
+  const timestamp = Date.now();
+  const email = 'new@example.test';
+  const password = 'new-account-password';
+  const name = 'New User';
+  const idToken = firebaseIdToken({ projectId: authProjectId, accountId, nowMilliseconds: timestamp });
+  const originalFetch = globalThis.fetch;
+  const originalEnvironment = {};
+  const environmentKeys = [
+    'TIMETAG_AUTH_PROVIDER',
+    'TIMETAG_AUTH_ORIGIN',
+    'TIMETAG_AUTH_DATA_DIR',
+    'TIMETAG_FIREBASE_PROJECT_ID',
+    'TIMETAG_FIREBASE_WEB_API_KEY',
+    'FIREBASE_AUTH_EMULATOR_HOST',
+  ];
+  for (const key of environmentKeys) originalEnvironment[key] = process.env[key];
+
+  let signUpCalls = 0;
+  let verificationDeliveries = 0;
+  globalThis.fetch = async (input, init) => {
+    const operation = new URL(String(input)).pathname.split('/').at(-1);
+    const payload = JSON.parse(init.body);
+    if (operation === 'accounts:signUp') {
+      signUpCalls += 1;
+      assert.deepEqual(payload, { email, password, displayName: name, returnSecureToken: true }, 'a normal TimeTag registration creates the requested Firebase account');
+      return new Response(JSON.stringify({ idToken }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (operation === 'accounts:lookup') {
+      assert.deepEqual(payload, { idToken }, 'the new account session is derived from Firebase lookup data');
+      return new Response(JSON.stringify({ users: [{
+        localId: accountId,
+        email,
+        emailVerified: false,
+        displayName: name,
+        createdAt: String(timestamp - 10_000),
+        passwordUpdatedAt: String(timestamp - 10_000),
+      }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (operation === 'accounts:sendOobCode') {
+      verificationDeliveries += 1;
+      assert.deepEqual(payload, { requestType: 'VERIFY_EMAIL', idToken }, 'normal registration requests verification for its new Firebase identity');
+      return new Response(JSON.stringify({ email }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    assert.fail(`unexpected mocked Firebase operation: ${operation}`);
+  };
+
+  Object.assign(process.env, {
+    TIMETAG_AUTH_PROVIDER: 'firebase-dev',
+    TIMETAG_AUTH_ORIGIN: authOrigin,
+    TIMETAG_FIREBASE_PROJECT_ID: authProjectId,
+    TIMETAG_FIREBASE_WEB_API_KEY: 'test-web-api-key',
+  });
+  delete process.env.TIMETAG_AUTH_DATA_DIR;
+  delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+
+  const { handleAccountRequest, closeCachedAuthService } = require('../backend/auth/http.cjs');
+  try {
+    closeCachedAuthService();
+    const response = await handleAccountRequest(new Request(`${authOrigin}/api/account/register`, {
+      method: 'POST',
+      headers: {
+        host: new URL(authOrigin).host,
+        origin: authOrigin,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ email: ' New@Example.Test ', password, name: ' New User ' }),
+    }));
+    const body = await response.json();
+    assert.equal(response.status, 201, 'a provider-accepted normal registration creates a TimeTag session');
+    assert.deepEqual(body, { state: 'verification-requested' }, 'registration exposes only its public delivery state');
+    expectedCookie(response.headers.get('set-cookie'));
+    assert.equal(signUpCalls, 1, 'registration reaches Firebase signUp exactly once');
+    assert.equal(verificationDeliveries, 1, 'registration sends verification exactly once for the new account');
+  } finally {
+    closeCachedAuthService();
+    globalThis.fetch = originalFetch;
+    for (const key of environmentKeys) {
+      if (originalEnvironment[key] === undefined) delete process.env[key];
+      else process.env[key] = originalEnvironment[key];
+    }
+  }
+});
+
 if (!enabled) {
   test.skip('Firebase Dev account contract requires explicit isolated-emulator opt-in', () => {});
 } else {
