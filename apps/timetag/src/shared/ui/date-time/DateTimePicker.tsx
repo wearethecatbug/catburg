@@ -257,6 +257,8 @@ export function DateTimePicker({
     </button>
     {isOpen && <div ref={panelRef} className={`${styles.panel} ${dateOnly ? styles.dateOnlyPanel : ''} ${inline ? styles.inlinePanel : ''}`} role="dialog" aria-modal="false" {...(dateOnly ? { 'aria-label': label } : { 'aria-labelledby': titleId })} onKeyDown={(event) => {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+      const isTimeSpinner = event.target instanceof HTMLInputElement && event.target.type === 'number';
+      if (event.key === 'Enter' && isTimeSpinner) { event.preventDefault(); event.stopPropagation(); }
       if (event.key === 'Enter' && event.target === manualRef.current) { event.preventDefault(); event.stopPropagation(); apply(); }
     }}>
       {dateOnly ? (

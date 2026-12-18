@@ -308,6 +308,80 @@ test('English existing-deadline editor applies the saved first weekday without c
   }
 });
 
+test('English existing-deadline editor opens its calendar from an ISO fractional-second draft and leaves an unchanged canonical deadline intact', async () => {
+  await withPage(async (page) => {
+    const title = 'Fractional second deadline';
+    await chooseMode(page, 'Deadline');
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+    await row.waitFor();
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+
+    const editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+    const outerManual = editor.getByRole('textbox').first();
+    const canonicalValue = await outerManual.inputValue();
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await editor.waitFor({ state: 'hidden' });
+
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    await outerManual.fill('2026-01-08T08:07:06.789');
+    await editor.getByRole('button', { name: 'Choose date and time', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Choose date and time', exact: true });
+    const calendar = picker.getByRole('grid');
+    await page.waitForFunction((element) => /january.*2026/i.test(element.getAttribute('aria-label') ?? ''), await calendar.elementHandle());
+    assert.equal(await calendar.getByRole('gridcell', { name: '8', exact: true }).getAttribute('aria-selected'), 'true', 'opening the calendar keeps the fractional-second draft on its entered day instead of falling back to now');
+    assert.equal(await picker.getByRole('spinbutton', { name: 'Hour', exact: true }).inputValue(), '08');
+    assert.equal(await picker.getByRole('spinbutton', { name: 'Minute', exact: true }).inputValue(), '07');
+    assert.equal(await picker.getByRole('spinbutton', { name: 'Second', exact: true }).inputValue(), '06', 'the shared picker retains the entered clock while normalizing its display precision');
+    await picker.getByRole('button', { name: 'Apply', exact: true }).click();
+    assert.equal(await outerManual.inputValue(), '2026-01-08T08:07:06.789', 'applying an unchanged second does not truncate the accepted fractional draft');
+    await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    assert.equal(await outerManual.inputValue(), canonicalValue, 'opening and cancelling the fractional draft does not rewrite the unchanged canonical task deadline');
+    await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  }, { clockTime: '2025-12-15T10:00:00.000Z' });
+});
+
+test('Enter from a nested deadline-calendar spinner waits for explicit Apply and outer Save', async () => {
+  await withPage(async (page) => {
+    const title = 'Nested picker Enter deadline';
+    await chooseMode(page, 'Deadline');
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+    await row.waitFor();
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+
+    const editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+    const outerManual = editor.getByRole('textbox').first();
+    await outerManual.fill('2026-01-08T08:07:06');
+    await editor.getByRole('button', { name: 'Choose date and time', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Choose date and time', exact: true });
+    const hour = picker.getByRole('spinbutton', { name: 'Hour', exact: true });
+    await hour.fill('09');
+    await hour.press('Enter');
+    assert.equal(await picker.isVisible(), true, 'Enter in a nested spinner does not dismiss the calendar without applying it');
+    assert.equal(await editor.isVisible(), true, 'Enter in a nested spinner does not submit the outer deadline editor');
+    assert.equal(await outerManual.inputValue(), '2026-01-08T08:07:06', 'the outer editor retains its uncommitted value until explicit Apply');
+
+    await picker.getByRole('button', { name: 'Apply', exact: true }).click();
+    assert.equal(await outerManual.inputValue(), '2026-01-08T09:07:06', 'explicit Apply transfers the nested picker time to the outer editor');
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await editor.waitFor({ state: 'hidden' });
+
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    assert.equal(await outerManual.inputValue(), '2026-01-08T09:07:06', 'the explicit outer Save persists the intended picker time');
+    await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  }, { clockTime: '2025-12-15T10:00:00.000Z' });
+});
+
 test('a rejected first-weekday change restores its durable value, leaves its error visible through another preference save, and permits a backup without reload', async () => {
   await withPage(async (page) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();

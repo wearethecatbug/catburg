@@ -261,6 +261,69 @@ test('Firebase registration enters pending account state and resend binds to the
   });
 });
 
+test('Firebase resend accepts a replacement session after its displayed account becomes stale', async () => {
+  await withPage(async ({ page }) => {
+    const replacement = {
+      id: 'firebase-replacement-user',
+      name: 'Replacement fixture',
+      email: 'replacement-profile@example.test',
+      emailVerified: true,
+    };
+    let current = unverifiedAccount;
+    let resendCalls = 0;
+    await page.route('**/api/account/current', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(accountResponse(current)),
+    }));
+    await page.route('**/api/account/verification/request', async (route) => {
+      resendCalls += 1;
+      assert.deepEqual(route.request().postDataJSON(), { expectedAccountId: unverifiedAccount.id }, 'the stale request still identifies only the account originally displayed');
+      await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'session-changed' }) });
+    });
+
+    const settings = await openSettingsProfile(page);
+    await assert.doesNotReject(settings.getByRole('button', { name: 'Send verification email again', exact: true }).waitFor());
+    current = replacement;
+    await settings.getByRole('button', { name: 'Send verification email again', exact: true }).click();
+
+    await assert.doesNotReject(settings.getByText(`Email: ${replacement.email}`, { exact: true }).waitFor());
+    await assert.doesNotReject(settings.getByText('Email verified', { exact: true }).waitFor());
+    assert.equal(await settings.getByRole('alert').filter({ hasText: 'Your session expired. Sign in again.' }).count(), 0, 'a valid replacement session is not reported as expired');
+    assert.equal(await settings.getByRole('button', { name: 'Send verification email again', exact: true }).count(), 0, 'the verified replacement account has no resend control');
+    assert.equal(resendCalls, 1, 'a stale resend is not retried automatically for the replacement account');
+  }, {
+    expectedResponses: [['POST /api/account/verification/request 401', 1]],
+  });
+});
+
+test('Firebase resend shows session expiration only after the authoritative refresh is signed out', async () => {
+  await withPage(async ({ page }) => {
+    let current = unverifiedAccount;
+    let resendCalls = 0;
+    await page.route('**/api/account/current', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(accountResponse(current)),
+    }));
+    await page.route('**/api/account/verification/request', async (route) => {
+      resendCalls += 1;
+      await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'session-changed' }) });
+    });
+
+    const settings = await openSettingsProfile(page);
+    await assert.doesNotReject(settings.getByRole('button', { name: 'Send verification email again', exact: true }).waitFor());
+    current = null;
+    await settings.getByRole('button', { name: 'Send verification email again', exact: true }).click();
+
+    await assert.doesNotReject(settings.getByRole('alert').filter({ hasText: 'Your session expired. Sign in again.' }).waitFor());
+    await assert.doesNotReject(settings.getByRole('button', { name: 'Sign in', exact: true }).waitFor());
+    assert.equal(resendCalls, 1, 'a stale resend is not retried after the session ends');
+  }, {
+    expectedResponses: [['POST /api/account/verification/request 401', 1]],
+  });
+});
+
 test('header registration keeps delivery feedback visible until the person closes the account dialog', async (t) => {
   for (const [state, role, deliveryText] of [
     ['verification-requested', 'status', 'A verification email has been sent.'],

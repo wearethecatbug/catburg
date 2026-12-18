@@ -15,6 +15,10 @@ interface DeadlineEditorProps {
   onSave: (id: string, targetAt: string) => void;
 }
 
+function toPickerSecondPrecision(value: string) {
+  return value.replace(/(\d{2}:\d{2}:\d{2})\.\d{1,3}$/, '$1');
+}
+
 export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: DeadlineEditorProps) {
   const { t, i18n } = useTranslation();
   const { weekStart } = useRegionalPreferences();
@@ -34,7 +38,7 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
   // The app-owned calendar is the only calendar affordance here so the saved
   // Monday/Sunday preference applies in every interface language. Manual
   // entry remains locale-aware and validates the local instant on save.
-  const calendarValue = (parsedDraft ?? draft) || fallbackDraft;
+  const calendarValue = toPickerSecondPrecision((parsedDraft ?? draft) || fallbackDraft);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -121,8 +125,12 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
             label={t('composer.chooseDateTime')}
             value={calendarValue}
             onChange={(next) => {
-              setDraft(next);
-              setDateInput(formatLocalDateTimeInput(next, language));
+              const current = parsedDraft ?? draft;
+              // DateTimePicker is second-precise. Selecting the already-entered
+              // local clock must not silently discard fractional seconds.
+              const nextDraft = current && toPickerSecondPrecision(current) === next ? current : next;
+              setDraft(nextDraft);
+              setDateInput(formatLocalDateTimeInput(nextDraft, language));
               setInputLanguage(language);
               setError('');
             }}

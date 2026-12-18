@@ -25,6 +25,7 @@ type AccountState =
 
 type Notice = { kind: 'error' | 'status'; message: string } | null;
 type ProfileTab = 'account' | 'security';
+type CurrentAccountRefresh = 'ready' | 'signed-out' | 'unavailable' | 'superseded';
 
 const ACCOUNT_CURRENT_URL = '/api/account/current';
 
@@ -135,25 +136,33 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     if (!accountModalOpen) modalInitialFocusDoneRef.current = false;
   }, [accountModalOpen]);
 
-  const loadCurrentAccount = useCallback(async (signal?: AbortSignal, preserveSignedOut = false) => {
+  const loadCurrentAccount = useCallback(async (signal?: AbortSignal, preserveSignedOut = false): Promise<CurrentAccountRefresh> => {
     const requestVersion = ++accountRequestVersionRef.current;
     setAccountState((current) => current.kind === 'signed-out' && preserveSignedOut ? current : { kind: 'loading' });
     try {
       const response = await fetch(ACCOUNT_CURRENT_URL, { signal, cache: 'no-store' });
       const body = await readJson(response);
-      if (signal?.aborted || requestVersion !== accountRequestVersionRef.current) return;
+      if (signal?.aborted || requestVersion !== accountRequestVersionRef.current) return 'superseded';
       if (!response.ok || !body || typeof body !== 'object' || !('account' in body)) {
         setAccountState({ kind: 'unavailable' });
-        return;
+        return 'unavailable';
       }
       const current = (body as { account: unknown; capabilities?: unknown }).account;
       const capabilities = readCapabilities((body as { capabilities?: unknown }).capabilities);
-      if (current === null) setAccountState({ kind: 'signed-out', capabilities });
-      else if (isAccount(current)) setAccountState({ kind: 'ready', account: current, capabilities });
-      else setAccountState({ kind: 'unavailable' });
-    } catch {
-      if (signal?.aborted || requestVersion !== accountRequestVersionRef.current) return;
+      if (current === null) {
+        setAccountState({ kind: 'signed-out', capabilities });
+        return 'signed-out';
+      }
+      if (isAccount(current)) {
+        setAccountState({ kind: 'ready', account: current, capabilities });
+        return 'ready';
+      }
       setAccountState({ kind: 'unavailable' });
+      return 'unavailable';
+    } catch {
+      if (signal?.aborted || requestVersion !== accountRequestVersionRef.current) return 'superseded';
+      setAccountState({ kind: 'unavailable' });
+      return 'unavailable';
     }
   }, []);
 
@@ -359,9 +368,9 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         setNotice({ kind: 'status', message: t(signedInResend ? 'profile.verificationEmailSent' : 'profile.verificationRequested') });
       } else if (signedInResend && response.status === 401) {
         setRegistrationOutcome(null);
-        await loadCurrentAccount();
+        const refreshedAccount = await loadCurrentAccount();
         if (requestVersion !== requestVersionRef.current) return;
-        setNotice({ kind: 'error', message: t('profile.sessionExpired') });
+        if (refreshedAccount === 'signed-out') setNotice({ kind: 'error', message: t('profile.sessionExpired') });
       } else if (response.status === 429) {
         setNotice({ kind: 'error', message: t('profile.verificationRateLimited') });
       } else if (response.status === 503) {
