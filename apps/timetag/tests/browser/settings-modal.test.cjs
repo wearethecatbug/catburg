@@ -65,39 +65,73 @@ async function withPage(run, { fixedTime, clock = false, initScript, initScriptA
   }
 }
 
-async function openSettings(page, { section, timerTab } = {}) {
-  const directTrigger = page.getByRole('button', { name: 'Settings', exact: true });
+async function openSettings(page, { section, timerTab, notificationTab } = {}) {
+  const directTrigger = page.getByRole('button', { name: /^(Settings|Настройки)$/ });
   let trigger = directTrigger;
   let returnFocus = directTrigger;
   if (!await directTrigger.isVisible()) {
-    const accountLauncher = page.getByRole('button', { name: /^(Open profile|Profile)$/ });
+    const accountLauncher = page.getByRole('button', { name: /^(Open profile|Profile|Открыть профиль|Профиль)$/ });
     await accountLauncher.click();
-    const accountMenu = page.getByRole('menu', { name: 'Account', exact: true });
+    const accountMenu = page.getByRole('menu', { name: /^(Account|Аккаунт)$/ });
     await assert.doesNotReject(accountMenu.waitFor({ state: 'visible' }));
-    trigger = accountMenu.getByRole('menuitem', { name: 'Settings', exact: true });
+    trigger = accountMenu.getByRole('menuitem', { name: /^(Settings|Настройки)$/ });
     returnFocus = accountLauncher;
   }
   await trigger.click();
-  const dialog = page.locator('section#timetag-settings-panel[aria-label="Settings"]');
+  const dialog = page.locator('section#timetag-settings-panel[aria-label="Settings"], section#timetag-settings-panel[aria-label="Настройки"]');
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
   if (section) await selectSettingsSection(dialog, section);
   if (timerTab) await selectTimerSettingsTab(dialog, timerTab);
+  if (notificationTab) await selectNotificationSettingsTab(dialog, notificationTab);
   return { dialog, trigger: returnFocus };
 }
 
 async function selectSettingsSection(dialog, name) {
-  const navigation = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
+  const navigation = dialog.getByRole('navigation', { name: /^(Settings sections|Разделы настроек)$/ });
   if (await navigation.isVisible()) {
     await navigation.getByRole('button', { name, exact: true }).click();
     return;
   }
-  await dialog.getByRole('combobox', { name: 'Settings section', exact: true }).selectOption({ label: name });
+  await dialog.getByRole('combobox', { name: /^(Settings section|Раздел настроек)$/ }).selectOption({ label: name });
 }
 
 async function selectTimerSettingsTab(dialog, name) {
   await selectSettingsSection(dialog, 'Timers');
   await dialog.getByRole('tablist', { name: 'Timer settings', exact: true })
     .getByRole('tab', { name, exact: true }).click();
+}
+
+async function selectNotificationSettingsTab(dialog, name) {
+  await selectSettingsSection(dialog, 'Notifications');
+  await dialog.getByRole('tablist', { name: 'Notifications', exact: true })
+    .getByRole('tab', { name, exact: true }).click();
+}
+
+function installNotificationPermissionFixture({ permission, requestResult = permission, language, unsupported = false }) {
+  if (language) localStorage.setItem('timetag-language', language);
+  if (unsupported) {
+    delete window.Notification;
+    return;
+  }
+
+  let currentPermission = permission;
+  let requestCount = 0;
+  class FixtureNotification {
+    static get permission() {
+      return currentPermission;
+    }
+
+    static async requestPermission() {
+      requestCount += 1;
+      currentPermission = requestResult;
+      return currentPermission;
+    }
+  }
+  Object.defineProperty(window, 'Notification', { configurable: true, value: FixtureNotification });
+  window.__timetagNotificationPermissionFixture = {
+    requestCount: () => requestCount,
+    set: (next) => { currentPermission = next; },
+  };
 }
 
 async function profileTabStops(dialog) {
@@ -297,12 +331,80 @@ test('Settings is a planner view below the live header with one navigable sectio
     await assert.doesNotReject(dialog.getByRole('tabpanel', { name: 'Behavior', exact: true }).waitFor());
     await assert.doesNotReject(dialog.getByRole('radio', { name: 'Multiple timers', exact: true }).waitFor());
     const navigation = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
-    assert.equal(await navigation.getByRole('button').count(), 8, 'each Settings area is reached through one stable sidebar');
+    assert.equal(await navigation.getByRole('button').count(), 7, 'each Settings area is reached through one stable sidebar');
     assert.equal(await dialog.getByRole('heading', { name: 'Lists' }).count(), 0, 'unselected sections do not create the former mixed long scroll');
     await selectSettingsSection(dialog, 'Lists');
     await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: 'Lists' }).waitFor());
     await selectTimerSettingsTab(dialog, 'Timer');
     await assert.doesNotReject(dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true }).waitFor());
+  });
+});
+
+test('Settings restores only valid manual locations while legacy routes keep Notifications Sounds and caller focus', async () => {
+  await withPage(async (page) => {
+    const settingsTrigger = page.getByRole('button', { name: 'Settings', exact: true });
+    let { dialog } = await openSettings(page);
+    await selectNotificationSettingsTab(dialog, 'Sounds');
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    const sections = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
+    assert.equal(await sections.getByRole('button', { name: 'Notifications', exact: true }).getAttribute('aria-current'), 'page', 'a manual section and tab survive reload');
+    assert.equal(await dialog.getByRole('tab', { name: 'Sounds', exact: true }).getAttribute('aria-selected'), 'true', 'the manual Sounds tab survives reload');
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    await page.evaluate(() => { window.location.hash = '#timetag-settings-profile'; });
+    await assert.doesNotReject(page.locator('#timetag-settings-panel').waitFor({ state: 'visible' }));
+    dialog = page.locator('#timetag-settings-panel');
+    assert.equal(await dialog.getByRole('navigation', { name: 'Settings sections', exact: true }).getByRole('button', { name: 'Profile', exact: true }).getAttribute('aria-current'), 'page', 'the profile hash opens the canonical Profile section');
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    await page.evaluate(() => { window.location.hash = '#timetag-settings-audio'; });
+    await assert.doesNotReject(page.locator('#timetag-settings-panel').waitFor({ state: 'visible' }));
+    dialog = page.locator('#timetag-settings-panel');
+    assert.equal(await dialog.getByRole('navigation', { name: 'Settings sections', exact: true }).getByRole('button', { name: 'Notifications', exact: true }).getAttribute('aria-current'), 'page', 'the legacy audio hash opens Notifications instead of a removed Audio section');
+    assert.equal(await dialog.getByRole('tab', { name: 'Sounds', exact: true }).getAttribute('aria-selected'), 'true', 'the legacy audio hash opens the canonical Sounds tab');
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    await page.evaluate(() => {
+      const trigger = document.querySelector('.timetag-header-desktop-settings');
+      window.dispatchEvent(new CustomEvent('timetag:open-settings', { detail: { section: 'audio', returnFocusTo: trigger } }));
+    });
+    await assert.doesNotReject(page.locator('#timetag-settings-panel').waitFor({ state: 'visible' }));
+    dialog = page.locator('#timetag-settings-panel');
+    assert.equal(await dialog.getByRole('navigation', { name: 'Settings sections', exact: true }).getByRole('button', { name: 'Notifications', exact: true }).getAttribute('aria-current'), 'page', 'the legacy audio event opens Notifications instead of a removed Audio section');
+    assert.equal(await dialog.getByRole('tab', { name: 'Sounds', exact: true }).getAttribute('aria-selected'), 'true', 'the legacy audio event opens the canonical Sounds tab');
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, await settingsTrigger.elementHandle()));
+    assert.equal(await settingsTrigger.evaluate((element) => document.activeElement === element), true, 'closing an event-opened Settings view restores its explicit caller focus');
+
+    await page.evaluate(() => {
+      const trigger = document.querySelector('.timetag-header-desktop-settings');
+      window.dispatchEvent(new CustomEvent('timetag:open-settings', { detail: { section: 'timer', tab: 'presets', returnFocusTo: trigger } }));
+    });
+    await assert.doesNotReject(page.locator('#timetag-settings-panel').waitFor({ state: 'visible' }));
+    dialog = page.locator('#timetag-settings-panel');
+    assert.equal(await dialog.getByRole('tab', { name: 'Timer', exact: true }).getAttribute('aria-selected'), 'true', 'the legacy Timer Presets event still opens its Duration-compatible tab');
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    dialog = (await openSettings(page)).dialog;
+    assert.equal(await dialog.getByRole('tab', { name: 'Sounds', exact: true }).getAttribute('aria-selected'), 'true', 'hash and legacy event routes do not replace the user’s saved manual location');
+  });
+
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page);
+    assert.equal(await dialog.getByRole('navigation', { name: 'Settings sections', exact: true }).getByRole('button', { name: 'Timers', exact: true }).getAttribute('aria-current'), 'page', 'malformed stored settings location falls back to Timers');
+    assert.equal(await dialog.getByRole('tab', { name: 'Behavior', exact: true }).getAttribute('aria-selected'), 'true', 'malformed stored settings location falls back to Behavior');
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    await page.evaluate(() => localStorage.setItem('timetag-settings-location', JSON.stringify({ version: 999, section: 'audio' })));
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page)).dialog;
+    assert.equal(await dialog.getByRole('navigation', { name: 'Settings sections', exact: true }).getByRole('button', { name: 'Timers', exact: true }).getAttribute('aria-current'), 'page', 'invalid stored settings location falls back to Timers');
+    assert.equal(await dialog.getByRole('tab', { name: 'Behavior', exact: true }).getAttribute('aria-selected'), 'true', 'invalid stored settings location falls back to Behavior');
+  }, {
+    initScript: () => localStorage.setItem('timetag-settings-location', '{not valid JSON'),
   });
 });
 
@@ -398,6 +500,77 @@ test('Header theme menu uses the selected interface language for its public choi
   });
 });
 
+test('desktop header mute toggle shares the saved TimeTag audio preference', async () => {
+  await withPage(async (page) => {
+    const theme = page.getByRole('button', { name: /^Change theme\. Current theme:/ });
+    const mute = page.getByRole('button', { name: 'Mute all TimeTag sounds', exact: true });
+    await assert.doesNotReject(mute.waitFor({ state: 'visible' }));
+    assert.equal(await mute.getAttribute('aria-pressed'), 'false', 'sound starts enabled');
+
+    const actions = await page.locator('.timetag-header-actions').evaluate((container) =>
+      [...container.querySelectorAll('button')].map((button) => button.getAttribute('aria-label')),
+    );
+    assert.ok(
+      actions.indexOf(await theme.getAttribute('aria-label')) < actions.indexOf('Mute all TimeTag sounds')
+        && actions.indexOf('Mute all TimeTag sounds') < actions.indexOf('Settings'),
+      'desktop header keeps Theme, sound, then Settings in action order',
+    );
+
+    const opened = await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' });
+    const volume = opened.dialog.getByLabel('TimeTag sound volume', { exact: true });
+    await volume.fill('43');
+    await page.waitForFunction(() => {
+      try { return JSON.parse(localStorage.getItem('timetag-audio-preferences')).volume === 43; } catch { return false; }
+    });
+    await opened.dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    await mute.focus();
+    await mute.press('Enter');
+    await page.waitForFunction(() => {
+      try {
+        const preference = JSON.parse(localStorage.getItem('timetag-audio-preferences'));
+        return preference.muted === true && preference.volume === 43;
+      } catch { return false; }
+    });
+    await page.waitForFunction((element) => element?.getAttribute('aria-pressed') === 'true', await mute.elementHandle());
+    assert.equal(await mute.getAttribute('aria-pressed'), 'true', 'keyboard activation exposes the muted state');
+
+    const mutedAudio = await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' });
+    assert.equal(await mutedAudio.dialog.getByLabel('Mute all TimeTag sounds', { exact: true }).isChecked(), true, 'Audio settings observes the shared header mute preference');
+    assert.equal(await mutedAudio.dialog.getByLabel('TimeTag sound volume', { exact: true }).inputValue(), '43', 'muting leaves the chosen volume intact');
+    await mutedAudio.dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    await mute.click();
+    await page.waitForFunction(() => {
+      try {
+        const preference = JSON.parse(localStorage.getItem('timetag-audio-preferences'));
+        return preference.muted === false && preference.volume === 43;
+      } catch { return false; }
+    });
+    await page.waitForFunction((element) => element?.getAttribute('aria-pressed') === 'false', await mute.elementHandle());
+    assert.equal(await mute.getAttribute('aria-pressed'), 'false', 'the next click restores TimeTag sound without changing volume');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    assert.equal(await page.getByRole('button', { name: 'Mute all TimeTag sounds', exact: true }).getAttribute('aria-pressed'), 'false', 'restored sound state survives reload');
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-audio-preferences')).volume), 43, 'the saved volume also survives reload');
+
+    const desktopMute = page.getByRole('button', { name: 'Mute all TimeTag sounds', exact: true });
+    await page.setViewportSize({ width: 481, height: 740 });
+    await desktopMute.waitFor({ state: 'visible' });
+    await desktopMute.focus();
+    await page.setViewportSize({ width: 480, height: 740 });
+    const account = page.getByRole('button', { name: /^(Open profile|Profile)$/ });
+    await desktopMute.waitFor({ state: 'hidden' });
+    assert.equal(await desktopMute.isVisible(), false, 'compact header hides the direct sound action');
+    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, await account.elementHandle()));
+    assert.equal(await account.evaluate((element) => document.activeElement === element), true, 'shrinking while sound owns focus transfers focus to Account');
+    await page.setViewportSize({ width: 320, height: 740 });
+    await desktopMute.waitFor({ state: 'hidden' });
+    assert.equal(await desktopMute.isVisible(), false, 'the direct sound action stays absent at 320px');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'compact header keeps its narrow layout without horizontal overflow');
+  });
+});
+
 test('Audio settings presents its event rows and controls in Russian', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page, { section: 'General' });
@@ -405,7 +578,9 @@ test('Audio settings presents its event rows and controls in Russian', async () 
     await page.getByRole('option', { name: 'Russian', exact: true }).click();
     const localizedDialog = page.locator('#timetag-settings-panel');
     await localizedDialog.getByRole('navigation', { name: 'Разделы настроек', exact: true })
-      .getByRole('button', { name: 'Звук', exact: true }).click();
+      .getByRole('button', { name: 'Уведомления', exact: true }).click();
+    await localizedDialog.getByRole('tablist', { name: 'Уведомления', exact: true })
+      .getByRole('tab', { name: 'Звуки', exact: true }).click();
     await assert.doesNotReject(localizedDialog.getByRole('heading', { name: 'Звуки TimeTag', exact: true }).waitFor());
     for (const [label, help] of [
       ['Конец таймера', 'Когда заканчивается обычный таймер или рабочий интервал помодоро.'],
@@ -670,7 +845,7 @@ test('Every Settings section fits the mobile workspace without a visible closed-
   await withPage(async (page) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const { dialog } = await openSettings(page, { section: 'General' });
-    for (const section of ['General', 'Timers', 'Notifications', 'Appearance', 'Data & backup', 'Audio', 'Lists', 'Profile']) {
+    for (const section of ['General', 'Timers', 'Notifications', 'Appearance', 'Data & backup', 'Lists', 'Profile']) {
       await selectSettingsSection(dialog, section);
       await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: section }).waitFor());
       const layout = await dialog.evaluate((panel) => ({
@@ -742,7 +917,14 @@ test('Timer separates Behavior, Timer, Pomodoro, and Deadline while retaining sa
     await tabs.getByRole('tab', { name: 'Timer', exact: true }).click();
     const duration = dialog.getByRole('tabpanel', { name: 'Timer', exact: true });
     await assert.doesNotReject(duration.getByLabel('Default timer duration', { exact: true }).waitFor());
-    await assert.doesNotReject(duration.getByLabel('Keep counting after 00:00', { exact: true }).waitFor());
+    const afterZero = duration.getByRole('group', { name: 'After 00:00', exact: true });
+    const stopAtZero = afterZero.getByRole('radio', { name: 'Stop at 00:00', exact: true });
+    const continueCounting = afterZero.getByRole('radio', { name: 'Continue counting', exact: true });
+    await assert.doesNotReject(stopAtZero.waitFor());
+    await assert.doesNotReject(continueCounting.waitFor());
+    await stopAtZero.check();
+    assert.equal(await stopAtZero.isChecked(), true, 'Duration exposes the full explicit stop-at-zero choice');
+    assert.equal(await continueCounting.isChecked(), false, 'Duration keeps its after-zero choices mutually exclusive');
     await duration.getByLabel('Default timer duration', { exact: true }).selectOption('30');
 
     await tabs.getByRole('tab', { name: 'Pomodoro', exact: true }).click();
@@ -760,6 +942,7 @@ test('Timer separates Behavior, Timer, Pomodoro, and Deadline while retaining sa
     await page.reload({ waitUntil: 'networkidle' });
     dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Timer' })).dialog;
     assert.equal(await dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByLabel('Default timer duration', { exact: true }).inputValue(), '30', 'the changed timer default survives reload');
+    assert.equal(await dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByRole('radio', { name: 'Stop at 00:00', exact: true }).isChecked(), true, 'the explicit after-zero selection survives reload');
     await selectTimerSettingsTab(dialog, 'Behavior');
     assert.equal(await runtimeControls(dialog).one.isChecked(), true, 'the changed Behavior choice survives reload');
   });
@@ -787,6 +970,68 @@ test('Notifications keeps the full delivery matrix and its Sounds panel keyboard
   });
 });
 
+test('Notifications explains every browser permission state without requesting it implicitly', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page, { section: 'Notifications' });
+    const delivery = dialog.getByRole('tabpanel', { name: 'Notification channels', exact: true });
+    const status = delivery.getByRole('status');
+    const enable = delivery.getByRole('button', { name: 'Enable system notifications', exact: true });
+    const visual = delivery.getByRole('checkbox', { name: 'Timer ends: In-app message', exact: true });
+
+    await assert.doesNotReject(enable.waitFor({ state: 'visible' }));
+    assert.match(await status.innerText(), /not decided/i);
+    assert.equal(await page.evaluate(() => window.__timetagNotificationPermissionFixture.requestCount()), 0, 'opening notification settings never requests browser permission');
+
+    await visual.click();
+    assert.equal(await page.evaluate(() => window.__timetagNotificationPermissionFixture.requestCount()), 0, 'changing an in-app channel never requests browser permission');
+
+    await enable.click();
+    await page.waitForFunction(() => window.__timetagNotificationPermissionFixture.requestCount() === 1);
+    await page.waitForFunction(() => /allowed/i.test(document.querySelector('#timetag-settings-panel [role="status"]')?.textContent ?? ''));
+    assert.equal(await enable.count(), 0, 'the explicit request action disappears after permission is granted');
+
+    await page.evaluate(() => {
+      window.__timetagNotificationPermissionFixture.set('denied');
+      window.dispatchEvent(new FocusEvent('focus'));
+    });
+    await page.waitForFunction(() => /browser settings/i.test(document.querySelector('#timetag-settings-panel [role="status"]')?.textContent ?? ''));
+    assert.match(await status.innerText(), /site/i, 'a denied browser permission names the site-level recovery path');
+    for (const eventName of ['Timer ends', 'Pomodoro break ends', 'Reminder due']) {
+      const row = delivery.getByRole('row', { name: new RegExp(`^${eventName}`) });
+      assert.equal(await row.getByRole('checkbox', { name: `${eventName}: System notification`, exact: true }).isDisabled(), true, `${eventName} system delivery is unavailable while denied`);
+      assert.equal(await row.getByRole('checkbox', { name: `${eventName}: In-app message`, exact: true }).isDisabled(), false, `${eventName} visual delivery stays configurable while denied`);
+      assert.equal(await row.getByRole('checkbox', { name: `${eventName}: In-app sound`, exact: true }).isDisabled(), false, `${eventName} sound delivery stays configurable while denied`);
+    }
+  }, {
+    initScript: installNotificationPermissionFixture,
+    initScriptArg: { permission: 'default', requestResult: 'granted' },
+  });
+
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page, { section: 'Уведомления' });
+    const delivery = dialog.getByRole('tabpanel', { name: 'Способы уведомления', exact: true });
+    const status = delivery.getByRole('status');
+    assert.match(await status.innerText(), /настройк.*браузер|браузер.*настройк/i);
+    assert.match(await status.innerText(), /сайт/i);
+    assert.equal(await delivery.getByRole('button', { name: 'Включить системные уведомления', exact: true }).count(), 0, 'Russian denied state has no unusable permission request');
+  }, {
+    initScript: installNotificationPermissionFixture,
+    initScriptArg: { permission: 'denied', language: 'ru' },
+  });
+
+  await withPage(async (page) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    const { dialog } = await openSettings(page, { section: 'Notifications' });
+    const delivery = dialog.getByRole('tabpanel', { name: 'Notification channels', exact: true });
+    assert.match(await delivery.getByRole('status').innerText(), /not supported/i);
+    assert.equal(await delivery.getByRole('button', { name: 'Enable system notifications', exact: true }).count(), 0, 'unsupported browsers do not expose a permission request');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'the narrow permission status keeps the settings shell within the viewport');
+  }, {
+    initScript: installNotificationPermissionFixture,
+    initScriptArg: { unsupported: true },
+  });
+});
+
 test('Data states that sync is local-only and rejects a non-backup before restore is offered', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page, { section: 'Data & backup' });
@@ -795,16 +1040,77 @@ test('Data states that sync is local-only and rejects a non-backup before restor
     await views.getByRole('tab', { name: 'Sync', exact: true }).click();
     const sync = dialog.getByRole('tabpanel', { name: 'Sync', exact: true });
     await assert.doesNotReject(sync.getByText('On this device only', { exact: true }).waitFor());
-    assert.match(await sync.innerText(), /stored in this browser/i);
 
     await views.getByRole('tab', { name: 'Backup', exact: true }).click();
     const backup = dialog.getByRole('tabpanel', { name: 'Backup', exact: true });
+    assert.match(await backup.innerText(), /stored in this browser/i);
     await assert.doesNotReject(backup.getByRole('button', { name: 'Download TimeTag backup (.json)', exact: true }).waitFor());
     await backup.getByRole('button', { name: 'Choose file', exact: true }).click();
     const input = backup.locator('input[type="file"]');
     await input.setInputFiles({ name: 'not-a-timetag-backup.json', mimeType: 'application/json', buffer: Buffer.from('{"tasks":[]}') });
     await assert.doesNotReject(backup.getByRole('alert').waitFor());
     assert.equal(await backup.getByRole('button', { name: 'Restore from this backup', exact: true }).count(), 0, 'an unreviewed or invalid file cannot expose the destructive restore action');
+  });
+});
+
+test('Data keeps backup and restore available while reset and deletion stay safely disclosed on narrow screens', async () => {
+  await withPage(async (page) => {
+    const taskTitle = 'Data disclosure keeps local state';
+    await createDataActiveTask(page, taskTitle);
+    await page.setViewportSize({ width: 390, height: 740 });
+
+    const { dialog } = await openSettings(page);
+    const data = await dataSettings(dialog);
+    const storedBefore = await page.evaluate(() => Object.fromEntries(
+      Array.from({ length: localStorage.length }, (_, index) => {
+        const key = localStorage.key(index);
+        return [key, key === null ? null : localStorage.getItem(key)];
+      }),
+    ));
+    await assert.doesNotReject(data.download.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(data.restore.waitFor({ state: 'visible' }));
+    assert.equal(await data.dangerZone.evaluate((element) => element.open), false, 'reset and deletion start collapsed');
+    assert.equal(await data.reset.isVisible(), false, 'reset is not exposed before the disclosure is opened');
+    assert.equal(await data.deleteLocal.isVisible(), false, 'deletion is not exposed before the disclosure is opened');
+
+    await data.dangerSummary.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((element) => element.open, await data.dangerZone.elementHandle());
+    await assert.doesNotReject(data.reset.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(data.deleteLocal.waitFor({ state: 'visible' }));
+
+    await data.reset.click();
+    const confirmation = page.getByRole('dialog', { name: 'Restore default settings?', exact: true });
+    await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await assert.doesNotReject(confirmation.waitFor({ state: 'hidden' }));
+    assert.equal(await data.reset.evaluate((element) => document.activeElement === element), true, 'Cancel restores focus to the disclosed reset action');
+    assert.deepEqual(await page.evaluate(() => Object.fromEntries(
+      Array.from({ length: localStorage.length }, (_, index) => {
+        const key = localStorage.key(index);
+        return [key, key === null ? null : localStorage.getItem(key)];
+      }),
+    )), storedBefore, 'opening and cancelling reset performs no destructive storage write');
+
+    await data.reset.click();
+    await assert.doesNotReject(confirmation.waitFor({ state: 'visible' }));
+    await page.keyboard.press('Escape');
+    await assert.doesNotReject(confirmation.waitFor({ state: 'hidden' }));
+    assert.equal(await data.reset.evaluate((element) => document.activeElement === element), true, 'Escape also restores focus to the disclosed reset action');
+    assert.deepEqual(await page.evaluate(() => Object.fromEntries(
+      Array.from({ length: localStorage.length }, (_, index) => {
+        const key = localStorage.key(index);
+        return [key, key === null ? null : localStorage.getItem(key)];
+      }),
+    )), storedBefore, 'dismissing the confirmation with Escape preserves all durable data');
+
+    await data.dangerSummary.focus();
+    await page.keyboard.press('Space');
+    await page.waitForFunction((element) => !element.open, await data.dangerZone.elementHandle());
+    await assert.doesNotReject(data.download.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(data.restore.waitFor({ state: 'visible' }));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'the narrow backup and disclosure layout does not overflow horizontally');
+    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await assert.doesNotReject(visibleTaskRow(page, taskTitle).waitFor());
   });
 });
 
@@ -1429,22 +1735,21 @@ test('Settings is a view, so pointer activity outside its content cannot dismiss
   });
 });
 
-test('General Behavior Auto Start persists immediately through reload and every Settings dismissal', async () => {
+test('Timer Behavior Auto Start persists immediately through reload and every Settings dismissal', async () => {
   await withPage(async (page) => {
-    let { dialog } = await openSettings(page, { section: 'General' });
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Behavior' });
     await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').waitFor());
-    await assert.doesNotReject(dialog.getByRole('heading', { name: 'Preferences', exact: true }).waitFor());
     const setting = generalAutoStartControl(dialog);
-    assert.equal(await setting.isChecked(), true, 'a clean profile defaults General Auto Start to On');
+    assert.equal(await setting.isChecked(), true, 'a clean profile defaults Timer Behavior Auto Start to On');
 
     await setting.uncheck();
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page, { section: 'General' })).dialog;
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Behavior' })).dialog;
     assert.equal(await generalAutoStartControl(dialog).isChecked(), false, 'Off is saved before Settings closes');
 
     await generalAutoStartControl(dialog).check();
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page, { section: 'General' })).dialog;
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Behavior' })).dialog;
     assert.equal(await generalAutoStartControl(dialog).isChecked(), true, 'On is saved before Settings closes');
 
     await generalAutoStartControl(dialog).uncheck();
@@ -1452,24 +1757,24 @@ test('General Behavior Auto Start persists immediately through reload and every 
     await openComposerTimerControls(page);
     assert.equal(await composerAutoStartControl(page).isChecked(), false, 'X dismissal retains Off for the current new-task form');
 
-    dialog = (await openSettings(page, { section: 'General' })).dialog;
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Behavior' })).dialog;
     await generalAutoStartControl(dialog).check();
     await closeSettingsByBack(dialog);
     assert.equal(await composerAutoStartControl(page).isChecked(), true, 'Back retains On for the current new-task form');
 
-    dialog = (await openSettings(page, { section: 'General' })).dialog;
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Behavior' })).dialog;
     await generalAutoStartControl(dialog).uncheck();
     await closeSettingsByBack(dialog);
     assert.equal(await composerAutoStartControl(page).isChecked(), false, 'Back retains Off for the current new-task form');
 
     await page.evaluate(() => localStorage.setItem('timetag-auto-start-new-tasks', 'malformed'));
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page, { section: 'General' })).dialog;
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Behavior' })).dialog;
     assert.equal(await generalAutoStartControl(dialog).isChecked(), true, 'an unknown persisted Auto Start value falls back to the approved On default');
   });
 });
 
-test('General Auto Start is a per-task default and changing it does not stop an existing timer', async () => {
+test('Timer Behavior Auto Start is a per-task default and changing it does not stop an existing timer', async () => {
   await withPage(async (page) => {
     const autoStart = page.getByLabel('Start immediately', { exact: true });
     const showOptions = page.getByRole('button', { name: 'Show options', exact: true });
@@ -1490,7 +1795,7 @@ test('General Auto Start is a per-task default and changing it does not stop an 
 
     const timer = runningTask.getByText(/^\d+:\d\d$/);
     const before = await timer.innerText();
-    const { dialog } = await openSettings(page, { section: 'General' });
+    const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Behavior' });
     await generalAutoStartControl(dialog).uncheck();
     await page.keyboard.press('Escape');
     await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
@@ -1965,7 +2270,7 @@ test('pointerless ordinary Audio preferences persist without Web Locks', async (
     assert.equal(await page.evaluate(() => navigator.locks), undefined, 'the legacy profile has no Web Locks');
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-planner-active-generation')), null, 'ordinary preferences start without a replacement generation');
 
-    let { dialog } = await openSettings(page, { section: 'Audio' });
+    let { dialog } = await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' });
     const mute = dialog.getByLabel('Mute all TimeTag sounds', { exact: true });
     const volume = dialog.getByLabel('TimeTag sound volume', { exact: true });
     const timerEndedSound = dialog.getByLabel('Timer ends sound', { exact: true });
@@ -1995,7 +2300,7 @@ test('pointerless ordinary Audio preferences persist without Web Locks', async (
     });
 
     await page.reload({ waitUntil: 'networkidle' });
-    dialog = (await openSettings(page, { section: 'Audio' })).dialog;
+    dialog = (await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' })).dialog;
     assert.equal(await dialog.getByLabel('Mute all TimeTag sounds', { exact: true }).isChecked(), true, 'mute restores from the legacy pointerless store');
     assert.equal(await dialog.getByLabel('TimeTag sound volume', { exact: true }).inputValue(), '31', 'volume restores from the legacy pointerless store');
     assert.equal(await dialog.getByLabel('Timer ends sound', { exact: true }).inputValue(), 'builtin:tap', 'selection restores from the legacy pointerless store');
@@ -2007,7 +2312,7 @@ test('pointerless ordinary Audio preferences persist without Web Locks', async (
 
 test('a pointerless concurrent volume edit survives a held local MP3 import', async () => {
   await withPage(async (page) => {
-    const { dialog } = await openSettings(page, { section: 'Audio' });
+    const { dialog } = await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' });
     const importInput = dialog.getByLabel('Add an MP3 sound for Timer ends', { exact: true });
     await importInput.setInputFiles({
       name: 'race-proof.mp3',
@@ -2322,11 +2627,18 @@ async function dataSettings(dialog) {
   // Settings is now a dedicated view. Data no longer has the retired outer
   // region role. Its controls have unique accessible names within Settings.
   const section = dialog;
+  const dangerZone = section.locator('details').first();
+  const dangerSummary = dangerZone.locator('summary');
   return {
     section,
     download,
     restore: section.getByRole('button', { name: 'Choose file', exact: true }),
     restoreFile: section.locator('input[type="file"][accept="application/json,.json"]'),
+    dangerZone,
+    dangerSummary,
+    async revealDangerActions() {
+      if (!await dangerZone.evaluate((element) => element.open)) await dangerSummary.click();
+    },
     reset: section.getByRole('button', { name: 'Reset settings', exact: true }),
     deleteLocal: section.getByRole('button', { name: 'Delete TimeTag data from this device', exact: true }),
     review: section.getByRole('button', { name: 'Review backup', exact: true }),
@@ -2378,7 +2690,9 @@ test('Data local deletion dialog counts the full current set and Escape preserve
     await createDataWorkspace(page, 'Delete dialog workspace');
 
     const { dialog: settings } = await openSettings(page);
-    const trigger = (await dataSettings(settings)).deleteLocal;
+    const data = await dataSettings(settings);
+    await data.revealDangerActions();
+    const trigger = data.deleteLocal;
     await trigger.click();
     const deletion = localDataDeletionDialog(page);
     await assert.doesNotReject(deletion.dialog.waitFor({ state: 'visible' }));
@@ -2409,7 +2723,9 @@ test('Data local deletion requires its final confirmation and leaves an intentio
     await createDataWorkspace(page, 'Delete final confirmation workspace');
 
     const { dialog: settings } = await openSettings(page);
-    const trigger = (await dataSettings(settings)).deleteLocal;
+    const data = await dataSettings(settings);
+    await data.revealDangerActions();
+    const trigger = data.deleteLocal;
     await trigger.click();
     const deletion = localDataDeletionDialog(page);
     await deletion.cancel.click();
@@ -2420,7 +2736,9 @@ test('Data local deletion requires its final confirmation and leaves an intentio
     await assert.doesNotReject(visibleTaskRow(page, title).waitFor(), 'Cancel does not become confirmation');
 
     const reopenedSettings = (await openSettings(page)).dialog;
-    await (await dataSettings(reopenedSettings)).deleteLocal.click();
+    const reopenedData = await dataSettings(reopenedSettings);
+    await reopenedData.revealDangerActions();
+    await reopenedData.deleteLocal.click();
     await deletion.confirm.click();
     await assert.doesNotReject(deletion.dialog.waitFor({ state: 'hidden' }));
     await page.reload({ waitUntil: 'networkidle' });
@@ -2428,7 +2746,9 @@ test('Data local deletion requires its final confirmation and leaves an intentio
     assert.equal(await page.getByRole('tab', { name: 'Delete final confirmation workspace', exact: true }).count(), 0, 'the confirmed deletion removes real workspace records');
     assert.equal(await page.getByRole('tab', { name: 'All', exact: true }).count(), 1, 'the virtual All filter remains available without recreating a workspace');
     const reloadedSettings = (await openSettings(page)).dialog;
-    await (await dataSettings(reloadedSettings)).deleteLocal.click();
+    const reloadedData = await dataSettings(reloadedSettings);
+    await reloadedData.revealDangerActions();
+    await reloadedData.deleteLocal.click();
     assert.equal(await localDataDeletionDialog(page).taskCount.innerText(), '0', 'the next confirmation reads the durable empty task registry');
     assert.equal(await localDataDeletionDialog(page).workspaceCount.innerText(), '0', 'the next confirmation reads the durable empty workspace registry');
   });
@@ -2479,6 +2799,7 @@ test('Data local deletion keeps the predecessor active when publishing the empty
       };
     });
 
+    await data.revealDangerActions();
     await data.deleteLocal.click();
     const deletion = localDataDeletionDialog(page);
     await deletion.confirm.click();
@@ -2519,7 +2840,9 @@ test('Data local deletion download delegates once to the portable backup and nev
     const title = 'Delete dialog download source';
     await createDataActiveTask(page, title);
     const { dialog: settings } = await openSettings(page);
-    const trigger = (await dataSettings(settings)).deleteLocal;
+    const data = await dataSettings(settings);
+    await data.revealDangerActions();
+    const trigger = data.deleteLocal;
     await trigger.click();
     const deletion = localDataDeletionDialog(page);
     const download = page.waitForEvent('download');
@@ -2544,7 +2867,7 @@ test('Data local deletion backup restores assigned and unassigned MP3 bytes into
     const sourceTitle = 'Delete dialog portable audio source';
     await createDataActiveTask(page, sourceTitle);
     const { dialog: settings } = await openSettings(page);
-    await selectSettingsSection(settings, 'Audio');
+    await selectNotificationSettingsTab(settings, 'Sounds');
     const assignedInput = settings.getByLabel('Add an MP3 sound for Timer ends', { exact: true });
     await assignedInput.setInputFiles({ name: 'assigned-delete-proof.mp3', mimeType: 'audio/mpeg', buffer: AUDIO_RACE_MP3 });
     await settings.getByRole('button', { name: 'Use this sound', exact: true }).click();
@@ -2562,7 +2885,9 @@ test('Data local deletion backup restores assigned and unassigned MP3 bytes into
     });
     await settings.getByLabel('Pomodoro break ends sound', { exact: true }).selectOption('builtin:tap');
 
-    const trigger = (await dataSettings(settings)).deleteLocal;
+    const data = await dataSettings(settings);
+    await data.revealDangerActions();
+    const trigger = data.deleteLocal;
     await trigger.click();
     const deletion = localDataDeletionDialog(page);
     const download = page.waitForEvent('download');
@@ -2618,7 +2943,9 @@ test('Data local deletion backup restores assigned and unassigned MP3 bytes into
 test('Data reset confirmation keeps keyboard focus in its dialog and restores the Settings trigger on Escape', async () => {
   await withPage(async (page) => {
     const { dialog: settings } = await openSettings(page);
-    const reset = (await dataSettings(settings)).reset;
+    const data = await dataSettings(settings);
+    await data.revealDangerActions();
+    const reset = data.reset;
     await reset.click();
 
     const confirmation = page.getByRole('dialog', { name: 'Restore default settings?', exact: true });
@@ -2905,7 +3232,7 @@ test('Data refuses an export while a task write is queued before the storage fai
   });
 });
 
-test('Data refuses a backup when visible workspace and runtime changes did not persist', async () => {
+test('Data backs up only durable lists and refuses a shown timer-runtime change until it saves', async () => {
   const storedWorkspace = 'Stored workspace before refusal';
   const visibleWorkspace = 'Visible unsaved workspace';
   const recoveredWorkspace = 'Workspace reapplied after refusal';
@@ -2941,10 +3268,6 @@ test('Data refuses a backup when visible workspace and runtime changes did not p
     await runtime.multiple.click();
     await page.waitForFunction(() => localStorage.getItem('timetag-timer-runtime') === 'multiple');
     data = await dataSettings(dialog);
-    const initialDownload = page.waitForEvent('download');
-    await data.download.click();
-    await readDownloadedJson(await initialDownload);
-    const lastExportBeforeRefusal = await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at'));
     await page.getByRole('button', { name: 'Close settings', exact: true }).click();
 
     await page.evaluate(() => {
@@ -2960,9 +3283,9 @@ test('Data refuses a backup when visible workspace and runtime changes did not p
       console.error = (...args) => {
         const [message, error] = args;
         const match = typeof message === 'string'
-          && /^Error setting localStorage key "timetag-(workspaces|timer-runtime)":$/.test(message)
+          && message === 'Error setting localStorage key "timetag-timer-runtime":'
           && error instanceof Error
-          && /^TIM69 injected persistence denial for timetag-(workspaces|timer-runtime)$/.test(error.message);
+          && error.message === 'TIM69 injected persistence denial for timetag-timer-runtime';
         if (match) {
           reportedKeys.push(message.match(/"(timetag-[^"]+)"/)[1]);
           return;
@@ -2982,22 +3305,35 @@ test('Data refuses a backup when visible workspace and runtime changes did not p
       };
     });
 
-    await createDataWorkspace(page, visibleWorkspace);
-    ({ dialog } = await openSettings(page));
-    data = await dataSettings(dialog);
-    await assert.doesNotReject(page.waitForFunction(() => window.__timetagOptimisticBackupProbe.reportedKeys().length === 1), 'the workspace denial reaches its bounded expected error handler');
-    assert.deepEqual(
-      await page.evaluate(() => window.__timetagOptimisticBackupProbe.reportedKeys()),
-      ['timetag-workspaces'],
-      'the workspace denial reaches its bounded expected error handler',
-    );
+    await page.getByRole('button', { name: 'Add list', exact: true }).click();
+    const failedListForm = page.getByRole('group', { name: 'List name', exact: true });
+    await failedListForm.getByRole('textbox', { name: 'List name', exact: true }).fill(visibleWorkspace);
+    await failedListForm.getByRole('button', { name: 'Create', exact: true }).click();
+    const workspaceFailure = page.locator('#timetag-workspace-name-error[role="alert"]');
+    await assert.doesNotReject(workspaceFailure.waitFor({ state: 'visible', timeout: 5_000 }));
     const afterWorkspaceFailure = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces')));
     assert.ok(afterWorkspaceFailure.some((workspace) => workspace.label === storedWorkspace), 'the previous workspace remains in durable storage');
-    assert.ok(!afterWorkspaceFailure.some((workspace) => workspace.label === visibleWorkspace), 'the visible workspace is absent from durable storage');
-    await assertCurrentDownloadRefused(data, lastExportBeforeRefusal, 'the workspace-only refusal');
+    assert.ok(!afterWorkspaceFailure.some((workspace) => workspace.label === visibleWorkspace), 'the failed workspace is absent from durable storage');
+    assert.match(await workspaceFailure.innerText(), /couldn.t save this list/i, 'the failed list creation reports a local save failure');
+    const retryWorkspace = workspaceFailure.getByRole('button', { name: 'Retry', exact: true });
+    await assert.doesNotReject(retryWorkspace.waitFor({ state: 'visible' }));
+    assert.equal(await page.getByRole('tab', { name: visibleWorkspace, exact: true }).count(), 0, 'a failed list creation does not leave a phantom visible tab');
+
+    ({ dialog } = await openSettings(page));
+    data = await dataSettings(dialog);
+    const durableDownload = page.waitForEvent('download');
+    await data.download.click();
+    const durableBackup = await readDownloadedJson(await durableDownload);
+    const lastExportBeforeRuntimeRefusal = await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at'));
+    assert.equal(durableBackup.schemaVersion, 1, 'the allowed export remains a complete TimeTag backup');
+    assert.ok(durableBackup.planner.workspaces.some((workspace) => workspace.label === storedWorkspace), 'the allowed export includes the durable predecessor list');
+    assert.ok(!durableBackup.planner.workspaces.some((workspace) => workspace.label === visibleWorkspace), 'the allowed export omits the failed list rather than exporting a phantom');
 
     await page.getByRole('button', { name: 'Close settings', exact: true }).click();
     await page.evaluate(() => window.__timetagOptimisticBackupProbe.denyOnly(['timetag-timer-runtime']));
+    await retryWorkspace.click();
+    await assert.doesNotReject(page.getByRole('tab', { name: visibleWorkspace, exact: true }).waitFor());
+    await page.waitForFunction((name) => JSON.parse(localStorage.getItem('timetag-workspaces')).some((workspace) => workspace.label === name), visibleWorkspace);
     await createDataWorkspace(page, recoveredWorkspace);
     await page.waitForFunction((names) => {
       const workspaces = JSON.parse(localStorage.getItem('timetag-workspaces'));
@@ -3008,16 +3344,16 @@ test('Data refuses a backup when visible workspace and runtime changes did not p
     await selectDataRuntimeSettings(dialog);
     const recoveredRuntime = runtimeControls(dialog);
     await recoveredRuntime.one.click();
-    await assert.doesNotReject(page.waitForFunction(() => window.__timetagOptimisticBackupProbe.reportedKeys().length === 2), 'the runtime denial also reaches its bounded expected error handler');
+    await assert.doesNotReject(page.waitForFunction(() => window.__timetagOptimisticBackupProbe.reportedKeys().length === 1), 'the runtime denial reaches its bounded expected error handler');
     assert.deepEqual(
       await page.evaluate(() => window.__timetagOptimisticBackupProbe.reportedKeys().sort()),
-      ['timetag-timer-runtime', 'timetag-workspaces'],
-      'only the two injected storage denials are suppressed from strict console diagnostics',
+      ['timetag-timer-runtime'],
+      'only the injected runtime denial is suppressed from strict console diagnostics',
     );
     assert.equal(await recoveredRuntime.one.isChecked(), true, 'the failed runtime choice remains visible');
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-timer-runtime')), 'multiple', 'the visible runtime change has not replaced its durable predecessor');
     data = await dataSettings(dialog);
-    await assertCurrentDownloadRefused(data, lastExportBeforeRefusal, 'the runtime-only refusal');
+    await assertCurrentDownloadRefused(data, lastExportBeforeRuntimeRefusal, 'the runtime-only refusal');
 
     await page.getByRole('button', { name: 'Close settings', exact: true }).click();
     await page.evaluate(() => window.__timetagOptimisticBackupProbe.denyOnly([]));

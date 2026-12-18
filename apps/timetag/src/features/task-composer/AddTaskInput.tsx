@@ -16,6 +16,7 @@ import styles from './AddTaskInput.module.css';
 import { parseLocalDateTime } from '@/domain/task.date';
 import { DEFAULT_WORKSPACES, getWorkspaceLabel, localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import type { TimerModePreferences } from '@/features/theme/useThemePreference';
+import { useRegionalPreferences } from '@/features/settings/useRegionalPreferences';
 import { DEADLINE_PRESETS, formatDeadlineLocalDateTime, getVisibleDeadlinePresets, getVisibleDurationPresets, getVisiblePomodoroPresets, POMODORO_PRESETS, type DeadlinePresetId, type TimerPresetSettings } from '@/domain/timer.presets';
 import { customDurationPresetLabel, durationPresetLabel } from '@/features/language/presetLabels';
 
@@ -100,8 +101,14 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const [playEnabled, setPlayEnabled] = useState(true);
     const [durationOverdueOverride, setDurationOverdueOverride] = useState<boolean | undefined>(undefined);
     const [deadlineOverdueOverride, setDeadlineOverdueOverride] = useState<boolean | undefined>(undefined);
+    const defaultModeResolvedRef = useRef(false);
+    const draftInteractionRef = useRef(false);
 
     const { addTask, state, workspaceEntries } = useTasks();
+    const { newTaskDefaultMode, ready: regionalPreferencesReady } = useRegionalPreferences();
+    const markDraftInteraction = useCallback(() => {
+        draftInteractionRef.current = true;
+    }, []);
     const preserveTimerDraftContext = useCallback(() => {
         // Settings publish immutable replacements, so a first-interaction reference is stable for this draft.
         setTimerDraftContext((current) => current ?? {
@@ -170,6 +177,14 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         if (timerMode !== 'duration') setDurationOpen(false);
     }, [timerMode]);
 
+    useEffect(() => {
+        if (!regionalPreferencesReady || defaultModeResolvedRef.current) return;
+        defaultModeResolvedRef.current = true;
+        // A delayed browser preference must never replace a draft the user
+        // already started on the deterministic first render.
+        if (!draftInteractionRef.current) setTimerMode(newTaskDefaultMode);
+    }, [newTaskDefaultMode, regionalPreferencesReady]);
+
     // Dropdown states
     const [modeOpen, setModeOpen] = useState(false);
 
@@ -230,6 +245,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     };
 
     const handleTimerModeChange = (mode: Exclude<TimerMode, 'reminder'>) => {
+        markDraftInteraction();
         preserveTimerDraftContext();
         setTimerMode(mode);
         setFormError(null);
@@ -330,6 +346,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
 
     // Handle mode selection
     const onModeSelect = (mode: TimerMode) => {
+        markDraftInteraction();
         if (mode === 'reminder') {
             const opened = onReminderModeChange?.(true, value);
             if (opened === false) {
@@ -367,7 +384,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         options={modeOptions}
         selectedId={timerMode}
         isOpen={modeOpen}
-        onToggle={() => setModeOpen((s) => !s)}
+        onToggle={() => setModeOpen((isOpen) => {
+            if (!isOpen) markDraftInteraction();
+            return !isOpen;
+        })}
         onSelect={(id) => onModeSelect(id as TimerMode)}
         onClose={() => setModeOpen(false)}
         ariaLabel={t('composer.timerModeOptions')}
@@ -383,6 +403,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         ? deadlineDate || 'Custom'
         : currentDeadlinePreset?.label ?? 'Preset';
     const handleDeadlinePresetSelect = (preset: typeof DEADLINE_PRESETS[number]) => {
+        markDraftInteraction();
         preserveTimerDraftContext();
         setDeadlinePresetId(preset.id);
         setDeadlineDate(formatDeadlineLocalDateTime(preset.days));
@@ -392,6 +413,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     };
 
     const handleOverdueChange = (enabled: boolean) => {
+        markDraftInteraction();
         preserveTimerDraftContext();
         if (timerMode === 'deadline') {
             setDeadlineOverdueOverride(enabled);
@@ -423,6 +445,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         type="text"
                         value={value}
                         onChange={(e) => {
+                            markDraftInteraction();
                             const nextValue = e.target.value;
                             if (nextValue) preserveTimerDraftContext();
                             setValue(nextValue);
@@ -452,7 +475,11 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         <div className={styles.modeValue}>
                         {timerMode === 'duration' && (
                             <div className={styles.duration}>
-                                <DurationPicker valueSec={chosenDurationSec} presets={visibleDurationPresets} onTriggerChange={setDurationTrigger} triggerDescribedBy={durationOpen ? undefined : 'task-duration-tooltip'} onOpenChange={setDurationOpen} onChange={(value) => {
+                                <DurationPicker valueSec={chosenDurationSec} presets={visibleDurationPresets} onTriggerChange={setDurationTrigger} triggerDescribedBy={durationOpen ? undefined : 'task-duration-tooltip'} onOpenChange={(isOpen) => {
+                                    if (isOpen) markDraftInteraction();
+                                    setDurationOpen(isOpen);
+                                }} onChange={(value) => {
+                                    markDraftInteraction();
                                     preserveTimerDraftContext();
                                     setDurationOverrideSec(value);
                                 }} />
@@ -467,10 +494,12 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                             selectedPresetId={selectedPomodoroPreset?.id}
                             value={{ cycles: Number(pomoCycles), workDurationMin: Number(pomoWorkMin), shortBreakMin: Number(pomoShortBreakMin), longBreakMin: Number(pomoLongBreakMin) }}
                             onPresetSelect={(preset) => {
+                                markDraftInteraction();
                                 preserveTimerDraftContext();
                                 setPomodoroOverrides({ cycles: String(preset.cycles), workDurationMin: String(preset.workDurationMin), shortBreakMin: String(preset.shortBreakMin), longBreakMin: String(preset.longBreakMin) });
                             }}
                             onCustomApply={(draft) => {
+                                markDraftInteraction();
                                 preserveTimerDraftContext();
                                 setPomodoroOverrides({ cycles: String(draft.cycles), workDurationMin: String(draft.workDurationMin), shortBreakMin: String(draft.shortBreakMin), longBreakMin: String(draft.longBreakMin) });
                             }}
@@ -487,7 +516,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                                 describedBy={formError?.field === 'deadline' ? formErrorId : undefined}
                                 triggerRef={deadlinePickerRef}
                                 onPresetSelect={handleDeadlinePresetSelect}
-                                onCustomChange={(date) => { preserveTimerDraftContext(); setDeadlineDate(date); setDeadlineDraft({ kind: 'explicit' }); clearDateFieldError('deadline'); }}
+                                onCustomChange={(date) => { markDraftInteraction(); preserveTimerDraftContext(); setDeadlineDate(date); setDeadlineDraft({ kind: 'explicit' }); clearDateFieldError('deadline'); }}
                             />
                         )}
                         </div>
@@ -499,6 +528,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                                 ref={optionsTriggerRef}
                                 type="button"
                                 onClick={() => {
+                                    markDraftInteraction();
                                     preserveTimerDraftContext();
                                     if (showDetails) closeDetails();
                                     else setShowDetails(true);
@@ -557,25 +587,30 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                     overdueEnabled={overdueEnabled}
                     onClose={closeDetails}
                     onDueDateChange={(date) => {
+                        markDraftInteraction();
                         preserveTimerDraftContext();
                         setDueDate(date);
                         clearDateFieldError('due');
                     }}
                     onDeadlineDateChange={(date) => {
+                        markDraftInteraction();
                         preserveTimerDraftContext();
                         setDeadlineDate(date);
                         setDeadlineDraft({ kind: 'explicit' });
                         clearDateFieldError('deadline');
                     }}
                     onWorkspaceChange={(value) => {
+                        markDraftInteraction();
                         preserveTimerDraftContext();
                         setWorkspace(value);
                     }}
                     onAutoEnabledChange={(value) => {
+                        markDraftInteraction();
                         preserveTimerDraftContext();
                         setAutoStartOverride(value);
                     }}
                     onPlayEnabledChange={(value) => {
+                        markDraftInteraction();
                         preserveTimerDraftContext();
                         setPlayEnabled(value);
                     }}

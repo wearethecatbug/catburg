@@ -99,6 +99,11 @@ function preferences() {
       },
       focusMode: false,
     }),
+    'timetag-language': 'en',
+    // These defaults deliberately stay raw storage values: both are owned by
+    // their settings surfaces and must survive a portable restore unchanged.
+    'timetag-week-start': 'sunday',
+    'timetag-new-task-default-mode': 'pomodoro',
   };
 }
 
@@ -357,9 +362,49 @@ test('portable backup rejects preference data current settings owners cannot aut
   await expectRejected(unexpectedNestedPreset, 'invalid-preferences');
 });
 
+test('portable backup carries the regional-week and new-task defaults, accepts both predecessor shapes, and rejects partial or invalid modern settings', async () => {
+  const current = preferences();
+  assert.deepEqual(normalizePlannerPreferences(current), current, 'a current complete preference snapshot retains the saved Sunday week start and Pomodoro composer default');
+
+  const preLanguage = preferences();
+  delete preLanguage['timetag-language'];
+  delete preLanguage['timetag-week-start'];
+  delete preLanguage['timetag-new-task-default-mode'];
+  const normalizedPreLanguage = normalizePlannerPreferences(preLanguage);
+  assert.ok(normalizedPreLanguage, 'the historical nine-key shape without interface language remains importable');
+  assert.equal(normalizedPreLanguage['timetag-week-start'], null, 'a pre-language backup maps missing week start to the owner default');
+  assert.equal(normalizedPreLanguage['timetag-new-task-default-mode'], null, 'a pre-language backup maps missing composer mode to Timer');
+
+  const languageEra = preferences();
+  delete languageEra['timetag-week-start'];
+  delete languageEra['timetag-new-task-default-mode'];
+  const normalizedLanguageEra = normalizePlannerPreferences(languageEra);
+  assert.ok(normalizedLanguageEra, 'the ten-key language-era shape remains importable');
+  assert.equal(normalizedLanguageEra['timetag-week-start'], null);
+  assert.equal(normalizedLanguageEra['timetag-new-task-default-mode'], null);
+
+  const partialModern = preferences();
+  delete partialModern['timetag-new-task-default-mode'];
+  assert.equal(normalizePlannerPreferences(partialModern), null, 'a modern snapshot cannot omit just one coupled newly introduced preference');
+
+  const invalidWeekStart = preferences();
+  invalidWeekStart['timetag-week-start'] = 'saturday';
+  assert.equal(normalizePlannerPreferences(invalidWeekStart), null, 'only Monday or Sunday can be restored as a first-weekday preference');
+
+  const invalidMode = preferences();
+  invalidMode['timetag-new-task-default-mode'] = 'reminder';
+  assert.equal(normalizePlannerPreferences(invalidMode), null, 'only Timer, Pomodoro, or Deadline can be restored as a new-task mode');
+
+  const foreign = preferences();
+  foreign['timetag-regional-zone'] = 'UTC';
+  assert.equal(normalizePlannerPreferences(foreign), null, 'portable snapshots still reject an unowned regional preference key');
+});
+
 test('legacy backup without a saved default duration restores its historical 25-minute default before validating visible presets', () => {
   const legacyPreferences = preferences();
   delete legacyPreferences['timetag-language'];
+  delete legacyPreferences['timetag-week-start'];
+  delete legacyPreferences['timetag-new-task-default-mode'];
   legacyPreferences['timetag-default-duration-minutes'] = null;
   legacyPreferences['timetag-timer-preset-settings'] = JSON.stringify({
     hiddenDurationMinutes: [30],

@@ -21,6 +21,8 @@ const ACTIVE = 'timetag-planner-active-generation';
 const DELETION_JOURNAL = 'timetag-planner-local-deletion';
 const TASKS = 'timetag-tasks';
 const WORKSPACES = 'timetag-workspaces';
+const WEEK_START_STORAGE_KEY = 'timetag-week-start';
+const NEW_TASK_DEFAULT_MODE_STORAGE_KEY = 'timetag-new-task-default-mode';
 
 function task(id, status = 'active', overrides = {}) {
   return {
@@ -53,6 +55,8 @@ function fixtureEntries(generation = 'old-generation') {
     [scoped(generation, TASKS), JSON.stringify(snapshot)],
     [scoped(generation, WORKSPACES), JSON.stringify([{ id: 'work', label: 'Work' }, { id: 'client', label: 'Client' }])],
     [scoped(generation, 'timetag-theme'), 'classic-dark'],
+    [scoped(generation, WEEK_START_STORAGE_KEY), 'sunday'],
+    [scoped(generation, NEW_TASK_DEFAULT_MODE_STORAGE_KEY), 'deadline'],
     [scoped(generation, 'timetag-audio-preferences'), JSON.stringify({ version: 1, muted: false, volume: 65, selections: {}, localSounds: [] })],
     [scoped(generation, 'timetag-data-last-exported-at'), '2026-12-09T11:00:00.000Z'],
     [scoped('retired-generation', TASKS), JSON.stringify(snapshot)],
@@ -159,6 +163,10 @@ test('deletion counts the whole active snapshot and removes only owned local pay
     assert.deepEqual(JSON.parse(platform.storage.getItem(scoped(active, WORKSPACES))), [], 'the committed registry is intentionally empty');
     assert.deepEqual(JSON.parse(platform.storage.getItem(scoped(active, TASKS))).tasks, [], 'no active task survives');
     assert.equal(platform.storage.getItem(scoped('old-generation', TASKS)), null, 'old active generation is physically removed');
+    assert.equal(platform.storage.getItem(scoped('old-generation', WEEK_START_STORAGE_KEY)), null, 'deletion removes the prior saved Sunday first-weekday preference');
+    assert.equal(platform.storage.getItem(scoped('old-generation', NEW_TASK_DEFAULT_MODE_STORAGE_KEY)), null, 'deletion removes the prior saved Deadline new-task preference');
+    assert.equal(platform.storage.getItem(scoped(active, WEEK_START_STORAGE_KEY)), null, 'the empty successor has no regional-week override and therefore hydrates Monday');
+    assert.equal(platform.storage.getItem(scoped(active, NEW_TASK_DEFAULT_MODE_STORAGE_KEY)), null, 'the empty successor has no composer-mode override and therefore hydrates Timer');
     assert.equal(platform.storage.getItem(scoped('retired-generation', TASKS)), null, 'retired generation is physically removed');
     assert.equal(platform.storage.getItem('timetag-tasks-recovery-123-abc'), null, 'raw recovery cannot resurrect tasks');
     assert.equal(platform.storage.getItem(DELETION_JOURNAL), null, 'success leaves no pending cleanup marker');

@@ -39,6 +39,8 @@ const {
 
 const ACTIVE_GENERATION_KEY = 'timetag-planner-active-generation';
 const RESTORE_JOURNAL_KEY = 'timetag-planner-restore-journal';
+const WEEK_START_STORAGE_KEY = 'timetag-week-start';
+const NEW_TASK_DEFAULT_MODE_STORAGE_KEY = 'timetag-new-task-default-mode';
 
 function storageKey(generation, key) {
   return generation === null ? key : `timetag-planner:${generation}:${key}`;
@@ -213,6 +215,25 @@ test('reset durably restores all planner preferences while retaining the active 
       assert.equal(readProtectedValue(platform.storage, generation, key), beforeProtected[key], `${key} is outside the reset scope`);
     assert.deepEqual(fixture.assetBytes, beforeAssets, 'assigned and unassigned MP3 bytes remain exactly intact');
     assert.equal(platform.indexedDbOpenCount(), 0, 'reset never accesses the MP3 asset database');
+  } finally {
+    platform.restore();
+  }
+});
+
+test('the preference-reset transaction owns the week-start and empty-composer mode defaults as raw generation-scoped values', async () => {
+  assert.ok(PLANNER_PREFERENCE_KEYS.includes(WEEK_START_STORAGE_KEY), 'reset includes the user-selected Monday/Sunday preference');
+  assert.ok(PLANNER_PREFERENCE_KEYS.includes(NEW_TASK_DEFAULT_MODE_STORAGE_KEY), 'reset includes the Timer/Pomodoro/Deadline composer preference');
+
+  const generation = 'regional-defaults-generation';
+  const fixture = resetFixture(generation);
+  fixture.values.set(storageKey(generation, WEEK_START_STORAGE_KEY), 'sunday');
+  fixture.values.set(storageKey(generation, NEW_TASK_DEFAULT_MODE_STORAGE_KEY), 'deadline');
+  const platform = installPlatform(fixture.values);
+  try {
+    assert.deepEqual(await resetPlannerPreferences(capturePreferenceResetExpectation()), { ok: true });
+    assert.equal(platform.storage.getItem(storageKey(generation, WEEK_START_STORAGE_KEY)), null, 'reset clears the saved Sunday override so Monday hydrates by default');
+    assert.equal(platform.storage.getItem(storageKey(generation, NEW_TASK_DEFAULT_MODE_STORAGE_KEY)), null, 'reset clears the saved Deadline override so Timer hydrates by default');
+    assert.equal(platform.storage.getItem(PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY), null, 'both preference clears commit as the same atomic reset transaction');
   } finally {
     platform.restore();
   }

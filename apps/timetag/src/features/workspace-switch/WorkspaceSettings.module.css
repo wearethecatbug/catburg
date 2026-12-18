@@ -1,0 +1,12 @@
+.settings { display: grid; gap: .75rem; }
+.createRow { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.field { display: grid; min-width: min(100%, 15rem); flex: 1 1 15rem; gap: .25rem; color: var(--tt-muted); font-size: .75rem; }
+.field input { min-width: 0; min-height: 2.5rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); padding: .5rem .625rem; }
+.createRow > button, .actions button, .error button { min-height: 2.5rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); font-size: .75rem; padding: .375rem .625rem; }
+.createRow > button { border-color: var(--tt-accent); background: var(--tt-accent); color: var(--tt-accent-contrast, white); }
+.row { grid-template-columns: minmax(0, 1fr) auto; }
+.actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .375rem; }
+.error { display: flex; align-items: center; justify-content: space-between; gap: .5rem; border: 1px solid var(--tt-danger, #b42318); border-radius: .5rem; color: var(--tt-danger, #b42318); font-size: .75rem; padding: .5rem .625rem; }
+.error button { border-color: currentColor; color: inherit; }
+@media (hover: hover) { .createRow > button:hover, .actions button:hover, .error button:hover { filter: brightness(.96); } }
+@media (max-width: 32rem) { .row { grid-template-columns: 1fr; } .actions { justify-content: start; } }

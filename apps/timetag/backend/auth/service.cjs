@@ -263,5 +263,7 @@ module.exports = {
   createAuthServiceFromEnvironment,
   normalizeEmail,
   normalizeDisplayName,
+  validPassword,
+  parseOrigin,
   constants: { TOKEN_TTL_MS, SESSION_TTL_MS, RESEND_COOLDOWN_MS, RESEND_WINDOW_MS, RESEND_LIMIT, MAX_DISPLAY_NAME_LENGTH },
 };

@@ -1,4 +1,5 @@
 const { AuthUnavailableError, createAuthServiceFromEnvironment } = require('./service.cjs');
+const { createFirebaseDevAuthServiceFromEnvironment } = require('./firebase-dev-service.cjs');
 
 const MAX_JSON_BYTES = 8 * 1024;
 let cachedService;
@@ -18,10 +19,13 @@ function readCookie(request, name) {
 }
 
 function defaultService() {
-  const key = `${process.env.TIMETAG_AUTH_ORIGIN ?? ''}\n${process.env.TIMETAG_AUTH_DATA_DIR ?? ''}`;
+  const key = `${process.env.TIMETAG_AUTH_PROVIDER ?? 'local'}\n${process.env.TIMETAG_AUTH_ORIGIN ?? ''}\n${process.env.TIMETAG_AUTH_DATA_DIR ?? ''}\n${process.env.TIMETAG_FIREBASE_PROJECT_ID ?? ''}\n${process.env.TIMETAG_FIREBASE_WEB_API_KEY ?? ''}\n${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? ''}`;
   if (!cachedService || cachedEnvironmentKey !== key) {
     cachedService?.close();
-    cachedService = createAuthServiceFromEnvironment();
+    const provider = process.env.TIMETAG_AUTH_PROVIDER ?? 'local';
+    if (provider === 'firebase-dev') cachedService = createFirebaseDevAuthServiceFromEnvironment();
+    else if (provider === 'local') cachedService = createAuthServiceFromEnvironment();
+    else throw new AuthUnavailableError('TIMETAG_AUTH_PROVIDER is not supported');
     cachedEnvironmentKey = key;
   }
   return cachedService;
@@ -69,10 +73,10 @@ async function body(request) {
   try { const parsed = JSON.parse(text); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null; } catch { return null; }
 }
 
-function sessionCookie(token, origin) {
+function sessionCookie(token, origin, name = 'timetag_auth_session', maxAge = 86400) {
   const secure = new URL(origin).protocol === 'https:' ? '; Secure' : '';
   // Cookies are host-scoped by the browser, not port-scoped. The configured origin and request checks above prevent this handler from accepting another port.
-  return `timetag_auth_session=${encodeURIComponent(token)}; Path=/api/account; HttpOnly; SameSite=Strict; Max-Age=86400${secure}`;
+  return `${name}=${encodeURIComponent(token)}; Path=/api/account; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
 }
 
 /**
@@ -86,13 +90,29 @@ async function handleAccountRequest(request) {
     const action = pathname.replace(/^.*\/api\/account/, '') || '/';
     const mutation = request.method === 'POST';
     requireLocalSameOrigin(request, service, mutation);
+    const firebaseDev = service.provider === 'firebase-dev';
+    const sessionName = service.sessionCookieName ?? 'timetag_auth_session';
 
     if (request.method === 'POST' && action === '/register') {
       const result = await service.register(await body(request) ?? {});
+      if (firebaseDev) {
+        if (result.state === 'invalid-request') return json(400, { error: 'invalid-request' });
+        if (result.state === 'duplicate') return json(202, { state: 'accepted' });
+        if (!result.token) return json(503, { error: 'auth-unavailable' });
+        return json(201, { state: result.state }, { 'set-cookie': sessionCookie(result.token, service.origin, sessionName, 3600) });
+      }
       return result.state === 'invalid-request' ? json(400, { error: 'invalid-request' }) : json(202, result);
     }
-    if (request.method === 'POST' && action === '/verification/request') return json(202, service.requestVerification(await body(request) ?? {}));
+    if (request.method === 'POST' && action === '/verification/request') {
+      if (!firebaseDev) return json(202, service.requestVerification(await body(request) ?? {}));
+      const result = await service.requestVerification(readCookie(request, sessionName));
+      if (result.state === 'unauthenticated') return json(401, { error: 'unauthenticated' }, result.clearSession ? { 'set-cookie': sessionCookie('', service.origin, sessionName, 0) } : {});
+      if (result.state === 'quota') return json(429, { error: 'rate-limited' });
+      if (result.state === 'verification-unavailable') return json(503, { error: 'auth-unavailable' });
+      return json(202, { state: 'accepted' });
+    }
     if (request.method === 'POST' && action === '/verify') {
+      if (firebaseDev) return json(405, { error: 'method-not-allowed' }, { allow: 'GET, POST' });
       const payload = await body(request) ?? {};
       const current = service.current(readCookie(request, 'timetag_auth_session'));
       // A session for another account must never redeem a link for this one.
@@ -104,10 +124,22 @@ async function handleAccountRequest(request) {
     if (request.method === 'POST' && action === '/login') {
       const result = await service.login(await body(request) ?? {});
       return result.state === 'authenticated'
-        ? new Response(null, { status: 204, headers: { 'cache-control': 'no-store', 'set-cookie': sessionCookie(result.token, service.origin) } })
+        ? new Response(null, { status: 204, headers: { 'cache-control': 'no-store', 'set-cookie': sessionCookie(result.token, service.origin, sessionName, firebaseDev ? 3600 : 86400) } })
         : json(401, { error: 'invalid-credentials' });
     }
-    if (request.method === 'GET' && action === '/current') return json(200, service.current(readCookie(request, 'timetag_auth_session')));
+    if (request.method === 'POST' && action === '/password/reset') {
+      if (!firebaseDev) return json(405, { error: 'method-not-allowed' }, { allow: 'GET, POST' });
+      const result = await service.requestPasswordReset(await body(request) ?? {});
+      if (result.state === 'invalid-request') return json(400, { error: 'invalid-request' });
+      if (result.state === 'quota') return json(429, { error: 'rate-limited' });
+      if (result.state === 'unavailable') return json(503, { error: 'auth-unavailable' });
+      return json(202, { state: 'accepted' });
+    }
+    if (request.method === 'GET' && action === '/current') {
+      const result = await service.current(readCookie(request, sessionName));
+      const { clearSession, ...response } = result;
+      return json(200, response, clearSession ? { 'set-cookie': sessionCookie('', service.origin, sessionName, 0) } : {});
+    }
     return json(405, { error: 'method-not-allowed' }, { allow: 'GET, POST' });
   } catch (error) {
     if (error instanceof RequestRejectedError) return json(403, { error: 'forbidden' });

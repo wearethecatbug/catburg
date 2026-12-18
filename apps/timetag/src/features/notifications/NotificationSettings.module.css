@@ -68,6 +68,18 @@
 .toggleLabel input:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
 .toggleLabel input:disabled { cursor: not-allowed; opacity: .58; }
 
+.permissionStatus {
+  display: grid;
+  gap: .1875rem;
+  margin-block: .75rem .5rem;
+  color: var(--tt-muted);
+  font-size: .75rem;
+  line-height: 1.4;
+}
+
+.permissionStatus strong { color: var(--tt-text); font-weight: 600; }
+.permissionStatus:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: .25rem; }
+
 :global(.timetag-shell[data-motion='reduced']) .toggleLabel input::after {
   transition-duration: 0ms;
 }

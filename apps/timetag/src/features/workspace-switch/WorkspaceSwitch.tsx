@@ -4,7 +4,6 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import type { WorkspaceType } from '@/domain/task.types';
-import { generateId } from '@/domain/helpers';
 import { useTasks } from '@/store';
 import type { WorkspaceEntry } from '@/domain/workspaces';
 
@@ -15,35 +14,23 @@ type WorkspaceTab = WorkspaceEntry;
 const ALL_TAB = { id: 'all' as WorkspaceType, label: 'All' };
 
 /**
- * Simple slug generator for workspace id from label
- */
-function slugify(label: string) {
-  return label.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-_]/g, '');
-}
-
-function createWorkspaceId(label: string): WorkspaceType {
-  const slug = slugify(label);
-  if (slug) return slug;
-
-  // Fallback for labels that contain no latin letters/digits.
-  return `ws-${generateId()}`;
-}
-
-/**
  * WorkspaceSwitch — renders user-manageable workspace tabs + All + add-button.
  * Workspaces list persisted to localStorage so user changes survive reloads.
  */
 export function WorkspaceSwitch() {
   const { t } = useTranslation();
-  const { state, setWorkspace, workspaceEntries: userWorkspaces, setWorkspaceEntries } = useTasks();
+  const { state, setWorkspace, workspaceEntries: userWorkspaces, mutateWorkspaceEntries } = useTasks();
   const tabListRef = useRef<HTMLDivElement>(null);
   const addTriggerRef = useRef<HTMLButtonElement>(null);
+  const newWorkspaceInputRef = useRef<HTMLInputElement>(null);
   const restoreAddFocusRef = useRef(false);
 
   // State for the creation row
   const [isAdding, setIsAdding] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [canRetryCreate, setCanRetryCreate] = useState(false);
 
   // Track if component is mounted (client-side) to prevent flash
   const [isMounted, setIsMounted] = useState(false);
@@ -107,37 +94,47 @@ export function WorkspaceSwitch() {
     setIsAdding((prev) => !prev);
     setNewWorkspaceName('');
     setValidationError(null);
+    setCanRetryCreate(false);
   }, []);
 
-  // Confirm add workspace
-  const handleConfirmAdd = useCallback(() => {
-    const label = newWorkspaceName.trim();
-    if (!label) {
-      setValidationError(t('workspace.emptyName', { defaultValue: 'Enter a workspace name.' }));
+  const workspaceError = useCallback((reason: 'empty' | 'reserved' | 'duplicate' | 'built-in' | 'storage') => {
+    if (reason === 'empty') return t('workspace.emptyName');
+    if (reason === 'reserved' || reason === 'built-in') return t('workspace.reserved');
+    if (reason === 'duplicate') return t('workspace.duplicate');
+    return t('workspace.saveFailed');
+  }, [t]);
+
+  // Persist the registry before moving selection so a failed write never
+  // creates a tab that disappears on refresh.
+  const handleConfirmAdd = useCallback(async () => {
+    if (isSaving) return;
+    if (!newWorkspaceName.trim()) {
+      setValidationError(workspaceError('empty'));
+      setCanRetryCreate(false);
       return;
     }
-    const id = createWorkspaceId(label);
-    if (id === ALL_TAB.id) {
-      setValidationError(t('workspace.reserved', { defaultValue: 'The All workspace is reserved.' }));
+    setIsSaving(true);
+    const result = await mutateWorkspaceEntries({
+      kind: 'create',
+      label: newWorkspaceName,
+      reservedLabels: [t('workspace.all'), t('workspace.defaultWork'), t('workspace.defaultHome')],
+    });
+    setIsSaving(false);
+    if (!result.ok) {
+      setValidationError(workspaceError(result.reason));
+      setCanRetryCreate(result.reason === 'storage');
+      requestAnimationFrame(() => newWorkspaceInputRef.current?.focus());
       return;
     }
-    // avoid duplicates
-    if (userWorkspaces.some((w) => w.id === id)) {
-      setValidationError(t('workspace.duplicate', { defaultValue: 'Workspace with similar name already exists.' }));
-      return;
-    }
-    const next: WorkspaceTab[] = [...userWorkspaces, { id, label }];
-    setWorkspaceEntries(next);
-    // switch to new workspace immediately
-    setWorkspace(id);
-    // reset state
+    setWorkspace(result.createdId!);
     setIsAdding(false);
     setNewWorkspaceName('');
     setValidationError(null);
+    setCanRetryCreate(false);
     requestAnimationFrame(() => {
       tabListRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
     });
-  }, [newWorkspaceName, userWorkspaces, setWorkspaceEntries, setWorkspace, t]);
+  }, [isSaving, mutateWorkspaceEntries, newWorkspaceName, setWorkspace, t, workspaceError]);
 
   const selectWorkspace = useCallback((id: WorkspaceType) => {
     setWorkspace(id);
@@ -150,6 +147,7 @@ export function WorkspaceSwitch() {
     setIsAdding(false);
     setNewWorkspaceName('');
     setValidationError(null);
+    setCanRetryCreate(false);
   }, []);
 
   // Handle Enter key in input
@@ -223,11 +221,14 @@ export function WorkspaceSwitch() {
       {isAdding && (
         <div className="timetag-workspace-adding" role="group" aria-label={t('workspace.name', { defaultValue: 'New workspace' })}>
           <input
+            ref={newWorkspaceInputRef}
             type="text"
             value={newWorkspaceName}
+            disabled={isSaving}
             onChange={(e) => {
               setNewWorkspaceName(e.target.value);
               if (validationError) setValidationError(null);
+              setCanRetryCreate(false);
             }}
             onKeyDown={handleKeyDown}
             placeholder={t('workspace.name', { defaultValue: 'Workspace name' })}
@@ -237,8 +238,8 @@ export function WorkspaceSwitch() {
             autoFocus
             className="timetag-workspace-name-input"
           />
-          <button type="button" onClick={handleConfirmAdd} className="timetag-workspace-create">
-            {t('workspace.create', { defaultValue: 'Create' })}
+          <button type="button" onClick={handleConfirmAdd} className="timetag-workspace-create" disabled={isSaving}>
+            {isSaving ? t('workspace.saving') : t('workspace.create')}
           </button>
           <button
             type="button"
@@ -246,12 +247,16 @@ export function WorkspaceSwitch() {
             title={t('workspace.cancelAdd', { defaultValue: 'Cancel adding workspace' })}
             onClick={handleCancelAdd}
             className="timetag-workspace-add-cancel"
+            disabled={isSaving}
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
               <path strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
-          {validationError && <p id="timetag-workspace-name-error" className="timetag-workspace-error" role="alert">{validationError}</p>}
+          {validationError && <div id="timetag-workspace-name-error" className="timetag-workspace-error" role="alert">
+            <span>{validationError}</span>
+            {canRetryCreate && <button type="button" onClick={handleConfirmAdd}>{t('workspace.retry')}</button>}
+          </div>}
         </div>
       )}
       </div>

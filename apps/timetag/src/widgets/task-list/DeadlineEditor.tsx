@@ -6,6 +6,7 @@ import { formatLocalDateTime, formatLocalDateTimeInput, isCanonicalIsoTimestamp,
 import { DateTimePicker } from '@/shared/ui/date-time/DateTimePicker';
 import styles from './DeadlineEditor.module.css';
 import { useTranslation } from 'react-i18next';
+import { useRegionalPreferences } from '@/features/settings/useRegionalPreferences';
 
 interface DeadlineEditorProps {
   task: Task;
@@ -16,6 +17,7 @@ interface DeadlineEditorProps {
 
 export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: DeadlineEditorProps) {
   const { t, i18n } = useTranslation();
+  const { weekStart } = useRegionalPreferences();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
@@ -126,6 +128,7 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
             precision="second"
             localizedManualDate
             iconOnly
+            weekStart={weekStart}
             labels={{ enterLocalDateTime: t('plannerText.deadlineDateTime') }}
           />}
         </div>

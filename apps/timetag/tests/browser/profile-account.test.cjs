@@ -599,6 +599,106 @@ test('Profile tabs retain both controlled panels, one visible panel, and keyboar
   });
 });
 
+test('Profile keeps compact underlined tabs and divided ready rows contained at the 430px breakpoint', async () => {
+  const fixture = {
+    id: 'narrow-profile',
+    name: 'Narrow fixture',
+    email: 'narrow-profile@example.test',
+    emailVerified: true,
+  };
+  await withPage(async ({ page }) => {
+    await page.setViewportSize({ width: 430, height: 800 });
+    await page.route('**/api/account/current', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ account: fixture }),
+    }));
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(launcher.waitFor());
+    await launcher.click();
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    const manageProfile = menu.getByRole('menuitem', { name: /Manage profile/ });
+    await assert.doesNotReject(manageProfile.waitFor());
+    await manageProfile.click();
+    const dialog = page.locator('#timetag-settings-panel');
+    await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: 'Profile' }).waitFor());
+    const tabs = dialog.getByRole('tablist', { name: 'Profile', exact: true });
+    const accountTab = tabs.getByRole('tab', { name: 'Account', exact: true });
+    const securityTab = tabs.getByRole('tab', { name: 'Security', exact: true });
+    const panel = dialog.locator('#timetag-profile-account-panel');
+    const emailRow = panel.locator('p').filter({ hasText: `Email: ${fixture.email}` });
+    const statusRow = panel.locator('p').filter({ hasText: 'Email verified' });
+
+    assert.equal(await emailRow.count(), 1, 'the email is rendered in one ready-row paragraph');
+    assert.equal(await statusRow.count(), 1, 'verification is rendered in one ready-row paragraph');
+    await assert.doesNotReject(emailRow.waitFor());
+    await assert.doesNotReject(statusRow.waitFor());
+    const narrowLayout = await page.evaluate(() => {
+      const scope = document.querySelector('#timetag-settings-panel');
+      const tablist = document.querySelector('[role="tablist"][aria-label="Profile"]');
+      const accountTab = document.querySelector('#timetag-profile-account-tab');
+      const accountPanel = document.querySelector('#timetag-profile-account-panel');
+      const emailRow = [...document.querySelectorAll('#timetag-profile-account-panel p')]
+        .find((node) => node.textContent === 'Email: narrow-profile@example.test');
+      const statusRow = [...document.querySelectorAll('#timetag-profile-account-panel p')]
+        .find((node) => node.textContent === 'Email verified');
+      if (!(scope instanceof HTMLElement)
+        || !(tablist instanceof HTMLElement)
+        || !(accountTab instanceof HTMLButtonElement)
+        || !(accountPanel instanceof HTMLElement)
+        || !(emailRow instanceof HTMLElement)
+        || !(statusRow instanceof HTMLElement)) throw new Error('Profile ready layout is incomplete');
+      const bounds = (element) => {
+        const rect = element.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, width: rect.width };
+      };
+      const style = getComputedStyle(accountTab);
+      const emailStyle = getComputedStyle(emailRow);
+      const statusStyle = getComputedStyle(statusRow);
+      return {
+        viewportWidth: window.innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        scope: bounds(scope),
+        tablist: bounds(tablist),
+        panel: bounds(accountPanel),
+        accountTab: {
+          borderTopWidth: style.borderTopWidth,
+          borderRightWidth: style.borderRightWidth,
+          borderBottomWidth: style.borderBottomWidth,
+          borderLeftWidth: style.borderLeftWidth,
+          borderBottomStyle: style.borderBottomStyle,
+        },
+        emailRow: { borderTopWidth: emailStyle.borderTopWidth, borderTopStyle: emailStyle.borderTopStyle },
+        statusRow: { borderTopWidth: statusStyle.borderTopWidth, borderTopStyle: statusStyle.borderTopStyle },
+      };
+    });
+
+    assert.equal(narrowLayout.documentWidth, narrowLayout.viewportWidth, 'Profile creates no horizontal document overflow at the approved mobile breakpoint');
+    for (const [name, bounds] of Object.entries({ tablist: narrowLayout.tablist, panel: narrowLayout.panel })) {
+      assert.ok(bounds.left >= narrowLayout.scope.left - 0.5 && bounds.right <= narrowLayout.scope.right + 0.5, `${name} stays inside the Settings surface at 430px`);
+    }
+    assert.equal(narrowLayout.accountTab.borderTopWidth, '0px', 'the selected Profile tab has no card-like top border');
+    assert.equal(narrowLayout.accountTab.borderRightWidth, '0px', 'the selected Profile tab has no card-like right border');
+    assert.equal(narrowLayout.accountTab.borderLeftWidth, '0px', 'the selected Profile tab has no card-like left border');
+    assert.equal(narrowLayout.accountTab.borderBottomWidth, '2px', 'the selected Profile tab retains the approved two-pixel underline');
+    assert.equal(narrowLayout.accountTab.borderBottomStyle, 'solid', 'the selected Profile tab underline remains visible');
+    assert.equal(narrowLayout.emailRow.borderTopWidth, '1px', 'the ready email row is separated by a thin divider');
+    assert.equal(narrowLayout.emailRow.borderTopStyle, 'solid', 'the ready email divider is visible');
+    assert.equal(narrowLayout.statusRow.borderTopWidth, '1px', 'the verification row is separated by a thin divider');
+    assert.equal(narrowLayout.statusRow.borderTopStyle, 'solid', 'the verification divider is visible');
+
+    await accountTab.focus();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await securityTab.evaluate((element) => document.activeElement === element), true, 'keyboard navigation remains focused at the 430px breakpoint');
+    assert.equal(await securityTab.getAttribute('aria-selected'), 'true', 'keyboard navigation selects the Security tab at the 430px breakpoint');
+    assert.equal(await accountTab.getAttribute('aria-selected'), 'false', 'the previous Profile tab is no longer selected after keyboard navigation');
+  });
+});
+
 test('too-short registration password stays client-side, focuses correction, and allows a valid control', async () => {
   await withPage(async ({ page }) => {
     let registerPosts = 0;

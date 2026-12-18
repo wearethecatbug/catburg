@@ -60,3 +60,31 @@ request URL, which can reflect the server bind host instead of the browser
 host. It returns a non-diagnostic 403 for a mismatch and 503 for an
 unconfigured/unavailable local store. It has no network delivery, no fallback
 data path, and no need for real credentials.
+
+## Firebase Dev provider
+
+Set `TIMETAG_AUTH_PROVIDER=firebase-dev` to select the separate TimeTag Dev
+provider. This mode requires `TIMETAG_AUTH_ORIGIN`,
+`TIMETAG_FIREBASE_PROJECT_ID`, and `TIMETAG_FIREBASE_WEB_API_KEY`. The web API
+key identifies the Firebase project. Firebase HTTPS account lookup validates the
+provider token before TimeTag establishes a session.
+
+Firebase Dev does not open the local SQLite account database or its outbox. It
+uses a bounded process-local opaque `timetag_firebase_dev_session` cookie, valid
+for at most one hour, and retains the Firebase ID token only on the server. Each
+`/current` and verification resend checks the token with Firebase, validates
+the project audience, issuer, subject, expiry, authentication time and provider
+revocation boundary, then clears stale sessions. A process restart clears these
+development sessions.
+
+Registration immediately requests Firebase email verification and returns a
+session for the unverified account so it can request another message. Password
+recovery returns the same accepted response for known and unknown valid
+addresses. Firebase's hosted action pages perform verification and password
+resets, so this loopback development integration supplies no `continueUrl` or
+custom action handler.
+
+For the Auth Emulator only, set `FIREBASE_AUTH_EMULATOR_HOST` to a loopback
+host and port and use project `demo-timetag-auth`. The provider rejects any
+other emulator project so a real TimeTag Dev project cannot redirect its
+authentication traffic to an emulator.

@@ -40,6 +40,8 @@ export interface DateTimePickerProps {
   onRequestClose?: () => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Calendar presentation only; omitted callers retain Monday-first grids. */
+  weekStart?: 'monday' | 'sunday';
 }
 
 type LocalParts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
@@ -48,6 +50,7 @@ type ManualCalendarParts = Pick<LocalParts, 'year' | 'month' | 'day'> & Partial<
 
 const pad = (value: number) => String(value).padStart(2, '0');
 const daysInMonth = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
+const weekdayOffset = (day: number, weekStart: 'monday' | 'sunday') => (day - (weekStart === 'monday' ? 1 : 0) + 7) % 7;
 
 function parseLocal(value: string): LocalParts | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
@@ -99,7 +102,7 @@ function parseManualCalendarParts(value: string, language: string | undefined): 
 
 /** App-owned ISO-local picker. Target-date validation stays with the owning task or reminder contract. */
 export function DateTimePicker({
-  id, label, value, onChange, inputRef, invalid = false, describedBy, timeZone, precision = 'second', dateOnly = false, localizedManualDate = false, iconOnly = false, inline = false, trailingCalendarIcon = false, className = '', applyLabel, labels = {}, onRequestClose, open: controlledOpen, onOpenChange,
+  id, label, value, onChange, inputRef, invalid = false, describedBy, timeZone, precision = 'second', dateOnly = false, localizedManualDate = false, iconOnly = false, inline = false, trailingCalendarIcon = false, className = '', applyLabel, labels = {}, onRequestClose, open: controlledOpen, onOpenChange, weekStart = 'monday',
 }: DateTimePickerProps) {
   const { t, i18n } = useTranslation();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -182,12 +185,12 @@ export function DateTimePicker({
 
   const cells = useMemo(() => {
     const first = new Date(Date.UTC(month.year, month.month - 1, 1)).getUTCDay();
-    const start = (first + 6) % 7;
+    const start = weekdayOffset(first, weekStart);
     const total = daysInMonth(month.year, month.month);
     return Array.from({ length: 42 }, (_, index) => index >= start && index < start + total ? index - start + 1 : null);
-  }, [month]);
+  }, [month, weekStart]);
   const calendarLabel = new Intl.DateTimeFormat(i18n.language, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(month.year, month.month - 1, 1)));
-  const weekDays = Array.from({ length: 7 }, (_, index) => new Intl.DateTimeFormat(i18n.language, { weekday: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(2024, 0, index + 1))));
+  const weekDays = Array.from({ length: 7 }, (_, index) => new Intl.DateTimeFormat(i18n.language, { weekday: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(2024, 0, (weekStart === 'monday' ? index : index + 6) + 1))));
   const today = partsNow(timeZone);
   const displayValue = value
     ? (dateOnly ? value.slice(0, 10) : localizedManualDate ? formatLocalDateTimeInput(value, i18n.resolvedLanguage ?? i18n.language) : `${value.slice(0, 10)} ${value.slice(11)}`)
@@ -224,8 +227,8 @@ export function DateTimePicker({
     else if (event.key === 'ArrowRight') { event.preventDefault(); moveDate(1, focused); }
     else if (event.key === 'ArrowUp') { event.preventDefault(); moveDate(-7, focused); }
     else if (event.key === 'ArrowDown') { event.preventDefault(); moveDate(7, focused); }
-    else if (event.key === 'Home') { event.preventDefault(); moveDate(-((new Date(Date.UTC(focused.year, focused.month - 1, focused.day)).getUTCDay() + 6) % 7), focused); }
-    else if (event.key === 'End') { event.preventDefault(); moveDate(6 - ((new Date(Date.UTC(focused.year, focused.month - 1, focused.day)).getUTCDay() + 6) % 7), focused); }
+    else if (event.key === 'Home') { event.preventDefault(); moveDate(-weekdayOffset(new Date(Date.UTC(focused.year, focused.month - 1, focused.day)).getUTCDay(), weekStart), focused); }
+    else if (event.key === 'End') { event.preventDefault(); moveDate(6 - weekdayOffset(new Date(Date.UTC(focused.year, focused.month - 1, focused.day)).getUTCDay(), weekStart), focused); }
     else if (event.key === 'PageUp') { event.preventDefault(); const next = monthShift({ year: focused.year, month: focused.month }, event.shiftKey ? -12 : -1); selectDate(next.year, next.month, focused.day); }
     else if (event.key === 'PageDown') { event.preventDefault(); const next = monthShift({ year: focused.year, month: focused.month }, event.shiftKey ? 12 : 1); selectDate(next.year, next.month, focused.day); }
     else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }

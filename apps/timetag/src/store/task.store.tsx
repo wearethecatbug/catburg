@@ -44,10 +44,20 @@ import { generateId } from '@/domain/helpers';
 import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord } from '@/domain/reminder.contract';
 import { canonicalTaskSnapshot, decodeTaskStorage, projectTaskReminders, useTaskPersistence, type DecodedTasks, type TaskPersistenceStatus } from './task.persistence';
-import { DEFAULT_WORKSPACES, WORKSPACE_STORAGE_KEY, type WorkspaceEntry } from '@/domain/workspaces';
 import {
+  createWorkspaceId,
+  DEFAULT_WORKSPACES,
+  isBuiltInWorkspaceId,
+  normalizeWorkspaceLabel,
+  WORKSPACE_STORAGE_KEY,
+  type WorkspaceEntry,
+} from '@/domain/workspaces';
+import {
+  capturePlannerWriteIntent,
   onPlannerStorageChange,
   readPlannerValue,
+  reconcilePlannerWriteIntent,
+  updatePlannerValues,
   writePlannerValue,
 } from '@/features/data/planner-storage';
 
@@ -79,6 +89,53 @@ interface TaskState {
   timerTickRevision?: number;
   timerPhaseBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }>;
   durationPauseAtByTask?: ReadonlyMap<string, string>;
+}
+
+type WorkspaceRegistryFailure = Exclude<WorkspaceRegistryMutationResult, { ok: true }>['reason'];
+
+class WorkspaceRegistryMutationError extends Error {
+  constructor(readonly reason: WorkspaceRegistryFailure) {
+    super(reason);
+  }
+}
+
+function normalizeWorkspaceEntries(raw: string | null): readonly WorkspaceEntry[] | null {
+  if (raw === null) return DEFAULT_WORKSPACES;
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) return null;
+  return parsed.filter((entry): entry is WorkspaceEntry => Boolean(entry) && typeof entry.id === 'string' && typeof entry.label === 'string' && entry.id !== 'all');
+}
+
+function applyWorkspaceRegistryMutation(
+  entries: readonly WorkspaceEntry[],
+  mutation: WorkspaceRegistryMutation,
+): { entries: readonly WorkspaceEntry[]; createdId?: WorkspaceType } {
+  if (mutation.kind === 'remove') {
+    return { entries: entries.filter((entry) => entry.id !== mutation.id) };
+  }
+
+  const label = mutation.label.trim();
+  if (!label) throw new WorkspaceRegistryMutationError('empty');
+
+  const normalizedLabel = normalizeWorkspaceLabel(label);
+  const reserved = mutation.reservedLabels.some((value) => normalizeWorkspaceLabel(value) === normalizedLabel);
+  if (reserved) throw new WorkspaceRegistryMutationError('reserved');
+
+  const duplicate = entries.some((entry) =>
+    entry.id !== (mutation.kind === 'rename' ? mutation.id : undefined)
+    && normalizeWorkspaceLabel(entry.label) === normalizedLabel,
+  );
+  if (duplicate) throw new WorkspaceRegistryMutationError('duplicate');
+
+  if (mutation.kind === 'rename') {
+    if (isBuiltInWorkspaceId(mutation.id)) throw new WorkspaceRegistryMutationError('built-in');
+    if (!entries.some((entry) => entry.id === mutation.id)) throw new WorkspaceRegistryMutationError('storage');
+    return { entries: entries.map((entry) => entry.id === mutation.id ? { ...entry, label } : entry) };
+  }
+
+  const id = createWorkspaceId(label, generateId);
+  if (entries.some((entry) => entry.id === id)) throw new WorkspaceRegistryMutationError('duplicate');
+  return { entries: [...entries, { id, label }], createdId: id };
 }
 
 interface SavedListView {
@@ -1299,8 +1356,17 @@ interface TaskContextValue {
   reloadPersistedTasks: () => void;
   recoverPersistedTasks: () => void;
   workspaceEntries: readonly WorkspaceEntry[];
-  setWorkspaceEntries: (entries: readonly WorkspaceEntry[]) => void;
+  mutateWorkspaceEntries: (mutation: WorkspaceRegistryMutation) => Promise<WorkspaceRegistryMutationResult>;
 }
+
+export type WorkspaceRegistryMutation =
+  | { kind: 'create'; label: string; reservedLabels: readonly string[] }
+  | { kind: 'rename'; id: WorkspaceType; label: string; reservedLabels: readonly string[] }
+  | { kind: 'remove'; id: WorkspaceType };
+
+export type WorkspaceRegistryMutationResult =
+  | { ok: true; entries: readonly WorkspaceEntry[]; createdId?: WorkspaceType }
+  | { ok: false; reason: 'empty' | 'reserved' | 'duplicate' | 'built-in' | 'storage' };
 
 const TaskContext = createContext<TaskContextValue | null>(null);
 
@@ -1339,13 +1405,6 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   // the synchronous transition owner; React state is its single publication.
   const [state, setState] = useState<TaskState>(initialState);
   const [, setLocalDateRevision] = useState(0);
-  const parseWorkspaceEntries = useCallback((raw: string | null): readonly WorkspaceEntry[] | null => {
-    if (raw === null) return DEFAULT_WORKSPACES;
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
-    return parsed.filter((entry): entry is WorkspaceEntry => Boolean(entry) && typeof entry.id === 'string' && typeof entry.label === 'string' && entry.id !== 'all');
-  }, []);
-
   useEffect(() => {
     let timer: number;
     const schedule = () => {
@@ -1396,7 +1455,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
           void writePlannerValue(WORKSPACE_STORAGE_KEY, JSON.stringify(DEFAULT_WORKSPACES))
             .catch((error) => console.error(`Error setting localStorage key "${WORKSPACE_STORAGE_KEY}":`, error));
         }
-        const entries = parseWorkspaceEntries(raw);
+        const entries = normalizeWorkspaceEntries(raw);
         if (entries) applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: entries }, false);
       } catch (error) { console.error(`Error reading localStorage key "${WORKSPACE_STORAGE_KEY}":`, error); }
     };
@@ -1408,7 +1467,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       if (!change.activated && change.keys.length > 0 && !change.keys.includes(WORKSPACE_STORAGE_KEY)) return;
       applyWorkspaceStorage(false);
     });
-  }, [applyAction, parseWorkspaceEntries]);
+  }, [applyAction]);
 
   useEffect(() => {
     const applyRuntimeStorage = () => {
@@ -1592,10 +1651,37 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const setWorkspace = useCallback((ws: WorkspaceType) => (
     dispatchQueryAction({ type: 'SET_WORKSPACE', payload: ws })
   ), [dispatchQueryAction]);
-  const setWorkspaceEntries = useCallback((entries: readonly WorkspaceEntry[]) => {
-    void writePlannerValue(WORKSPACE_STORAGE_KEY, JSON.stringify(entries))
-      .catch((error) => console.error(`Error setting localStorage key "${WORKSPACE_STORAGE_KEY}":`, error));
-    dispatchWithIntent({ type: 'SET_WORKSPACE_ENTRIES', payload: entries });
+  const mutateWorkspaceEntries = useCallback(async (mutation: WorkspaceRegistryMutation): Promise<WorkspaceRegistryMutationResult> => {
+    const committedRef: { current: { entries: readonly WorkspaceEntry[]; createdId?: WorkspaceType } | null } = { current: null };
+    let priorRawValue: string | null | undefined;
+    const write = updatePlannerValues(
+      [WORKSPACE_STORAGE_KEY],
+      [WORKSPACE_STORAGE_KEY],
+      (current) => {
+        const raw = current[WORKSPACE_STORAGE_KEY] ?? null;
+        const entries = normalizeWorkspaceEntries(raw);
+        if (!entries) throw new WorkspaceRegistryMutationError('storage');
+        priorRawValue = raw;
+        const committed = applyWorkspaceRegistryMutation(entries, mutation);
+        committedRef.current = committed;
+        return { [WORKSPACE_STORAGE_KEY]: JSON.stringify(committed.entries) };
+      },
+    );
+    const writeIntent = capturePlannerWriteIntent(WORKSPACE_STORAGE_KEY);
+    try {
+      await write;
+    } catch (error) {
+      if (writeIntent && priorRawValue !== undefined)
+        reconcilePlannerWriteIntent(WORKSPACE_STORAGE_KEY, writeIntent, priorRawValue);
+      if (error instanceof WorkspaceRegistryMutationError)
+        return { ok: false, reason: error.reason };
+      return { ok: false, reason: 'storage' };
+    }
+
+    const committed = committedRef.current;
+    if (!committed) return { ok: false, reason: 'storage' };
+    dispatchWithIntent({ type: 'SET_WORKSPACE_ENTRIES', payload: committed.entries });
+    return { ok: true, ...committed };
   }, [dispatchWithIntent]);
   const setFilter = useCallback((f: Partial<FilterState>) => {
     return dispatchQueryAction({ type: 'SET_FILTER', payload: f });
@@ -1737,7 +1823,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     reloadPersistedTasks,
     recoverPersistedTasks,
     workspaceEntries: state.workspaceEntries,
-    setWorkspaceEntries,
+    mutateWorkspaceEntries,
   };
 
   return <TaskContext.Provider value={value}>{children}</TaskContext.Provider>;

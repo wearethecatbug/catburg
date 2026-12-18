@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { reminderText } from '@/features/language/reminderResources';
 import type { AlertEventKind } from './notification-events';
@@ -15,6 +15,7 @@ export function NotificationSettings({ preferences, onChange, onConfigureSounds 
   const { i18n } = useTranslation();
   const text = reminderText(i18n.resolvedLanguage ?? i18n.language).notification;
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('unsupported');
+  const permissionStatusRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const refresh = () => setPermission('Notification' in window ? Notification.permission : 'unsupported');
     refresh();
@@ -24,11 +25,13 @@ export function NotificationSettings({ preferences, onChange, onConfigureSounds 
   const eventLabel = (kind: AlertEventKind) => kind === 'timer-ended' ? text.timerEnds : kind === 'pomodoro-break-ended' ? text.pomodoroBreakEnds : text.reminderDue;
   const channelLabel = (field: DeliveryField) => field === 'visual' ? text.inAppMessage : field === 'sound' ? text.inAppSound : text.systemNotification;
   const permissionLabel = permission === 'unsupported' ? text.unsupported : permission === 'default' ? text.permissionDefault : permission === 'granted' ? text.permissionGranted : text.permissionDenied;
+  const permissionHint = permission === 'unsupported' ? text.permissionUnsupportedHint : permission === 'default' ? text.permissionDefaultHint : permission === 'granted' ? text.permissionGrantedHint : text.permissionDeniedHint;
   const update = (kind: AlertEventKind, field: DeliveryField, checked: boolean) => onChange({ ...preferences, alerts: { ...preferences.alerts, [kind]: { ...preferences.alerts[kind], [field]: checked } } });
   const requestSystemPermission = async () => {
     if (!('Notification' in window) || Notification.permission !== 'default') return;
     try { setPermission(await Notification.requestPermission()); }
     catch { setPermission(Notification.permission); }
+    requestAnimationFrame(() => permissionStatusRef.current?.focus());
   };
   return <section className="timetag-settings-section">
     <section className="timetag-settings-group" aria-labelledby="timetag-settings-alerts"><h4 id="timetag-settings-alerts">{text.alerts}</h4>
@@ -42,12 +45,15 @@ export function NotificationSettings({ preferences, onChange, onConfigureSounds 
             {(['visual', 'sound', 'system'] as const).map((field) => {
               const disabled = field === 'system' && (permission === 'unsupported' || permission === 'denied');
               const label = `${eventLabel(kind)}: ${channelLabel(field)}`;
-              return <td key={field}><label className={styles.toggleLabel}><input type="checkbox" checked={preferences.alerts[kind][field]} onChange={(event) => update(kind, field, event.target.checked)} disabled={disabled} /><span className={styles.srOnly}>{label}</span></label></td>;
+              return <td key={field}><label className={styles.toggleLabel}><input type="checkbox" checked={preferences.alerts[kind][field]} onChange={(event) => update(kind, field, event.target.checked)} disabled={disabled} aria-describedby={field === 'system' ? 'timetag-system-notification-permission' : undefined} /><span className={styles.srOnly}>{label}</span></label></td>;
             })}
           </tr>)}</tbody>
         </table>
       </div>
-      <p className="timetag-settings-hint" role="status">{text.permission.replace('{{permission}}', permissionLabel)}</p>
+      <div ref={permissionStatusRef} id="timetag-system-notification-permission" className={styles.permissionStatus} tabIndex={-1} role="status">
+        <strong>{text.permission.replace('{{permission}}', permissionLabel)}</strong>
+        <span>{permissionHint}</span>
+      </div>
       {permission === 'default' && <button type="button" className="timetag-settings-inline-button" onClick={requestSystemPermission}>{text.enableSystem}</button>}
       <a href="#timetag-settings-audio" className="timetag-settings-inline-button" onClick={(event) => { event.preventDefault(); onConfigureSounds(event.currentTarget); }}>{text.configureSounds}</a>
     </section>

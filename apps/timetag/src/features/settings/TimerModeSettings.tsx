@@ -61,18 +61,39 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
     <section className="timetag-settings-group" aria-label={section ? text(section) : text('title')}>
       {(section === undefined || section === 'duration') && <section className="timetag-settings-group" aria-labelledby="timetag-settings-duration-mode">
         <h5 className={styles.subheading} id="timetag-settings-duration-mode">{text('duration')}</h5>
-        <label className="timetag-settings-row timetag-settings-toggle">
-          <span>
-            {text('continuePastZero')}
-            <small>{preferences.durationAllowOverdue ? text('durationOverdue') : text('stopsAtZero')}</small>
-          </span>
-          <input
-            type="checkbox"
-            aria-label={text('continuePastZero')}
-            checked={preferences.durationAllowOverdue}
-            onChange={(event) => onChange({ ...preferences, durationAllowOverdue: event.target.checked })}
-          />
-        </label>
+        <fieldset className="timetag-settings-group" aria-labelledby="timetag-settings-after-zero">
+          <legend className={styles.subheading} id="timetag-settings-after-zero">{text('afterZero')}</legend>
+          <label className="timetag-settings-row" htmlFor="timetag-duration-stop-at-zero">
+            <span>
+              <strong id="timetag-duration-stop-at-zero-label">{text('stopAtZero')}</strong>
+              <small id="timetag-duration-stop-at-zero-help">{text('stopsAtZero')}</small>
+            </span>
+            <input
+              id="timetag-duration-stop-at-zero"
+              type="radio"
+              name="timetag-duration-after-zero"
+              checked={!preferences.durationAllowOverdue}
+              aria-labelledby="timetag-duration-stop-at-zero-label"
+              aria-describedby="timetag-duration-stop-at-zero-help"
+              onChange={() => onChange({ ...preferences, durationAllowOverdue: false })}
+            />
+          </label>
+          <label className="timetag-settings-row" htmlFor="timetag-duration-continue-counting">
+            <span>
+              <strong id="timetag-duration-continue-counting-label">{text('continueCounting')}</strong>
+              <small id="timetag-duration-continue-counting-help">{text('durationOverdue')}</small>
+            </span>
+            <input
+              id="timetag-duration-continue-counting"
+              type="radio"
+              name="timetag-duration-after-zero"
+              checked={preferences.durationAllowOverdue}
+              aria-labelledby="timetag-duration-continue-counting-label"
+              aria-describedby="timetag-duration-continue-counting-help"
+              onChange={() => onChange({ ...preferences, durationAllowOverdue: true })}
+            />
+          </label>
+        </fieldset>
       </section>}
 
       {(section === undefined || section === 'pomodoro') && <section className="timetag-settings-group" aria-labelledby="timetag-settings-pomodoro-mode">

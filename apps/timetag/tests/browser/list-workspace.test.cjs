@@ -7,10 +7,11 @@ if (!baseUrl) throw new Error('TIMETAG_E2E_URL must name an isolated local TimeT
 const origin = new URL(baseUrl);
 if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.port === '3003') throw new Error('Use an isolated loopback TimeTag server.');
 
-async function withPage(run, viewport = { width: 1280, height: 800 }) {
+async function withPage(run, viewport = { width: 1280, height: 800 }, initScript) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport, locale: 'en-US' });
   const page = await context.newPage();
+  if (initScript) await page.addInitScript(initScript);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error' && !message.text().includes('favicon.ico')) errors.push(message.text()); });
@@ -33,11 +34,66 @@ async function addTask(page, title) {
 async function pinTask(page, title) {
   const row = await addTask(page, title);
   await row.getByRole('button', { name: 'Task options', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Pin task', exact: true }).click();
-  await page.getByRole('button', { name: /^Pinned · 1$/ }).click();
+  const desktopPin = page.getByRole('menuitem', { name: 'Pin task', exact: true });
+  if (await desktopPin.isVisible()) {
+    await desktopPin.click();
+  } else {
+    const compactActions = page.getByRole('dialog', { name: 'Task actions', exact: true });
+    await compactActions.getByRole('button', { name: 'Pin task', exact: true }).click();
+  }
+  const pinnedToggle = page.getByRole('button', { name: /^Pinned · 1$/ });
+  if (await pinnedToggle.getAttribute('aria-expanded') === 'false') await pinnedToggle.click();
   const pinned = page.locator('#timetag-pinned-panel');
   await pinned.waitFor();
   return pinned;
+}
+
+async function openListsSettings(page) {
+  const directTrigger = page.getByRole('button', { name: 'Settings', exact: true });
+  if (await directTrigger.isVisible()) {
+    await directTrigger.click();
+  } else {
+    await page.getByRole('button', { name: /^(Open profile|Profile)$/ }).click();
+    const accountMenu = page.getByRole('menu', { name: 'Account', exact: true });
+    await accountMenu.waitFor({ state: 'visible' });
+    await accountMenu.getByRole('menuitem', { name: 'Settings', exact: true }).click();
+  }
+  const dialog = page.locator('section#timetag-settings-panel[aria-label="Settings"]');
+  await dialog.waitFor({ state: 'visible' });
+  const navigation = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
+  if (await navigation.isVisible())
+    await navigation.getByRole('button', { name: 'Lists', exact: true }).click();
+  else
+    await dialog.getByRole('combobox', { name: 'Settings section', exact: true }).selectOption({ label: 'Lists' });
+  return dialog;
+}
+
+async function createListFromSettings(dialog, label) {
+  const name = dialog.getByRole('textbox', { name: 'List name', exact: true });
+  await name.fill(label);
+  await dialog.getByRole('button', { name: 'Create list', exact: true }).click();
+}
+
+function workspaceRow(dialog, label) {
+  return dialog.getByRole('listitem').filter({ hasText: label });
+}
+
+function installWorkspaceFailureProbe() {
+  const workspaceKey = 'timetag-workspaces';
+  const nativeSetItem = Storage.prototype.setItem;
+  let rejectWorkspaceWrites = false;
+
+  Storage.prototype.setItem = function setItem(key, value) {
+    if (rejectWorkspaceWrites && key === workspaceKey)
+      throw new DOMException('workspace storage unavailable', 'QuotaExceededError');
+    return nativeSetItem.call(this, key, value);
+  };
+
+  window.__timetagWorkspaceFailureProbe = {
+    deny() { rejectWorkspaceWrites = true; },
+    allow() { rejectWorkspaceWrites = false; },
+    writeEntries(entries) { nativeSetItem.call(window.localStorage, workspaceKey, JSON.stringify(entries)); },
+  };
 }
 
 function paintedStyle(element) {
@@ -98,6 +154,100 @@ test('full-row workspace creation selects the new workspace and composer Options
     await page.getByRole('button', { name: 'Add task', exact: true }).click();
     await page.getByText('Studio task', { exact: true }).waitFor();
   });
+});
+
+test('Settings keeps a custom list ID through rename and rolls back durable list mutations before retrying', async () => {
+  await withPage(async page => {
+    const lists = await openListsSettings(page);
+    await createListFromSettings(lists, 'Client notes');
+    await workspaceRow(lists, 'Client notes').waitFor();
+    await lists.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    const original = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces'))
+      .find((entry) => entry.label === 'Client notes'));
+    assert.ok(original?.id, 'Settings creates a durable custom list registry entry');
+    assert.equal(await page.getByRole('tab', { name: 'Client notes', exact: true }).getAttribute('aria-selected'), 'true', 'creating through Settings selects the new list');
+    await pinTask(page, 'Client notes membership fixture');
+
+    const renameSettings = await openListsSettings(page);
+    const originalRow = workspaceRow(renameSettings, 'Client notes');
+    await originalRow.getByRole('button', { name: 'Rename list', exact: true }).click();
+    const renameInput = renameSettings.getByRole('textbox', { name: 'Rename the “Client notes” list', exact: true });
+    await renameInput.fill('Client archive');
+    await renameSettings.getByRole('button', { name: 'Save name', exact: true }).click();
+    await workspaceRow(renameSettings, 'Client archive').waitFor();
+    const collisionInput = renameSettings.getByRole('textbox', { name: 'List name', exact: true });
+    await collisionInput.fill(' work ');
+    await renameSettings.getByRole('button', { name: 'Create list', exact: true }).click();
+    await renameSettings.getByRole('alert').waitFor();
+    assert.equal(await collisionInput.getAttribute('aria-invalid'), 'true', 'an invalid create exposes its invalid state to assistive technology');
+    assert.equal(await collisionInput.getAttribute('aria-describedby'), 'timetag-workspace-create-error', 'an invalid create describes its field-level error');
+    assert.equal(await collisionInput.evaluate((element) => document.activeElement === element), true, 'an invalid create keeps focus in the field that needs correction');
+    await collisionInput.fill('  CLIENT ARCHIVE  ');
+    await renameSettings.getByRole('button', { name: 'Create list', exact: true }).click();
+    await renameSettings.getByText('A list with a similar name already exists.', { exact: true }).waitFor();
+    await renameSettings.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    const renamed = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces'))
+      .find((entry) => entry.label === 'Client archive'));
+    assert.equal(renamed?.id, original.id, 'rename changes only the label, never the custom list ID');
+    assert.equal(await page.getByRole('tab', { name: 'Client archive', exact: true }).getAttribute('aria-selected'), 'true', 'the active tab remains selected after rename');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => Boolean(document.querySelector('time.timetag-header-date')?.getAttribute('datetime')));
+    await page.getByRole('tab', { name: 'Client archive', exact: true }).click();
+    await page.getByLabel('Matching tasks', { exact: true }).getByText('Client notes membership fixture', { exact: true }).waitFor();
+    const persistedPinned = page.getByRole('button', { name: /^Pinned · 1$/ });
+    if (await persistedPinned.getAttribute('aria-expanded') === 'false') await persistedPinned.click();
+    await page.locator('#timetag-pinned-panel').getByRole('heading', { name: 'Client notes membership fixture', exact: true }).waitFor();
+
+    const failureSettings = await openListsSettings(page);
+    await page.evaluate(() => window.__timetagWorkspaceFailureProbe.deny());
+    await createListFromSettings(failureSettings, 'Retry list');
+    await failureSettings.getByText('Couldn’t save this list. Try again.', { exact: true }).waitFor();
+    assert.equal(await workspaceRow(failureSettings, 'Retry list').count(), 0, 'a failed create never adds a phantom settings row');
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces')).some((entry) => entry.label === 'Retry list')), false, 'a failed create never publishes a phantom registry entry');
+
+    await page.evaluate(() => {
+      const entries = JSON.parse(localStorage.getItem('timetag-workspaces'));
+      window.__timetagWorkspaceFailureProbe.writeEntries([...entries, { id: 'fresh-registry', label: 'Fresh registry' }]);
+      window.__timetagWorkspaceFailureProbe.allow();
+    });
+    await failureSettings.getByRole('button', { name: 'Retry', exact: true }).click();
+    await workspaceRow(failureSettings, 'Retry list').waitFor();
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces')).map((entry) => entry.label)), ['Work', 'Home', 'Client archive', 'Fresh registry', 'Retry list'], 'Retry re-reads the latest durable registry instead of overwriting another update');
+
+    const retryRow = workspaceRow(failureSettings, 'Retry list');
+    await retryRow.getByRole('button', { name: 'Rename list', exact: true }).click();
+    const retryRenameInput = failureSettings.getByRole('textbox', { name: 'Rename the “Retry list” list', exact: true });
+    await retryRenameInput.fill('client archive');
+    await failureSettings.getByRole('button', { name: 'Save name', exact: true }).click();
+    await failureSettings.getByText('A list with a similar name already exists.', { exact: true }).waitFor();
+    const renameErrorId = await retryRenameInput.getAttribute('aria-describedby');
+    assert.equal(await retryRenameInput.getAttribute('aria-invalid'), 'true', 'an invalid rename exposes its invalid state to assistive technology');
+    assert.ok(renameErrorId, 'an invalid rename points to its field-level error');
+    await failureSettings.locator(`#${renameErrorId}`).getByText('A list with a similar name already exists.', { exact: true }).waitFor();
+    assert.equal(await retryRenameInput.evaluate((element) => document.activeElement === element), true, 'an invalid rename keeps focus in the field that needs correction');
+    await retryRenameInput.fill('Retried rename');
+    await page.evaluate(() => window.__timetagWorkspaceFailureProbe.deny());
+    await failureSettings.getByRole('button', { name: 'Save name', exact: true }).click();
+    await failureSettings.getByText('Couldn’t save this list. Try again.', { exact: true }).waitFor();
+    await workspaceRow(failureSettings, 'Retry list').waitFor();
+    assert.equal(await workspaceRow(failureSettings, 'Retried rename').count(), 0, 'a failed rename retains the prior durable label');
+    await page.evaluate(() => window.__timetagWorkspaceFailureProbe.allow());
+    await failureSettings.getByRole('button', { name: 'Retry', exact: true }).click();
+    await workspaceRow(failureSettings, 'Retried rename').waitFor();
+
+    const renamedRetryRow = workspaceRow(failureSettings, 'Retried rename');
+    await page.evaluate(() => window.__timetagWorkspaceFailureProbe.deny());
+    page.once('dialog', dialog => dialog.accept());
+    await renamedRetryRow.getByRole('button', { name: /^Remove/ }).click();
+    await failureSettings.getByText('Couldn’t save this list. Try again.', { exact: true }).waitFor();
+    await workspaceRow(failureSettings, 'Retried rename').waitFor();
+    await page.evaluate(() => window.__timetagWorkspaceFailureProbe.allow());
+    await failureSettings.getByRole('button', { name: 'Retry', exact: true }).click();
+    await workspaceRow(failureSettings, 'Retried rename').waitFor({ state: 'detached' });
+  }, { width: 390, height: 740 }, installWorkspaceFailureProbe);
 });
 
 test('filter applies immediately, exposes count and close separately, while search and Pinned remain usable on a narrow viewport', async () => {
