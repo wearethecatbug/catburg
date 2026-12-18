@@ -31,7 +31,9 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
   const parsedDraft = parseLocalDateTimeInput(dateInput, inputLanguage, draft || fallbackDraft);
   const displayedInput = parsedDraft && inputLanguage !== language ? formatLocalDateTimeInput(parsedDraft, language) : dateInput;
   const isRussian = language.toLowerCase().startsWith('ru');
-  const useTextInput = isRussian || (dateInput !== '' && !parsedDraft);
+  // The app-owned calendar is the only calendar affordance here so the saved
+  // Monday/Sunday preference applies in every interface language. Manual
+  // entry remains locale-aware and validates the local instant on save.
   const calendarValue = (parsedDraft ?? draft) || fallbackDraft;
 
   useEffect(() => {
@@ -96,10 +98,9 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
           <input
             ref={inputRef}
             id={`deadline-date-${task.id}`}
-            type={useTextInput ? 'text' : 'datetime-local'}
-            step={useTextInput ? undefined : 1}
-            inputMode="numeric"
-            placeholder={isRussian ? 'ДД.ММ.ГГГГ ЧЧ:ММ:СС' : undefined}
+            type="text"
+            inputMode={isRussian ? 'numeric' : undefined}
+            placeholder={isRussian ? 'ДД.ММ.ГГГГ ЧЧ:ММ:СС' : 'YYYY-MM-DD HH:MM:SS'}
             value={displayedInput}
             onBlur={() => {
               if (!parsedDraft) return;
@@ -115,7 +116,7 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? `deadline-error-${task.id}` : undefined}
           />
-          {isRussian && <DateTimePicker
+          <DateTimePicker
             id={`deadline-calendar-${task.id}`}
             label={t('composer.chooseDateTime')}
             value={calendarValue}
@@ -130,7 +131,7 @@ export function DeadlineEditor({ task, openedTargetAt, onClose, onSave }: Deadli
             iconOnly
             weekStart={weekStart}
             labels={{ enterLocalDateTime: t('plannerText.deadlineDateTime') }}
-          />}
+          />
         </div>
       </div>
       {error && <p id={`deadline-error-${task.id}`} className={styles.error} role="alert">{error}</p>}

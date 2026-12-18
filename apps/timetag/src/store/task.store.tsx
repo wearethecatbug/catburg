@@ -111,6 +111,8 @@ function applyWorkspaceRegistryMutation(
   mutation: WorkspaceRegistryMutation,
 ): { entries: readonly WorkspaceEntry[]; createdId?: WorkspaceType } {
   if (mutation.kind === 'remove') {
+    const target = entries.find((entry) => entry.id === mutation.id);
+    if (!target || target.label !== mutation.expectedLabel) throw new WorkspaceRegistryMutationError('storage');
     return { entries: entries.filter((entry) => entry.id !== mutation.id) };
   }
 
@@ -129,11 +131,13 @@ function applyWorkspaceRegistryMutation(
 
   if (mutation.kind === 'rename') {
     if (isBuiltInWorkspaceId(mutation.id)) throw new WorkspaceRegistryMutationError('built-in');
-    if (!entries.some((entry) => entry.id === mutation.id)) throw new WorkspaceRegistryMutationError('storage');
+    const target = entries.find((entry) => entry.id === mutation.id);
+    if (!target || target.label !== mutation.expectedLabel) throw new WorkspaceRegistryMutationError('storage');
     return { entries: entries.map((entry) => entry.id === mutation.id ? { ...entry, label } : entry) };
   }
 
   const id = createWorkspaceId(label, generateId);
+  if (id === 'all') throw new WorkspaceRegistryMutationError('reserved');
   if (entries.some((entry) => entry.id === id)) throw new WorkspaceRegistryMutationError('duplicate');
   return { entries: [...entries, { id, label }], createdId: id };
 }
@@ -1361,8 +1365,8 @@ interface TaskContextValue {
 
 export type WorkspaceRegistryMutation =
   | { kind: 'create'; label: string; reservedLabels: readonly string[] }
-  | { kind: 'rename'; id: WorkspaceType; label: string; reservedLabels: readonly string[] }
-  | { kind: 'remove'; id: WorkspaceType };
+  | { kind: 'rename'; id: WorkspaceType; expectedLabel: string; label: string; reservedLabels: readonly string[] }
+  | { kind: 'remove'; id: WorkspaceType; expectedLabel: string };
 
 export type WorkspaceRegistryMutationResult =
   | { ok: true; entries: readonly WorkspaceEntry[]; createdId?: WorkspaceType }

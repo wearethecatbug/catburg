@@ -324,9 +324,12 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
 
   const requestVerification = async () => {
     const submittedEmail = mode === 'register' ? email.trim() : '';
-    const signedInResend = accountState.kind === 'ready'
+    const signedInAccount = accountState.kind === 'ready'
       && !accountState.account.emailVerified
-      && accountState.capabilities.passwordReset;
+      && accountState.capabilities.passwordReset
+      ? accountState.account
+      : null;
+    const signedInResend = signedInAccount !== null;
     if (registrationOutcome && !signedInResend) return;
     if ((!submittedEmail && !signedInResend) || pendingAction) return;
     const requestVersion = ++requestVersionRef.current;
@@ -335,8 +338,14 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     setPendingAction('resend');
     setNotice(null);
     try {
-      const response = await fetch('/api/account/verification/request', signedInResend
-        ? { method: 'POST', cache: 'no-store', signal: controller.signal }
+      const response = await fetch('/api/account/verification/request', signedInAccount
+        ? {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify({ expectedAccountId: signedInAccount.id }),
+          signal: controller.signal,
+        }
         : {
           method: 'POST',
           headers: { 'content-type': 'application/json' },

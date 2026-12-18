@@ -53,6 +53,124 @@ async function applyVerification(oobCode) {
   assert.equal(response.status, 200, 'the emulator accepts the generated verification code');
 }
 
+function firebaseIdToken({ projectId, accountId, nowMilliseconds }) {
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const nowSeconds = Math.floor(nowMilliseconds / 1000);
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({
+    aud: projectId,
+    iss: `https://securetoken.google.com/${projectId}`,
+    sub: accountId,
+    user_id: accountId,
+    auth_time: nowSeconds,
+    exp: nowSeconds + 1800,
+  })}.signature`;
+}
+
+test('Firebase Dev HTTP adapter retains a bounded legacy label and only resends for the confirmed account', async () => {
+  const authOrigin = 'http://127.0.0.1:43197';
+  const authProjectId = 'timetag-contract';
+  const accountId = 'firebase-existing-account';
+  const timestamp = Date.now();
+  const email = 'existing@example.test';
+  const providerDisplayName = ` ${'A'.repeat(79)}😀 legacy provider value `;
+  const expectedDisplayName = `${'A'.repeat(79)}😀`;
+  const idToken = firebaseIdToken({ projectId: authProjectId, accountId, nowMilliseconds: timestamp });
+  const originalFetch = globalThis.fetch;
+  const originalEnvironment = {};
+  const environmentKeys = [
+    'TIMETAG_AUTH_PROVIDER',
+    'TIMETAG_AUTH_ORIGIN',
+    'TIMETAG_AUTH_DATA_DIR',
+    'TIMETAG_FIREBASE_PROJECT_ID',
+    'TIMETAG_FIREBASE_WEB_API_KEY',
+    'FIREBASE_AUTH_EMULATOR_HOST',
+  ];
+  for (const key of environmentKeys) originalEnvironment[key] = process.env[key];
+
+  let verificationDeliveries = 0;
+  globalThis.fetch = async (input, init) => {
+    const operation = new URL(String(input)).pathname.split('/').at(-1);
+    const payload = JSON.parse(init.body);
+    if (operation === 'accounts:signInWithPassword') {
+      assert.deepEqual(payload, { email, password: 'provider-valid', returnSecureToken: true }, 'the normal existing-account login reaches Firebase with the normalized credentials');
+      return new Response(JSON.stringify({ idToken }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (operation === 'accounts:lookup') {
+      assert.deepEqual(payload, { idToken }, 'all account observations use the authenticated Firebase token');
+      return new Response(JSON.stringify({ users: [{
+        localId: accountId,
+        email,
+        emailVerified: false,
+        displayName: providerDisplayName,
+        createdAt: String(timestamp - 10_000),
+        passwordUpdatedAt: String(timestamp - 10_000),
+      }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (operation === 'accounts:sendOobCode') {
+      assert.deepEqual(payload, { requestType: 'VERIFY_EMAIL', idToken }, 'only the authenticated account can request its verification email');
+      verificationDeliveries += 1;
+      return new Response(JSON.stringify({ email }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    assert.fail(`unexpected mocked Firebase operation: ${operation}`);
+  };
+
+  Object.assign(process.env, {
+    TIMETAG_AUTH_PROVIDER: 'firebase-dev',
+    TIMETAG_AUTH_ORIGIN: authOrigin,
+    TIMETAG_FIREBASE_PROJECT_ID: authProjectId,
+    TIMETAG_FIREBASE_WEB_API_KEY: 'test-web-api-key',
+  });
+  delete process.env.TIMETAG_AUTH_DATA_DIR;
+  delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+
+  const { handleAccountRequest, closeCachedAuthService } = require('../backend/auth/http.cjs');
+  const request = async (route, payload, cookie) => {
+    const headers = { host: new URL(authOrigin).host };
+    if (payload !== undefined) {
+      headers.origin = authOrigin;
+      headers['content-type'] = 'application/json';
+    }
+    if (cookie) headers.cookie = cookie;
+    const response = await handleAccountRequest(new Request(`${authOrigin}${route}`, {
+      method: payload === undefined ? 'GET' : 'POST',
+      headers,
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    }));
+    const text = response.status === 204 ? '' : await response.text();
+    return { status: response.status, json: text ? JSON.parse(text) : null, cookie: response.headers.get('set-cookie') };
+  };
+
+  try {
+    closeCachedAuthService();
+    const login = await request('/api/account/login', { email, password: 'provider-valid' });
+    assert.equal(login.status, 204, 'a pre-existing Firebase account can start a TimeTag session');
+    expectedCookie(login.cookie);
+
+    const current = await request('/api/account/current', undefined, login.cookie);
+    assert.equal(current.status, 200);
+    assert.equal(current.json.account.id, accountId);
+    assert.equal(current.json.account.name, expectedDisplayName, 'a legacy provider display name is safely trimmed to the public 80-code-point limit instead of rejecting login');
+    assert.equal(Array.from(current.json.account.name).length, 80, 'the public account label has a stable bounded length');
+
+    const absentSubject = await request('/api/account/verification/request', {}, login.cookie);
+    const staleSubject = await request('/api/account/verification/request', { expectedAccountId: 'firebase-old-account' }, login.cookie);
+    assert.deepEqual({ status: absentSubject.status, json: absentSubject.json, cookie: absentSubject.cookie }, { status: 401, json: { error: 'unauthenticated' }, cookie: null }, 'a resend without a current UI subject is rejected without modifying the browser cookie');
+    assert.deepEqual({ status: staleSubject.status, json: staleSubject.json, cookie: staleSubject.cookie }, { status: 401, json: { error: 'unauthenticated' }, cookie: null }, 'a resend for an older account is rejected without modifying the browser cookie');
+    assert.equal(verificationDeliveries, 0, 'unconfirmed subjects never dispatch a Firebase verification email');
+
+    const confirmedSubject = await request('/api/account/verification/request', { expectedAccountId: accountId }, login.cookie);
+    assert.deepEqual({ status: confirmedSubject.status, json: confirmedSubject.json }, { status: 202, json: { state: 'accepted' } }, 'the current account may request its own pending verification email');
+    assert.equal(verificationDeliveries, 1, 'the matched current subject dispatches exactly one Firebase verification email');
+  } finally {
+    closeCachedAuthService();
+    globalThis.fetch = originalFetch;
+    for (const key of environmentKeys) {
+      if (originalEnvironment[key] === undefined) delete process.env[key];
+      else process.env[key] = originalEnvironment[key];
+    }
+  }
+});
+
 if (!enabled) {
   test.skip('Firebase Dev account contract requires explicit isolated-emulator opt-in', () => {});
 } else {
@@ -136,12 +254,12 @@ if (!enabled) {
       assert.equal(stale.status, 200);
       assert.equal(stale.json.account, null, 'an unknown Firebase session never selects an account');
       assert.equal(Object.prototype.hasOwnProperty.call(stale.json, 'clear'), false, 'the public body does not expose a private session-store outcome');
-      assert.match(stale.cookie ?? '', /^timetag_firebase_dev_session=;/, 'an unknown Firebase session clears the browser cookie after a restart or stale fixture');
+      assert.equal(stale.cookie, null, 'an unknown Firebase session does not delete a newer Firebase cookie through a delayed response');
 
       const anonymousResend = await request('/api/account/verification/request', {});
       assert.equal(anonymousResend.status, 401, 'verification resend requires the owned cloud session');
       const beforeResend = await fetchOobCodes(email);
-      const resend = await request('/api/account/verification/request', { email: unknown }, registered.cookie);
+      const resend = await request('/api/account/verification/request', { expectedAccountId: pending.json.account.id }, registered.cookie);
       assert.equal(resend.status, 202, 'resend succeeds for the signed-in pending identity only');
       const afterResend = await fetchOobCodes(email);
       assert.ok(afterResend.length > beforeResend.length, 'resend creates an emulator verification action for the session identity');
@@ -177,10 +295,12 @@ if (!enabled) {
       const expired = await request('/api/account/current', undefined, registered.cookie);
       assert.equal(expired.status, 200);
       assert.equal(expired.json.account, null, 'a reset invalidates the prior Firebase app session');
-      assert.match(expired.cookie ?? '', /^timetag_firebase_dev_session=;/, 'invalid provider state clears the opaque app cookie');
+      assert.equal(expired.cookie, null, 'invalid provider state does not delete a newer Firebase cookie through a delayed response');
 
+      const waitForFreshAuthSecond = Math.min(1100, 1000 - (Date.now() % 1000) + 25);
+      await new Promise((resolve) => setTimeout(resolve, waitForFreshAuthSecond));
       const relogin = await request('/api/account/login', { email, password: newPassword });
-      assert.equal(relogin.status, 204, 'a provider-reset 9-character password authorizes a fresh opaque app session');
+      assert.equal(relogin.status, 204, 'a provider-reset 9-character password authorizes a fresh opaque app session after Firebase auth_time advances');
       expectedCookie(relogin.cookie);
       const wrongPassword = await request('/api/account/login', { email, password });
       const missingAccount = await request('/api/account/login', { email: unknown, password });
@@ -208,12 +328,13 @@ if (!enabled) {
         closeCachedAuthService();
         const faultSession = await request('/api/account/login', { email: pendingFaultEmail, password: pendingFaultPassword });
         assert.equal(faultSession.status, 204, 'the fault fixture creates a new service through the public account route');
-        const quota = await request('/api/account/verification/request', {}, faultSession.cookie);
+        const faultCurrent = await request('/api/account/current', undefined, faultSession.cookie);
+        const quota = await request('/api/account/verification/request', { expectedAccountId: faultCurrent.json.account.id }, faultSession.cookie);
         assert.equal(quota.status, 429, 'Firebase quota failure maps to a recoverable rate limit without an upstream body');
         assert.equal(containsForbiddenValue(quota.json, [email, password, newPassword]), false);
 
         sendFault = 'outage';
-        const unavailable = await request('/api/account/verification/request', {}, faultSession.cookie);
+        const unavailable = await request('/api/account/verification/request', { expectedAccountId: faultCurrent.json.account.id }, faultSession.cookie);
         assert.equal(unavailable.status, 503, 'Firebase transport outage maps to unavailable without leaking a transport error');
         assert.equal(containsForbiddenValue(unavailable.json, [email, password, newPassword]), false);
       } finally {

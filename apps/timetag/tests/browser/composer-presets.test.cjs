@@ -53,6 +53,14 @@ async function firstSvgPathData(locator) {
   return locator.locator('svg[aria-hidden="true"]').first().locator('path').evaluateAll((paths) => paths.map((path) => path.getAttribute('d')));
 }
 
+async function readDownloadedJson(download) {
+  const stream = await download.createReadStream();
+  assert.ok(stream, 'the browser download exposes a readable portable-backup stream');
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
 test('composer mode glyphs stay visible on the selected trigger and preset actions keep their distinct arrows', async () => {
   await withPage(async (page) => {
     const title = page.getByRole('textbox', { name: 'Add task', exact: true });
@@ -257,6 +265,103 @@ test('the saved first weekday shifts calendar headers, leading cells, and Home/E
       assert.match(await manual.inputValue(), /08:07:06$/, 'weekday navigation changes only the calendar day and retains the explicit deadline clock');
     }, { preferences: { 'timetag-week-start': weekStart }, clockTime: '2025-12-15T10:00:00.000Z' });
   }
+});
+
+test('English existing-deadline editor applies the saved first weekday without changing an explicit wall-clock time', async () => {
+  for (const [weekStart, expectedWeekdays, expectedHome, expectedEnd] of [
+    ['monday', ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], '2026-01-05', '2026-01-11'],
+    ['sunday', ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], '2026-01-04', '2026-01-10'],
+  ]) {
+    await withPage(async (page) => {
+      const title = `Existing ${weekStart} deadline`;
+      await chooseMode(page, 'Deadline');
+      await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
+      await page.getByRole('button', { name: 'Add task', exact: true }).click();
+      const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+      await row.waitFor();
+      await row.getByRole('button', { name: 'Task options', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+
+      const editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+      const outerManual = editor.getByRole('textbox').first();
+      await outerManual.fill('2026-01-08T08:07:06');
+      await editor.getByRole('button', { name: 'Choose date and time', exact: true }).click();
+      const picker = page.getByRole('dialog', { name: 'Choose date and time', exact: true });
+      const calendar = picker.getByRole('grid');
+      await page.waitForFunction((element) => /january.*2026/i.test(element.getAttribute('aria-label') ?? ''), await calendar.elementHandle());
+
+      assert.deepEqual(await calendar.locator('xpath=preceding-sibling::*[1]').locator('span').allTextContents(), expectedWeekdays, `${weekStart} preference reaches the English existing-deadline calendar`);
+      const selected = calendar.getByRole('gridcell', { name: '8', exact: true });
+      await selected.focus();
+      await selected.press('Home');
+      await page.waitForFunction((date) => document.activeElement?.getAttribute('data-date') === date, expectedHome);
+      assert.equal(await page.locator(':focus').getAttribute('data-date'), expectedHome, `Home honors ${weekStart} for an existing deadline`);
+      await page.locator(':focus').press('End');
+      await page.waitForFunction((date) => document.activeElement?.getAttribute('data-date') === date, expectedEnd);
+      assert.equal(await page.locator(':focus').getAttribute('data-date'), expectedEnd, `End honors ${weekStart} for an existing deadline`);
+      await picker.getByRole('button', { name: 'Apply', exact: true }).click();
+
+      assert.equal(await outerManual.inputValue(), `${expectedEnd}T08:07:06`, 'calendar selection retains the manually entered local clock and seconds');
+      await editor.getByRole('button', { name: 'Save', exact: true }).click();
+      await editor.waitFor({ state: 'hidden' });
+    }, { preferences: { 'timetag-week-start': weekStart }, clockTime: '2025-12-15T10:00:00.000Z' });
+  }
+});
+
+test('a rejected first-weekday change restores its durable value, leaves its error visible through another preference save, and permits a backup without reload', async () => {
+  await withPage(async (page) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.locator('section#timetag-settings-panel[aria-label="Settings"]');
+    await settings.waitFor({ state: 'visible' });
+    const navigation = settings.getByRole('navigation', { name: 'Settings sections', exact: true });
+    if (await navigation.isVisible()) await navigation.getByRole('button', { name: 'General', exact: true }).click();
+
+    const weekStart = settings.getByRole('combobox', { name: 'Start week on', exact: true });
+    await page.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function setItemWithWeekStartFailure(key, value) {
+        if (key === 'timetag-week-start' || key.endsWith(':timetag-week-start')) throw new Error('forced first-weekday storage failure');
+        return original.call(this, key, value);
+      };
+      window.__timetagRegionalPreferenceProbe = { restore() { Storage.prototype.setItem = original; } };
+    });
+    await weekStart.selectOption('sunday');
+    const saveError = settings.getByRole('status').filter({ hasText: 'Your preference could not be saved.' });
+    await saveError.waitFor({ state: 'visible' });
+    assert.equal(await weekStart.inputValue(), 'monday', 'the failed visible weekday selection reverts to the durable Monday value');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-week-start')), 'monday', 'the failed raw weekday write leaves the durable value intact');
+
+    const peer = await page.context().newPage();
+    try {
+      await peer.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      await peer.getByRole('button', { name: 'Settings', exact: true }).click();
+      const peerSettings = peer.locator('section#timetag-settings-panel[aria-label="Settings"]');
+      await peerSettings.waitFor({ state: 'visible' });
+      const peerNavigation = peerSettings.getByRole('navigation', { name: 'Settings sections', exact: true });
+      if (await peerNavigation.isVisible()) await peerNavigation.getByRole('button', { name: 'Timers', exact: true }).click();
+      await peerSettings.getByRole('tab', { name: 'Behavior', exact: true }).click();
+      await peerSettings.getByRole('tabpanel', { name: 'Behavior', exact: true }).waitFor({ state: 'visible' });
+      await peerSettings.getByRole('combobox', { name: 'New task mode', exact: true }).selectOption('deadline');
+      await peer.waitForFunction(() => {
+        const generation = localStorage.getItem('timetag-planner-active-generation');
+        const key = generation ? `timetag-planner:${generation}:timetag-new-task-default-mode` : 'timetag-new-task-default-mode';
+        return localStorage.getItem(key) === 'deadline';
+      });
+      await saveError.waitFor({ state: 'visible' });
+      assert.equal(await saveError.isVisible(), true, 'a durable preference change from another live instance does not dismiss the failed weekday warning');
+    } finally {
+      await peer.close();
+    }
+
+    if (await navigation.isVisible()) await navigation.getByRole('button', { name: 'Data & backup', exact: true }).click();
+    const download = page.waitForEvent('download');
+    await settings.getByRole('button', { name: 'Download TimeTag backup (.json)', exact: true }).click();
+    const backup = await readDownloadedJson(await download);
+    assert.equal(backup.planner.preferences['timetag-week-start'], 'monday', 'the portable backup uses the durable restored weekday value');
+    assert.equal(backup.planner.preferences['timetag-new-task-default-mode'], 'deadline', 'the portable backup also includes the later durable preference without a reload');
+    await page.evaluate(() => window.__timetagRegionalPreferenceProbe.restore());
+  }, { preferences: { 'timetag-week-start': 'monday' } });
 });
 
 test('Pomodoro is compact until Custom, Cancel does not alter the task, Apply commits phases, and Manage returns to the preset launcher', async () => {
@@ -479,6 +584,11 @@ test('changing New task mode preserves a live manual composer draft and only app
     const settings = await openTimerBehaviorSettings(page);
     const newTaskMode = settings.getByRole('combobox', { name: 'New task mode', exact: true });
     await newTaskMode.selectOption('deadline');
+    await page.waitForFunction(() => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const key = generation ? `timetag-planner:${generation}:timetag-new-task-default-mode` : 'timetag-new-task-default-mode';
+      return localStorage.getItem(key) === 'deadline';
+    });
     assert.equal(await newTaskMode.inputValue(), 'deadline', 'Behavior exposes the selected persisted mode through its accessible selector');
     await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
 

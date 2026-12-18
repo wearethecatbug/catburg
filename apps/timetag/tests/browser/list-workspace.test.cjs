@@ -236,18 +236,69 @@ test('Settings keeps a custom list ID through rename and rolls back durable list
     assert.equal(await workspaceRow(failureSettings, 'Retried rename').count(), 0, 'a failed rename retains the prior durable label');
     await page.evaluate(() => window.__timetagWorkspaceFailureProbe.allow());
     await failureSettings.getByRole('button', { name: 'Retry', exact: true }).click();
+    const freshRenameInput = failureSettings.getByRole('textbox', { name: 'Rename the “Retry list” list', exact: true });
+    await freshRenameInput.waitFor();
+    assert.equal(await freshRenameInput.inputValue(), 'Retry list', 'Retry reopens rename from the current durable label instead of replaying a stale proposal');
+    await freshRenameInput.fill('Retried rename');
+    await failureSettings.getByRole('button', { name: 'Save name', exact: true }).click();
     await workspaceRow(failureSettings, 'Retried rename').waitFor();
 
+    const retryId = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces'))
+      .find((entry) => entry.label === 'Retried rename').id);
     const renamedRetryRow = workspaceRow(failureSettings, 'Retried rename');
+    await renamedRetryRow.getByRole('button', { name: 'Rename list', exact: true }).click();
+    const staleRenameInput = failureSettings.getByRole('textbox', { name: 'Rename the “Retried rename” list', exact: true });
+    await staleRenameInput.fill('Stale overwrite');
+    await page.evaluate((id) => {
+      const entries = JSON.parse(localStorage.getItem('timetag-workspaces'));
+      window.__timetagWorkspaceFailureProbe.writeEntries(entries.map((entry) => entry.id === id ? { ...entry, label: 'Peer replacement' } : entry));
+    }, retryId);
+    await failureSettings.getByRole('button', { name: 'Save name', exact: true }).click();
+    await failureSettings.getByText('Couldn’t save this list. Try again.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate((id) => JSON.parse(localStorage.getItem('timetag-workspaces'))
+      .find((entry) => entry.id === id).label, retryId), 'Peer replacement', 'a same-ID peer replacement is never overwritten by a stale rename target');
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces'))
+      .some((entry) => entry.label === 'Stale overwrite')), false, 'a stale rename target fails closed without a durable write');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => Boolean(document.querySelector('time.timetag-header-date')?.getAttribute('datetime')));
+    const refreshedSettings = await openListsSettings(page);
+    const peerReplacementRow = workspaceRow(refreshedSettings, 'Peer replacement');
+    await peerReplacementRow.waitFor();
     await page.evaluate(() => window.__timetagWorkspaceFailureProbe.deny());
     page.once('dialog', dialog => dialog.accept());
-    await renamedRetryRow.getByRole('button', { name: /^Remove/ }).click();
-    await failureSettings.getByText('Couldn’t save this list. Try again.', { exact: true }).waitFor();
-    await workspaceRow(failureSettings, 'Retried rename').waitFor();
+    await peerReplacementRow.getByRole('button', { name: /^Remove/ }).click();
+    await refreshedSettings.getByText('Couldn’t save this list. Try again.', { exact: true }).waitFor();
+    await workspaceRow(refreshedSettings, 'Peer replacement').waitFor();
     await page.evaluate(() => window.__timetagWorkspaceFailureProbe.allow());
-    await failureSettings.getByRole('button', { name: 'Retry', exact: true }).click();
-    await workspaceRow(failureSettings, 'Retried rename').waitFor({ state: 'detached' });
+    page.once('dialog', dialog => dialog.accept());
+    await refreshedSettings.getByRole('button', { name: 'Retry', exact: true }).click();
+    await workspaceRow(refreshedSettings, 'Peer replacement').waitFor({ state: 'detached' });
   }, { width: 390, height: 740 }, installWorkspaceFailureProbe);
+});
+
+test('Settings rejects labels that normalize to the synthetic All list and permits a corrected custom list', async () => {
+  await withPage(async page => {
+    await page.getByRole('tab', { name: 'Work', exact: true }).click();
+    const lists = await openListsSettings(page);
+    const name = lists.getByRole('textbox', { name: 'List name', exact: true });
+
+    await createListFromSettings(lists, 'All!');
+    await lists.getByText('“All” is used for the tab that shows every task.', { exact: true }).waitFor();
+    assert.equal(await name.getAttribute('aria-invalid'), 'true', 'a label that normalizes to All exposes the existing localized validation state');
+    assert.equal(await name.evaluate((element) => document.activeElement === element), true, 'the rejected synthetic All label keeps focus in the correction field');
+    assert.equal(await workspaceRow(lists, 'All!').count(), 0, 'the rejected synthetic All label never creates a settings row');
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces') ?? '[]').some((entry) => entry.id === 'all' || entry.label === 'All!')), false, 'the rejected synthetic All label never persists an aggregate registry entry');
+    await lists.getByRole('button', { name: 'Close settings', exact: true }).click();
+    assert.equal(await page.getByRole('tab', { name: 'Work', exact: true }).getAttribute('aria-selected'), 'true', 'rejecting the synthetic All identifier retains the prior selected list');
+
+    const retryLists = await openListsSettings(page);
+    await createListFromSettings(retryLists, 'Focus lane');
+    await workspaceRow(retryLists, 'Focus lane').waitFor();
+    await retryLists.getByRole('button', { name: 'Close settings', exact: true }).click();
+    assert.equal(await page.getByRole('tab', { name: 'Focus lane', exact: true }).getAttribute('aria-selected'), 'true', 'a valid corrected list still creates and selects normally after reserved-name validation');
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces')).some((entry) => entry.label === 'Focus lane' && entry.id !== 'all')), true, 'the corrected custom list persists with a non-aggregate identifier');
+  });
 });
 
 test('filter applies immediately, exposes count and close separately, while search and Pinned remain usable on a narrow viewport', async () => {

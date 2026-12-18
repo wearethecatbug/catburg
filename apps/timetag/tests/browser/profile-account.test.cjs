@@ -633,10 +633,10 @@ test('Profile keeps compact underlined tabs and divided ready rows contained at 
     const emailRow = panel.locator('p').filter({ hasText: `Email: ${fixture.email}` });
     const statusRow = panel.locator('p').filter({ hasText: 'Email verified' });
 
-    assert.equal(await emailRow.count(), 1, 'the email is rendered in one ready-row paragraph');
-    assert.equal(await statusRow.count(), 1, 'verification is rendered in one ready-row paragraph');
     await assert.doesNotReject(emailRow.waitFor());
     await assert.doesNotReject(statusRow.waitFor());
+    assert.equal(await emailRow.count(), 1, 'the email is rendered in one ready-row paragraph');
+    assert.equal(await statusRow.count(), 1, 'verification is rendered in one ready-row paragraph');
     const narrowLayout = await page.evaluate(() => {
       const scope = document.querySelector('#timetag-settings-panel');
       const tablist = document.querySelector('[role="tablist"][aria-label="Profile"]');

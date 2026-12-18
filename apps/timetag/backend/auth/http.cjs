@@ -105,8 +105,13 @@ async function handleAccountRequest(request) {
     }
     if (request.method === 'POST' && action === '/verification/request') {
       if (!firebaseDev) return json(202, service.requestVerification(await body(request) ?? {}));
-      const result = await service.requestVerification(readCookie(request, sessionName));
-      if (result.state === 'unauthenticated') return json(401, { error: 'unauthenticated' }, result.clearSession ? { 'set-cookie': sessionCookie('', service.origin, sessionName, 0) } : {});
+      const payload = await body(request) ?? {};
+      const result = await service.requestVerification(readCookie(request, sessionName), payload.expectedAccountId);
+      // Do not let a delayed invalid-session response delete a newer session
+      // cookie that a different request has already established. The provider
+      // token is still removed by the service and later login converges the
+      // browser cookie normally.
+      if (result.state === 'unauthenticated') return json(401, { error: 'unauthenticated' });
       if (result.state === 'quota') return json(429, { error: 'rate-limited' });
       if (result.state === 'verification-unavailable') return json(503, { error: 'auth-unavailable' });
       return json(202, { state: 'accepted' });
@@ -138,7 +143,9 @@ async function handleAccountRequest(request) {
     if (request.method === 'GET' && action === '/current') {
       const result = await service.current(readCookie(request, sessionName));
       const { clearSession, ...response } = result;
-      return json(200, response, clearSession ? { 'set-cookie': sessionCookie('', service.origin, sessionName, 0) } : {});
+      // Firebase's fixed cookie name means an old response cannot safely
+      // delete it: the browser might already hold a newer opaque session.
+      return json(200, response);
     }
     return json(405, { error: 'method-not-allowed' }, { allow: 'GET, POST' });
   } catch (error) {

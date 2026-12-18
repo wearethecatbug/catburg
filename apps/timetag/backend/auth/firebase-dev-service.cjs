@@ -1,5 +1,5 @@
 const crypto = require('node:crypto');
-const { AuthUnavailableError, normalizeDisplayName, normalizeEmail, parseOrigin, validPassword } = require('./service.cjs');
+const { AuthUnavailableError, normalizeEmail, parseOrigin, validPassword } = require('./service.cjs');
 
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8 * 1000;
@@ -61,6 +61,15 @@ function validFirebasePassword(value) {
   return typeof value === 'string' && value.length >= 6 && value.length <= 256;
 }
 
+function safePublicDisplayName(value) {
+  if (typeof value !== 'string') return undefined;
+  // Firebase data may predate TimeTag's current input limit. It is display
+  // data from the identity provider, not new TimeTag input, so retain a
+  // bounded, well-formed label instead of rejecting an otherwise valid login.
+  const name = Array.from(value.trim()).slice(0, 80).join('').trim();
+  return name || undefined;
+}
+
 function createFirebaseDevAuthService({ origin, projectId, webApiKey, emulatorOrigin = null, now = () => Date.now(), random = () => crypto.randomBytes(32).toString('base64url'), fetchImpl = fetch } = {}) {
   const config = parseConfiguration({
     TIMETAG_AUTH_ORIGIN: origin,
@@ -95,13 +104,25 @@ function createFirebaseDevAuthService({ origin, projectId, webApiKey, emulatorOr
     const claims = decodeTokenClaims(idToken);
     const timestampSeconds = Math.floor(now() / 1000);
     if (!user || typeof user.localId !== 'string' || !claims || claims.aud !== config.projectId || claims.iss !== `https://securetoken.google.com/${config.projectId}` || claims.sub !== user.localId || claims.user_id !== user.localId || !Number.isFinite(claims.exp) || claims.exp <= timestampSeconds || !Number.isFinite(claims.auth_time) || claims.auth_time > timestampSeconds + 60) throw new FirebaseRequestError('INVALID_ID_TOKEN');
+    const createdAt = Number(user.createdAt);
+    const passwordUpdatedAt = Number(user.passwordUpdatedAt);
+    // auth_time is only second-granular, whereas Firebase returns password
+    // updates in milliseconds. Once a password has changed after creation,
+    // equality is ambiguous, so accept only an authentication known to be
+    // strictly later. Initial account setup is not a password change.
+    const passwordChangedAt = Number.isFinite(createdAt) && Number.isFinite(passwordUpdatedAt) && passwordUpdatedAt > createdAt
+      ? passwordUpdatedAt
+      : undefined;
     const validSince = Number(user.validSince);
+    // Preserve Firebase's provider-wide lower bound even when older/incomplete
+    // metadata cannot prove whether passwordUpdatedAt reflects initial setup.
     if (Number.isFinite(validSince) && claims.auth_time < validSince) throw new FirebaseRequestError('TOKEN_EXPIRED');
+    if (passwordChangedAt !== undefined && ((Number.isFinite(validSince) && claims.auth_time <= validSince) || claims.auth_time * 1000 <= passwordChangedAt)) {
+      throw new FirebaseRequestError('TOKEN_EXPIRED');
+    }
     const email = normalizeEmail(user.email);
     if (!email) throw new FirebaseRequestError('INVALID_ID_TOKEN');
-    const name = user.displayName === undefined || user.displayName === '' || user.displayName === null ? undefined : normalizeDisplayName(user.displayName);
-    if (user.displayName !== undefined && user.displayName !== '' && user.displayName !== null && name === undefined) throw new FirebaseRequestError('INVALID_ID_TOKEN');
-    const passwordUpdatedAt = Number(user.passwordUpdatedAt);
+    const name = safePublicDisplayName(user.displayName);
     return { id: user.localId, email, emailVerified: user.emailVerified === true, ...(name ? { name } : {}), ...(Number.isFinite(passwordUpdatedAt) ? { passwordUpdatedAt } : {}), expiresAt: claims.exp * 1000 };
   }
 
@@ -130,7 +151,7 @@ function createFirebaseDevAuthService({ origin, projectId, webApiKey, emulatorOr
     }
     try {
       const account = await accountFor(session.idToken);
-      if (Number.isFinite(session.passwordUpdatedAt) && Number.isFinite(account.passwordUpdatedAt) && session.passwordUpdatedAt !== account.passwordUpdatedAt) {
+      if (session.passwordUpdatedAt !== account.passwordUpdatedAt) {
         sessions.delete(token);
         return { account: null, capabilities: { passwordReset: true }, clearSession: true };
       }
@@ -188,7 +209,7 @@ function createFirebaseDevAuthService({ origin, projectId, webApiKey, emulatorOr
     }
   }
 
-  async function requestVerification(token) {
+  async function requestVerification(token, expectedAccountId) {
     const session = typeof token === 'string' ? sessions.get(token) : null;
     if (!session || session.expiresAt <= now()) {
       if (session) sessions.delete(token);
@@ -196,10 +217,11 @@ function createFirebaseDevAuthService({ origin, projectId, webApiKey, emulatorOr
     }
     try {
       const account = await accountFor(session.idToken);
-      if (Number.isFinite(session.passwordUpdatedAt) && Number.isFinite(account.passwordUpdatedAt) && session.passwordUpdatedAt !== account.passwordUpdatedAt) {
+      if (session.passwordUpdatedAt !== account.passwordUpdatedAt) {
         sessions.delete(token);
         return { state: 'unauthenticated', clearSession: true };
       }
+      if (typeof expectedAccountId !== 'string' || expectedAccountId !== account.id) return { state: 'unauthenticated' };
       if (account.emailVerified) return { state: 'verification-request-accepted' };
       return await sendVerification(session.idToken);
     } catch (error) {

@@ -257,7 +257,7 @@ test('Firebase registration enters pending account state and resend binds to the
     await resend.click();
     await assert.doesNotReject(settings.getByRole('status').last().waitFor());
     assert.equal(resendPayloads.length, 1, 'pending Firebase account sends one explicit resend request');
-    assert.ok(resendPayloads[0] === null || (typeof resendPayloads[0] === 'object' && Object.keys(resendPayloads[0]).length === 0), 'resend never posts an email, password, or target account identifier');
+    assert.deepEqual(resendPayloads[0], { expectedAccountId: unverifiedAccount.id }, 'signed-in resend names only the active account that the server must confirm from its session');
   });
 });
 

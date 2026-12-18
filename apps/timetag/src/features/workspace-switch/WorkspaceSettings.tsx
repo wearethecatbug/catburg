@@ -18,6 +18,7 @@ export function WorkspaceSettings() {
   const [newLabel, setNewLabel] = useState('');
   const [renameId, setRenameId] = useState<WorkspaceType | null>(null);
   const [renameLabel, setRenameLabel] = useState('');
+  const [renameExpectedLabel, setRenameExpectedLabel] = useState('');
   const [pendingMutation, setPendingMutation] = useState<WorkspaceRegistryMutation | null>(null);
   const [failedMutation, setFailedMutation] = useState<WorkspaceRegistryMutation | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -71,8 +72,14 @@ export function WorkspaceSettings() {
     setPendingMutation(null);
     if (!result.ok) {
       setError(errorFor(result.reason));
-      setErrorTarget(mutation.kind === 'create' ? 'create' : mutation.kind === 'rename' ? { kind: 'rename', id: mutation.id } : 'remove');
+      const rearmDestructiveMutation = mutation.kind !== 'create' && result.reason === 'storage';
+      setErrorTarget(rearmDestructiveMutation ? null : mutation.kind === 'create' ? 'create' : mutation.kind === 'rename' ? { kind: 'rename', id: mutation.id } : 'remove');
       if (result.reason === 'storage') setFailedMutation(mutation);
+      if (mutation.kind === 'rename' && rearmDestructiveMutation) {
+        setRenameId(null);
+        setRenameLabel('');
+        setRenameExpectedLabel('');
+      }
       focusValidationError(mutation, result.reason);
       return;
     }
@@ -82,6 +89,7 @@ export function WorkspaceSettings() {
   const beginRename = useCallback((id: WorkspaceType, label: string) => {
     setRenameId(id);
     setRenameLabel(label);
+    setRenameExpectedLabel(label);
     setError(null);
     setErrorTarget(null);
     setFailedMutation(null);
@@ -91,6 +99,7 @@ export function WorkspaceSettings() {
     if (pendingMutation) return;
     setRenameId(null);
     setRenameLabel('');
+    setRenameExpectedLabel('');
     setError(null);
     setErrorTarget(null);
     setFailedMutation(null);
@@ -103,10 +112,31 @@ export function WorkspaceSettings() {
   };
 
   const createWorkspace = () => saveMutation({ kind: 'create', label: newLabel, reservedLabels });
-  const renameWorkspace = (id: WorkspaceType) => saveMutation({ kind: 'rename', id, label: renameLabel, reservedLabels });
-  const removeWorkspace = (id: WorkspaceType, label: string) => {
+  const renameWorkspace = (id: WorkspaceType) => saveMutation({ kind: 'rename', id, expectedLabel: renameExpectedLabel, label: renameLabel, reservedLabels });
+  const removeWorkspace = (id: WorkspaceType, label: string, expectedLabel: string) => {
     if (!window.confirm(t('workspace.removeConfirm', { label }))) return;
-    void saveMutation({ kind: 'remove', id });
+    void saveMutation({ kind: 'remove', id, expectedLabel });
+  };
+  const retryFailedMutation = () => {
+    if (!failedMutation) return;
+    if (failedMutation.kind === 'create') {
+      void saveMutation(failedMutation);
+      return;
+    }
+    const current = workspaceEntries.find((workspace) => workspace.id === failedMutation.id);
+    if (!current) {
+      setFailedMutation(null);
+      return;
+    }
+    if (failedMutation.kind === 'rename') {
+      beginRename(current.id, current.label);
+      return;
+    }
+    const label = localizeBuiltInWorkspaceLabel(current.id, current.label, {
+      work: t('workspace.defaultWork'),
+      home: t('workspace.defaultHome'),
+    });
+    removeWorkspace(current.id, label, current.label);
   };
 
   return (
@@ -161,7 +191,7 @@ export function WorkspaceSettings() {
                     </label>
                     <div className={styles.actions}>
                       <button type="button" onClick={() => void renameWorkspace(workspace.id)} disabled={Boolean(pendingMutation)}>
-                        {isPending({ kind: 'rename', id: workspace.id, label: '', reservedLabels }) ? t('workspace.saving') : t('workspace.saveName')}
+                        {isPending({ kind: 'rename', id: workspace.id, expectedLabel: renameExpectedLabel, label: '', reservedLabels }) ? t('workspace.saving') : t('workspace.saveName')}
                       </button>
                       <button type="button" onClick={cancelRename} disabled={Boolean(pendingMutation)}>{t('workspace.cancelRename')}</button>
                     </div>
@@ -170,8 +200,8 @@ export function WorkspaceSettings() {
                   <>
                     <span title={label}>{label}</span>
                     <div className={styles.actions}>
-                      {canRename && <button type="button" onClick={() => beginRename(workspace.id, workspace.label)}>{t('workspace.renameList')}</button>}
-                      <button type="button" onClick={() => removeWorkspace(workspace.id, label)} disabled={Boolean(pendingMutation)} aria-label={t('workspace.removeLabel', { label })}>
+                      {canRename && <button type="button" onClick={() => beginRename(workspace.id, workspace.label)} disabled={Boolean(pendingMutation)}>{t('workspace.renameList')}</button>}
+                      <button type="button" onClick={() => removeWorkspace(workspace.id, label, workspace.label)} disabled={Boolean(pendingMutation)} aria-label={t('workspace.removeLabel', { label })}>
                         {t('workspace.remove')}
                       </button>
                     </div>
@@ -191,7 +221,7 @@ export function WorkspaceSettings() {
           aria-label={errorTarget === 'remove' ? t('workspace.management') : undefined}
         >
           <span>{error}</span>
-          {failedMutation && <button type="button" onClick={() => void saveMutation(failedMutation)}>{t('workspace.retry')}</button>}
+          {failedMutation && <button type="button" onClick={retryFailedMutation}>{t('workspace.retry')}</button>}
         </div>
       )}
       <p className="timetag-workspace-settings-note">{t('workspace.removeNote')}</p>
