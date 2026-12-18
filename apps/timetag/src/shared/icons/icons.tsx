@@ -280,6 +280,15 @@ export function MuteIcon(props: IconProps) {
   );
 }
 
+export function VolumeIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 9a4 4 0 010 6m2.5-8.5a7.5 7.5 0 010 11" />
+    </IconBase>
+  );
+}
+
 export function BellIcon(props: IconProps) {
   return (
     <IconBase {...props}>

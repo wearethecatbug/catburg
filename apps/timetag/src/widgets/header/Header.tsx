@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CheckIcon, IconBase, MonitorIcon, MoonIcon, HeaderSettingsIcon, SunIcon } from '@/shared';
+import { CheckIcon, IconBase, MonitorIcon, MoonIcon, HeaderSettingsIcon, MuteIcon, SunIcon, VolumeIcon } from '@/shared';
 import { APPEARANCE_OPTIONS, THEME_OPTIONS, type Appearance, type Density, type ThemeId } from '@/features/theme';
 import { AppearanceSettings } from '@/features/theme/AppearanceSettings';
 import { TimerModeSettings } from '@/features/settings/TimerModeSettings';
@@ -17,11 +17,13 @@ import { NotificationSettings, type NotificationPreferences } from '@/features/n
 import { AudioSettings } from '@/features/audio/AudioSettings';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { DataSettings } from '@/features/data/DataSettings';
+import { readPlannerValue, writePlannerValue } from '@/features/data/planner-storage';
 import { ProfileSettings, type ProfileAccountState, type ProfileSettingsHandle } from '@/features/profile/ProfileSettings';
 import { LanguagePicker } from '@/features/language';
 import { TimerSettingsNavigation, type SettingsSection, type TimerSettingsTab } from './SettingsNavigation';
 import { SettingsShell } from './SettingsShell';
 import { AccountMenu } from './AccountMenu';
+import { defaultSettingsLocation, isSettingsSection, parseSettingsLocation, settingsLocationForSection, SETTINGS_LOCATION_STORAGE_KEY, type NotificationSettingsTab, type SettingsLocation } from './settings-location';
 
 interface HeaderProps {
   appearance: Appearance;
@@ -121,15 +123,19 @@ export function Header({
   const [isThemeMenuOpen, setThemeMenuOpen] = useState(false);
   const [isSettingsOpen, setSettingsOpen] = useState(false);
   const [compactHeaderControls, setCompactHeaderControls] = useState<boolean | null>(null);
+  const [audioToggleError, setAudioToggleError] = useState(false);
+  const [isAudioTogglePending, setAudioTogglePending] = useState(false);
   const [accountMenuDismissSignal, setAccountMenuDismissSignal] = useState(0);
   const [isAccountModalOpen, setAccountModalOpen] = useState(false);
   const [accountModalHost, setAccountModalHost] = useState<HTMLElement | null>(null);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>('timer');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(defaultSettingsLocation.section);
   const [timerSettingsTab, setTimerSettingsTab] = useState<TimerSettingsTab>('behavior');
-  const [notificationSettingsTab, setNotificationSettingsTab] = useState<'delivery' | 'sounds'>('delivery');
+  const [notificationSettingsTab, setNotificationSettingsTab] = useState<NotificationSettingsTab>('delivery');
   const [accountState, setAccountState] = useState<ProfileAccountState>({ kind: 'loading' });
   const [profileFocusRequest, setProfileFocusRequest] = useState<'sign-in' | 'register' | 'profile' | null>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
+  const audioTriggerRef = useRef<HTMLButtonElement>(null);
+  const audioToggleInFlightRef = useRef(false);
   const languageHeaderControlRef = useRef<HTMLSpanElement>(null);
   const compactAccountControlsRef = useRef<HTMLDivElement>(null);
   const themeTriggerRef = useRef<HTMLButtonElement>(null);
@@ -141,6 +147,7 @@ export function Header({
   const accountReturnFocusRef = useRef<HTMLElement | null>(null);
   const accountTriggerRef = useRef<HTMLButtonElement>(null);
   const profileSettingsRef = useRef<ProfileSettingsHandle>(null);
+  const savedSettingsLocationRef = useRef<SettingsLocation | null>(null);
   const [arrivedFromAlerts, setArrivedFromAlerts] = useState(false);
   const currentTheme = THEME_OPTIONS.find((option) => option.id === theme) ?? THEME_OPTIONS[0];
   const currentAppearanceLabel = t(`header.themeNames.${themeResourceKey[appearance]}`);
@@ -176,7 +183,7 @@ export function Header({
     const mediaQuery = window.matchMedia('(max-width: 480px)');
     const syncCompactHeaderControls = () => {
       const activeElement = document.activeElement;
-      const activeDesktopControl = activeElement === settingsTriggerRef.current || languageHeaderControlRef.current?.contains(activeElement);
+      const activeDesktopControl = activeElement === settingsTriggerRef.current || activeElement === audioTriggerRef.current || languageHeaderControlRef.current?.contains(activeElement);
       const activeCompactControl = compactAccountControlsRef.current?.contains(activeElement);
       if (mediaQuery.matches && activeDesktopControl) accountTriggerRef.current?.focus();
       if (!mediaQuery.matches && activeCompactControl) {
@@ -199,18 +206,71 @@ export function Header({
     return () => cancelAnimationFrame(frame);
   }, [isThemeMenuOpen]);
 
-  const openSettings = useCallback((section: SettingsSection = 'timer', trigger?: HTMLElement | null) => {
+  const applySettingsLocation = useCallback((location: SettingsLocation) => {
+    setSettingsSection(location.section);
+    if (location.section === 'timer') setTimerSettingsTab(location.tab as Exclude<TimerSettingsTab, 'presets'>);
+    if (location.section === 'notifications') setNotificationSettingsTab(location.tab as NotificationSettingsTab);
+  }, []);
+
+  const saveSettingsLocation = useCallback((location: SettingsLocation) => {
+    savedSettingsLocationRef.current = location;
+    void writePlannerValue(SETTINGS_LOCATION_STORAGE_KEY, JSON.stringify(location)).catch(() => undefined);
+  }, []);
+
+  const selectSettingsSection = useCallback((section: SettingsSection) => {
+    const location = settingsLocationForSection(section);
+    if (!location) return;
+    applySettingsLocation(location);
+    saveSettingsLocation(location);
+  }, [applySettingsLocation, saveSettingsLocation]);
+
+  const selectTimerSettingsTab = useCallback((tab: TimerSettingsTab) => {
+    if (tab === 'presets') return;
+    const location = settingsLocationForSection('timer', tab);
+    if (!location) return;
+    applySettingsLocation(location);
+    saveSettingsLocation(location);
+  }, [applySettingsLocation, saveSettingsLocation]);
+
+  const selectNotificationSettingsTab = useCallback((tab: NotificationSettingsTab) => {
+    const location = settingsLocationForSection('notifications', tab);
+    if (!location) return;
+    applySettingsLocation(location);
+    saveSettingsLocation(location);
+  }, [applySettingsLocation, saveSettingsLocation]);
+
+  useEffect(() => {
+    const location = parseSettingsLocation(readPlannerValue(SETTINGS_LOCATION_STORAGE_KEY));
+    if (!location) return;
+    savedSettingsLocationRef.current = location;
+    applySettingsLocation(location);
+  }, [applySettingsLocation]);
+
+  const openSettings = useCallback((requestedLocation?: SettingsLocation, trigger?: HTMLElement | null) => {
     setThemeMenuOpen(false);
     settingsReturnFocusRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : settingsTriggerRef.current);
-    setSettingsSection(section);
+    applySettingsLocation(requestedLocation ?? savedSettingsLocationRef.current ?? defaultSettingsLocation);
     setSettingsOpen(true);
     onSettingsVisibilityChange?.(true);
     requestAnimationFrame(() => settingsPageRef.current?.querySelector<HTMLElement>('#timetag-settings-page-title')?.focus());
-  }, [onSettingsVisibilityChange]);
+  }, [applySettingsLocation, onSettingsVisibilityChange]);
 
   const toggleSettings = () => {
     if (isSettingsOpen) closeSettings();
     else openSettings();
+  };
+
+  const toggleAudio = () => {
+    if (!audio.ready || audioToggleInFlightRef.current) return;
+    audioToggleInFlightRef.current = true;
+    setAudioToggleError(false);
+    setAudioTogglePending(true);
+    void audio.update({ muted: !audio.preferences.muted })
+      .catch(() => setAudioToggleError(true))
+      .finally(() => {
+        audioToggleInFlightRef.current = false;
+        setAudioTogglePending(false);
+      });
   };
 
   const closeSettings = useCallback((restoreFocus = true) => {
@@ -232,23 +292,31 @@ export function Header({
   }, [isSettingsOpen, isThemeMenuOpen]);
 
   useEffect(() => {
-    const openProfileFromHash = () => {
-      if (window.location.hash !== '#timetag-settings-profile') return;
-      openSettings('profile');
+    const openSettingsFromHash = () => {
+      const location = window.location.hash === '#timetag-settings-profile'
+        ? settingsLocationForSection('profile')
+        : window.location.hash === '#timetag-settings-audio'
+          ? settingsLocationForSection('notifications', 'sounds')
+          : null;
+      if (location) openSettings(location);
     };
-    openProfileFromHash();
-    window.addEventListener('hashchange', openProfileFromHash);
-    return () => window.removeEventListener('hashchange', openProfileFromHash);
+    openSettingsFromHash();
+    window.addEventListener('hashchange', openSettingsFromHash);
+    return () => window.removeEventListener('hashchange', openSettingsFromHash);
   }, [openSettings]);
 
   useEffect(() => {
     const openRequestedSettings = (event: Event) => {
-      const detail = (event as CustomEvent<{ section?: SettingsSection; tab?: TimerSettingsTab; presetMode?: 'duration' | 'pomodoro' | 'deadline'; returnFocusTo?: HTMLElement }>).detail;
-      const section = detail?.section ?? 'timer';
+      const detail = (event as CustomEvent<{ section?: SettingsSection | 'audio'; tab?: TimerSettingsTab | NotificationSettingsTab; presetMode?: 'duration' | 'pomodoro' | 'deadline'; returnFocusTo?: HTMLElement }>).detail;
+      const section = detail?.section;
       const requestedTab = detail?.tab;
-      const timerTab: Exclude<TimerSettingsTab, 'presets'> | undefined = detail?.presetMode ?? (requestedTab === 'presets' ? 'duration' : requestedTab);
-      if (timerTab) setTimerSettingsTab(timerTab);
-      openSettings(section, detail?.returnFocusTo instanceof HTMLElement ? detail.returnFocusTo : undefined);
+      const timerTab: Exclude<TimerSettingsTab, 'presets'> | undefined = detail?.presetMode ?? (requestedTab === 'presets' ? 'duration' : requestedTab as Exclude<TimerSettingsTab, 'presets'> | undefined);
+      const location = section === 'audio'
+        ? settingsLocationForSection('notifications', 'sounds')
+        : isSettingsSection(section)
+          ? settingsLocationForSection(section, section === 'timer' ? timerTab : requestedTab)
+          : undefined;
+      openSettings(location ?? undefined, detail?.returnFocusTo instanceof HTMLElement ? detail.returnFocusTo : undefined);
       if (section === 'timer' && detail?.tab) {
         requestAnimationFrame(() => {
           const target = detail.presetMode
@@ -263,7 +331,7 @@ export function Header({
   }, [openSettings]);
 
   const openProfile = (mode?: 'sign-in' | 'register' | 'profile', trigger?: HTMLElement | null) => {
-    openSettings('profile', trigger);
+    openSettings(settingsLocationForSection('profile') ?? undefined, trigger);
     setProfileFocusRequest(mode ?? 'profile');
   };
 
@@ -297,7 +365,7 @@ export function Header({
     const current = tabs.indexOf(notificationSettingsTab);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
     const tab = tabs[next]!;
-    setNotificationSettingsTab(tab);
+    selectNotificationSettingsTab(tab);
     requestAnimationFrame(() => document.getElementById(`timetag-notification-${tab}-tab`)?.focus());
   };
 
@@ -312,8 +380,7 @@ export function Header({
   const configureSounds = (trigger: HTMLElement) => {
     alertsSoundTriggerRef.current = trigger;
     setArrivedFromAlerts(true);
-    setSettingsSection('notifications');
-    setNotificationSettingsTab('sounds');
+    selectNotificationSettingsTab('sounds');
     requestAnimationFrame(() => {
       const heading = settingsRef.current?.querySelector<HTMLElement>('#timetag-audio-controls');
       heading?.scrollIntoView({ block: 'start', behavior: settingsScrollBehavior() });
@@ -322,15 +389,14 @@ export function Header({
   };
 
   const openWorkspaceSettings = () => {
-    setSettingsSection('workspaces');
+    selectSettingsSection('workspaces');
     requestAnimationFrame(() => settingsPageRef.current?.querySelector<HTMLElement>('#timetag-settings-page-title')?.focus());
   };
 
   const returnToAlerts = () => {
     audio.stopPreview();
     setArrivedFromAlerts(false);
-    setSettingsSection('notifications');
-    setNotificationSettingsTab('delivery');
+    selectNotificationSettingsTab('delivery');
     requestAnimationFrame(() => {
       alertsSoundTriggerRef.current?.scrollIntoView({ block: 'center', behavior: settingsScrollBehavior() });
       alertsSoundTriggerRef.current?.focus({ preventScroll: true });
@@ -400,6 +466,20 @@ export function Header({
               </div>
             )}
           </div>
+          {!compactHeaderControls && (
+            <button
+              ref={audioTriggerRef}
+              type="button"
+              className="timetag-service-action timetag-header-desktop-sound"
+              aria-label={t('settingsText.audio.mute')}
+              aria-pressed={audio.preferences.muted}
+              aria-disabled={!audio.ready || isAudioTogglePending}
+              title={audio.preferences.muted ? t('header.unmuteSounds') : t('header.muteSounds')}
+              onClick={toggleAudio}
+            >
+              {audio.preferences.muted ? <MuteIcon size="sm" aria-hidden /> : <VolumeIcon size="sm" aria-hidden />}
+            </button>
+          )}
           {!compactHeaderControls && <button ref={settingsTriggerRef} type="button" className="timetag-service-action timetag-header-desktop-settings" aria-label={t('common.settings')} aria-expanded={isSettingsOpen} aria-controls="timetag-settings-panel" onClick={toggleSettings}>
               <HeaderSettingsIcon size="sm" aria-hidden />
             </button>}
@@ -415,7 +495,7 @@ export function Header({
             onManageProfile={() => openProfile('profile', accountTriggerRef.current)}
             compactHeaderControls={compactHeaderControls === true}
             compactControlsRef={compactAccountControlsRef}
-            onOpenSettings={() => openSettings('timer', accountTriggerRef.current)}
+            onOpenSettings={() => openSettings(undefined, accountTriggerRef.current)}
           />
         </div>
       </div>
@@ -424,26 +504,26 @@ export function Header({
         {children}
       </div>
       <div ref={setAccountModalHost} className="timetag-account-modal-host" />
-      <SettingsShell isOpen={isSettingsOpen} panelRef={settingsPageRef} activeSection={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}>
+      <span className="sr-only" role="status" aria-live="polite">{audioToggleError ? t('settingsText.audio.preferenceFailed') : ''}</span>
+      <SettingsShell isOpen={isSettingsOpen} panelRef={settingsPageRef} activeSection={settingsSection} onSectionChange={selectSettingsSection} onClose={closeSettings}>
         <div ref={settingsRef} hidden={!isSettingsOpen}>
               <div hidden={settingsSection !== 'appearance'}><AppearanceSettings appearance={appearance} density={density} animations={animations} nightShiftLampOn={nightShiftLampOn} theme={theme} onAppearanceChange={onAppearanceChange} onDensityChange={onDensityChange} onAnimationsChange={onAnimationsChange} onNightShiftLampChange={onNightShiftLampChange} /></div>
-              <div hidden={settingsSection !== 'general'}><GeneralSettings autoStartNewTasks={autoStartNewTasks} onAutoStartNewTasksChange={onAutoStartNewTasksChange} onOpenWorkspaces={openWorkspaceSettings} /></div>
+              <div hidden={settingsSection !== 'general'}><GeneralSettings onOpenWorkspaces={openWorkspaceSettings} /></div>
               <section hidden={settingsSection !== 'timer'} className="timetag-settings-section">
-                <TimerSettingsNavigation activeTab={timerSettingsTab} onTabChange={setTimerSettingsTab} />
-                <div role="tabpanel" id="timetag-timer-behavior-panel" aria-labelledby="timetag-timer-behavior-tab" hidden={timerSettingsTab !== 'behavior'}><TimerRuntimeSettings timerRuntime={timerRuntime} onChange={onTimerRuntimeChange} /></div>
+                <TimerSettingsNavigation activeTab={timerSettingsTab} onTabChange={selectTimerSettingsTab} />
+                <div role="tabpanel" id="timetag-timer-behavior-panel" aria-labelledby="timetag-timer-behavior-tab" hidden={timerSettingsTab !== 'behavior'}><TimerRuntimeSettings timerRuntime={timerRuntime} onChange={onTimerRuntimeChange} autoStartNewTasks={autoStartNewTasks} onAutoStartNewTasksChange={onAutoStartNewTasksChange} /></div>
                 <div role="tabpanel" id="timetag-timer-duration-panel" aria-labelledby="timetag-timer-duration-tab" hidden={timerSettingsTab !== 'duration'}><TimerModeSettings section="duration" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} /><TimerPresetsSettings mode="duration" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
                 <div role="tabpanel" id="timetag-timer-pomodoro-panel" aria-labelledby="timetag-timer-pomodoro-tab" hidden={timerSettingsTab !== 'pomodoro'}><TimerModeSettings section="pomodoro" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} /><TimerPresetsSettings mode="pomodoro" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
                 <div role="tabpanel" id="timetag-timer-deadline-panel" aria-labelledby="timetag-timer-deadline-tab" hidden={timerSettingsTab !== 'deadline'}><TimerModeSettings section="deadline" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} /><TimerPresetsSettings mode="deadline" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
               </section>
               <section hidden={settingsSection !== 'notifications'} className="timetag-settings-section">
                 <div className="timetag-settings-subnavigation" role="tablist" aria-label={t('settings.sections.notifications')} onKeyDown={moveNotificationTab}>
-                  <button id="timetag-notification-delivery-tab" type="button" role="tab" aria-selected={notificationSettingsTab === 'delivery'} aria-controls="timetag-notification-delivery-panel" tabIndex={notificationSettingsTab === 'delivery' ? 0 : -1} onClick={() => setNotificationSettingsTab('delivery')}>{t('settings.notificationTabs.delivery')}</button>
-                  <button id="timetag-notification-sounds-tab" type="button" role="tab" aria-selected={notificationSettingsTab === 'sounds'} aria-controls="timetag-notification-sounds-panel" tabIndex={notificationSettingsTab === 'sounds' ? 0 : -1} onClick={() => setNotificationSettingsTab('sounds')}>{t('settings.notificationTabs.sounds')}</button>
+                  <button id="timetag-notification-delivery-tab" type="button" role="tab" aria-selected={notificationSettingsTab === 'delivery'} aria-controls="timetag-notification-delivery-panel" tabIndex={notificationSettingsTab === 'delivery' ? 0 : -1} onClick={() => selectNotificationSettingsTab('delivery')}>{t('settings.notificationTabs.delivery')}</button>
+                  <button id="timetag-notification-sounds-tab" type="button" role="tab" aria-selected={notificationSettingsTab === 'sounds'} aria-controls="timetag-notification-sounds-panel" tabIndex={notificationSettingsTab === 'sounds' ? 0 : -1} onClick={() => selectNotificationSettingsTab('sounds')}>{t('settings.notificationTabs.sounds')}</button>
                 </div>
                 <div role="tabpanel" id="timetag-notification-delivery-panel" aria-labelledby="timetag-notification-delivery-tab" hidden={notificationSettingsTab !== 'delivery'}><NotificationSettings preferences={notificationPreferences} onChange={onNotificationPreferencesChange} onConfigureSounds={configureSounds} /></div>
                 <div role="tabpanel" id="timetag-notification-sounds-panel" aria-labelledby="timetag-notification-sounds-tab" hidden={notificationSettingsTab !== 'sounds'}>{isSettingsOpen && settingsSection === 'notifications' && notificationSettingsTab === 'sounds' && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}</div>
               </section>
-              <div hidden={settingsSection !== 'audio'}>{isSettingsOpen && settingsSection === 'audio' && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}</div>
               <div hidden={settingsSection !== 'data'}><DataSettings isOpen={isSettingsOpen} /></div>
               <div hidden={settingsSection !== 'workspaces'}><WorkspaceSettings /></div>
               <div hidden={settingsSection !== 'profile'}><ProfileSettings ref={profileSettingsRef} isOpen={isAccountModalOpen || (isSettingsOpen && settingsSection === 'profile')} accountModalOpen={isAccountModalOpen} accountModalHost={accountModalHost} onAccountModalClose={closeAccountDialog} onAccountStateChange={setAccountState} focusRequest={profileFocusRequest} onFocusRequestHandled={() => setProfileFocusRequest(null)} /></div>

@@ -1,20 +1,19 @@
 'use client';
 
 import { useTranslation } from 'react-i18next';
-import { ArchiveIcon, BellIcon, ClipboardIcon, MonitorIcon, MuteIcon, SettingsIcon, TimerIcon, UserIcon } from '@/shared';
+import { ArchiveIcon, BellIcon, ClipboardIcon, MonitorIcon, SettingsIcon, TimerIcon, UserIcon } from '@/shared';
 
-export type SettingsSection = 'appearance' | 'general' | 'timer' | 'notifications' | 'audio' | 'data' | 'workspaces' | 'profile';
+export type SettingsSection = 'appearance' | 'general' | 'timer' | 'notifications' | 'data' | 'workspaces' | 'profile';
 /** `presets` remains accepted for composer deep links from older controls. */
 export type TimerSettingsTab = 'behavior' | 'duration' | 'pomodoro' | 'deadline' | 'presets';
 
-export const SETTINGS_SECTIONS: SettingsSection[] = ['general', 'timer', 'notifications', 'appearance', 'data', 'audio', 'workspaces', 'profile'];
+export const SETTINGS_SECTIONS: SettingsSection[] = ['general', 'timer', 'notifications', 'appearance', 'data', 'workspaces', 'profile'];
 
 const sectionIcons = {
   appearance: MonitorIcon,
   general: SettingsIcon,
   timer: TimerIcon,
   notifications: BellIcon,
-  audio: MuteIcon,
   data: ArchiveIcon,
   workspaces: ClipboardIcon,
   profile: UserIcon,

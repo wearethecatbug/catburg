@@ -7,6 +7,7 @@ import { generateId } from '@/domain/helpers';
 import { ThemedSelect, type ThemedSelectOption } from '@/shared/ui';
 import { DateTimePicker } from '@/shared/ui/date-time/DateTimePicker';
 import { reminderText } from '@/features/language/reminderResources';
+import { useRegionalPreferences } from '@/features/settings/useRegionalPreferences';
 import { buildReminderDraft } from './reminder-editor.model';
 import { formatReminderDateInput, futureReminderDefaults, normalizeReminderTime, parseReminderDateInput } from './reminder-date-time';
 import styles from './Reminders.module.css';
@@ -42,6 +43,7 @@ function isKnownTimeZone(value: string) { return timeZones.includes(value as (ty
 
 export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onClose, variant = 'inline', composerModeControl, formId, taskLinkLocked = false }: Props) {
   const { i18n } = useTranslation();
+  const { weekStart } = useRegionalPreferences();
   const language = i18n.resolvedLanguage ?? i18n.language;
   const text = reminderText(language);
   const initial = reminder?.kind === 'scheduled' ? reminder : undefined;
@@ -70,16 +72,20 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
   const zoneRef = useRef<HTMLInputElement>(null);
   const pickerRef = useRef<HTMLButtonElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
+  const hasAppliedInitialFocus = useRef(false);
   const headingId = useId();
   const titleId = useId();
   const dateId = useId();
   const timeId = useId();
   const zoneId = useId();
 
-  // Focus synchronously once the inline editor has mounted. Deferring this to
-  // a frame lets Escape close the editor before the initial-focus callback
-  // runs, which can steal the opener's restored focus.
-  useEffect(() => { titleRef.current?.focus(); }, []);
+  // React can replay passive effects when this retained editor moves with the
+  // filtered task list. Initial focus belongs to a newly opened editor only.
+  useEffect(() => {
+    if (hasAppliedInitialFocus.current) return;
+    hasAppliedInitialFocus.current = true;
+    titleRef.current?.focus();
+  }, []);
   useEffect(() => { if (formError) errorRef.current?.focus(); }, [formError]);
 
   const cadenceOptions = useMemo<readonly ThemedSelectOption[]>(() => [
@@ -167,7 +173,7 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
       {titleError && <p id={`${titleId}-error`} className={styles.error} role="alert">{titleError}</p>}
       <div className={styles.dateTimeFields}>
         <div className={styles.dateField}><label htmlFor={dateId}>{text.reminder.date}<input id={dateId} name="reminder-date" ref={dateRef} type="text" inputMode="numeric" placeholder={language.toLowerCase().startsWith('ru') ? 'ДД.ММ.ГГГГ' : 'YYYY-MM-DD'} value={displayedDate} onBlur={() => { if (normalizedInputDate) { setDate(normalizedInputDate); setDateDraft(null); } }} onChange={(event) => { setDateDraft({ value: event.target.value, language }); setDateError(null); }} required aria-invalid={dateError ? true : undefined} aria-describedby={dateError ? `${dateId}-error` : undefined} /></label>
-          <div className={styles.themedPicker}><DateTimePicker id={`${dateId}-picker`} label={text.picker.chooseDate} value={pickerDate ? `${pickerDate}T${normalizeReminderTime(time) ?? '00:00'}` : ''} inputRef={pickerRef} invalid={Boolean(dateError)} timeZone={timeZone} precision="minute" dateOnly applyLabel={text.picker.apply} labels={text.picker} onChange={(value) => { setDate(value.slice(0, 10)); setDateDraft(null); setDateError(null); }} /></div>
+          <div className={styles.themedPicker}><DateTimePicker id={`${dateId}-picker`} label={text.picker.chooseDate} value={pickerDate ? `${pickerDate}T${normalizeReminderTime(time) ?? '00:00'}` : ''} inputRef={pickerRef} invalid={Boolean(dateError)} timeZone={timeZone} precision="minute" dateOnly applyLabel={text.picker.apply} labels={text.picker} onChange={(value) => { setDate(value.slice(0, 10)); setDateDraft(null); setDateError(null); }} weekStart={weekStart} /></div>
         </div>
         <label htmlFor={timeId}>{text.reminder.time}<input id={timeId} name="reminder-time" ref={timeRef} type="text" inputMode="numeric" placeholder="HH:MM" value={time} onFocus={(event) => event.currentTarget.select()} onBlur={() => { const normalized = normalizeReminderTime(time); if (normalized) setTime(normalized); }} onChange={(event) => { setTime(event.target.value); setTimeError(null); }} required aria-invalid={timeError ? true : undefined} aria-describedby={timeError ? `${timeId}-error` : undefined} /></label>
       </div>

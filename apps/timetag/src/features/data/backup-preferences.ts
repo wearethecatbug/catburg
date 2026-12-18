@@ -12,6 +12,14 @@ const TIMER_MODE_PREFERENCES_STORAGE_KEY = 'timetag-timer-mode-preferences';
 const TIMER_PRESET_SETTINGS_STORAGE_KEY = 'timetag-timer-preset-settings';
 const NOTIFICATION_PREFERENCES_STORAGE_KEY = 'timetag-notification-preferences';
 export const LANGUAGE_STORAGE_KEY = 'timetag-language';
+export const WEEK_START_STORAGE_KEY = 'timetag-week-start';
+export const NEW_TASK_DEFAULT_MODE_STORAGE_KEY = 'timetag-new-task-default-mode';
+
+export type WeekStart = 'monday' | 'sunday';
+export type NewTaskDefaultMode = 'duration' | 'pomodoro' | 'deadline';
+
+export const DEFAULT_WEEK_START: WeekStart = 'monday';
+export const DEFAULT_NEW_TASK_DEFAULT_MODE: NewTaskDefaultMode = 'duration';
 
 export const PLANNER_PREFERENCE_KEYS = [
   APPEARANCE_STORAGE_KEY,
@@ -24,6 +32,8 @@ export const PLANNER_PREFERENCE_KEYS = [
   TIMER_PRESET_SETTINGS_STORAGE_KEY,
   NOTIFICATION_PREFERENCES_STORAGE_KEY,
   LANGUAGE_STORAGE_KEY,
+  WEEK_START_STORAGE_KEY,
+  NEW_TASK_DEFAULT_MODE_STORAGE_KEY,
 ] as const;
 
 /** The only keys a confirmed planner-preferences reset may replace. */
@@ -35,7 +45,12 @@ export const PLANNER_PREFERENCE_RESET_KEYS = [
 
 export type PlannerPreferenceKey = (typeof PLANNER_PREFERENCE_KEYS)[number];
 export type PortablePlannerPreferences = Record<PlannerPreferenceKey, string | null>;
-const LEGACY_PLANNER_PREFERENCE_KEYS = PLANNER_PREFERENCE_KEYS.filter((key) => key !== LANGUAGE_STORAGE_KEY);
+const PRE_LANGUAGE_PLANNER_PREFERENCE_KEYS = PLANNER_PREFERENCE_KEYS.filter((key) =>
+  key !== LANGUAGE_STORAGE_KEY && key !== WEEK_START_STORAGE_KEY && key !== NEW_TASK_DEFAULT_MODE_STORAGE_KEY,
+);
+const PRE_REGIONAL_PREFERENCE_KEYS = PLANNER_PREFERENCE_KEYS.filter((key) =>
+  key !== WEEK_START_STORAGE_KEY && key !== NEW_TASK_DEFAULT_MODE_STORAGE_KEY,
+);
 
 const appearances = new Set(['system', 'classic-light', 'classic-dark', 'airy-pink', 'night-shift']);
 const densities = new Set(['comfortable', 'compact']);
@@ -138,6 +153,23 @@ function isRawPreference(value: unknown): value is string | null {
   return typeof value === 'string' || value === null;
 }
 
+export function readWeekStart(value: string | null): WeekStart {
+  return value === 'sunday' ? 'sunday' : DEFAULT_WEEK_START;
+}
+
+export function readNewTaskDefaultMode(value: string | null): NewTaskDefaultMode {
+  return value === 'pomodoro' || value === 'deadline' ? value : DEFAULT_NEW_TASK_DEFAULT_MODE;
+}
+
+function hasExactPreferenceShape(
+  value: Record<string, unknown>,
+  present: readonly PlannerPreferenceKey[],
+  absent: readonly PlannerPreferenceKey[],
+): boolean {
+  return present.every((key) => isRawPreference(value[key])) &&
+    absent.every((key) => !Object.prototype.hasOwnProperty.call(value, key));
+}
+
 /**
  * Before the language setting existed, an omitted duration meant 25 minutes.
  * The only incompatible current projection is the old saved visibility choice
@@ -158,15 +190,18 @@ export function normalizePlannerPreferences(value: unknown): PortablePlannerPref
   if (!isRecord(value)) return null;
   const keys = Object.keys(value);
   const recognizedKeys = keys.every((key) => PLANNER_PREFERENCE_KEYS.includes(key as PlannerPreferenceKey));
-  const hasCurrentShape = PLANNER_PREFERENCE_KEYS.every((key) => isRawPreference(value[key]));
-  const hasLegacyShape = LEGACY_PLANNER_PREFERENCE_KEYS.every((key) => isRawPreference(value[key])) &&
-    !Object.prototype.hasOwnProperty.call(value, LANGUAGE_STORAGE_KEY);
-  if (!recognizedKeys || (!hasCurrentShape && !hasLegacyShape)) return null;
+  const hasCurrentShape = hasExactPreferenceShape(value, PLANNER_PREFERENCE_KEYS, []);
+  // Portable backups did not carry these fields before this settings release.
+  // Accept the two complete historic projections only; a partial current
+  // projection must not be silently mistaken for a valid older backup.
+  const hasPreRegionalShape = hasExactPreferenceShape(value, PRE_REGIONAL_PREFERENCE_KEYS, [WEEK_START_STORAGE_KEY, NEW_TASK_DEFAULT_MODE_STORAGE_KEY]);
+  const hasPreLanguageShape = hasExactPreferenceShape(value, PRE_LANGUAGE_PLANNER_PREFERENCE_KEYS, [LANGUAGE_STORAGE_KEY, WEEK_START_STORAGE_KEY, NEW_TASK_DEFAULT_MODE_STORAGE_KEY]);
+  if (!recognizedKeys || (!hasCurrentShape && !hasPreRegionalShape && !hasPreLanguageShape)) return null;
   const raw = Object.fromEntries(PLANNER_PREFERENCE_KEYS.map((key) => [key, value[key] ?? null])) as PortablePlannerPreferences;
   // Before the language preference was added, an absent value represented the
   // 25-minute duration default. Materialize it so legacy preset visibility is
   // validated against the same active duration it had when exported.
-  if (hasLegacyShape && raw[DEFAULT_DURATION_STORAGE_KEY] === null)
+  if (hasPreLanguageShape && raw[DEFAULT_DURATION_STORAGE_KEY] === null)
     raw[DEFAULT_DURATION_STORAGE_KEY] = '25';
 
   const duration = raw[DEFAULT_DURATION_STORAGE_KEY];
@@ -182,6 +217,8 @@ export function normalizePlannerPreferences(value: unknown): PortablePlannerPref
   const timerPresets = raw[TIMER_PRESET_SETTINGS_STORAGE_KEY];
   const notifications = raw[NOTIFICATION_PREFERENCES_STORAGE_KEY];
   const language = raw[LANGUAGE_STORAGE_KEY];
+  const weekStart = raw[WEEK_START_STORAGE_KEY];
+  const newTaskDefaultMode = raw[NEW_TASK_DEFAULT_MODE_STORAGE_KEY];
 
   const valid = (appearance === null || appearances.has(appearance)) &&
     (density === null || densities.has(density)) &&
@@ -191,7 +228,9 @@ export function normalizePlannerPreferences(value: unknown): PortablePlannerPref
     (timerMode === null || isTimerModePreferences(parseJson(timerMode))) &&
     (timerPresets === null || isTimerPresetSettings(parseJson(timerPresets), durationMinutes)) &&
     (notifications === null || isNotificationPreferences(parseJson(notifications))) &&
-    (language === null || language === 'en' || language === 'ru');
+    (language === null || language === 'en' || language === 'ru') &&
+    (weekStart === null || weekStart === 'monday' || weekStart === 'sunday') &&
+    (newTaskDefaultMode === null || newTaskDefaultMode === 'duration' || newTaskDefaultMode === 'pomodoro' || newTaskDefaultMode === 'deadline');
   return valid ? raw : null;
 }
 

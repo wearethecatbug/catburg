@@ -549,6 +549,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
           }} />
         </div>
       </div>
+      <p className={styles.note}>{text('syncDetail')}</p>
       {formattedLastExport && <p className={styles.note}>{t('dataStatus.lastExported', { date: formattedLastExport })}</p>}
       {candidate && !isReviewing && (
         <div className={styles.ready}>
@@ -586,17 +587,24 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       {isReading && <p className={styles.note} aria-live="polite">{text('checking')}</p>}
       <p className={styles.status} role="status" aria-atomic="true">{renderMessage(feedback)}</p>
       <p className={styles.error} role="alert" aria-atomic="true">{renderMessage(error)}</p>
-      <section className={styles.reset} aria-labelledby="timetag-settings-reset">
-        <div><h4 id="timetag-settings-reset">{text('resetDeleteTitle')}</h4><p>{text('resetDeleteHelp')}</p></div>
-        <button ref={resetButtonRef} type="button" className={styles.dangerButton} onClick={openResetConfirmation} disabled={busy}>{text('resetSettings')}</button>
-        <div className={styles.deleteAction}>
-          <span>{text('deleteLocalHelp')}</span>
-          <button ref={deleteButtonRef} type="button" className={styles.dangerButton} onClick={() => void openDeletionConfirmation()} disabled={busy}>{text('deleteDeviceData')}</button>
+      <details className={styles.dangerZone}>
+        <summary>
+          <span>
+            <strong>{text('resetDeleteTitle')}</strong>
+            <span>{text('resetDeleteHelp')}</span>
+          </span>
+        </summary>
+        <div className={styles.dangerZoneContent}>
+          <button ref={resetButtonRef} type="button" className={styles.dangerButton} onClick={openResetConfirmation} disabled={busy}>{text('resetSettings')}</button>
+          <div className={styles.deleteAction}>
+            <span>{text('deleteLocalHelp')}</span>
+            <button ref={deleteButtonRef} type="button" className={styles.dangerButton} onClick={() => void openDeletionConfirmation()} disabled={busy}>{text('deleteDeviceData')}</button>
+          </div>
         </div>
-      </section>
+      </details>
       </section>
       <section id="timetag-data-sync-panel" role="tabpanel" aria-labelledby="timetag-data-sync-tab" hidden={activeTab !== 'sync'} className={styles.sync}>
-        <div><h4>{text('syncTitle')}</h4><p>{text('syncDetail')}</p></div>
+        <div><h4>{text('syncTitle')}</h4></div>
         <output className={styles.syncState}>{text('syncState')}</output>
       </section>
       {resetExpectation && resetPortalTarget && createPortal(

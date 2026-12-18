@@ -31,6 +31,7 @@ export {
   MoonIcon,
   MonitorIcon,
   MuteIcon,
+  VolumeIcon,
   BellIcon,
   UserIcon,
   HourglassIcon,

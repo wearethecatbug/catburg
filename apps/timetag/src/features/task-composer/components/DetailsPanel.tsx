@@ -5,6 +5,7 @@ import { TimerControlsSection } from './TimerControlsSection';
 import { DateTimePicker, ThemedSelect } from '@/shared/ui';
 import type { WorkspaceType } from '@/domain/task.types';
 import { localizeBuiltInWorkspaceLabel, type WorkspaceEntry } from '@/domain/workspaces';
+import { useRegionalPreferences } from '@/features/settings/useRegionalPreferences';
 import styles from './DetailsPanel.module.css';
 
 type TimerMode = 'duration' | 'deadline' | 'pomodoro';
@@ -42,6 +43,7 @@ export function DetailsPanel({
     dateInputRef, invalidField, formErrorId,
 }: DetailsPanelProps) {
     const { t } = useTranslation();
+    const { weekStart } = useRegionalPreferences();
     const dueInvalid = invalidField === 'due';
     const timeZone = localTimeZone();
     const pickerLabels = {
@@ -61,7 +63,7 @@ export function DetailsPanel({
             <div className={styles.context}>
                 <div className={styles.field}>
                     <span>{timerMode === 'deadline' ? t('timer.deadlineDateTime') : t('composer.dueDateOptional')} <small>{timeZone}</small></span>
-                    <DateTimePicker id="task-composer-date-time" label={timerMode === 'deadline' ? t('timer.deadlineDateTime') : t('composer.dueDateTime')} value={timerMode === 'deadline' ? deadlineDate : dueDate} onChange={timerMode === 'deadline' ? onDeadlineDateChange : onDueDateChange} inputRef={dateInputRef} invalid={timerMode !== 'deadline' && dueInvalid} describedBy={timerMode !== 'deadline' && dueInvalid ? formErrorId : undefined} timeZone={timeZone} precision={timerMode === 'deadline' ? 'second' : 'minute'} localizedManualDate={timerMode === 'deadline'} applyLabel={timerMode === 'deadline' ? t('timer.applyDeadline') : t('composer.apply')} labels={pickerLabels} className={timerMode === 'deadline' ? undefined : styles.dueDatePicker} trailingCalendarIcon={timerMode !== 'deadline'} />
+                    <DateTimePicker id="task-composer-date-time" label={timerMode === 'deadline' ? t('timer.deadlineDateTime') : t('composer.dueDateTime')} value={timerMode === 'deadline' ? deadlineDate : dueDate} onChange={timerMode === 'deadline' ? onDeadlineDateChange : onDueDateChange} inputRef={dateInputRef} invalid={timerMode !== 'deadline' && dueInvalid} describedBy={timerMode !== 'deadline' && dueInvalid ? formErrorId : undefined} timeZone={timeZone} precision={timerMode === 'deadline' ? 'second' : 'minute'} localizedManualDate={timerMode === 'deadline'} applyLabel={timerMode === 'deadline' ? t('timer.applyDeadline') : t('composer.apply')} labels={pickerLabels} className={timerMode === 'deadline' ? undefined : styles.dueDatePicker} trailingCalendarIcon={timerMode !== 'deadline'} weekStart={weekStart} />
                 </div>
                 <div className={styles.field}>
                     <span>{t('composer.workspace')}</span>

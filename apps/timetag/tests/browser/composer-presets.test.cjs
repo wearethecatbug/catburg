@@ -10,7 +10,7 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.por
   throw new Error('TIMETAG_E2E_URL must name an isolated loopback origin and cannot target :3003.');
 }
 
-async function withPage(run, { viewport = { width: 1280, height: 800 }, language = 'en', clockTime } = {}) {
+async function withPage(run, { viewport = { width: 1280, height: 800 }, language = 'en', clockTime, preferences = {} } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport, locale: language === 'ru' ? 'ru-RU' : 'en-US' });
   const page = await context.newPage();
@@ -28,6 +28,9 @@ async function withPage(run, { viewport = { width: 1280, height: 800 }, language
   await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
   try {
     if (language === 'ru') await page.addInitScript(() => localStorage.setItem('timetag-language', 'ru'));
+    if (Object.keys(preferences).length > 0) await page.addInitScript((values) => {
+      for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value);
+    }, preferences);
     if (clockTime) await page.clock.install({ time: new Date(clockTime) });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await run(page);
@@ -48,6 +51,14 @@ async function chooseMode(page, label) {
 
 async function firstSvgPathData(locator) {
   return locator.locator('svg[aria-hidden="true"]').first().locator('path').evaluateAll((paths) => paths.map((path) => path.getAttribute('d')));
+}
+
+async function readDownloadedJson(download) {
+  const stream = await download.createReadStream();
+  assert.ok(stream, 'the browser download exposes a readable portable-backup stream');
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
 test('composer mode glyphs stay visible on the selected trigger and preset actions keep their distinct arrows', async () => {
@@ -220,6 +231,211 @@ test('Deadline custom editor preserves seconds and closes inner then outer popup
     await options.getByText('Hide options', { exact: true }).click();
     await expectFocused(page, optionsTrigger);
   });
+});
+
+test('the saved first weekday shifts calendar headers, leading cells, and Home/End without changing a deadline’s explicit clock', async () => {
+  for (const [weekStart, expectedWeekdays, expectedLeadingCells, expectedHome, expectedEnd] of [
+    ['monday', ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], 3, '2026-01-05', '2026-01-11'],
+    ['sunday', ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], 4, '2026-01-04', '2026-01-10'],
+  ]) {
+    await withPage(async (page) => {
+      await chooseMode(page, 'Deadline');
+      await page.getByRole('button', { name: /^Deadline:/ }).click();
+      const outer = page.getByRole('dialog', { name: 'Deadline', exact: true });
+      await outer.getByRole('button', { name: 'Choose a date and time…', exact: true }).click();
+      const picker = page.getByRole('dialog', { name: 'Deadline date and time', exact: true });
+      const manual = picker.getByRole('textbox', { name: 'Date and time', exact: true });
+      await manual.fill('2026-01-08T08:07:06');
+      const calendar = picker.getByRole('grid');
+      await page.waitForFunction((element) => /january.*2026/i.test(element.getAttribute('aria-label') ?? ''), await calendar.elementHandle());
+
+      const weekDays = calendar.locator('xpath=preceding-sibling::*[1]').locator('span');
+      assert.deepEqual(await weekDays.allTextContents(), expectedWeekdays, `${weekStart} makes the visible header match the selected first weekday`);
+      const firstRow = calendar.getByRole('row').first();
+      assert.equal(await firstRow.locator('[role="gridcell"][aria-disabled="true"]').count(), expectedLeadingCells, `${weekStart} aligns January 1 with the matching weekday column`);
+
+      const selected = calendar.getByRole('gridcell', { name: '8', exact: true });
+      await selected.focus();
+      await selected.press('Home');
+      await page.waitForFunction((date) => document.activeElement?.getAttribute('data-date') === date, expectedHome);
+      assert.equal(await page.locator(':focus').getAttribute('data-date'), expectedHome, `Home reaches the configured week start for ${weekStart}`);
+      await page.locator(':focus').press('End');
+      await page.waitForFunction((date) => document.activeElement?.getAttribute('data-date') === date, expectedEnd);
+      assert.equal(await page.locator(':focus').getAttribute('data-date'), expectedEnd, `End reaches the configured week end for ${weekStart}`);
+      assert.match(await manual.inputValue(), /08:07:06$/, 'weekday navigation changes only the calendar day and retains the explicit deadline clock');
+    }, { preferences: { 'timetag-week-start': weekStart }, clockTime: '2025-12-15T10:00:00.000Z' });
+  }
+});
+
+test('English existing-deadline editor applies the saved first weekday without changing an explicit wall-clock time', async () => {
+  for (const [weekStart, expectedWeekdays, expectedHome, expectedEnd] of [
+    ['monday', ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], '2026-01-05', '2026-01-11'],
+    ['sunday', ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], '2026-01-04', '2026-01-10'],
+  ]) {
+    await withPage(async (page) => {
+      const title = `Existing ${weekStart} deadline`;
+      await chooseMode(page, 'Deadline');
+      await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
+      await page.getByRole('button', { name: 'Add task', exact: true }).click();
+      const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+      await row.waitFor();
+      await row.getByRole('button', { name: 'Task options', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+
+      const editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+      const outerManual = editor.getByRole('textbox').first();
+      await outerManual.fill('2026-01-08T08:07:06');
+      await editor.getByRole('button', { name: 'Choose date and time', exact: true }).click();
+      const picker = page.getByRole('dialog', { name: 'Choose date and time', exact: true });
+      const calendar = picker.getByRole('grid');
+      await page.waitForFunction((element) => /january.*2026/i.test(element.getAttribute('aria-label') ?? ''), await calendar.elementHandle());
+
+      assert.deepEqual(await calendar.locator('xpath=preceding-sibling::*[1]').locator('span').allTextContents(), expectedWeekdays, `${weekStart} preference reaches the English existing-deadline calendar`);
+      const selected = calendar.getByRole('gridcell', { name: '8', exact: true });
+      await selected.focus();
+      await selected.press('Home');
+      await page.waitForFunction((date) => document.activeElement?.getAttribute('data-date') === date, expectedHome);
+      assert.equal(await page.locator(':focus').getAttribute('data-date'), expectedHome, `Home honors ${weekStart} for an existing deadline`);
+      await page.locator(':focus').press('End');
+      await page.waitForFunction((date) => document.activeElement?.getAttribute('data-date') === date, expectedEnd);
+      assert.equal(await page.locator(':focus').getAttribute('data-date'), expectedEnd, `End honors ${weekStart} for an existing deadline`);
+      await picker.getByRole('button', { name: 'Apply', exact: true }).click();
+
+      assert.equal(await outerManual.inputValue(), `${expectedEnd}T08:07:06`, 'calendar selection retains the manually entered local clock and seconds');
+      await editor.getByRole('button', { name: 'Save', exact: true }).click();
+      await editor.waitFor({ state: 'hidden' });
+    }, { preferences: { 'timetag-week-start': weekStart }, clockTime: '2025-12-15T10:00:00.000Z' });
+  }
+});
+
+test('English existing-deadline editor opens its calendar from an ISO fractional-second draft and leaves an unchanged canonical deadline intact', async () => {
+  await withPage(async (page) => {
+    const title = 'Fractional second deadline';
+    await chooseMode(page, 'Deadline');
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+    await row.waitFor();
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+
+    const editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+    const outerManual = editor.getByRole('textbox').first();
+    const canonicalValue = await outerManual.inputValue();
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await editor.waitFor({ state: 'hidden' });
+
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    await outerManual.fill('2026-01-08T08:07:06.789');
+    await editor.getByRole('button', { name: 'Choose date and time', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Choose date and time', exact: true });
+    const calendar = picker.getByRole('grid');
+    await page.waitForFunction((element) => /january.*2026/i.test(element.getAttribute('aria-label') ?? ''), await calendar.elementHandle());
+    assert.equal(await calendar.getByRole('gridcell', { name: '8', exact: true }).getAttribute('aria-selected'), 'true', 'opening the calendar keeps the fractional-second draft on its entered day instead of falling back to now');
+    assert.equal(await picker.getByRole('spinbutton', { name: 'Hour', exact: true }).inputValue(), '08');
+    assert.equal(await picker.getByRole('spinbutton', { name: 'Minute', exact: true }).inputValue(), '07');
+    assert.equal(await picker.getByRole('spinbutton', { name: 'Second', exact: true }).inputValue(), '06', 'the shared picker retains the entered clock while normalizing its display precision');
+    await picker.getByRole('button', { name: 'Apply', exact: true }).click();
+    assert.equal(await outerManual.inputValue(), '2026-01-08T08:07:06.789', 'applying an unchanged second does not truncate the accepted fractional draft');
+    await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    assert.equal(await outerManual.inputValue(), canonicalValue, 'opening and cancelling the fractional draft does not rewrite the unchanged canonical task deadline');
+    await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  }, { clockTime: '2025-12-15T10:00:00.000Z' });
+});
+
+test('Enter from a nested deadline-calendar spinner waits for explicit Apply and outer Save', async () => {
+  await withPage(async (page) => {
+    const title = 'Nested picker Enter deadline';
+    await chooseMode(page, 'Deadline');
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+    await row.waitFor();
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+
+    const editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+    const outerManual = editor.getByRole('textbox').first();
+    await outerManual.fill('2026-01-08T08:07:06');
+    await editor.getByRole('button', { name: 'Choose date and time', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Choose date and time', exact: true });
+    const hour = picker.getByRole('spinbutton', { name: 'Hour', exact: true });
+    await hour.fill('09');
+    await hour.press('Enter');
+    assert.equal(await picker.isVisible(), true, 'Enter in a nested spinner does not dismiss the calendar without applying it');
+    assert.equal(await editor.isVisible(), true, 'Enter in a nested spinner does not submit the outer deadline editor');
+    assert.equal(await outerManual.inputValue(), '2026-01-08T08:07:06', 'the outer editor retains its uncommitted value until explicit Apply');
+
+    await picker.getByRole('button', { name: 'Apply', exact: true }).click();
+    assert.equal(await outerManual.inputValue(), '2026-01-08T09:07:06', 'explicit Apply transfers the nested picker time to the outer editor');
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await editor.waitFor({ state: 'hidden' });
+
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+    assert.equal(await outerManual.inputValue(), '2026-01-08T09:07:06', 'the explicit outer Save persists the intended picker time');
+    await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  }, { clockTime: '2025-12-15T10:00:00.000Z' });
+});
+
+test('a rejected first-weekday change restores its durable value, leaves its error visible through another preference save, and permits a backup without reload', async () => {
+  await withPage(async (page) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.locator('section#timetag-settings-panel[aria-label="Settings"]');
+    await settings.waitFor({ state: 'visible' });
+    const navigation = settings.getByRole('navigation', { name: 'Settings sections', exact: true });
+    if (await navigation.isVisible()) await navigation.getByRole('button', { name: 'General', exact: true }).click();
+
+    const weekStart = settings.getByRole('combobox', { name: 'Start week on', exact: true });
+    await page.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function setItemWithWeekStartFailure(key, value) {
+        if (key === 'timetag-week-start' || key.endsWith(':timetag-week-start')) throw new Error('forced first-weekday storage failure');
+        return original.call(this, key, value);
+      };
+      window.__timetagRegionalPreferenceProbe = { restore() { Storage.prototype.setItem = original; } };
+    });
+    await weekStart.selectOption('sunday');
+    const saveError = settings.getByRole('status').filter({ hasText: 'Your preference could not be saved.' });
+    await saveError.waitFor({ state: 'visible' });
+    assert.equal(await weekStart.inputValue(), 'monday', 'the failed visible weekday selection reverts to the durable Monday value');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-week-start')), 'monday', 'the failed raw weekday write leaves the durable value intact');
+
+    const peer = await page.context().newPage();
+    try {
+      await peer.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }));
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      await peer.getByRole('button', { name: 'Settings', exact: true }).click();
+      const peerSettings = peer.locator('section#timetag-settings-panel[aria-label="Settings"]');
+      await peerSettings.waitFor({ state: 'visible' });
+      const peerNavigation = peerSettings.getByRole('navigation', { name: 'Settings sections', exact: true });
+      if (await peerNavigation.isVisible()) await peerNavigation.getByRole('button', { name: 'Timers', exact: true }).click();
+      await peerSettings.getByRole('tab', { name: 'Behavior', exact: true }).click();
+      await peerSettings.getByRole('tabpanel', { name: 'Behavior', exact: true }).waitFor({ state: 'visible' });
+      await peerSettings.getByRole('combobox', { name: 'New task mode', exact: true }).selectOption('deadline');
+      await peer.waitForFunction(() => {
+        const generation = localStorage.getItem('timetag-planner-active-generation');
+        const key = generation ? `timetag-planner:${generation}:timetag-new-task-default-mode` : 'timetag-new-task-default-mode';
+        return localStorage.getItem(key) === 'deadline';
+      });
+      await saveError.waitFor({ state: 'visible' });
+      assert.equal(await saveError.isVisible(), true, 'a durable preference change from another live instance does not dismiss the failed weekday warning');
+    } finally {
+      await peer.close();
+    }
+
+    if (await navigation.isVisible()) await navigation.getByRole('button', { name: 'Data & backup', exact: true }).click();
+    const download = page.waitForEvent('download');
+    await settings.getByRole('button', { name: 'Download TimeTag backup (.json)', exact: true }).click();
+    const backup = await readDownloadedJson(await download);
+    assert.equal(backup.planner.preferences['timetag-week-start'], 'monday', 'the portable backup uses the durable restored weekday value');
+    assert.equal(backup.planner.preferences['timetag-new-task-default-mode'], 'deadline', 'the portable backup also includes the later durable preference without a reload');
+    await page.evaluate(() => window.__timetagRegionalPreferenceProbe.restore());
+  }, { preferences: { 'timetag-week-start': 'monday' } });
 });
 
 test('Pomodoro is compact until Custom, Cancel does not alter the task, Apply commits phases, and Manage returns to the preset launcher', async () => {
@@ -402,6 +618,87 @@ test('Russian typed December date retains its valid parts when the hour spinner 
     assert.equal(await picker.getByRole('spinbutton', { name: 'Секунда', exact: true }).inputValue(), '17');
   }, { language: 'ru', clockTime: '2026-11-01T10:00:00.000Z' });
 });
+
+test('a persisted new-task mode initializes only a fresh composer and remains selected after submit', async () => {
+  for (const [savedMode, expectedLabel, expectedTaskMode] of [
+    [undefined, 'Timer', 'duration'],
+    ['pomodoro', 'Pomodoro', 'pomodoro'],
+    ['deadline', 'Deadline', 'deadline'],
+  ]) {
+    await withPage(async (page) => {
+      const mode = page.getByRole('button', { name: 'Timer mode', exact: true });
+      await mode.waitFor();
+      assert.match(await mode.textContent(), new RegExp(`\\b${expectedLabel}\\b`), `${savedMode ?? 'no stored value'} initializes a new composer as ${expectedLabel}`);
+
+      const title = `Fresh ${expectedLabel} task`;
+      await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
+      await page.getByRole('button', { name: 'Add task', exact: true }).click();
+
+      const row = page.getByText(title, { exact: true }).locator('xpath=ancestor-or-self::*[@data-timer-mode][1]');
+      await row.waitFor();
+      assert.equal(await row.getAttribute('data-timer-mode'), expectedTaskMode, `the submitted fresh task retains the ${expectedLabel} mode`);
+      assert.match(await mode.textContent(), new RegExp(`\\b${expectedLabel}\\b`), 'submitting clears the title but does not reapply a different default to the mounted composer');
+    }, {
+      preferences: savedMode === undefined ? {} : { 'timetag-new-task-default-mode': savedMode },
+      clockTime: '2035-01-01T09:30:00.000Z',
+    });
+  }
+});
+
+test('changing New task mode preserves a live manual composer draft and only applies after reload', async () => {
+  await withPage(async (page) => {
+    const title = page.getByRole('textbox', { name: 'Add task', exact: true });
+    const mode = page.getByRole('button', { name: 'Timer mode', exact: true });
+    await chooseMode(page, 'Pomodoro');
+    await title.fill('Keep this manual Pomodoro draft');
+    await page.getByLabel('Show options', { exact: true }).click();
+    const options = page.locator('#task-composer-details');
+    await options.waitFor({ state: 'visible' });
+
+    const settings = await openTimerBehaviorSettings(page);
+    const newTaskMode = settings.getByRole('combobox', { name: 'New task mode', exact: true });
+    await newTaskMode.selectOption('deadline');
+    await page.waitForFunction(() => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const key = generation ? `timetag-planner:${generation}:timetag-new-task-default-mode` : 'timetag-new-task-default-mode';
+      return localStorage.getItem(key) === 'deadline';
+    });
+    assert.equal(await newTaskMode.inputValue(), 'deadline', 'Behavior exposes the selected persisted mode through its accessible selector');
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    assert.equal(await title.inputValue(), 'Keep this manual Pomodoro draft', 'a settings update never replaces a live title draft');
+    assert.match(await mode.textContent(), /\bPomodoro\b/, 'a settings update never replaces an explicit live composer mode');
+    assert.equal(await options.isVisible(), true, 'a settings update does not collapse live task options');
+
+    await mode.click();
+    await page.getByRole('menuitem', { name: 'Reminder', exact: true }).click();
+    const reminder = page.getByRole('form', { name: 'New reminder', exact: true });
+    await reminder.waitFor();
+    await reminder.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.waitForFunction((element) => document.activeElement === element, await title.elementHandle());
+    assert.equal(await title.inputValue(), 'Keep this manual Pomodoro draft', 'returning from Reminder keeps the protected task draft');
+    assert.match(await mode.textContent(), /\bPomodoro\b/, 'returning from Reminder keeps the protected manual mode');
+
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    const row = page.getByText('Keep this manual Pomodoro draft', { exact: true }).locator('xpath=ancestor-or-self::*[@data-timer-mode][1]');
+    await row.waitFor();
+    assert.equal(await row.getAttribute('data-timer-mode'), 'pomodoro', 'the live manual mode, rather than the changed default, creates the current task');
+    assert.match(await mode.textContent(), /\bPomodoro\b/, 'submit preserves the current mounted composer mode');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    assert.match(await page.getByRole('button', { name: 'Timer mode', exact: true }).textContent(), /\bDeadline\b/, 'the stored choice is applied to the next fresh composer mount');
+  }, { clockTime: '2035-01-01T09:30:00.000Z' });
+});
+
+async function openTimerBehaviorSettings(page) {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('region', { name: 'Settings', exact: true });
+  await settings.waitFor({ state: 'visible' });
+  await settings.getByRole('button', { name: 'Timers', exact: true }).click();
+  await settings.getByRole('tab', { name: 'Behavior', exact: true }).click();
+  await settings.getByRole('tabpanel', { name: 'Behavior', exact: true }).waitFor({ state: 'visible' });
+  return settings;
+}
 
 async function expectFocused(page, locator) {
   await page.waitForFunction((element) => document.activeElement === element, await locator.elementHandle());
