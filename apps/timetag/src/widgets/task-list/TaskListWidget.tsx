@@ -144,6 +144,7 @@ export function TaskListWidget() {
     selectAppearance,
     selectDefaultDuration,
     selectAutoStartNewTasks,
+    captureTimerModePreferenceExpectation,
     selectTimerModePreferences,
     selectTimerPresetSettings,
     selectDensity,
@@ -732,6 +733,7 @@ export function TaskListWidget() {
         onAppearanceChange={selectAppearance}
         onDefaultDurationChange={selectDefaultDuration}
         onAutoStartNewTasksChange={selectAutoStartNewTasks}
+        captureTimerModePreferenceExpectation={captureTimerModePreferenceExpectation}
         onTimerModePreferencesChange={selectTimerModePreferences}
         onTimerPresetSettingsChange={selectTimerPresetSettings}
         onTimerRuntimeChange={setTimerRuntime}

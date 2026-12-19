@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { capturePlannerValuesExpectation } from '@/features/data/planner-storage';
-import { TIMER_MODE_PREFERENCES_STORAGE_KEY, type TimerModePreferenceEdit, type TimerModePreferenceExpectation, type TimerModePreferences, type TimerModePreferencesPatch } from '@/features/theme/useThemePreference';
+import type { TimerModePreferenceEdit, TimerModePreferenceExpectation, TimerModePreferences, TimerModePreferencesPatch } from '@/features/theme/useThemePreference';
 import styles from './TimerModeSettings.module.css';
 
 interface TimerModeSettingsProps {
   preferences: TimerModePreferences;
   onChange: (patch: TimerModePreferencesPatch, edit?: TimerModePreferenceEdit) => void;
+  capturePreferenceExpectation: (key: PomodoroNumberKey) => TimerModePreferenceExpectation;
   section?: 'duration' | 'pomodoro' | 'deadline';
 }
 
@@ -23,26 +23,10 @@ interface PomodoroNumberDraft {
   key: PomodoroNumberKey;
   initialValue: string;
   value: string;
-  plannerPreferenceExpectation: TimerModePreferenceExpectation | null;
+  expectation: TimerModePreferenceExpectation;
 }
 
-function readTimerModePreferenceExpectation(): TimerModePreferenceExpectation | null {
-  try {
-    return capturePlannerValuesExpectation([TIMER_MODE_PREFERENCES_STORAGE_KEY]);
-  } catch {
-    // Continue with the in-memory preference when storage is unavailable.
-    return null;
-  }
-}
-
-function isTimerModePreferenceExpectationCurrent(expectation: TimerModePreferenceExpectation | null): boolean {
-  const current = readTimerModePreferenceExpectation();
-  return expectation === null
-    ? current === null
-    : current !== null && current.generation === expectation.generation && current.revision === expectation.revision;
-}
-
-export function TimerModeSettings({ preferences, onChange, section }: TimerModeSettingsProps) {
+export function TimerModeSettings({ preferences, onChange, capturePreferenceExpectation, section }: TimerModeSettingsProps) {
   const { t } = useTranslation();
   const text = (key: string, options?: Record<string, number>) => t(`settingsText.mode.${key}`, options);
   const [pomodoroNumberDraft, setPomodoroNumberDraft] = useState<PomodoroNumberDraft | null>(null);
@@ -58,7 +42,7 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
       key,
       initialValue: value,
       value,
-      plannerPreferenceExpectation: readTimerModePreferenceExpectation(),
+      expectation: capturePreferenceExpectation(key),
     });
     if (pomodoroNumberError === key) setPomodoroNumberError(null);
   };
@@ -71,17 +55,22 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
         key,
         initialValue: String(preferences.pomodoro[key]),
         value: rawValue,
-        plannerPreferenceExpectation: readTimerModePreferenceExpectation(),
+        expectation: capturePreferenceExpectation(key),
       });
     setPomodoroNumberError(null);
   };
 
   const finishPomodoroNumberEdit = (key: PomodoroNumberKey, rawValue: string) => {
     const draft = pomodoroNumberDraft?.key === key ? pomodoroNumberDraft : null;
-    if (draft && !isTimerModePreferenceExpectationCurrent(draft.plannerPreferenceExpectation)) {
-      setPomodoroNumberDraft(null);
-      setPomodoroNumberError(null);
-      return;
+    if (draft) {
+      const initialExpectation = draft.expectation.planner;
+      const currentExpectation = capturePreferenceExpectation(key).planner;
+      if (initialExpectation?.generation !== currentExpectation?.generation
+        || initialExpectation?.revision !== currentExpectation?.revision) {
+        setPomodoroNumberDraft(null);
+        setPomodoroNumberError(null);
+        return;
+      }
     }
     if (draft && rawValue === draft.initialValue) {
       setPomodoroNumberDraft(null);
@@ -101,7 +90,7 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
     }
     onChange({ pomodoro: { [key]: value } }, {
       key,
-      plannerPreferenceExpectation: draft ? draft.plannerPreferenceExpectation : readTimerModePreferenceExpectation(),
+      expectation: draft ? draft.expectation : capturePreferenceExpectation(key),
     });
     setPomodoroNumberDraft(null);
     setPomodoroNumberError(null);

@@ -11,7 +11,7 @@ import { TimerRuntimeSettings } from '@/features/settings/TimerRuntimeSettings';
 import { GeneralSettings } from '@/features/settings/GeneralSettings';
 import type { TimerPresetSettings } from '@/domain/timer.presets';
 import type { TimerRuntime } from '@/domain/timer.runtime';
-import type { Animations, TimerModePreferenceEdit, TimerModePreferences, TimerModePreferencesPatch, TimerPresetSettingsUpdate } from '@/features/theme/useThemePreference';
+import type { Animations, TimerModePreferenceEdit, TimerModePreferenceExpectation, TimerModePreferences, TimerModePreferencesPatch, TimerPresetSettingsUpdate } from '@/features/theme/useThemePreference';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
 import { NotificationSettings, type AlertEventKind, type NotificationPreferences } from '@/features/notifications';
 import { AudioSettings } from '@/features/audio/AudioSettings';
@@ -42,6 +42,7 @@ interface HeaderProps {
   onDefaultDurationChange: (minutes: number) => void;
   onAutoStartNewTasksChange: (enabled: boolean) => void;
   onTimerModePreferencesChange: (patch: TimerModePreferencesPatch, edit?: TimerModePreferenceEdit) => void;
+  captureTimerModePreferenceExpectation: (key: TimerModePreferenceEdit['key']) => TimerModePreferenceExpectation;
   onTimerPresetSettingsChange: (update: TimerPresetSettingsUpdate) => void;
   onTimerRuntimeChange: (value: TimerRuntime) => void;
   onDensityChange: (density: Density) => void;
@@ -108,6 +109,7 @@ export function Header({
   onDefaultDurationChange,
   onAutoStartNewTasksChange,
   onTimerModePreferencesChange,
+  captureTimerModePreferenceExpectation,
   onTimerPresetSettingsChange,
   onTimerRuntimeChange,
   onDensityChange,
@@ -513,9 +515,9 @@ export function Header({
               <section hidden={settingsSection !== 'timer'} className="timetag-settings-section">
                 <TimerSettingsNavigation activeTab={timerSettingsTab} onTabChange={selectTimerSettingsTab} />
                 <div role="tabpanel" id="timetag-timer-behavior-panel" aria-labelledby="timetag-timer-behavior-tab" hidden={timerSettingsTab !== 'behavior'}><TimerRuntimeSettings timerRuntime={timerRuntime} onChange={onTimerRuntimeChange} autoStartNewTasks={autoStartNewTasks} onAutoStartNewTasksChange={onAutoStartNewTasksChange} /></div>
-                <div role="tabpanel" id="timetag-timer-duration-panel" aria-labelledby="timetag-timer-duration-tab" hidden={timerSettingsTab !== 'duration'}><TimerModeSettings section="duration" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} /><TimerPresetsSettings mode="duration" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
-                <div role="tabpanel" id="timetag-timer-pomodoro-panel" aria-labelledby="timetag-timer-pomodoro-tab" hidden={timerSettingsTab !== 'pomodoro'}><TimerModeSettings section="pomodoro" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} /><TimerPresetsSettings mode="pomodoro" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
-                <div role="tabpanel" id="timetag-timer-deadline-panel" aria-labelledby="timetag-timer-deadline-tab" hidden={timerSettingsTab !== 'deadline'}><TimerModeSettings section="deadline" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} /><TimerPresetsSettings mode="deadline" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
+                <div role="tabpanel" id="timetag-timer-duration-panel" aria-labelledby="timetag-timer-duration-tab" hidden={timerSettingsTab !== 'duration'}><TimerModeSettings section="duration" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} capturePreferenceExpectation={captureTimerModePreferenceExpectation} /><TimerPresetsSettings mode="duration" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
+                <div role="tabpanel" id="timetag-timer-pomodoro-panel" aria-labelledby="timetag-timer-pomodoro-tab" hidden={timerSettingsTab !== 'pomodoro'}><TimerModeSettings section="pomodoro" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} capturePreferenceExpectation={captureTimerModePreferenceExpectation} /><TimerPresetsSettings mode="pomodoro" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
+                <div role="tabpanel" id="timetag-timer-deadline-panel" aria-labelledby="timetag-timer-deadline-tab" hidden={timerSettingsTab !== 'deadline'}><TimerModeSettings section="deadline" preferences={timerModePreferences} onChange={onTimerModePreferencesChange} capturePreferenceExpectation={captureTimerModePreferenceExpectation} /><TimerPresetsSettings mode="deadline" defaultDurationMin={defaultDurationMin} settings={timerPresetSettings} modePreferences={timerModePreferences} onDurationChange={onDefaultDurationChange} onSettingsChange={onTimerPresetSettingsChange} onModePreferencesChange={onTimerModePreferencesChange} /></div>
               </section>
               <section hidden={settingsSection !== 'notifications'} className="timetag-settings-section">
                 <div className="timetag-settings-subnavigation" role="tablist" aria-label={t('settings.sections.notifications')} onKeyDown={moveNotificationTab}>

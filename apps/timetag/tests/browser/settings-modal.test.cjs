@@ -107,6 +107,26 @@ async function selectNotificationSettingsTab(dialog, name) {
     .getByRole('tab', { name, exact: true }).click();
 }
 
+async function withHeldPlannerLock(page, queueWrites) {
+  await page.evaluate(() => new Promise((acquired) => {
+    let release;
+    window.__timetagTestPlannerLock = { release() { release(); } };
+    void navigator.locks.request('timetag-tasks', async () => {
+      acquired();
+      await new Promise((resolve) => { release = resolve; });
+    });
+  }));
+  try {
+    return await queueWrites();
+  } finally {
+    await page.evaluate(() => {
+      window.__timetagTestPlannerLock.release();
+      delete window.__timetagTestPlannerLock;
+    });
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+  }
+}
+
 function installNotificationPermissionFixture({ permission, requestResult = permission, language, unsupported = false }) {
   if (language) localStorage.setItem('timetag-language', language);
   if (unsupported) {
@@ -1224,18 +1244,10 @@ test('A queued Pomodoro switch preserves an observed peer same-field winner over
         return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 40;
       });
 
-      await page.evaluate(() => new Promise((acquired) => {
-        let release;
-        window.__timetagQueuedPomodoroSwitch = { release() { release(); } };
-        void navigator.locks.request('timetag-tasks', async () => {
-          acquired();
-          await new Promise((resolve) => { release = resolve; });
-        });
-      }));
-      await focus.blur();
-      await autoBreak.uncheck();
-      await page.evaluate(() => window.__timetagQueuedPomodoroSwitch.release());
-      await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+      await withHeldPlannerLock(page, async () => {
+        await focus.blur();
+        await autoBreak.uncheck();
+      });
       await page.waitForFunction(() => {
         const raw = localStorage.getItem('timetag-timer-mode-preferences');
         if (raw === null) return false;
@@ -1251,6 +1263,90 @@ test('A queued Pomodoro switch preserves an observed peer same-field winner over
     } finally {
       await peer.close();
     }
+  });
+});
+
+test('A focused valid Pomodoro successor commits after an earlier pending valid value', async () => {
+  await withPage(async (page) => {
+    let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+    await withHeldPlannerLock(page, async () => {
+      await focus.fill('30');
+      await focus.blur();
+      await focus.focus();
+      await focus.fill('37');
+    });
+    assert.equal(await focus.inputValue(), '37', 'the later valid draft remains focused after the earlier 30-minute write settles');
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 30;
+    });
+    await focus.blur();
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 37;
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '37', 'the later valid 37-minute value remains durable after reload');
+  });
+});
+
+test('A manual Pomodoro focus edit follows queued Quick timings without replacing their other values', async () => {
+  await withPage(async (page) => {
+    let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const defaults = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
+    await defaults.selectOption('quick');
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await withHeldPlannerLock(page, async () => {
+      await dialog.getByRole('button', { name: 'Apply preset', exact: true }).click();
+      const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+      await focus.fill('20');
+      await focus.blur();
+    });
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      if (raw === null) return false;
+      const pomodoro = JSON.parse(raw).pomodoro;
+      return pomodoro.workDurationMin === 20 && pomodoro.shortBreakMin === 3 && pomodoro.longBreakMin === 10 && pomodoro.cycles === 3;
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    for (const [label, expected] of [
+      ['Focus time in minutes', '20'],
+      ['Short break duration in minutes', '3'],
+      ['Long break duration in minutes', '10'],
+      ['Number of focus sessions', '3'],
+    ]) assert.equal(await dialog.getByLabel(label, { exact: true }).inputValue(), expected, `${label} remains durable after Quick then manual focus ordering`);
+  });
+});
+
+test('Queued Quick timings replace earlier pending Pomodoro drafts', async () => {
+  await withPage(async (page) => {
+    let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+    await withHeldPlannerLock(page, async () => {
+      await focus.fill('30');
+      await focus.blur();
+      await focus.focus();
+      await focus.fill('37');
+      await focus.blur();
+      await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).selectOption('quick');
+      await dialog.getByRole('button', { name: 'Apply preset', exact: true }).click();
+    });
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      if (raw === null) return false;
+      const pomodoro = JSON.parse(raw).pomodoro;
+      return pomodoro.workDurationMin === 15 && pomodoro.shortBreakMin === 3 && pomodoro.longBreakMin === 10 && pomodoro.cycles === 3;
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '15', 'Quick replaces both earlier pending focus drafts');
+    assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '3', 'Quick short-break timing remains durable after queued drafts');
+    assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '10', 'Quick long-break timing remains durable after queued drafts');
+    assert.equal(await dialog.getByLabel('Number of focus sessions', { exact: true }).inputValue(), '3', 'Quick session count remains durable after queued drafts');
   });
 });
 
