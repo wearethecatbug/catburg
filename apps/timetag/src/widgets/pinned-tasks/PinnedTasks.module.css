@@ -207,6 +207,8 @@
 .linearTrack { fill: var(--tt-track, var(--tt-line)); }
 .linearValue { fill: var(--tt-accent); }
 .linearValue:not([data-active]) { visibility: hidden; }
+.body[data-time-status='paused'] .ringValue { stroke: var(--tt-muted); }
+.body[data-time-status='paused'] .linearValue { fill: var(--tt-muted); }
 .clock strong {
   position: relative;
   z-index: 1;

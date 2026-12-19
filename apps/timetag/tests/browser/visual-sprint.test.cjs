@@ -451,7 +451,7 @@ test('mobile navigation/actions and the 760px search toolbar remain reachable wi
       await assert.doesNotReject(workspaceTabs.waitFor());
       await assert.doesNotReject(search.waitFor());
       assert.equal(await tools.getByRole('button', { name: 'Filter', exact: true }).isVisible(), true);
-      assert.equal(await page.getByRole('button', { name: /^Pinned · 0$/ }).isVisible(), true);
+      assert.equal(await page.getByRole('button', { name: /^Pinned · 0$/ }).isVisible(), false, 'empty Pinned has no disclosure');
       assert.equal(await page.getByRole('button', { name: 'Add task', exact: true }).isVisible(), true);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'planner layout does not cause page-level horizontal overflow');
     }, { viewport });

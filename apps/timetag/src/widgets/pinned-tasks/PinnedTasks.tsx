@@ -289,17 +289,10 @@ function displayClock(task: Task, formatters: TaskClockFormatters): string {
   return task.timerMode === 'pomodoro' && clock === '00:00' ? '0:00' : clock;
 }
 
-function ringProgress(task: Task, remainingSec: number): number {
-  const createdAt = Date.parse(task.createdAt);
-  const targetAt = task.timerMode === 'deadline' ? Date.parse(task.targetAt ?? '') : Number.NaN;
-  const legacyDeadlineSpan = Number.isFinite(createdAt) && Number.isFinite(targetAt)
-    ? (targetAt - createdAt) / 1000
-    : 0;
-  const total = Number.isFinite(task.originalDurationSec) && task.originalDurationSec > 0
-    ? task.originalDurationSec
-    : legacyDeadlineSpan;
-  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(remainingSec) || remainingSec <= 0)
-    return 0;
+function ringProgress(task: Task, remainingSec: number): number | null {
+  const total = task.originalDurationSec;
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(remainingSec))
+    return null;
   return Math.max(0, Math.min(1, remainingSec / total));
 }
 export function PinnedTasks({
@@ -361,8 +354,8 @@ export function PinnedTasks({
   };
   const selectedClock = displayedSelectedTask ? displayClock(displayedSelectedTask, clockFormatters) : '';
   const remainingForRing = deadlineRemainingSec ?? selectedTask?.remainingSec ?? 0;
-  const ringValue = selectedTask ? ringProgress(selectedTask, remainingForRing) : 0;
-  const ringOffset = 596.9026 * (1 - ringValue);
+  const ringValue = selectedTask ? ringProgress(selectedTask, remainingForRing) : null;
+  const ringOffset = 596.9026 * (1 - (ringValue ?? 0));
   const handleUnpin = (event: MouseEvent<HTMLButtonElement>) => {
     if (!selectedTask) return;
 
@@ -388,8 +381,8 @@ export function PinnedTasks({
     >
       <div className={styles.header}>
         {disclosure}
-        <div className={styles.headerActions}>
-            <div
+        {!collapsed && <div className={styles.headerActions}>
+            {pinnedTasks.length > 1 && <div
               className={styles.navigation}
               role="group"
               aria-label={t('pinned.navigation')}
@@ -413,7 +406,7 @@ export function PinnedTasks({
               >
                 <PinnedGlyph kind="right" size="sm" aria-hidden />
               </button>
-            </div>
+            </div>}
             <button
               type="button"
               className={styles.unpin}
@@ -423,7 +416,7 @@ export function PinnedTasks({
               <PinnedGlyph kind="unpin" size="sm" aria-hidden />
               <span className={styles.unpinLabel}>{t('plannerText.unpin')}</span>
             </button>
-          </div>
+          </div>}
       </div>
         <div
           id="timetag-pinned-content"
@@ -460,11 +453,11 @@ export function PinnedTasks({
                     aria-label={t('plannerText.timeRemaining')}
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    aria-valuenow={Math.round(ringValue * 100)}
+                    aria-valuenow={ringValue === null ? undefined : Math.round(ringValue * 100)}
                     aria-valuetext={selectedClock}
                   >
                     <circle className={styles.ringTrack} cx="110" cy="110" r="95" />
-                    <circle className={styles.ringValue} cx="110" cy="110" r="95" strokeDasharray="596.9026" strokeDashoffset={ringOffset} data-active={ringValue > 0 || undefined} />
+                    <circle className={styles.ringValue} cx="110" cy="110" r="95" strokeDasharray="596.9026" strokeDashoffset={ringOffset} data-active={ringValue !== null && ringValue > 0 || undefined} />
                   </svg>
                   <svg
                     className={styles.linearProgress}
@@ -474,11 +467,11 @@ export function PinnedTasks({
                     aria-label={t('plannerText.timeRemaining')}
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    aria-valuenow={Math.round(ringValue * 100)}
+                    aria-valuenow={ringValue === null ? undefined : Math.round(ringValue * 100)}
                     aria-valuetext={selectedClock}
                   >
                     <rect className={styles.linearTrack} x="0" y="0" width="100" height="4" rx="2" />
-                    <rect className={styles.linearValue} x="0" y="0" width={ringValue * 100} height="4" rx="2" data-active={ringValue > 0 || undefined} />
+                    <rect className={styles.linearValue} x="0" y="0" width={(ringValue ?? 0) * 100} height="4" rx="2" data-active={ringValue !== null && ringValue > 0 || undefined} />
                   </svg>
                   <strong
                     data-long-time={selectedClock.length > 8}
