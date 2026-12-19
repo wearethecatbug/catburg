@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getActivePlannerGenerationStrict, getPlannerPreferenceRevisionStrict } from '@/features/data/planner-storage';
 import type { TimerModePreferences } from '@/features/theme/useThemePreference';
 import styles from './TimerModeSettings.module.css';
 
@@ -22,6 +23,31 @@ interface PomodoroNumberDraft {
   key: PomodoroNumberKey;
   initialValue: string;
   value: string;
+  plannerPreferenceVersion: PlannerPreferenceVersion | null;
+}
+
+interface PlannerPreferenceVersion {
+  generation: string | null;
+  revision: number;
+}
+
+function readPlannerPreferenceVersion(): PlannerPreferenceVersion | null {
+  try {
+    return {
+      generation: getActivePlannerGenerationStrict(),
+      revision: getPlannerPreferenceRevisionStrict(),
+    };
+  } catch {
+    // Continue with the in-memory preference when storage is unavailable.
+    return null;
+  }
+}
+
+function isPlannerPreferenceVersionCurrent(version: PlannerPreferenceVersion | null): boolean {
+  if (!version) return true;
+  const current = readPlannerPreferenceVersion();
+  // An unreadable store cannot safely invalidate the live in-memory preference.
+  return !current || (current.generation === version.generation && current.revision === version.revision);
 }
 
 export function TimerModeSettings({ preferences, onChange, section }: TimerModeSettingsProps) {
@@ -36,19 +62,36 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
 
   const startPomodoroNumberEdit = (key: PomodoroNumberKey) => {
     const value = String(preferences.pomodoro[key]);
-    setPomodoroNumberDraft({ key, initialValue: value, value });
+    setPomodoroNumberDraft({
+      key,
+      initialValue: value,
+      value,
+      plannerPreferenceVersion: readPlannerPreferenceVersion(),
+    });
     if (pomodoroNumberError === key) setPomodoroNumberError(null);
   };
 
   const updatePomodoroNumber = (key: PomodoroNumberKey, rawValue: string) => {
-    setPomodoroNumberDraft((current) => current?.key === key
+    const current = pomodoroNumberDraft;
+    setPomodoroNumberDraft(current?.key === key
       ? { ...current, value: rawValue }
-      : { key, initialValue: String(preferences.pomodoro[key]), value: rawValue });
+      : {
+        key,
+        initialValue: String(preferences.pomodoro[key]),
+        value: rawValue,
+        plannerPreferenceVersion: readPlannerPreferenceVersion(),
+      });
     setPomodoroNumberError(null);
   };
 
   const finishPomodoroNumberEdit = (key: PomodoroNumberKey, rawValue: string) => {
-    if (pomodoroNumberDraft?.key === key && rawValue === pomodoroNumberDraft.initialValue) {
+    const draft = pomodoroNumberDraft?.key === key ? pomodoroNumberDraft : null;
+    if (draft && !isPlannerPreferenceVersionCurrent(draft.plannerPreferenceVersion)) {
+      setPomodoroNumberDraft(null);
+      setPomodoroNumberError(null);
+      return;
+    }
+    if (draft && rawValue === draft.initialValue) {
       setPomodoroNumberDraft(null);
       setPomodoroNumberError(null);
       return;
