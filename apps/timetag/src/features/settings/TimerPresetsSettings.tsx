@@ -2,7 +2,7 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DEADLINE_PRESETS, DURATION_PRESETS, POMODORO_PRESETS, addCustomDurationPreset, getVisibleDeadlinePresets, getVisibleDurationPresets, getVisiblePomodoroPresets, removeCustomDurationPreset, setCustomDurationVisibility, setDeadlineDefaultPreset, setPomodoroDefaultPreset, setPresetVisibility, type DeadlinePresetId, type PomodoroPreset, type PomodoroPresetId, type TimerPresetSettings } from '@/domain/timer.presets';
-import type { TimerModePreferences, TimerPresetSettingsUpdate } from '@/features/theme/useThemePreference';
+import type { TimerModePreferences, TimerModePreferencesPatch, TimerPresetSettingsUpdate } from '@/features/theme/useThemePreference';
 import styles from './TimerPresetsSettings.module.css';
 import { customDurationPresetLabel, deadlinePresetLabel, durationPresetLabel, pomodoroPresetLabel } from '@/features/language/presetLabels';
 
@@ -12,9 +12,7 @@ interface Props {
   modePreferences: TimerModePreferences;
   onDurationChange: (minutes: number) => void;
   onSettingsChange: (update: TimerPresetSettingsUpdate) => void;
-  // A selected default can seed new, untouched composers. Custom values remain
-  // authoritative when they no longer match the previously selected default.
-  onModePreferencesChange: (value: TimerModePreferences) => void;
+  onModePreferencesChange: (patch: TimerModePreferencesPatch) => void;
   mode?: 'duration' | 'pomodoro' | 'deadline';
 }
 
@@ -73,9 +71,7 @@ export function TimerPresetsSettings({ defaultDurationMin, settings, modePrefere
   };
   const applyPomodoroPreset = (preset: PomodoroPreset) => {
     onModePreferencesChange({
-      ...modePreferences,
       pomodoro: {
-        ...modePreferences.pomodoro,
         cycles: preset.cycles,
         workDurationMin: preset.workDurationMin,
         shortBreakMin: preset.shortBreakMin,

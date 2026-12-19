@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getActivePlannerGenerationStrict, getPlannerPreferenceRevisionStrict } from '@/features/data/planner-storage';
-import type { PlannerPreferenceVersion, TimerModePreferenceEdit, TimerModePreferences } from '@/features/theme/useThemePreference';
+import { capturePlannerValuesExpectation } from '@/features/data/planner-storage';
+import { TIMER_MODE_PREFERENCES_STORAGE_KEY, type TimerModePreferenceEdit, type TimerModePreferenceExpectation, type TimerModePreferences, type TimerModePreferencesPatch } from '@/features/theme/useThemePreference';
 import styles from './TimerModeSettings.module.css';
 
 interface TimerModeSettingsProps {
   preferences: TimerModePreferences;
-  onChange: (preferences: TimerModePreferences, edit?: TimerModePreferenceEdit) => void;
+  onChange: (patch: TimerModePreferencesPatch, edit?: TimerModePreferenceEdit) => void;
   section?: 'duration' | 'pomodoro' | 'deadline';
 }
 
@@ -23,28 +23,23 @@ interface PomodoroNumberDraft {
   key: PomodoroNumberKey;
   initialValue: string;
   value: string;
-  plannerPreferenceVersion: PlannerPreferenceVersion | null;
+  plannerPreferenceExpectation: TimerModePreferenceExpectation | null;
 }
 
-function readPlannerPreferenceVersion(): PlannerPreferenceVersion | null {
+function readTimerModePreferenceExpectation(): TimerModePreferenceExpectation | null {
   try {
-    return {
-      generation: getActivePlannerGenerationStrict(),
-      revision: getPlannerPreferenceRevisionStrict(),
-    };
+    return capturePlannerValuesExpectation([TIMER_MODE_PREFERENCES_STORAGE_KEY]);
   } catch {
     // Continue with the in-memory preference when storage is unavailable.
     return null;
   }
 }
 
-function isPlannerPreferenceVersionCurrent(version: PlannerPreferenceVersion | null): boolean {
-  const current = readPlannerPreferenceVersion();
-  return version === null
+function isTimerModePreferenceExpectationCurrent(expectation: TimerModePreferenceExpectation | null): boolean {
+  const current = readTimerModePreferenceExpectation();
+  return expectation === null
     ? current === null
-    : current !== null
-      && current.generation === version.generation
-      && current.revision === version.revision;
+    : current !== null && current.generation === expectation.generation && current.revision === expectation.revision;
 }
 
 export function TimerModeSettings({ preferences, onChange, section }: TimerModeSettingsProps) {
@@ -63,7 +58,7 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
       key,
       initialValue: value,
       value,
-      plannerPreferenceVersion: readPlannerPreferenceVersion(),
+      plannerPreferenceExpectation: readTimerModePreferenceExpectation(),
     });
     if (pomodoroNumberError === key) setPomodoroNumberError(null);
   };
@@ -76,14 +71,14 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
         key,
         initialValue: String(preferences.pomodoro[key]),
         value: rawValue,
-        plannerPreferenceVersion: readPlannerPreferenceVersion(),
+        plannerPreferenceExpectation: readTimerModePreferenceExpectation(),
       });
     setPomodoroNumberError(null);
   };
 
   const finishPomodoroNumberEdit = (key: PomodoroNumberKey, rawValue: string) => {
     const draft = pomodoroNumberDraft?.key === key ? pomodoroNumberDraft : null;
-    if (draft && !isPlannerPreferenceVersionCurrent(draft.plannerPreferenceVersion)) {
+    if (draft && !isTimerModePreferenceExpectationCurrent(draft.plannerPreferenceExpectation)) {
       setPomodoroNumberDraft(null);
       setPomodoroNumberError(null);
       return;
@@ -104,13 +99,9 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
       setPomodoroNumberError(null);
       return;
     }
-    onChange({
-      ...preferences,
-      pomodoro: { ...preferences.pomodoro, [key]: value },
-    }, {
+    onChange({ pomodoro: { [key]: value } }, {
       key,
-      initialValue: Number(draft?.initialValue ?? preferences.pomodoro[key]),
-      plannerPreferenceVersion: draft ? draft.plannerPreferenceVersion : readPlannerPreferenceVersion(),
+      plannerPreferenceExpectation: draft ? draft.plannerPreferenceExpectation : readTimerModePreferenceExpectation(),
     });
     setPomodoroNumberDraft(null);
     setPomodoroNumberError(null);
@@ -148,10 +139,7 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
   const updatePomodoroBoolean = (
     key: 'autoStartBreakAfterFocus' | 'autoStartFocusAfterBreak',
     value: boolean,
-  ) => onChange({
-    ...preferences,
-    pomodoro: { ...preferences.pomodoro, [key]: value },
-  });
+  ) => onChange({ pomodoro: { [key]: value } });
 
   return (
     <section className="timetag-settings-group" aria-label={section ? text(section) : text('title')}>
@@ -171,7 +159,7 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
               checked={!preferences.durationAllowOverdue}
               aria-labelledby="timetag-duration-stop-at-zero-label"
               aria-describedby="timetag-duration-stop-at-zero-help"
-              onChange={() => onChange({ ...preferences, durationAllowOverdue: false })}
+              onChange={() => onChange({ durationAllowOverdue: false })}
             />
           </label>
           <label className="timetag-settings-row" htmlFor="timetag-duration-continue-counting">
@@ -186,7 +174,7 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
               checked={preferences.durationAllowOverdue}
               aria-labelledby="timetag-duration-continue-counting-label"
               aria-describedby="timetag-duration-continue-counting-help"
-              onChange={() => onChange({ ...preferences, durationAllowOverdue: true })}
+              onChange={() => onChange({ durationAllowOverdue: true })}
             />
           </label>
         </fieldset>
@@ -215,7 +203,7 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
             {text('showOverdue')}
             <small>{preferences.deadlineAllowOverdue ? text('deadlineOverdue') : text('stopsAtZero')}</small>
           </span>
-          <input type="checkbox" aria-label={text('showOverdue')} checked={preferences.deadlineAllowOverdue} onChange={(event) => onChange({ ...preferences, deadlineAllowOverdue: event.target.checked })} />
+          <input type="checkbox" aria-label={text('showOverdue')} checked={preferences.deadlineAllowOverdue} onChange={(event) => onChange({ deadlineAllowOverdue: event.target.checked })} />
         </label>
       </section>}
     </section>

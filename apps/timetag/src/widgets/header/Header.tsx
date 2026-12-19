@@ -11,7 +11,7 @@ import { TimerRuntimeSettings } from '@/features/settings/TimerRuntimeSettings';
 import { GeneralSettings } from '@/features/settings/GeneralSettings';
 import type { TimerPresetSettings } from '@/domain/timer.presets';
 import type { TimerRuntime } from '@/domain/timer.runtime';
-import type { Animations, TimerModePreferences, TimerPresetSettingsUpdate } from '@/features/theme/useThemePreference';
+import type { Animations, TimerModePreferenceEdit, TimerModePreferences, TimerModePreferencesPatch, TimerPresetSettingsUpdate } from '@/features/theme/useThemePreference';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
 import { NotificationSettings, type AlertEventKind, type NotificationPreferences } from '@/features/notifications';
 import { AudioSettings } from '@/features/audio/AudioSettings';
@@ -41,7 +41,7 @@ interface HeaderProps {
   onAppearanceChange: (appearance: Appearance) => void;
   onDefaultDurationChange: (minutes: number) => void;
   onAutoStartNewTasksChange: (enabled: boolean) => void;
-  onTimerModePreferencesChange: (preferences: TimerModePreferences) => void;
+  onTimerModePreferencesChange: (patch: TimerModePreferencesPatch, edit?: TimerModePreferenceEdit) => void;
   onTimerPresetSettingsChange: (update: TimerPresetSettingsUpdate) => void;
   onTimerRuntimeChange: (value: TimerRuntime) => void;
   onDensityChange: (density: Density) => void;

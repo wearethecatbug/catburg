@@ -12,6 +12,7 @@ import {
   reconcilePlannerWriteIntent,
   updatePlannerValues,
   writePlannerValues,
+  type PlannerValuesExpectation,
   type PlannerStoredValues,
   type PlannerWriteIntentSnapshot,
 } from '@/features/data/planner-storage';
@@ -41,15 +42,22 @@ export interface TimerModePreferences {
   };
 }
 
-export interface PlannerPreferenceVersion {
-  generation: string | null;
-  revision: number;
-}
+export type TimerModePreferenceExpectation = PlannerValuesExpectation;
 
 export interface TimerModePreferenceEdit {
   key: 'cycles' | 'workDurationMin' | 'shortBreakMin' | 'longBreakMin';
-  initialValue: number;
-  plannerPreferenceVersion: PlannerPreferenceVersion | null;
+  plannerPreferenceExpectation: TimerModePreferenceExpectation | null;
+}
+
+export interface TimerModePreferencesPatch {
+  durationAllowOverdue?: boolean;
+  deadlineAllowOverdue?: boolean;
+  pomodoro?: Partial<TimerModePreferences['pomodoro']>;
+}
+
+interface PendingTimerModeNumberWrite {
+  value: number;
+  write: Promise<void>;
 }
 
 export type TimerPresetSettingsUpdate = (settings: TimerPresetSettings, activeDurationMinutes: number) => TimerPresetSettings;
@@ -168,6 +176,18 @@ function parseTimerModePreferences(value: string | null): TimerModePreferences {
   }
 }
 
+function applyTimerModePreferencesPatch(
+  preferences: TimerModePreferences,
+  patch: TimerModePreferencesPatch,
+): TimerModePreferences {
+  return {
+    ...preferences,
+    ...(patch.durationAllowOverdue === undefined ? {} : { durationAllowOverdue: patch.durationAllowOverdue }),
+    ...(patch.deadlineAllowOverdue === undefined ? {} : { deadlineAllowOverdue: patch.deadlineAllowOverdue }),
+    ...(patch.pomodoro === undefined ? {} : { pomodoro: { ...preferences.pomodoro, ...patch.pomodoro } }),
+  };
+}
+
 function parseTimerPresetSettings(value: string | null, durationMinutes: number): TimerPresetSettings {
   if (value === null) return normalizeTimerPresetSettings(DEFAULT_TIMER_PRESET_SETTINGS, durationMinutes);
   try { return normalizeTimerPresetSettings(JSON.parse(value) as unknown, durationMinutes); } catch { return normalizeTimerPresetSettings(DEFAULT_TIMER_PRESET_SETTINGS, durationMinutes); }
@@ -194,6 +214,7 @@ export function useThemePreference() {
   const [autoStartNewTasks, setAutoStartNewTasks] = useState(DEFAULT_AUTO_START_NEW_TASKS);
   const [timerModePreferences, setTimerModePreferences] = useState<TimerModePreferences>(DEFAULT_TIMER_MODE_PREFERENCES);
   const [timerPresetSettings, setTimerPresetSettings] = useState<TimerPresetSettings>(DEFAULT_TIMER_PRESET_SETTINGS);
+  const pendingTimerModeNumberWritesRef = useRef(new Map<TimerModePreferenceEdit['key'], PendingTimerModeNumberWrite>());
   const [isSystemDark, setSystemDark] = useState(false);
   const latestDurationIntentRef = useRef<PlannerWriteIntentSnapshot | null>(null);
 
@@ -281,47 +302,50 @@ export function useThemePreference() {
     setAutoStartNewTasks(enabled);
     writePreferences({ [AUTO_START_NEW_TASKS_STORAGE_KEY]: enabled ? 'on' : 'off' });
   }, []);
-  const selectTimerModePreferences = useCallback((nextPreferences: TimerModePreferences, edit?: TimerModePreferenceEdit) => {
-    setTimerModePreferences(nextPreferences);
-    if (edit) {
-      // A missing version means the edit began while planner storage was unavailable.
-      // Keep its live value, but never risk replacing recovered planner data later.
-      const plannerPreferenceVersion = edit.plannerPreferenceVersion;
-      if (plannerPreferenceVersion === null) return;
-
-      void updatePlannerValues(
-        [TIMER_MODE_PREFERENCES_STORAGE_KEY],
-        [TIMER_MODE_PREFERENCES_STORAGE_KEY],
-        (stored): PlannerStoredValues => {
-          const currentPreferences = parseTimerModePreferences(stored[TIMER_MODE_PREFERENCES_STORAGE_KEY]);
+  const selectTimerModePreferences = useCallback((patch: TimerModePreferencesPatch, edit?: TimerModePreferenceEdit) => {
+    setTimerModePreferences((current) => applyTimerModePreferencesPatch(current, patch));
+    const plannerPreferenceExpectation = edit?.plannerPreferenceExpectation;
+    if (plannerPreferenceExpectation === null) return;
+    const nextNumberValue = edit === undefined ? undefined : patch.pomodoro?.[edit.key];
+    const previousWrite = edit === undefined || nextNumberValue === undefined
+      ? undefined
+      : pendingTimerModeNumberWritesRef.current.get(edit.key);
+    const update = (predecessorSucceeded: boolean) => updatePlannerValues(
+      [TIMER_MODE_PREFERENCES_STORAGE_KEY],
+      [TIMER_MODE_PREFERENCES_STORAGE_KEY],
+      (stored): PlannerStoredValues => {
+        const currentPreferences = parseTimerModePreferences(stored[TIMER_MODE_PREFERENCES_STORAGE_KEY]);
+        if (edit !== undefined) {
+          if (plannerPreferenceExpectation === undefined) return {};
+          const startingPreferences = parseTimerModePreferences(plannerPreferenceExpectation.values[TIMER_MODE_PREFERENCES_STORAGE_KEY]);
           const currentVersion = {
             generation: getActivePlannerGenerationStrict(),
             revision: getPlannerPreferenceRevisionStrict(),
           };
-          const isCurrentEdit = currentVersion.generation === plannerPreferenceVersion.generation
-            && currentVersion.revision === plannerPreferenceVersion.revision
-            && currentPreferences.pomodoro[edit.key] === edit.initialValue;
-          if (!isCurrentEdit) {
-            // An empty patch does not write preference data. Its storage-change
-            // notification refreshes this optimistic value from the durable winner.
-            return {};
-          }
-
-          const resolvedPreferences = {
-            ...currentPreferences,
-            pomodoro: {
-              ...currentPreferences.pomodoro,
-              [edit.key]: nextPreferences.pomodoro[edit.key],
-            },
-          };
-          return { [TIMER_MODE_PREFERENCES_STORAGE_KEY]: JSON.stringify(resolvedPreferences) };
-        },
-      ).catch(() => {
-        // The live in-memory preference remains available when safe storage is unavailable.
-      });
-      return;
+          const isCurrentEdit = currentVersion.generation === plannerPreferenceExpectation.generation
+            && currentVersion.revision === plannerPreferenceExpectation.revision
+            && (currentPreferences.pomodoro[edit.key] === startingPreferences.pomodoro[edit.key]
+              || (predecessorSucceeded && currentPreferences.pomodoro[edit.key] === previousWrite?.value));
+          if (!isCurrentEdit) return {};
+        }
+        return { [TIMER_MODE_PREFERENCES_STORAGE_KEY]: JSON.stringify(applyTimerModePreferencesPatch(currentPreferences, patch)) };
+      },
+    );
+    const write = previousWrite === undefined
+      ? update(false)
+      : previousWrite.write.then(() => update(true), () => update(false));
+    if (edit !== undefined && nextNumberValue !== undefined) {
+      const pendingWrite: PendingTimerModeNumberWrite = { value: nextNumberValue, write };
+      pendingTimerModeNumberWritesRef.current.set(edit.key, pendingWrite);
+      const clearPendingWrite = () => {
+        if (pendingTimerModeNumberWritesRef.current.get(edit.key) === pendingWrite)
+          pendingTimerModeNumberWritesRef.current.delete(edit.key);
+      };
+      void write.then(clearPendingWrite, clearPendingWrite);
     }
-    writePreferences({ [TIMER_MODE_PREFERENCES_STORAGE_KEY]: JSON.stringify(nextPreferences) });
+    void write.catch(() => {
+      // The live in-memory preference remains available when safe storage is unavailable.
+    });
   }, []);
   const selectTimerPresetSettings = useCallback((update: TimerPresetSettingsUpdate) => {
     const normalized = normalizeTimerPresetSettings(update(timerPresetSettings, defaultDurationMin), defaultDurationMin);

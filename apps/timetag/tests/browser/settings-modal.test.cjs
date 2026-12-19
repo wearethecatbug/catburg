@@ -1082,6 +1082,14 @@ test('Pomodoro drafts discard a changed value across an active-generation read t
     assert.equal(await focus.inputValue(), '35', 'a draft remains in memory when the active-generation pointer is unavailable at both endpoints');
     await setPointerUnavailable(false);
     assert.equal(await savedPomodoroValue(), 25, 'an in-memory-only draft does not replace the saved focus duration');
+    await focus.fill('36');
+    await focus.blur();
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '36');
+    assert.equal(await savedPomodoroValue(), 36, 'a new valid edit after both endpoints recover persists normally');
+    await page.reload({ waitUntil: 'networkidle' });
+    const reloaded = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await reloaded.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '36', 'the recovered valid edit remains durable after reload');
     await page.evaluate(() => window.__timetagActiveGenerationReadFixture.restore());
   }, {
     initScript: () => {
@@ -1191,6 +1199,55 @@ test('A changed Pomodoro draft loses to an ordinary peer same-field save while r
       dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
       assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '36', 'the later valid local same-field edit remains durable after reload');
       assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '7', 'the peer other-field edit remains durable after reload');
+    } finally {
+      await peer.close();
+    }
+  });
+});
+
+test('A queued Pomodoro switch preserves an observed peer same-field winner over a stale draft', async () => {
+  await withPage(async (page) => {
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+      const autoBreak = dialog.getByLabel('Start breaks automatically after focus sessions', { exact: true });
+      await focus.fill('35');
+
+      const peerDialog = (await openSettings(peer, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const peerFocus = peerDialog.getByLabel('Focus time in minutes', { exact: true });
+      await peerFocus.fill('40');
+      await peerFocus.blur();
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 40;
+      });
+
+      await page.evaluate(() => new Promise((acquired) => {
+        let release;
+        window.__timetagQueuedPomodoroSwitch = { release() { release(); } };
+        void navigator.locks.request('timetag-tasks', async () => {
+          acquired();
+          await new Promise((resolve) => { release = resolve; });
+        });
+      }));
+      await focus.blur();
+      await autoBreak.uncheck();
+      await page.evaluate(() => window.__timetagQueuedPomodoroSwitch.release());
+      await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        if (raw === null) return false;
+        const pomodoro = JSON.parse(raw).pomodoro;
+        return pomodoro.workDurationMin === 40 && pomodoro.autoStartBreakAfterFocus === false;
+      });
+      await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '40');
+      assert.equal(await autoBreak.isChecked(), false, 'the queued auto-start switch remains selected after the stale draft is rejected');
+      await page.reload({ waitUntil: 'networkidle' });
+      dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '40', 'the observed peer focus winner remains durable after the queued switch');
+      assert.equal(await dialog.getByLabel('Start breaks automatically after focus sessions', { exact: true }).isChecked(), false, 'the queued auto-start choice remains durable after reload');
     } finally {
       await peer.close();
     }
