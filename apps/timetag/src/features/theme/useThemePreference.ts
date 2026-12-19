@@ -6,10 +6,14 @@ import { hasHistoricalImplicitDurationPreference } from '@/features/data/backup-
 import {
   onPlannerStorageChange,
   capturePlannerWriteIntent,
+  capturePlannerValuesExpectation,
+  getActivePlannerGenerationStrict,
+  getPlannerPreferenceRevisionStrict,
   readPlannerSnapshot,
   reconcilePlannerWriteIntent,
   updatePlannerValues,
   writePlannerValues,
+  type PlannerValuesExpectation,
   type PlannerStoredValues,
   type PlannerWriteIntentSnapshot,
 } from '@/features/data/planner-storage';
@@ -37,6 +41,30 @@ export interface TimerModePreferences {
     autoStartBreakAfterFocus: boolean;
     autoStartFocusAfterBreak: boolean;
   };
+}
+
+const TIMER_MODE_NUMBER_KEYS = ['cycles', 'workDurationMin', 'shortBreakMin', 'longBreakMin'] as const;
+
+export interface TimerModeLocalPredecessor {
+  value: number;
+  accepted: boolean;
+}
+
+export interface TimerModePreferenceExpectation {
+  planner: PlannerValuesExpectation | null;
+  predecessor: TimerModeLocalPredecessor | null;
+  peerChangeCount: number;
+}
+
+export interface TimerModePreferenceEdit {
+  key: (typeof TIMER_MODE_NUMBER_KEYS)[number];
+  expectation: TimerModePreferenceExpectation;
+}
+
+export interface TimerModePreferencesPatch {
+  durationAllowOverdue?: boolean;
+  deadlineAllowOverdue?: boolean;
+  pomodoro?: Partial<TimerModePreferences['pomodoro']>;
 }
 
 export type TimerPresetSettingsUpdate = (settings: TimerPresetSettings, activeDurationMinutes: number) => TimerPresetSettings;
@@ -155,6 +183,18 @@ function parseTimerModePreferences(value: string | null): TimerModePreferences {
   }
 }
 
+function applyTimerModePreferencesPatch(
+  preferences: TimerModePreferences,
+  patch: TimerModePreferencesPatch,
+): TimerModePreferences {
+  return {
+    ...preferences,
+    ...(patch.durationAllowOverdue === undefined ? {} : { durationAllowOverdue: patch.durationAllowOverdue }),
+    ...(patch.deadlineAllowOverdue === undefined ? {} : { deadlineAllowOverdue: patch.deadlineAllowOverdue }),
+    ...(patch.pomodoro === undefined ? {} : { pomodoro: { ...preferences.pomodoro, ...patch.pomodoro } }),
+  };
+}
+
 function parseTimerPresetSettings(value: string | null, durationMinutes: number): TimerPresetSettings {
   if (value === null) return normalizeTimerPresetSettings(DEFAULT_TIMER_PRESET_SETTINGS, durationMinutes);
   try { return normalizeTimerPresetSettings(JSON.parse(value) as unknown, durationMinutes); } catch { return normalizeTimerPresetSettings(DEFAULT_TIMER_PRESET_SETTINGS, durationMinutes); }
@@ -181,6 +221,8 @@ export function useThemePreference() {
   const [autoStartNewTasks, setAutoStartNewTasks] = useState(DEFAULT_AUTO_START_NEW_TASKS);
   const [timerModePreferences, setTimerModePreferences] = useState<TimerModePreferences>(DEFAULT_TIMER_MODE_PREFERENCES);
   const [timerPresetSettings, setTimerPresetSettings] = useState<TimerPresetSettings>(DEFAULT_TIMER_PRESET_SETTINGS);
+  const localTimerModePredecessorsRef = useRef(new Map<TimerModePreferenceEdit['key'], TimerModeLocalPredecessor>());
+  const timerModePeerChangeCountsRef = useRef(new Map<TimerModePreferenceEdit['key'], number>());
   const [isSystemDark, setSystemDark] = useState(false);
   const latestDurationIntentRef = useRef<PlannerWriteIntentSnapshot | null>(null);
 
@@ -209,7 +251,16 @@ export function useThemePreference() {
     applyStoredPreferences();
 
     const updateSystemTheme = () => setSystemDark(media.matches);
-    const stopStorageChanges = onPlannerStorageChange((change) => {
+    const stopStorageChanges = onPlannerStorageChange((change, peerChange) => {
+      if (change.keys.includes(TIMER_MODE_PREFERENCES_STORAGE_KEY) && peerChange) {
+        const previousPreferences = parseTimerModePreferences(peerChange.previousValue);
+        const nextPreferences = parseTimerModePreferences(peerChange.value);
+        TIMER_MODE_NUMBER_KEYS.forEach((key) => {
+          if (previousPreferences.pomodoro[key] !== nextPreferences.pomodoro[key]) {
+            timerModePeerChangeCountsRef.current.set(key, (timerModePeerChangeCountsRef.current.get(key) ?? 0) + 1);
+          }
+        });
+      }
       if (change.keys.length === 0 || change.keys.some((key) => THEME_PREFERENCE_KEYS.includes(key as typeof THEME_PREFERENCE_KEYS[number]))) {
         applyStoredPreferences();
       }
@@ -268,9 +319,63 @@ export function useThemePreference() {
     setAutoStartNewTasks(enabled);
     writePreferences({ [AUTO_START_NEW_TASKS_STORAGE_KEY]: enabled ? 'on' : 'off' });
   }, []);
-  const selectTimerModePreferences = useCallback((nextPreferences: TimerModePreferences) => {
-    setTimerModePreferences(nextPreferences);
-    writePreferences({ [TIMER_MODE_PREFERENCES_STORAGE_KEY]: JSON.stringify(nextPreferences) });
+  const captureTimerModePreferenceExpectation = useCallback((key: TimerModePreferenceEdit['key']): TimerModePreferenceExpectation => {
+    const predecessor = localTimerModePredecessorsRef.current.get(key) ?? null;
+    const peerChangeCount = timerModePeerChangeCountsRef.current.get(key) ?? 0;
+    let planner: PlannerValuesExpectation | null = null;
+    try {
+      planner = capturePlannerValuesExpectation([TIMER_MODE_PREFERENCES_STORAGE_KEY]);
+    } catch {
+      // The draft stays in memory until a later focus captures readable storage.
+    }
+    return { planner, predecessor, peerChangeCount };
+  }, []);
+  const selectTimerModePreferences = useCallback((patch: TimerModePreferencesPatch, edit?: TimerModePreferenceEdit) => {
+    setTimerModePreferences((current) => applyTimerModePreferencesPatch(current, patch));
+    if (edit !== undefined && edit.expectation.planner === null) return;
+    const localPredecessors: Array<{ key: TimerModePreferenceEdit['key']; predecessor: TimerModeLocalPredecessor }> = [];
+    const addLocalPredecessor = (key: TimerModePreferenceEdit['key'], value: number | undefined) => {
+      if (value === undefined) return;
+      const predecessor = { value, accepted: false };
+      localTimerModePredecessorsRef.current.set(key, predecessor);
+      localPredecessors.push({ key, predecessor });
+    };
+    TIMER_MODE_NUMBER_KEYS.forEach((key) => addLocalPredecessor(key, patch.pomodoro?.[key]));
+    let wrote = false;
+    const write = updatePlannerValues(
+      [TIMER_MODE_PREFERENCES_STORAGE_KEY],
+      [TIMER_MODE_PREFERENCES_STORAGE_KEY],
+      (stored): PlannerStoredValues => {
+        const currentPreferences = parseTimerModePreferences(stored[TIMER_MODE_PREFERENCES_STORAGE_KEY]);
+        if (edit !== undefined) {
+          const plannerPreferenceExpectation = edit.expectation.planner;
+          if (plannerPreferenceExpectation === null) return {};
+          const startingPreferences = parseTimerModePreferences(plannerPreferenceExpectation.values[TIMER_MODE_PREFERENCES_STORAGE_KEY]);
+          const currentVersion = {
+            generation: getActivePlannerGenerationStrict(),
+            revision: getPlannerPreferenceRevisionStrict(),
+          };
+          const baseline = edit.expectation.predecessor?.accepted === true
+            ? edit.expectation.predecessor.value
+            : startingPreferences.pomodoro[edit.key];
+          const isCurrentEdit = currentVersion.generation === plannerPreferenceExpectation.generation
+            && currentVersion.revision === plannerPreferenceExpectation.revision
+            && (timerModePeerChangeCountsRef.current.get(edit.key) ?? 0) === edit.expectation.peerChangeCount
+            && currentPreferences.pomodoro[edit.key] === baseline;
+          if (!isCurrentEdit) return {};
+        }
+        wrote = true;
+        return { [TIMER_MODE_PREFERENCES_STORAGE_KEY]: JSON.stringify(applyTimerModePreferencesPatch(currentPreferences, patch)) };
+      },
+    );
+    const settleLocalPredecessors = (accepted: boolean) => {
+      localPredecessors.forEach(({ key, predecessor }) => {
+        predecessor.accepted = accepted;
+        if (localTimerModePredecessorsRef.current.get(key) === predecessor)
+          localTimerModePredecessorsRef.current.delete(key);
+      });
+    };
+    void write.then(() => settleLocalPredecessors(wrote), () => settleLocalPredecessors(false));
   }, []);
   const selectTimerPresetSettings = useCallback((update: TimerPresetSettingsUpdate) => {
     const normalized = normalizeTimerPresetSettings(update(timerPresetSettings, defaultDurationMin), defaultDurationMin);
@@ -316,6 +421,7 @@ export function useThemePreference() {
     selectAnimations,
     selectDefaultDuration,
     selectAutoStartNewTasks,
+    captureTimerModePreferenceExpectation,
     selectTimerModePreferences,
     selectTimerPresetSettings,
     selectNightShiftLamp,

@@ -107,6 +107,55 @@ async function selectNotificationSettingsTab(dialog, name) {
     .getByRole('tab', { name, exact: true }).click();
 }
 
+async function withHeldPlannerLock(page, queueWrites) {
+  await page.evaluate(() => new Promise((acquired) => {
+    let release;
+    window.__timetagTestPlannerLock = { release() { release(); } };
+    void navigator.locks.request('timetag-tasks', async () => {
+      acquired();
+      await new Promise((resolve) => { release = resolve; });
+    });
+  }));
+  try {
+    return await queueWrites();
+  } finally {
+    await page.evaluate(() => {
+      window.__timetagTestPlannerLock.release();
+      delete window.__timetagTestPlannerLock;
+    });
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+  }
+}
+
+async function queuePlannerLockGate(page, fixtureName) {
+  await page.evaluate((name) => {
+    let release;
+    window[name] = {
+      acquired: false,
+      release() { release(); },
+    };
+    void navigator.locks.request('timetag-tasks', async () => {
+      window[name].acquired = true;
+      await new Promise((resolve) => { release = resolve; });
+    });
+  }, fixtureName);
+}
+
+async function waitForPlannerLockGate(page, fixtureName) {
+  await page.waitForFunction((name) => window[name]?.acquired === true, fixtureName);
+}
+
+async function releasePlannerLockGate(page, fixtureName) {
+  await page.evaluate((name) => {
+    window[name].release();
+    delete window[name];
+  }, fixtureName);
+}
+
+async function drainPlannerLock(page) {
+  await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+}
+
 function installNotificationPermissionFixture({ permission, requestResult = permission, language, unsupported = false }) {
   if (language) localStorage.setItem('timetag-language', language);
   if (unsupported) {
@@ -571,6 +620,59 @@ test('desktop header mute toggle shares the saved TimeTag audio preference', asy
   });
 });
 
+test('Audio explains mute and volume states separately and event links focus their matching sound', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' });
+    const volume = dialog.getByLabel('TimeTag sound volume', { exact: true });
+    const mute = dialog.getByLabel('Mute all TimeTag sounds', { exact: true });
+    const timerEvent = dialog.getByRole('group', { name: 'Timer ends', exact: true });
+    const previewTimerSound = timerEvent.getByRole('button', { name: 'Preview Timer ends sound', exact: true });
+
+    await volume.fill('0');
+    await assert.doesNotReject(dialog.getByText('Volume is 0%, so TimeTag sounds are silent. System notifications use your device settings.', { exact: true }).waitFor());
+    assert.equal(await previewTimerSound.isDisabled(), true, 'a zero volume makes the event preview unavailable');
+    await volume.fill('1');
+    await assert.doesNotReject(dialog.getByText('Volume is 1%. TimeTag sounds are enabled but may be difficult to hear.', { exact: true }).waitFor());
+    assert.equal(await previewTimerSound.isDisabled(), false, 'one percent remains usable even though the preview may be difficult to hear');
+    const previewFeedback = timerEvent.getByRole('status');
+    assert.equal(await previewFeedback.count(), 1, 'the Timer ends event owns one persistent status region before preview starts');
+    await previewTimerSound.click();
+    const unavailableAudioMessage = 'This sound could not start in this browser.';
+    await page.waitForFunction(({ element, expected }) => element?.textContent?.trim() === expected, {
+      element: await previewFeedback.elementHandle(),
+      expected: unavailableAudioMessage,
+    });
+    assert.equal(await previewFeedback.innerText(), unavailableAudioMessage, 'the event-owned status reports the exact unavailable-audio failure without putting the event name in its text');
+    if (!await mute.isChecked()) {
+      await page.getByRole('button', { name: 'Mute all TimeTag sounds', exact: true }).click();
+    }
+    assert.equal(await mute.isChecked(), true, 'the shared header action mutates the same Audio mute preference');
+    await assert.doesNotReject(dialog.getByText('All TimeTag sounds are muted. Turn off mute to hear previews and alerts.', { exact: true }).waitFor());
+    assert.equal(await previewTimerSound.isDisabled(), true, 'mute disables the otherwise usable event preview');
+
+    await selectNotificationSettingsTab(dialog, 'Notification channels');
+    const configureTimerSound = dialog.getByRole('button', { name: 'Configure sounds for Timer ends', exact: true });
+    await configureTimerSound.click();
+    const timerSound = dialog.getByLabel('Timer ends sound', { exact: true });
+    await assert.doesNotReject(timerSound.waitFor({ state: 'visible' }));
+    await page.waitForFunction((element) => document.activeElement === element, await timerSound.elementHandle());
+    assert.equal(await timerSound.evaluate((element) => document.activeElement === element), true, 'an event-specific sound link sends focus to its matching sound control after the deferred transfer');
+  }, {
+    initScript: () => {
+      Object.defineProperties(window, {
+        AudioContext: {
+          configurable: true,
+          value: undefined,
+        },
+        webkitAudioContext: {
+          configurable: true,
+          value: undefined,
+        },
+      });
+    },
+  });
+});
+
 test('Audio settings presents its event rows and controls in Russian', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page, { section: 'General' });
@@ -594,6 +696,14 @@ test('Audio settings presents its event rows and controls in Russian', async () 
       await assert.doesNotReject(row.getByRole('button', { name: `Прослушать звук для «${label}»`, exact: true }).waitFor());
       await assert.doesNotReject(row.getByLabel(`Добавить MP3 для «${label}»`, { exact: true }).waitFor());
     }
+    await localizedDialog.getByRole('tablist', { name: 'Уведомления', exact: true })
+      .getByRole('tab', { name: 'Способы уведомления', exact: true }).click();
+    const configureTimerSound = localizedDialog.getByRole('button', { name: 'Настроить звуки для события «Конец таймера»', exact: true });
+    await configureTimerSound.click();
+    const timerSound = localizedDialog.getByRole('combobox', { name: 'Звук для «Конец таймера»', exact: true });
+    await assert.doesNotReject(timerSound.waitFor({ state: 'visible' }));
+    await page.waitForFunction((element) => document.activeElement === element, await timerSound.elementHandle());
+    assert.equal(await timerSound.evaluate((element) => document.activeElement === element), true, 'локальная ссылка настраивает звуки и после отложенной передачи переводит фокус к звуку события');
   });
 });
 
@@ -737,6 +847,7 @@ test('mobile header moves language and Settings into Account without overflow or
       const opened = await openSettings(page);
       await page.keyboard.press('Escape');
       await assert.doesNotReject(opened.dialog.waitFor({ state: 'hidden' }));
+      await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, await account.elementHandle()));
       assert.equal(await account.evaluate((element) => document.activeElement === element), true, `${width}px closing Account-launched Settings restores the profile launcher`);
     }
 
@@ -948,6 +1059,582 @@ test('Timer separates Behavior, Timer, Pomodoro, and Deadline while retaining sa
   });
 });
 
+test('Pomodoro number drafts reject an invalid completed value without persisting its valid prefix', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
+    const pomodoro = dialog.getByRole('tabpanel', { name: 'Pomodoro', exact: true });
+    const focus = pomodoro.getByLabel('Focus time in minutes', { exact: true });
+    const cycles = pomodoro.getByLabel('Number of focus sessions', { exact: true });
+
+    const savedPomodoroValue = async (key, fallback) => page.evaluate(({ key, fallback }) => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw === null ? fallback : JSON.parse(raw).pomodoro[key];
+    }, { key, fallback });
+
+    await focus.focus();
+    await focus.press('Control+A');
+    await focus.type('90');
+    assert.equal(await savedPomodoroValue('workDurationMin', 25), 25, 'typing the valid prefix 9 must not persist it before the edit completes');
+    await focus.press('Enter');
+    await assert.doesNotReject(pomodoro.getByRole('alert').filter({ hasText: 'Previous value restored. Enter a whole number from 1 to 60.' }).waitFor());
+    assert.equal(await focus.inputValue(), '25', 'invalid focus time restores the saved valid value');
+    assert.notEqual(await focus.getAttribute('aria-invalid'), 'true', 'the restored valid focus time is no longer marked invalid');
+    assert.equal(await focus.getAttribute('aria-describedby'), await pomodoro.getByRole('alert').getAttribute('id'), 'the restored focus time keeps its range alert description');
+
+    await cycles.focus();
+    await cycles.press('Control+A');
+    await cycles.type('12');
+    assert.equal(await savedPomodoroValue('cycles', 4), 4, 'typing the valid prefix 1 must not persist it before the edit completes');
+    await cycles.blur();
+    await assert.doesNotReject(pomodoro.getByRole('alert').filter({ hasText: 'Enter a whole number from 1 to 10.' }).waitFor());
+    assert.equal(await cycles.inputValue(), '4', 'invalid cycle count restores the saved valid value');
+
+    await focus.fill('35');
+    await focus.blur();
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await dialog.getByRole('tabpanel', { name: 'Pomodoro', exact: true }).getByLabel('Focus time in minutes', { exact: true }).inputValue(), '35', 'a completed valid value persists across reload');
+  });
+});
+
+test('Pomodoro drafts discard a changed value across an active-generation read transition, but retain it when both endpoints are unavailable', async () => {
+  await withPage(async (page) => {
+    const savedPomodoroValue = () => page.evaluate(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw === null ? 25 : JSON.parse(raw).pomodoro.workDurationMin;
+    });
+    const setPointerUnavailable = (unavailable) => page.evaluate((next) => {
+      window.__timetagActiveGenerationReadFixture.setUnavailable(next);
+    }, unavailable);
+    await setPointerUnavailable(true);
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
+    const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+    await focus.focus();
+    await focus.fill('35');
+    await setPointerUnavailable(false);
+    await focus.blur();
+    assert.equal(await focus.inputValue(), '25', 'a draft changed while the pointer is unavailable is discarded when it becomes readable before blur');
+    assert.equal(await savedPomodoroValue(), 25, 'the readable saved focus duration remains 25 after the unavailable-to-readable transition');
+
+    await focus.focus();
+    await focus.fill('35');
+    await setPointerUnavailable(true);
+    await focus.blur();
+    assert.equal(await focus.inputValue(), '25', 'a draft changed while the pointer is readable is discarded when it becomes unavailable before blur');
+    await setPointerUnavailable(false);
+    assert.equal(await savedPomodoroValue(), 25, 'the saved focus duration remains 25 after the readable-to-unavailable transition');
+
+    await setPointerUnavailable(true);
+    await focus.focus();
+    await focus.fill('35');
+    await focus.blur();
+    assert.equal(await focus.inputValue(), '35', 'a draft remains in memory when the active-generation pointer is unavailable at both endpoints');
+    await setPointerUnavailable(false);
+    assert.equal(await savedPomodoroValue(), 25, 'an in-memory-only draft does not replace the saved focus duration');
+    await focus.focus();
+    await focus.blur();
+    assert.equal(await savedPomodoroValue(), 25, 'refocusing and blurring the live-only value without a new edit keeps the durable 25-minute value');
+    await focus.focus();
+    await focus.press('Control+A');
+    await focus.pressSequentially('35');
+    await focus.press('Enter');
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '35');
+    assert.equal(await savedPomodoroValue(), 35, 'explicitly re-entering 35 after recovery persists it normally');
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const reloadedFocus = dialog.getByLabel('Focus time in minutes', { exact: true });
+    assert.equal(await reloadedFocus.inputValue(), '35', 'the explicitly re-entered value remains durable after reload');
+    await setPointerUnavailable(true);
+    await reloadedFocus.fill('34');
+    await reloadedFocus.blur();
+    assert.equal(await reloadedFocus.inputValue(), '34', 'a second both-endpoint denial retains a distinct memory-only value');
+    await setPointerUnavailable(false);
+    assert.equal(await savedPomodoroValue(), 35, 'the second memory-only value does not replace the durable explicit value');
+    await reloadedFocus.fill('36');
+    await reloadedFocus.blur();
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '36');
+    assert.equal(await savedPomodoroValue(), 36, 'a new valid edit after the second recovery persists normally');
+    await page.reload({ waitUntil: 'networkidle' });
+    const finalDialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await finalDialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '36', 'the final recovered valid edit remains durable after reload');
+    const shortBreak = finalDialog.getByLabel('Short break duration in minutes', { exact: true });
+    await setPointerUnavailable(true);
+    await shortBreak.fill('7');
+    await shortBreak.blur();
+    assert.equal(await shortBreak.inputValue(), '7', 'a denied single-digit short-break edit remains live-only');
+    await setPointerUnavailable(false);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-timer-mode-preferences')).pomodoro.shortBreakMin), 5, 'restoring reads reveals the durable 5-minute short break');
+    await shortBreak.focus();
+    await shortBreak.press('Control+A');
+    await shortBreak.pressSequentially('7');
+    await shortBreak.press('Enter');
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw !== null && JSON.parse(raw).pomodoro.shortBreakMin === 7;
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    const shortBreakReloaded = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog.getByLabel('Short break duration in minutes', { exact: true });
+    assert.equal(await shortBreakReloaded.inputValue(), '7', 'explicitly re-entered single-digit short break remains durable after reload');
+    await page.evaluate(() => window.__timetagActiveGenerationReadFixture.restore());
+  }, {
+    initScript: () => {
+      const nativeGet = Storage.prototype.getItem;
+      let unavailable = false;
+      Storage.prototype.getItem = function getItem(key) {
+        if (unavailable && key === 'timetag-planner-active-generation') {
+          throw new DOMException('injected active planner generation read denial', 'SecurityError');
+        }
+        return nativeGet.call(this, key);
+      };
+      window.__timetagActiveGenerationReadFixture = {
+        setUnavailable(next) { unavailable = next; },
+        restore() { Storage.prototype.getItem = nativeGet; },
+      };
+    },
+  });
+});
+
+test('An untouched focused Pomodoro field cannot overwrite a peer focus-duration edit on blur', async () => {
+  await withPage(async (page) => {
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
+      const focusedField = dialog.getByLabel('Focus time in minutes', { exact: true });
+      const peerUpdateSignal = dialog.getByLabel('Short break duration in minutes', { exact: true });
+      await focusedField.focus();
+      assert.equal(await focusedField.evaluate((element) => document.activeElement === element), true, 'the first Settings view has focused the untouched focus-duration field');
+
+      const peerDialog = (await openSettings(peer, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const peerFocus = peerDialog.getByLabel('Focus time in minutes', { exact: true });
+      await peerFocus.fill('40');
+      await peerFocus.blur();
+      await peer.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 40;
+      });
+      const peerShortBreak = peerDialog.getByLabel('Short break duration in minutes', { exact: true });
+      await peerShortBreak.fill('7');
+      await peerShortBreak.blur();
+      await peer.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro.shortBreakMin === 7;
+      });
+      await page.waitForFunction((element) => element?.value === '7', await peerUpdateSignal.elementHandle());
+      assert.equal(await peerUpdateSignal.inputValue(), '7', 'the first Settings view has received the peer preference update before its untouched focus field blurs');
+
+      await focusedField.blur();
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 40;
+      });
+      await page.reload({ waitUntil: 'networkidle' });
+      dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '40', 'blurring an untouched stale field preserves the peer-saved focus duration through reload');
+    } finally {
+      await peer.close();
+    }
+  });
+});
+
+test('A changed Pomodoro draft loses to an ordinary peer same-field save while retaining the peer other-field save', async () => {
+  await withPage(async (page) => {
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+      const shortBreak = dialog.getByLabel('Short break duration in minutes', { exact: true });
+      await focus.fill('35');
+
+      const peerDialog = (await openSettings(peer, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      await peerDialog.getByLabel('Focus time in minutes', { exact: true }).fill('40');
+      await peerDialog.getByLabel('Focus time in minutes', { exact: true }).blur();
+      await peerDialog.getByLabel('Short break duration in minutes', { exact: true }).fill('7');
+      await peerDialog.getByLabel('Short break duration in minutes', { exact: true }).blur();
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        if (raw === null) return false;
+        const pomodoro = JSON.parse(raw).pomodoro;
+        return pomodoro.workDurationMin === 40 && pomodoro.shortBreakMin === 7;
+      });
+      await page.waitForFunction((element) => element?.value === '7', await shortBreak.elementHandle());
+
+      await focus.press('Enter');
+      await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+      await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '40');
+      assert.equal(await focus.inputValue(), '40', 'the stale 35-minute draft is restored to the ordinary peer’s same-field 40-minute save');
+      assert.equal(await shortBreak.inputValue(), '7', 'the peer’s independent short-break save remains visible beside the rejected stale draft');
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        if (raw === null) return false;
+        const pomodoro = JSON.parse(raw).pomodoro;
+        return pomodoro.workDurationMin === 40 && pomodoro.shortBreakMin === 7;
+      });
+      await focus.fill('36');
+      await focus.blur();
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        if (raw === null) return false;
+        const pomodoro = JSON.parse(raw).pomodoro;
+        return pomodoro.workDurationMin === 36 && pomodoro.shortBreakMin === 7;
+      });
+      assert.equal(await shortBreak.inputValue(), '7', 'a later valid local focus edit preserves the peer’s nonconflicting short-break save');
+      await page.reload({ waitUntil: 'networkidle' });
+      dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '36', 'the later valid local same-field edit remains durable after reload');
+      assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '7', 'the peer other-field edit remains durable after reload');
+    } finally {
+      await peer.close();
+    }
+  });
+});
+
+test('A queued Pomodoro switch preserves an observed peer same-field winner over a stale draft', async () => {
+  await withPage(async (page) => {
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+      const autoBreak = dialog.getByLabel('Start breaks automatically after focus sessions', { exact: true });
+      await focus.fill('35');
+
+      const peerDialog = (await openSettings(peer, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const peerFocus = peerDialog.getByLabel('Focus time in minutes', { exact: true });
+      await peerFocus.fill('40');
+      await peerFocus.blur();
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 40;
+      });
+
+      await withHeldPlannerLock(page, async () => {
+        await focus.blur();
+        await autoBreak.uncheck();
+      });
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        if (raw === null) return false;
+        const pomodoro = JSON.parse(raw).pomodoro;
+        return pomodoro.workDurationMin === 40 && pomodoro.autoStartBreakAfterFocus === false;
+      });
+      await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '40');
+      assert.equal(await autoBreak.isChecked(), false, 'the queued auto-start switch remains selected after the stale draft is rejected');
+      await page.reload({ waitUntil: 'networkidle' });
+      dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '40', 'the observed peer focus winner remains durable after the queued switch');
+      assert.equal(await dialog.getByLabel('Start breaks automatically after focus sessions', { exact: true }).isChecked(), false, 'the queued auto-start choice remains durable after reload');
+    } finally {
+      await peer.close();
+    }
+  });
+});
+
+test('A focused valid Pomodoro successor commits after an earlier pending valid value', async () => {
+  await withPage(async (page) => {
+    let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+    await withHeldPlannerLock(page, async () => {
+      await focus.fill('30');
+      await focus.blur();
+      await focus.focus();
+      await focus.fill('37');
+    });
+    assert.equal(await focus.inputValue(), '37', 'the later valid draft remains focused after the earlier 30-minute write settles');
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 30;
+    });
+    await focus.blur();
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 37;
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '37', 'the later valid 37-minute value remains durable after reload');
+  });
+});
+
+test('A manual Pomodoro focus edit follows queued Quick timings without replacing their other values', async () => {
+  await withPage(async (page) => {
+    let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const defaults = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
+    await defaults.selectOption('quick');
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await withHeldPlannerLock(page, async () => {
+      await dialog.getByRole('button', { name: 'Apply preset', exact: true }).click();
+      const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+      await focus.fill('20');
+      await focus.blur();
+    });
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      if (raw === null) return false;
+      const pomodoro = JSON.parse(raw).pomodoro;
+      return pomodoro.workDurationMin === 20 && pomodoro.shortBreakMin === 3 && pomodoro.longBreakMin === 10 && pomodoro.cycles === 3;
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    for (const [label, expected] of [
+      ['Focus time in minutes', '20'],
+      ['Short break duration in minutes', '3'],
+      ['Long break duration in minutes', '10'],
+      ['Number of focus sessions', '3'],
+    ]) assert.equal(await dialog.getByLabel(label, { exact: true }).inputValue(), expected, `${label} remains durable after Quick then manual focus ordering`);
+  });
+});
+
+test('Queued Quick timings replace earlier pending Pomodoro drafts', async () => {
+  await withPage(async (page) => {
+    let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+    await withHeldPlannerLock(page, async () => {
+      await focus.fill('30');
+      await focus.blur();
+      await focus.focus();
+      await focus.fill('37');
+      await focus.blur();
+      await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).selectOption('quick');
+      await dialog.getByRole('button', { name: 'Apply preset', exact: true }).click();
+    });
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      if (raw === null) return false;
+      const pomodoro = JSON.parse(raw).pomodoro;
+      return pomodoro.workDurationMin === 15 && pomodoro.shortBreakMin === 3 && pomodoro.longBreakMin === 10 && pomodoro.cycles === 3;
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '15', 'Quick replaces both earlier pending focus drafts');
+    assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '3', 'Quick short-break timing remains durable after queued drafts');
+    assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '10', 'Quick long-break timing remains durable after queued drafts');
+    assert.equal(await dialog.getByLabel('Number of focus sessions', { exact: true }).inputValue(), '3', 'Quick session count remains durable after queued drafts');
+  });
+});
+
+test('A newer optimistic Pomodoro draft cannot outlive a later reversion queued behind two lock gates', async () => {
+  await withPage(async (page) => {
+    let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+    const firstGate = '__timetagPomodoroFirstGate';
+    const secondGate = '__timetagPomodoroSecondGate';
+    await queuePlannerLockGate(page, firstGate);
+    await waitForPlannerLockGate(page, firstGate);
+    await focus.fill('30');
+    await focus.blur();
+    await queuePlannerLockGate(page, secondGate);
+    await focus.focus();
+    await focus.fill('37');
+    await focus.blur();
+    await focus.focus();
+    await focus.fill('30');
+    await releasePlannerLockGate(page, firstGate);
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 30;
+    });
+    await waitForPlannerLockGate(page, secondGate);
+    assert.equal(await focus.inputValue(), '30', 'the optimistic reversion remains focused while the queued 37-minute write is gated');
+    await focus.blur();
+    await releasePlannerLockGate(page, secondGate);
+    await drainPlannerLock(page);
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 30;
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '30', 'the later queued 30-minute reversion wins over the earlier 37-minute draft after reload');
+  });
+});
+
+test('A focused Pomodoro draft loses to peer Quick then Extended applies observed through sibling fields', async () => {
+  await withPage(async (page) => {
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+      const shortBreak = dialog.getByLabel('Short break duration in minutes', { exact: true });
+      await focus.fill('35');
+
+      const peerDialog = (await openSettings(peer, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const defaults = peerDialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
+      await defaults.selectOption('quick');
+      await peerDialog.getByRole('button', { name: 'Apply preset', exact: true }).click();
+      await page.waitForFunction((element) => element?.value === '3', await shortBreak.elementHandle());
+      assert.equal(await focus.inputValue(), '35', 'the focused local draft remains visible while the peer Quick apply is observed');
+      await defaults.selectOption('extended');
+      await peerDialog.getByRole('button', { name: 'Apply preset', exact: true }).click();
+      await page.waitForFunction((element) => element?.value === '5', await shortBreak.elementHandle());
+      assert.equal(await focus.inputValue(), '35', 'the focused local draft remains visible while the peer Extended apply is observed');
+
+      await focus.blur();
+      await drainPlannerLock(page);
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 25;
+      });
+      assert.equal(await focus.inputValue(), '25', 'the stale 35-minute draft restores the peer Extended focus baseline');
+      await page.reload({ waitUntil: 'networkidle' });
+      dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '25', 'the peer Extended focus baseline remains durable after reload');
+    } finally {
+      await peer.close();
+    }
+  });
+});
+
+async function assertStalePomodoroDraftIsDiscardedAfterPeerRevision({ commit, trigger, replace = false }) {
+  await withPage(async (page) => {
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+      const originalGeneration = await page.evaluate(() => localStorage.getItem('timetag-planner-active-generation'));
+      const originalRevision = await page.evaluate(() => Number(localStorage.getItem('timetag-planner-preference-revision') ?? '0'));
+      await focus.fill('35');
+      let replacementGeneration = null;
+      if (!replace) {
+        const peerSettings = (await openSettings(peer)).dialog;
+        const peerData = await dataSettings(peerSettings);
+        await peerData.revealDangerActions();
+        await peerData.reset.click();
+        const confirmation = peer.getByRole('dialog', { name: 'Restore default settings?', exact: true });
+        await confirmation.getByRole('button', { name: 'Reset settings', exact: true }).click();
+        await assert.doesNotReject(confirmation.waitFor({ state: 'hidden' }));
+        await page.waitForFunction((initialRevision) => Number(localStorage.getItem('timetag-planner-preference-revision') ?? '0') > initialRevision, originalRevision);
+        assert.equal(await page.evaluate(() => localStorage.getItem('timetag-planner-active-generation')), originalGeneration, 'the reset-revision control does not publish a replacement generation');
+      } else {
+        const data = await dataSettings((await openSettings(peer)).dialog);
+        const download = peer.waitForEvent('download');
+        await data.download.click();
+        const backup = await readDownloadedJson(await download);
+        await data.restoreFile.setInputFiles({ name: 'disposable.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+        await data.review.click();
+        await data.replace.click();
+        await peer.waitForFunction(() => localStorage.getItem('timetag-planner-active-generation') !== null);
+        replacementGeneration = await peer.evaluate(() => localStorage.getItem('timetag-planner-active-generation'));
+        await page.waitForFunction((generation) => localStorage.getItem('timetag-planner-active-generation') === generation, replacementGeneration);
+        assert.equal(await focus.inputValue(), '35', 'the focused changed field retains its draft until Enter resolves it');
+        assert.equal(await focus.evaluate((element) => document.activeElement === element), true, 'the focused changed field retains focus until Enter resolves it');
+      }
+
+      await commit(focus);
+      assert.equal(await focus.inputValue(), '25', `${trigger} immediately discards the changed stale draft after the peer revision`);
+      await page.reload({ waitUntil: 'networkidle' });
+      dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '25', `${trigger} cannot let a changed stale draft overwrite the peer-restored same-minute baseline`);
+
+      const freshFocus = dialog.getByLabel('Focus time in minutes', { exact: true });
+      await freshFocus.fill('36');
+      await commit(freshFocus);
+      await page.waitForFunction(({ generation, expected }) => {
+        const key = generation === null
+          ? 'timetag-timer-mode-preferences'
+          : `timetag-planner:${generation}:timetag-timer-mode-preferences`;
+        const raw = localStorage.getItem(key);
+        return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === expected;
+      }, { generation: replacementGeneration, expected: 36 });
+      await page.reload({ waitUntil: 'networkidle' });
+      dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '36', `the next valid ${trigger} edit after a restored generation persists normally`);
+    } finally {
+      await peer.close();
+    }
+  });
+}
+
+test('A changed Pomodoro draft cannot overwrite a peer reset revision on blur', async () => {
+  await assertStalePomodoroDraftIsDiscardedAfterPeerRevision({
+    trigger: 'blur',
+    commit: (field) => field.blur(),
+  });
+});
+
+test('A changed Pomodoro draft cannot overwrite a peer replacement generation on Enter', async () => {
+  await assertStalePomodoroDraftIsDiscardedAfterPeerRevision({
+    trigger: 'Enter',
+    commit: (field) => field.press('Enter'),
+    replace: true,
+  });
+});
+
+test('A reset-style revision injected during Pomodoro blur cannot persist the stale draft', async () => {
+  await withPage(async (page) => {
+    const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
+    const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+    await focus.fill('35');
+    await page.evaluate(() => window.__timetagRevisionGapFixture.arm());
+    await focus.blur();
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '25');
+    assert.equal(await focus.inputValue(), '25', 'a reset revision observed in the blur-time conflict check restores the valid baseline instead of saving 35');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-timer-mode-preferences')), null, 'the reset-style replacement leaves no stale Pomodoro preference record');
+    assert.ok(await page.evaluate(() => Number(localStorage.getItem('timetag-planner-preference-revision') ?? '0')) > 0, 'the fixture advances the stored preference revision after returning the old value to the initiating blur read');
+    await page.reload({ waitUntil: 'networkidle' });
+    const restored = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await restored.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '25', 'the reset baseline remains durable after the injected commit-gap conflict');
+    await page.evaluate(() => window.__timetagRevisionGapFixture.restore());
+  }, {
+    initScript: () => {
+      const nativeGet = Storage.prototype.getItem;
+      const nativeRemove = Storage.prototype.removeItem;
+      const nativeSet = Storage.prototype.setItem;
+      let armed = false;
+      let injected = false;
+      Storage.prototype.getItem = function getItem(key) {
+        if (armed && !injected && key === 'timetag-planner-preference-revision') {
+          injected = true;
+          armed = false;
+          const previousRevision = nativeGet.call(this, key);
+          nativeRemove.call(this, 'timetag-timer-mode-preferences');
+          nativeSet.call(this, key, String(Number(previousRevision ?? '0') + 1));
+          return previousRevision;
+        }
+        return nativeGet.call(this, key);
+      };
+      window.__timetagRevisionGapFixture = {
+        arm() { armed = true; },
+        restore() { Storage.prototype.getItem = nativeGet; },
+      };
+    },
+  });
+});
+
+test('A focused changed Pomodoro draft persists through an unrelated peer theme change', async () => {
+  await withPage(async (page) => {
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+      await focus.fill('35');
+      await peer.getByRole('button', { name: /^Change theme\. Current theme:/ }).click();
+      await peer.getByRole('menu', { name: 'Choose planner style', exact: true }).getByRole('menuitemradio', { name: 'Night Shift', exact: true }).click();
+      await page.waitForFunction(() => document.querySelector('.timetag-shell')?.getAttribute('data-theme') === 'night-shift');
+      assert.equal(await focus.inputValue(), '35', 'an unrelated peer theme write leaves the focused valid Pomodoro draft intact');
+      await focus.blur();
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 35;
+      });
+      await page.reload({ waitUntil: 'networkidle' });
+      dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '35', 'the valid Pomodoro draft persists after the unrelated peer theme change');
+    } finally {
+      await peer.close();
+    }
+  });
+});
+
 test('Notifications keeps the full delivery matrix and its Sounds panel keyboard reachable', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page, { section: 'Notifications' });
@@ -1058,6 +1745,7 @@ test('Data keeps backup and restore available while reset and deletion stay safe
     const taskTitle = 'Data disclosure keeps local state';
     await createDataActiveTask(page, taskTitle);
     await page.setViewportSize({ width: 390, height: 740 });
+    await assert.doesNotReject(page.getByRole('button', { name: 'Settings', exact: true }).waitFor({ state: 'hidden' }));
 
     const { dialog } = await openSettings(page);
     const data = await dataSettings(dialog);
@@ -1628,6 +2316,8 @@ test('Timer Presets snapshots a titled composer until submission, then seeds the
     await dialog.getByRole('group', { name: 'Durations shown in the timer menu', exact: true }).getByLabel('5 min visible', { exact: true }).uncheck();
     await selectTimerSettingsTab(dialog, 'Pomodoro');
     await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).selectOption('quick');
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '25', 'selecting Quick changes only the next default until Apply preset is clicked');
+    await dialog.getByRole('button', { name: 'Apply preset', exact: true }).click();
     await dialog.getByRole('group', { name: 'Presets shown in the Pomodoro menu', exact: true }).getByLabel('Focus (2×25) visible', { exact: true }).uncheck();
     await selectTimerSettingsTab(dialog, 'Deadline');
     await dialog.getByRole('combobox', { name: 'Default deadline', exact: true }).selectOption('10d');
@@ -1660,14 +2350,23 @@ test('Timer Presets snapshots a titled composer until submission, then seeds the
   }, { fixedTime });
 });
 
-test('Timer Presets exposes a custom Pomodoro default and restores a selected preset', async () => {
+test('Timer Presets retains a divergent custom Pomodoro schedule while previewing the selected default', async () => {
   await withPage(async (page) => {
     let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
     const focusDuration = dialog.getByLabel('Focus time in minutes', { exact: true });
+    const autoBreaks = dialog.getByLabel('Start breaks automatically after focus sessions', { exact: true });
+    const autoFocus = dialog.getByLabel('Start focus sessions automatically after breaks', { exact: true });
+    await autoBreaks.uncheck();
+    await autoFocus.check();
+    const preservedSwitches = {
+      autoBreaks: await autoBreaks.isChecked(),
+      autoFocus: await autoFocus.isChecked(),
+    };
     await focusDuration.fill('30');
     await focusDuration.blur();
-    const pomodoroDefault = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
-    assert.equal(await pomodoroDefault.locator('option:checked').innerText(), 'Custom', 'manually changing Mode presents Custom as the Pomodoro default');
+    let pomodoroDefault = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
+    assert.equal(await pomodoroDefault.inputValue(), 'extended', 'the selected default remains visible while the current Mode configuration is custom');
+    await assert.doesNotReject(dialog.getByText(/Custom:/, { exact: true }).waitFor());
     const extendedVisible = dialog.getByRole('group', { name: 'Presets shown in the Pomodoro menu', exact: true }).getByLabel('Extended (4×25) visible', { exact: true });
     assert.equal(await extendedVisible.isChecked(), true, 'the last explicitly named Pomodoro default stays visible while Custom is selected');
     assert.equal(await extendedVisible.isDisabled(), true, 'the last explicitly named Pomodoro default stays protected while Custom is selected');
@@ -1685,15 +2384,91 @@ test('Timer Presets exposes a custom Pomodoro default and restores a selected pr
     await page.keyboard.press('Escape');
 
     dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
-    await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).selectOption('extended');
-    await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '25');
-    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '25');
+    pomodoroDefault = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
+    await pomodoroDefault.selectOption('quick');
+    assert.equal(await pomodoroDefault.inputValue(), 'quick', 'a different named scheme becomes the selected default without applying its timings');
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '30', 'selecting a different default does not overwrite divergent custom focus time');
+    await pomodoroDefault.selectOption('extended');
+    assert.equal(await pomodoroDefault.inputValue(), 'extended', 'returning to the previous named scheme leaves the custom schedule intact');
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '30', 'returning to a named default does not overwrite divergent custom focus time');
     assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '5');
     assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '15');
     assert.equal(await dialog.getByLabel('Number of focus sessions', { exact: true }).inputValue(), '4');
+    await assert.doesNotReject(dialog.getByText('Default: Extended (4×25)', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('4 × 25 = 1 h 40 min of work', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText(/Custom:/, { exact: true }).waitFor());
     const extendedVisibleAfterRestore = dialog.getByRole('group', { name: 'Presets shown in the Pomodoro menu', exact: true }).getByLabel('Extended (4×25) visible', { exact: true });
     assert.equal(await extendedVisibleAfterRestore.isChecked(), true, 'the selected Pomodoro default remains visible');
     assert.equal(await extendedVisibleAfterRestore.isDisabled(), true, 'the selected Pomodoro default cannot be hidden');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const restoredDefault = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
+    assert.equal(await restoredDefault.inputValue(), 'extended', 'the named default selected around a custom schedule survives reload');
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '30', 'the divergent custom focus value survives selecting named schemes and reload');
+
+    await restoredDefault.selectOption('quick');
+    const applyPreset = dialog.getByRole('button', { name: 'Apply preset', exact: true });
+    await assert.doesNotReject(applyPreset.waitFor({ state: 'visible' }));
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '30', 'selecting Quick only changes the preview/default until Apply preset is clicked');
+    assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '5', 'Quick selection leaves the divergent custom short break intact before Apply preset');
+    assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '15', 'Quick selection leaves the divergent custom long break intact before Apply preset');
+    assert.equal(await dialog.getByLabel('Number of focus sessions', { exact: true }).inputValue(), '4', 'Quick selection leaves the divergent custom cycle count intact before Apply preset');
+    await applyPreset.click();
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '15', 'Apply preset replaces the divergent focus duration with Quick timings');
+    assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '3', 'Apply preset replaces the divergent short-break duration with Quick timings');
+    assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '10', 'Apply preset replaces the divergent long-break duration with Quick timings');
+    assert.equal(await dialog.getByLabel('Number of focus sessions', { exact: true }).inputValue(), '3', 'Apply preset replaces the divergent cycle count with Quick timings');
+    assert.equal(await dialog.getByLabel('Start breaks automatically after focus sessions', { exact: true }).isChecked(), preservedSwitches.autoBreaks, 'Apply preset preserves the existing break auto-start switch');
+    assert.equal(await dialog.getByLabel('Start focus sessions automatically after breaks', { exact: true }).isChecked(), preservedSwitches.autoFocus, 'Apply preset preserves the existing focus auto-start switch');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).inputValue(), 'quick', 'the applied named scheme survives reload');
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '15', 'the applied Quick focus timing survives reload');
+    assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '3', 'the applied Quick short-break timing survives reload');
+    assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '10', 'the applied Quick long-break timing survives reload');
+    assert.equal(await dialog.getByLabel('Number of focus sessions', { exact: true }).inputValue(), '3', 'the applied Quick cycle count survives reload');
+    assert.equal(await dialog.getByLabel('Start breaks automatically after focus sessions', { exact: true }).isChecked(), preservedSwitches.autoBreaks, 'the preserved break auto-start switch survives reload');
+    assert.equal(await dialog.getByLabel('Start focus sessions automatically after breaks', { exact: true }).isChecked(), preservedSwitches.autoFocus, 'the preserved focus auto-start switch survives reload');
+    await dialog.getByLabel('Focus time in minutes', { exact: true }).fill('30');
+    await dialog.getByLabel('Focus time in minutes', { exact: true }).blur();
+    await selectSettingsSection(dialog, 'General');
+    await dialog.getByRole('combobox', { name: 'Interface language', exact: true }).click();
+    await page.getByRole('option', { name: 'Russian', exact: true }).click();
+    const localized = page.locator('#timetag-settings-panel');
+    await localized.getByRole('navigation', { name: 'Разделы настроек', exact: true }).getByRole('button', { name: 'Таймеры', exact: true }).click();
+    await localized.getByRole('tablist', { name: 'Настройки таймера', exact: true }).getByRole('tab', { name: 'Помодоро', exact: true }).click();
+    await assert.doesNotReject(localized.getByRole('button', { name: 'Применить схему', exact: true }).waitFor({ state: 'visible' }));
+  });
+});
+
+test('Selecting Pomodoro defaults only persists the choice until Apply replaces a matching manual schedule', async () => {
+  await withPage(async (page) => {
+    let dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const cycles = dialog.getByLabel('Number of focus sessions', { exact: true });
+    await cycles.fill('2');
+    await cycles.blur();
+    const selectedDefault = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
+    assert.equal(await selectedDefault.inputValue(), 'extended', 'the manual two-session schedule begins from the Extended default');
+    await selectedDefault.selectOption('focus');
+    await page.reload({ waitUntil: 'networkidle' });
+
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const reloadedDefault = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
+    assert.equal(await reloadedDefault.inputValue(), 'focus', 'selecting Focus is durable without applying any timings');
+    await reloadedDefault.selectOption('quick');
+    for (const [label, expected] of [
+      ['Focus time in minutes', '25'],
+      ['Short break duration in minutes', '5'],
+      ['Long break duration in minutes', '15'],
+      ['Number of focus sessions', '2'],
+    ]) assert.equal(await dialog.getByLabel(label, { exact: true }).inputValue(), expected, `selecting Quick does not replace ${label} before Apply preset`);
+    await dialog.getByRole('button', { name: 'Apply preset', exact: true }).click();
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '15', 'Apply preset replaces the manual focus time with Quick');
+    assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '3', 'Apply preset replaces the manual short break with Quick');
+    assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '10', 'Apply preset replaces the manual long break with Quick');
+    assert.equal(await dialog.getByLabel('Number of focus sessions', { exact: true }).inputValue(), '3', 'Apply preset replaces the manual session count with Quick');
   });
 });
 
@@ -1824,11 +2599,13 @@ test('Pomodoro Mode number fields retain invalid drafts without replacing the sa
       const field = dialog.getByLabel(setting.label, { exact: true });
 
       await field.fill(String(setting.valid));
+      assert.equal(await field.inputValue(), String(setting.valid), `${setting.label} keeps a valid draft until the edit completes`);
+      await field.blur();
       await page.waitForFunction(({ key, value }) => {
         const raw = window.localStorage.getItem('timetag-timer-mode-preferences');
         return raw !== null && JSON.parse(raw).pomodoro[key] === value;
       }, { key: setting.key, value: setting.valid });
-      assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} saves a valid integer immediately`);
+      assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} saves a completed valid integer`);
 
       await field.focus();
       await page.keyboard.press('Control+A');
@@ -1956,7 +2733,7 @@ test('Deadline has wall-clock-only controls and persists only an explicit valid 
     const restored = visibleTaskRow(page, 'Editable absolute deadline');
     await restored.getByRole('button', { name: 'Task options', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
-    assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), future, 'explicit valid edit survives reload');
+    assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), `${future}:00`, 'explicit valid edit survives reload');
   });
 });
 
@@ -2021,8 +2798,11 @@ test('Deadline editor keeps a future draft while Running timers filters an expir
     const restored = visibleTaskRow(page, title);
     await assert.doesNotReject(restored.waitFor());
     const restoredOptions = restored.getByRole('button', { name: 'Task options', exact: true });
-    await page.waitForTimeout(0);
     const taskList = page.getByLabel('Matching tasks', { exact: true });
+    await page.waitForFunction(
+      ([trigger, list]) => document.activeElement === trigger || document.activeElement === list,
+      [await restoredOptions.elementHandle(), await taskList.elementHandle()],
+    );
     const focusRestored = await restoredOptions.evaluate((element) => document.activeElement === element)
       || await taskList.evaluate((element) => document.activeElement === element);
     assert.equal(
@@ -2032,7 +2812,7 @@ test('Deadline editor keeps a future draft while Running timers filters an expir
     );
     await restoredOptions.click();
     await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
-    assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), replacementTarget, 'Save commits the replacement target after the old target was filtered out');
+    assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), `${replacementTarget}:00`, 'Save commits the replacement target after the old target was filtered out');
   }, { fixedTime: baseTime });
 });
 

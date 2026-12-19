@@ -527,7 +527,11 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         <button type="button" className={`timetag-settings-inline-button ${styles.profileTab}`} role="tab" id="timetag-profile-security-tab" tabIndex={activeTab === 'security' ? 0 : -1} aria-selected={activeTab === 'security'} aria-controls="timetag-profile-security-panel" onClick={() => setActiveTab('security')}>{t('profile.security')}</button>
       </div>
       <section className={styles.panel} role="tabpanel" id="timetag-profile-security-panel" aria-labelledby="timetag-profile-security-tab" hidden={activeTab !== 'security'}>
-        <p className={styles.note}>{t(isCloudAccountMode ? 'profile.securityCloudHelp' : 'profile.securityUnavailable')}</p>
+        {accountState.kind === 'unavailable' ? (
+          <p className={`${styles.note} ${styles.alertNote}`} role="alert">{t('profile.unavailable')}</p>
+        ) : (
+          <p className={styles.note}>{t(isCloudAccountMode ? 'profile.securityCloudHelp' : 'profile.securityUnavailable')}</p>
+        )}
       </section>
       <section className={styles.panel} role="tabpanel" id="timetag-profile-account-panel" aria-labelledby="timetag-profile-account-tab" hidden={activeTab !== 'account'}>
           {accountState.kind === 'loading' && <p className={styles.note} role="status" aria-busy="true">{t('profile.loadingStatus')}</p>}

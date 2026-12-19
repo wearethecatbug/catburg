@@ -92,7 +92,14 @@ test('a task-originated reminder keeps its optional task link and mobile control
     await page.getByRole('button', { name: 'Add task', exact: true }).click();
     const taskRow = page.getByText('Prepare travel documents', { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
     const launcher = taskRow.getByRole('button', { name: 'New reminder', exact: true });
-    await launcher.click();
+    if (await launcher.count()) {
+      await launcher.click();
+    } else {
+      await taskRow.getByRole('button', { name: 'Task options', exact: true }).click();
+      const sheet = page.getByRole('dialog', { name: 'Task actions', exact: true });
+      await sheet.getByRole('button', { name: 'New reminder', exact: true }).click();
+      await sheet.waitFor({ state: 'hidden' });
+    }
     const editor = taskRow.locator('xpath=following-sibling::*[1]').getByRole('form', { name: 'New reminder', exact: true });
     await editor.waitFor();
     await completeEditor(editor, 'Book embassy appointment');
@@ -103,6 +110,68 @@ test('a task-originated reminder keeps its optional task link and mobile control
     assert.match(rowText, /Book embassy appointment/, 'task flow keeps the reminder’s own title');
     assert.match(rowText, /·\s*Prepare travel documents/, 'the linked task follows the reminder metadata separator');
   }, { viewport: { width: 390, height: 740 } });
+});
+
+test('recurrence summary and expanded occurrences share one monthly short-month rule and time zone', async () => {
+  await withPage(async (page) => {
+    const editor = await openStandaloneEditor(page);
+    await editor.getByLabel('What would you like to remember?', { exact: true }).fill('Monthly short-month parity');
+    await editor.getByLabel('Date', { exact: true }).fill('2035-01-31');
+    await editor.getByLabel('Time', { exact: true }).fill('09:30');
+    await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+    await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+    await editor.getByRole('combobox', { name: 'Repeat', exact: true }).click();
+    await editor.getByRole('option', { name: 'Monthly', exact: true }).click();
+
+    const preview = editor.getByRole('region', { name: 'Upcoming reminders', exact: true });
+    const summary = preview.locator('p');
+    await summary.waitFor();
+    await preview.getByText('Upcoming reminders', { exact: true }).click();
+    const first = preview.locator('ol > li').first();
+    await first.waitFor();
+    const firstText = await first.textContent();
+    assert.ok(firstText, 'the monthly recurrence exposes a first future occurrence');
+    assert.match(firstText, /Mar/, 'the default skip policy omits February for a monthly 31st');
+    assert.match(await summary.textContent(), /Monthly · UTC · Next:/, 'the compact summary states the same cadence and selected zone');
+    assert.match(await summary.textContent(), /If this date is missing this month\s*[:—]\s*Skip this month/, 'the compact summary states the conditional monthly skip resolution');
+    assert.equal((await summary.textContent()).includes(firstText), true, 'the compact summary repeats the first expanded occurrence instead of calculating another date');
+
+    await editor.getByRole('combobox', { name: 'If this date is missing this month', exact: true }).click();
+    await editor.getByRole('option', { name: 'Remind me on the last day of the month', exact: true }).click();
+    await page.waitForFunction(() => /If this date is missing this month\s*[:—]\s*Remind me on the last day of the month/.test(document.querySelector('[aria-label="Upcoming reminders"] p')?.textContent ?? ''));
+    assert.match(await summary.textContent(), /If this date is missing this month\s*[:—]\s*Remind me on the last day of the month/, 'the compact summary updates to the selected monthly fallback resolution');
+
+    await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+    await editor.getByRole('option', { name: 'Custom time zone', exact: true }).click();
+    await editor.getByRole('textbox', { name: 'Custom time zone', exact: true }).fill('Asia/Tashkent');
+    await page.getByRole('heading', { name: 'New reminder', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="Upcoming reminders"] p')?.textContent?.includes('Asia/Tashkent'));
+    const zonedFirst = await preview.locator('ol > li').first().textContent();
+    assert.equal((await summary.textContent()).includes(zonedFirst), true, 'changing the time zone updates the summary and expanded first occurrence together');
+  }, { clockTime: '2035-02-01T12:00:00.000Z', timezoneId: 'UTC' });
+});
+
+test('yearly leap-day summaries state the selected missing-date resolution and omit it for last-day monthly recurrence', async () => {
+  await withPage(async (page) => {
+    const editor = await openStandaloneEditor(page);
+    await editor.getByLabel('Date', { exact: true }).fill('2036-02-29');
+    await editor.getByLabel('Time', { exact: true }).fill('10:15');
+    await editor.getByRole('combobox', { name: 'Repeat', exact: true }).click();
+    await editor.getByRole('option', { name: 'Yearly', exact: true }).click();
+    const summary = editor.getByRole('region', { name: 'Upcoming reminders', exact: true }).locator('p');
+    await summary.waitFor();
+    assert.match(await summary.textContent(), /Yearly · UTC · Next: Feb 29, 2036, 10:15 AM · If this date is missing this year — Skip this year/, 'the yearly leap-day summary states its UTC next occurrence and skip resolution');
+
+    await editor.getByRole('combobox', { name: 'If this date is missing this year', exact: true }).click();
+    await editor.getByRole('option', { name: 'Remind me on February 28', exact: true }).click();
+    await page.waitForFunction(() => /If this date is missing this year — Remind me on February 28/.test(document.querySelector('[aria-label="Upcoming reminders"] p')?.textContent ?? ''));
+    assert.match(await summary.textContent(), /Yearly · UTC · Next: Feb 29, 2036, 10:15 AM · If this date is missing this year — Remind me on February 28/, 'the fallback changes only the selected yearly resolution while the next leap-day occurrence remains stable');
+
+    await editor.getByRole('combobox', { name: 'Repeat', exact: true }).click();
+    await editor.getByRole('option', { name: 'On the last day of every month', exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector('[aria-label="Upcoming reminders"] p')?.textContent?.includes('If this date is missing'));
+    assert.doesNotMatch(await summary.textContent(), /If this date is missing/, 'last-day monthly recurrence has no inapplicable missing-date condition');
+  }, { clockTime: '2035-02-01T12:00:00.000Z', timezoneId: 'UTC' });
 });
 
 test('a recurring reminder visibly fires once, snoozes one observed occurrence, then resumes its regular anchor', async () => {

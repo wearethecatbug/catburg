@@ -22,6 +22,11 @@
 .optionalFields { border: 0; }
 .optionalFields summary { width: fit-content; cursor: pointer; color: var(--tt-muted); font-size: .8125rem; }
 .optionalFieldsContent { display: grid; gap: .875rem; padding-top: .875rem; }
+.previewSummary { display: grid; gap: .375rem; margin: 0; padding: .625rem .75rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-soft); }
+.previewSummary p { margin: 0; color: var(--tt-text); font-size: .8125rem; line-height: 1.45; overflow-wrap: anywhere; }
+.preview { border: 0; }
+.preview summary { width: fit-content; cursor: pointer; color: var(--tt-muted); font-size: .8125rem; }
+.preview ol { display: grid; gap: .25rem; margin: .5rem 0 0; padding-inline-start: 1.25rem; color: var(--tt-muted); font-size: .8125rem; }
 .composerEditor .form { gap: .625rem; }
 .composerEditor .editorActions { margin-top: 0; }
 .composerToolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; gap: .5rem; }

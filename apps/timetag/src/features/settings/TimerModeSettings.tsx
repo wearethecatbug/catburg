@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { TimerModePreferences } from '@/features/theme/useThemePreference';
+import type { TimerModePreferenceEdit, TimerModePreferenceExpectation, TimerModePreferences, TimerModePreferencesPatch } from '@/features/theme/useThemePreference';
 import styles from './TimerModeSettings.module.css';
 
 interface TimerModeSettingsProps {
   preferences: TimerModePreferences;
-  onChange: (preferences: TimerModePreferences) => void;
+  onChange: (patch: TimerModePreferencesPatch, edit?: TimerModePreferenceEdit) => void;
+  capturePreferenceExpectation: (key: PomodoroNumberKey) => TimerModePreferenceExpectation;
   section?: 'duration' | 'pomodoro' | 'deadline';
 }
 
@@ -20,42 +21,114 @@ type PomodoroNumberKey = keyof typeof POMODORO_LIMITS;
 
 interface PomodoroNumberDraft {
   key: PomodoroNumberKey;
+  edited: boolean;
   value: string;
+  expectation: TimerModePreferenceExpectation;
 }
 
-export function TimerModeSettings({ preferences, onChange, section }: TimerModeSettingsProps) {
+export function TimerModeSettings({ preferences, onChange, capturePreferenceExpectation, section }: TimerModeSettingsProps) {
   const { t } = useTranslation();
-  const text = (key: string) => t(`settingsText.mode.${key}`);
+  const text = (key: string, options?: Record<string, number>) => t(`settingsText.mode.${key}`, options);
   const [pomodoroNumberDraft, setPomodoroNumberDraft] = useState<PomodoroNumberDraft | null>(null);
+  const [pomodoroNumberError, setPomodoroNumberError] = useState<PomodoroNumberKey | null>(null);
 
   const getPomodoroNumberValue = (key: PomodoroNumberKey) => (
     pomodoroNumberDraft?.key === key ? pomodoroNumberDraft.value : String(preferences.pomodoro[key])
   );
 
   const startPomodoroNumberEdit = (key: PomodoroNumberKey) => {
-    setPomodoroNumberDraft({ key, value: String(preferences.pomodoro[key]) });
-  };
-
-  const updatePomodoroNumber = (key: PomodoroNumberKey, rawValue: string, value: number) => {
-    setPomodoroNumberDraft({ key, value: rawValue });
-    if (!Number.isInteger(value) || value < 1 || value > POMODORO_LIMITS[key]) return;
-    onChange({
-      ...preferences,
-      pomodoro: { ...preferences.pomodoro, [key]: value },
+    const value = String(preferences.pomodoro[key]);
+    setPomodoroNumberDraft({
+      key,
+      edited: false,
+      value,
+      expectation: capturePreferenceExpectation(key),
     });
+    if (pomodoroNumberError === key) setPomodoroNumberError(null);
   };
 
-  const finishPomodoroNumberEdit = () => {
+  const updatePomodoroNumber = (key: PomodoroNumberKey, rawValue: string) => {
+    const current = pomodoroNumberDraft;
+    setPomodoroNumberDraft(current?.key === key
+      ? { ...current, value: rawValue, edited: true }
+      : {
+        key,
+        edited: true,
+        value: rawValue,
+        expectation: capturePreferenceExpectation(key),
+      });
+    setPomodoroNumberError(null);
+  };
+
+  const finishPomodoroNumberEdit = (key: PomodoroNumberKey, rawValue: string) => {
+    const draft = pomodoroNumberDraft?.key === key ? pomodoroNumberDraft : null;
+    if (draft) {
+      const initialExpectation = draft.expectation.planner;
+      const currentExpectation = capturePreferenceExpectation(key).planner;
+      if (initialExpectation?.generation !== currentExpectation?.generation
+        || initialExpectation?.revision !== currentExpectation?.revision) {
+        setPomodoroNumberDraft(null);
+        setPomodoroNumberError(null);
+        return;
+      }
+    }
+    if (draft && !draft.edited) {
+      setPomodoroNumberDraft(null);
+      setPomodoroNumberError(null);
+      return;
+    }
+    const value = Number(rawValue);
+    if (!Number.isInteger(value) || value < 1 || value > POMODORO_LIMITS[key]) {
+      setPomodoroNumberError(key);
+      setPomodoroNumberDraft(null);
+      return;
+    }
+    if (!draft && value === preferences.pomodoro[key]) {
+      setPomodoroNumberDraft(null);
+      setPomodoroNumberError(null);
+      return;
+    }
+    onChange({ pomodoro: { [key]: value } }, {
+      key,
+      expectation: draft ? draft.expectation : capturePreferenceExpectation(key),
+    });
     setPomodoroNumberDraft(null);
+    setPomodoroNumberError(null);
+  };
+
+  const numberInput = (key: PomodoroNumberKey, label: string, ariaLabel: string) => {
+    const errorId = `timetag-settings-pomodoro-${key}-error`;
+    const hasError = pomodoroNumberError === key;
+    return <label className="timetag-settings-row">
+      <span>{label}</span>
+      <span className={styles.numberField}>
+        <input
+          className={styles.numberInput}
+          type="number"
+          min={1}
+          max={POMODORO_LIMITS[key]}
+          step={1}
+          value={getPomodoroNumberValue(key)}
+          aria-label={ariaLabel}
+          aria-describedby={hasError ? errorId : undefined}
+          onFocus={() => startPomodoroNumberEdit(key)}
+          onInput={(event) => updatePomodoroNumber(key, event.currentTarget.value)}
+          onBlur={(event) => finishPomodoroNumberEdit(key, event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            event.currentTarget.blur();
+          }}
+        />
+        {hasError && <small id={errorId} className={styles.numberError} role="alert">{text('validPomodoroRange', { min: 1, max: POMODORO_LIMITS[key] })}</small>}
+      </span>
+    </label>;
   };
 
   const updatePomodoroBoolean = (
     key: 'autoStartBreakAfterFocus' | 'autoStartFocusAfterBreak',
     value: boolean,
-  ) => onChange({
-    ...preferences,
-    pomodoro: { ...preferences.pomodoro, [key]: value },
-  });
+  ) => onChange({ pomodoro: { [key]: value } });
 
   return (
     <section className="timetag-settings-group" aria-label={section ? text(section) : text('title')}>
@@ -75,7 +148,7 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
               checked={!preferences.durationAllowOverdue}
               aria-labelledby="timetag-duration-stop-at-zero-label"
               aria-describedby="timetag-duration-stop-at-zero-help"
-              onChange={() => onChange({ ...preferences, durationAllowOverdue: false })}
+              onChange={() => onChange({ durationAllowOverdue: false })}
             />
           </label>
           <label className="timetag-settings-row" htmlFor="timetag-duration-continue-counting">
@@ -90,7 +163,7 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
               checked={preferences.durationAllowOverdue}
               aria-labelledby="timetag-duration-continue-counting-label"
               aria-describedby="timetag-duration-continue-counting-help"
-              onChange={() => onChange({ ...preferences, durationAllowOverdue: true })}
+              onChange={() => onChange({ durationAllowOverdue: true })}
             />
           </label>
         </fieldset>
@@ -98,22 +171,10 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
 
       {(section === undefined || section === 'pomodoro') && <section className="timetag-settings-group" aria-labelledby="timetag-settings-pomodoro-mode">
         <h5 className={styles.subheading} id="timetag-settings-pomodoro-mode">{text('pomodoro')}</h5>
-        <label className="timetag-settings-row">
-          <span>{text('focusDuration')}</span>
-          <input className={styles.numberInput} type="number" min={1} max={60} step={1} value={getPomodoroNumberValue('workDurationMin')} aria-label={text('focusDurationMinutes')} onFocus={() => startPomodoroNumberEdit('workDurationMin')} onChange={(event) => updatePomodoroNumber('workDurationMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
-        </label>
-        <label className="timetag-settings-row">
-          <span>{text('shortBreakDuration')}</span>
-          <input className={styles.numberInput} type="number" min={1} max={30} step={1} value={getPomodoroNumberValue('shortBreakMin')} aria-label={text('shortBreakDurationMinutes')} onFocus={() => startPomodoroNumberEdit('shortBreakMin')} onChange={(event) => updatePomodoroNumber('shortBreakMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
-        </label>
-        <label className="timetag-settings-row">
-          <span>{text('longBreakDuration')}</span>
-          <input className={styles.numberInput} type="number" min={1} max={60} step={1} value={getPomodoroNumberValue('longBreakMin')} aria-label={text('longBreakDurationMinutes')} onFocus={() => startPomodoroNumberEdit('longBreakMin')} onChange={(event) => updatePomodoroNumber('longBreakMin', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
-        </label>
-        <label className="timetag-settings-row">
-          <span>{text('workSessions')}</span>
-          <input className={styles.numberInput} type="number" min={1} max={10} step={1} value={getPomodoroNumberValue('cycles')} aria-label={text('workSessionsPerTimer')} onFocus={() => startPomodoroNumberEdit('cycles')} onChange={(event) => updatePomodoroNumber('cycles', event.currentTarget.value, event.currentTarget.valueAsNumber)} onBlur={finishPomodoroNumberEdit} />
-        </label>
+        {numberInput('workDurationMin', text('focusDuration'), text('focusDurationMinutes'))}
+        {numberInput('shortBreakMin', text('shortBreakDuration'), text('shortBreakDurationMinutes'))}
+        {numberInput('longBreakMin', text('longBreakDuration'), text('longBreakDurationMinutes'))}
+        {numberInput('cycles', text('workSessions'), text('workSessionsPerTimer'))}
         <label className="timetag-settings-row timetag-settings-toggle">
           <span>{text('autoStartBreak')}</span>
           <input type="checkbox" aria-label={text('autoStartBreak')} checked={preferences.pomodoro.autoStartBreakAfterFocus} onChange={(event) => updatePomodoroBoolean('autoStartBreakAfterFocus', event.target.checked)} />
@@ -131,7 +192,7 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
             {text('showOverdue')}
             <small>{preferences.deadlineAllowOverdue ? text('deadlineOverdue') : text('stopsAtZero')}</small>
           </span>
-          <input type="checkbox" aria-label={text('showOverdue')} checked={preferences.deadlineAllowOverdue} onChange={(event) => onChange({ ...preferences, deadlineAllowOverdue: event.target.checked })} />
+          <input type="checkbox" aria-label={text('showOverdue')} checked={preferences.deadlineAllowOverdue} onChange={(event) => onChange({ deadlineAllowOverdue: event.target.checked })} />
         </label>
       </section>}
     </section>

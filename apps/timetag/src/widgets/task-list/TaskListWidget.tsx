@@ -144,6 +144,7 @@ export function TaskListWidget() {
     selectAppearance,
     selectDefaultDuration,
     selectAutoStartNewTasks,
+    captureTimerModePreferenceExpectation,
     selectTimerModePreferences,
     selectTimerPresetSettings,
     selectDensity,
@@ -498,9 +499,10 @@ export function TaskListWidget() {
   }, [showToast, t]);
   const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, getTaskById, handlePinChange);
   pinnedControllerRef.current = pinnedTasks;
-  // Keep the desktop rail stable while its panel body is collapsed. The disclosure
-  // only changes the panel contents; it must not move the task list underneath it.
+  // A collapsed Pinned panel is a compact disclosure above the full-width list.
+  // Keeping the rail only while its body is visible avoids an empty desktop track.
   const hasPinnedTasks = pinnedTasks.pinnedTasks.length > 0;
+  const showPinnedRail = hasPinnedTasks && !pinnedTasks.collapsed;
   const togglePinnedPanel = useCallback(() => {
     clearCompactAnchor();
     pinnedTasks.toggleCollapsed();
@@ -684,6 +686,11 @@ export function TaskListWidget() {
     : state.filter.status === 'archived'
       ? t('plannerText.archived')
       : t('plannerText.active');
+  const currentStatusTaskCount = state.tasks.filter((task) => (
+    (state.workspace === 'all' || task.workspace === state.workspace)
+    && (state.filter.status === 'all' || task.status === state.filter.status)
+  )).length;
+  const hasDistinctListSummary = state.viewTarget !== null || filteredTasks.length !== currentStatusTaskCount;
   const allVisibleSelected = visibleCount > 0 && state.selectedIds.size === visibleCount;
 
   const disableApproachingRed = () => {
@@ -726,6 +733,7 @@ export function TaskListWidget() {
         onAppearanceChange={selectAppearance}
         onDefaultDurationChange={selectDefaultDuration}
         onAutoStartNewTasksChange={selectAutoStartNewTasks}
+        captureTimerModePreferenceExpectation={captureTimerModePreferenceExpectation}
         onTimerModePreferencesChange={selectTimerModePreferences}
         onTimerPresetSettingsChange={selectTimerPresetSettings}
         onTimerRuntimeChange={setTimerRuntime}
@@ -801,7 +809,7 @@ export function TaskListWidget() {
         <main ref={workspaceRef} className="timetag-workspace bg-white" hidden={screen !== 'tasks'} aria-hidden={screen !== 'tasks'}>
         <section className="timetag-list-slot" aria-label={t('plannerText.taskList')} tabIndex={-1}>
           {/* List Controls + Composer area */}
-          <div className={`timetag-list-controls pt-3 pb-4 space-y-3 bg-white${hasPinnedTasks ? ' timetag-list-controls--list-track' : ''}`}>
+          <div className={`timetag-list-controls pt-3 pb-4 space-y-3 bg-white${showPinnedRail ? ' timetag-list-controls--list-track' : ''}`}>
             {/* Add Task Input (Composer) */}
             <div className="timetag-composer-slot">
               <AddTaskInput
@@ -902,14 +910,14 @@ export function TaskListWidget() {
             )}
           </div>
 
-          <div className={`timetag-task-work-area${hasPinnedTasks ? ' timetag-task-work-area--rail' : ''}`}>
+          <div className={`timetag-task-work-area${showPinnedRail ? ' timetag-task-work-area--rail' : hasPinnedTasks ? ' timetag-task-work-area--pinned-collapsed' : ''}`}>
             <PinnedTasks
               controller={pinnedTasks}
               onBeforeLayoutChange={clearCompactAnchor}
               onToggleTimer={toggleTimer}
               onToggleStatus={handlePinnedStatus}
               onResetTimer={resetTimer}
-              pinnedToggleRef={pinnedToggleRef}
+              onEmptyPinnedFocus={() => listResultRef.current?.focus({ preventScroll: true })}
               disclosure={<div className={`${styles.pinned} timetag-pinned-toggle-wrap`}>
                 <button
                   ref={pinnedToggleRef}
@@ -930,7 +938,7 @@ export function TaskListWidget() {
 
             {/* Task List */}
             <div className="timetag-task-results">
-              <div className="timetag-list-heading">
+              <div className={`timetag-list-heading${hasDistinctListSummary ? '' : ` ${styles.compactSummary}`}`}>
                 <h2>{t('plannerText.yourTasks')}</h2>
                 <p>{filteredTasks.length} · {currentStatusLabel}</p>
               </div>

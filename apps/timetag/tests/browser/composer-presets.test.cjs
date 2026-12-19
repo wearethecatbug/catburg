@@ -188,6 +188,7 @@ test('Timer starts compact, a custom duration is explicit, and Manage quick dura
     const timerTabs = settings.getByRole('tablist', { name: 'Timer settings', exact: true });
     assert.equal(await timerTabs.getByRole('tab', { name: 'Timer', exact: true }).getAttribute('aria-selected'), 'true');
     await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await page.waitForFunction((element) => document.activeElement === element, await duration.elementHandle());
     await expectFocused(page, duration);
     assert.equal(await title.inputValue(), 'Keep this duration draft');
     }, { viewport });
@@ -506,7 +507,12 @@ test('an empty task title reports an accessible error without losing the selecte
     const error = page.locator('[role="alert"]').filter({ hasText: /\S/ });
     await error.waitFor();
     assert.equal(await title.getAttribute('aria-invalid'), 'true');
-    assert.equal(await title.getAttribute('aria-describedby'), await error.getAttribute('id'));
+    const describedBy = (await title.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
+    const errorId = await error.getAttribute('id');
+    assert.ok(describedBy.includes(errorId), 'the error remains part of the title description');
+    const destinationDescription = describedBy.find((id) => id !== errorId);
+    assert.ok(destinationDescription, 'the visible destination also remains available to assistive technology');
+    assert.match(await page.locator(`#${destinationDescription}`).textContent(), /To: Home/, 'the title retains its selected destination while reporting the error');
     await expectFocused(page, title);
     assert.equal(await options.isVisible(), true, 'task Options remain open after title validation');
     assert.match(await workspace.textContent(), /Home/, 'the chosen workspace remains selected');
@@ -688,6 +694,122 @@ test('changing New task mode preserves a live manual composer draft and only app
     await page.reload({ waitUntil: 'networkidle' });
     assert.match(await page.getByRole('button', { name: 'Timer mode', exact: true }).textContent(), /\bDeadline\b/, 'the stored choice is applied to the next fresh composer mount');
   }, { clockTime: '2035-01-01T09:30:00.000Z' });
+});
+
+test('compact composer exposes its destination and start behavior without covering the destination', async () => {
+  for (const copy of [
+    { language: 'en', add: 'Add task', work: 'Work', home: 'Home', to: 'To: ', starts: 'The new task starts immediately.', pause: 'Pause timer' },
+    { language: 'ru', add: 'Добавить задачу', work: 'Работа', home: 'Дом', to: 'В: ', starts: 'Новая задача начнётся сразу.', pause: 'Приостановить таймер' },
+  ]) {
+    await withPage(async (page) => {
+      const title = page.getByRole('textbox', { name: copy.add, exact: true });
+      const add = page.getByRole('button', { name: copy.add, exact: true });
+      const destination = page.locator('[class*="workspaceDestination"]');
+
+      await assert.doesNotReject(destination.waitFor());
+      assert.equal(await destination.textContent(), `${copy.to}${copy.work}`, 'All exposes its effective destination before a task is created');
+      assert.equal(await destination.getAttribute('title'), `${copy.to}${copy.work}`, 'the complete destination remains available when compact');
+      const destinationId = await destination.getAttribute('id');
+      assert.ok((await title.getAttribute('aria-describedby'))?.split(/\s+/).includes(destinationId), 'the title names the destination for assistive technology');
+
+      const [destinationBox, addBox] = await Promise.all([destination.boundingBox(), add.boundingBox()]);
+      assert.ok(destinationBox && addBox, 'compact destination and Add button are both rendered');
+      assert.ok(destinationBox.x + destinationBox.width <= addBox.x - 4, 'the Add button leaves the full visible destination unobscured');
+      assert.equal(await add.locator('span svg').isVisible(), true, 'the Add control shows its visible nested configured-start glyph');
+      const behaviorIds = (await add.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
+      assert.ok((await Promise.all(behaviorIds.map(async (id) => page.locator(`#${id}`).textContent()))).includes(copy.starts), 'the Add control describes that the new task will start immediately');
+
+      await title.fill(`${copy.language} Enter workspace`);
+      await title.press('Enter');
+      const enterTask = page.getByText(`${copy.language} Enter workspace`, { exact: true });
+      await enterTask.waitFor();
+      assert.equal(await enterTask.count(), 1, 'Enter creates exactly one task');
+      const enterRow = enterTask.locator('xpath=ancestor-or-self::*[@data-timer-mode][1]');
+      assert.match(await enterRow.textContent(), new RegExp(copy.work), 'Enter creates into the displayed destination');
+      await assert.doesNotReject(enterRow.getByRole('button', { name: copy.pause, exact: true }).waitFor());
+
+      await page.getByRole('tab', { name: copy.home, exact: true }).click();
+      const homeTab = page.getByRole('tab', { name: copy.home, exact: true });
+      assert.equal(await homeTab.getAttribute('aria-selected'), 'true', 'the concrete list is visibly selected before submission');
+      assert.equal(await destination.count(), 0, 'the compact All-only destination is removed when the selected list itself supplies the destination');
+
+      await title.fill(`${copy.language} Click workspace`);
+      await add.click();
+      const clickTask = page.getByText(`${copy.language} Click workspace`, { exact: true });
+      await clickTask.waitFor();
+      assert.equal(await clickTask.count(), 1, 'pointer Add creates exactly one task');
+      const clickRow = clickTask.locator('xpath=ancestor-or-self::*[@data-timer-mode][1]');
+      assert.match(await clickRow.textContent(), new RegExp(copy.home), 'pointer Add creates into the displayed concrete list');
+      await assert.doesNotReject(clickRow.getByRole('button', { name: copy.pause, exact: true }).waitFor());
+    }, { viewport: { width: 390, height: 844 }, language: copy.language, clockTime: '2035-01-01T09:30:00.000Z' });
+  }
+});
+
+test('an enabled duration start hint is visible and described, but a Deadline never inherits it', async () => {
+  await withPage(async (page) => {
+    const add = page.getByRole('button', { name: 'Add task', exact: true });
+    await page.getByLabel('Show options', { exact: true }).click();
+    const durationOptions = page.getByRole('region', { name: 'Task options', exact: true });
+    const autoStart = page.getByLabel('Start immediately', { exact: true });
+    await autoStart.check();
+    await durationOptions.getByText('Hide options', { exact: true }).click();
+
+    const durationDescriptionIds = (await add.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
+    assert.equal(await add.locator('span svg').isVisible(), true, 'an enabled Duration visibly keeps the configured start glyph on Add');
+    assert.ok(
+      (await Promise.all(durationDescriptionIds.map(async (id) => page.locator(`#${id}`).textContent()))).includes('The new task starts immediately.'),
+      'an enabled Duration exposes its immediate-start hint to assistive technology',
+    );
+
+    await chooseMode(page, 'Deadline');
+    const deadlineDescriptionIds = (await add.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
+    assert.equal(await add.locator('span svg').isVisible(), false, 'a Deadline does not visibly show a Duration start glyph');
+    assert.equal(
+      (await Promise.all(deadlineDescriptionIds.map(async (id) => page.locator(`#${id}`).textContent()))).includes('The new task starts immediately.'),
+      false,
+      'a Deadline does not announce the Duration immediate-start hint',
+    );
+  }, { viewport: { width: 390, height: 844 }, clockTime: '2035-01-01T09:30:00.000Z' });
+});
+
+test('an explicit Home draft destination remains truthful when Work is the selected list', async () => {
+  await withPage(async (page) => {
+    const title = page.getByRole('textbox', { name: 'Add task', exact: true });
+    const add = page.getByRole('button', { name: 'Add task', exact: true });
+    await page.getByRole('tab', { name: 'Work', exact: true }).click();
+    const workTab = page.getByRole('tab', { name: 'Work', exact: true });
+    assert.equal(await workTab.getAttribute('aria-selected'), 'true', 'Work is the concrete selected list before the draft override');
+
+    await page.getByLabel('Show options', { exact: true }).click();
+    const options = page.getByRole('region', { name: 'Task options', exact: true });
+    const workspace = options.getByRole('combobox', { name: 'Workspace', exact: true });
+    await workspace.click();
+    await page.getByRole('option', { name: 'Home', exact: true }).click();
+    await options.getByText('Hide options', { exact: true }).click();
+
+    const descriptionIds = (await title.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
+    const destinationId = (await Promise.all(descriptionIds.map(async (id) => ({ id, text: await page.locator(`#${id}`).textContent() }))))
+      .find(({ text }) => text === 'To: Home')?.id;
+    assert.ok(destinationId, 'the explicit Home draft keeps a dedicated accessible destination description');
+    const destination = page.locator(`#${destinationId}`);
+    await destination.waitFor({ state: 'visible' });
+    assert.equal(await destination.textContent(), 'To: Home', 'the rendered composer destination names the explicit Home draft rather than selected Work');
+
+    await title.fill('Explicit Home from Work');
+    await add.click();
+    const submittedTitle = 'Explicit Home from Work';
+    const results = page.getByLabel('Matching tasks', { exact: true });
+    assert.equal(await results.getByText(submittedTitle, { exact: true }).count(), 0, 'the explicit Home task is absent from the selected Work list');
+
+    const homeTab = page.getByRole('tab', { name: 'Home', exact: true });
+    await homeTab.click();
+    assert.equal(await homeTab.getAttribute('aria-selected'), 'true', 'Home becomes the selected list for the explicit destination');
+    const homeTask = results.getByText(submittedTitle, { exact: true });
+    await homeTask.waitFor();
+    assert.equal(await homeTask.count(), 1, 'exactly one explicit Home task is present after switching to Home');
+    const row = homeTask.locator('xpath=ancestor-or-self::*[@data-timer-mode][1]');
+    assert.match(await row.textContent(), /Home/, 'submission preserves the explicit Home destination despite the selected Work list');
+  }, { viewport: { width: 390, height: 844 }, clockTime: '2035-01-01T09:30:00.000Z' });
 });
 
 async function openTimerBehaviorSettings(page) {

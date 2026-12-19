@@ -394,8 +394,18 @@ test('Account renders fixture-only unavailable, unverified, and signed-out sourc
     await page.reload({ waitUntil: 'networkidle' });
     const unavailableDialog = await openProfileInSettings(page);
     await assert.doesNotReject(unavailableDialog.getByRole('button', { name: 'Try again', exact: true }).waitFor());
+    const profileTabs = unavailableDialog.getByRole('tablist', { name: 'Profile', exact: true });
+    await profileTabs.getByRole('tab', { name: 'Security', exact: true }).click();
+    const unavailableSecurity = unavailableDialog.locator('#timetag-profile-security-panel');
+    await assert.doesNotReject(unavailableSecurity.getByRole('alert').filter({ hasText: 'The account service is unavailable. Try again later.' }).waitFor());
+    await profileTabs.getByRole('tab', { name: 'Account', exact: true }).click();
+    const callsBeforeRetry = currentCalls;
+    const signedOutResponse = page.waitForResponse((response) => response.url().endsWith('/api/account/current')
+      && response.request().method() === 'GET' && response.status() === 200);
     await unavailableDialog.getByRole('button', { name: 'Try again', exact: true }).click();
-    await assert.doesNotReject(unavailableDialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
+    await signedOutResponse;
+    await assert.doesNotReject(unavailableDialog.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor(), 'the post-retry authoritative signed-out response replaces the unavailable Account state');
+    assert.equal(currentCalls, callsBeforeRetry + 1, 'one Account retry makes exactly one additional current-account request after the signed-out UI is reached');
   }, {
     expectedResponses: [['GET /api/account/current 503', 2]],
     expectedConsoleErrors: [['/api/account/current 503', 2]],
