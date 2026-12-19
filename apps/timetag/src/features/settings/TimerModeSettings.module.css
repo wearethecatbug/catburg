@@ -9,6 +9,20 @@
   padding: .4375rem .5625rem;
 }
 
+.numberField {
+  display: grid;
+  justify-items: end;
+  gap: .25rem;
+}
+
+.numberError {
+  max-width: 14rem;
+  color: var(--tt-danger, #b42318);
+  font-size: .75rem;
+  line-height: 1.25;
+  text-align: end;
+}
+
 .subheading {
   margin: 0;
   color: var(--tt-text);

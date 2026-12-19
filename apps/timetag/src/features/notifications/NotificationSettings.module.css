@@ -30,6 +30,31 @@
   text-align: left;
 }
 
+.eventLabel {
+  display: block;
+}
+
+.soundLink {
+  min-height: 2rem;
+  margin-top: .25rem;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--tt-accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: .75rem;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+
+.soundLink:focus-visible {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: 2px;
+}
+
 .toggleLabel {
   display: inline-flex;
   min-width: 2.5rem;

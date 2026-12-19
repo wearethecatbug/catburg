@@ -571,6 +571,31 @@ test('desktop header mute toggle shares the saved TimeTag audio preference', asy
   });
 });
 
+test('Audio explains mute and volume states separately and event links focus their matching sound', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' });
+    const volume = dialog.getByLabel('TimeTag sound volume', { exact: true });
+    const mute = dialog.getByLabel('Mute all TimeTag sounds', { exact: true });
+
+    await volume.fill('0');
+    await assert.doesNotReject(dialog.getByText('Volume is 0%, so TimeTag sounds are silent. System notifications use your device settings.', { exact: true }).waitFor());
+    await volume.fill('1');
+    await assert.doesNotReject(dialog.getByText('Volume is 1%. TimeTag sounds are enabled but may be difficult to hear.', { exact: true }).waitFor());
+    if (!await mute.isChecked()) {
+      await page.getByRole('button', { name: 'Mute all TimeTag sounds', exact: true }).click();
+    }
+    assert.equal(await mute.isChecked(), true, 'the shared header action mutates the same Audio mute preference');
+    await assert.doesNotReject(dialog.getByText('All TimeTag sounds are muted. Turn off mute to hear previews and alerts.', { exact: true }).waitFor());
+
+    await selectNotificationSettingsTab(dialog, 'Notification channels');
+    const configureTimerSound = dialog.getByRole('button', { name: 'Configure sound for Timer ends', exact: true });
+    await configureTimerSound.click();
+    const timerSound = dialog.getByLabel('Timer ends sound', { exact: true });
+    await assert.doesNotReject(timerSound.waitFor({ state: 'visible' }));
+    assert.equal(await timerSound.evaluate((element) => document.activeElement === element), true, 'an event-specific sound link sends focus to its matching sound control');
+  });
+});
+
 test('Audio settings presents its event rows and controls in Russian', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page, { section: 'General' });
@@ -945,6 +970,42 @@ test('Timer separates Behavior, Timer, Pomodoro, and Deadline while retaining sa
     assert.equal(await dialog.getByRole('tabpanel', { name: 'Timer', exact: true }).getByRole('radio', { name: 'Stop at 00:00', exact: true }).isChecked(), true, 'the explicit after-zero selection survives reload');
     await selectTimerSettingsTab(dialog, 'Behavior');
     assert.equal(await runtimeControls(dialog).one.isChecked(), true, 'the changed Behavior choice survives reload');
+  });
+});
+
+test('Pomodoro number drafts reject an invalid completed value without persisting its valid prefix', async () => {
+  await withPage(async (page) => {
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
+    const pomodoro = dialog.getByRole('tabpanel', { name: 'Pomodoro', exact: true });
+    const focus = pomodoro.getByLabel('Focus time in minutes', { exact: true });
+    const cycles = pomodoro.getByLabel('Number of focus sessions', { exact: true });
+
+    const savedPomodoroValue = async (key, fallback) => page.evaluate(({ key, fallback }) => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw === null ? fallback : JSON.parse(raw).pomodoro[key];
+    }, { key, fallback });
+
+    await focus.focus();
+    await focus.press('Control+A');
+    await focus.type('90');
+    assert.equal(await savedPomodoroValue('workDurationMin', 25), 25, 'typing the valid prefix 9 must not persist it before the edit completes');
+    await focus.press('Enter');
+    await assert.doesNotReject(pomodoro.getByRole('alert').filter({ hasText: 'Enter a whole number from 1 to 60.' }).waitFor());
+    assert.equal(await focus.inputValue(), '25', 'invalid focus time restores the saved valid value');
+
+    await cycles.focus();
+    await cycles.press('Control+A');
+    await cycles.type('12');
+    assert.equal(await savedPomodoroValue('cycles', 4), 4, 'typing the valid prefix 1 must not persist it before the edit completes');
+    await cycles.blur();
+    await assert.doesNotReject(pomodoro.getByRole('alert').filter({ hasText: 'Enter a whole number from 1 to 10.' }).waitFor());
+    assert.equal(await cycles.inputValue(), '4', 'invalid cycle count restores the saved valid value');
+
+    await focus.fill('35');
+    await focus.blur();
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await dialog.getByRole('tabpanel', { name: 'Pomodoro', exact: true }).getByLabel('Focus time in minutes', { exact: true }).inputValue(), '35', 'a completed valid value persists across reload');
   });
 });
 
@@ -1660,14 +1721,15 @@ test('Timer Presets snapshots a titled composer until submission, then seeds the
   }, { fixedTime });
 });
 
-test('Timer Presets exposes a custom Pomodoro default and restores a selected preset', async () => {
+test('Timer Presets retains a divergent custom Pomodoro schedule while previewing the selected default', async () => {
   await withPage(async (page) => {
     let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
     const focusDuration = dialog.getByLabel('Focus time in minutes', { exact: true });
     await focusDuration.fill('30');
     await focusDuration.blur();
     const pomodoroDefault = dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true });
-    assert.equal(await pomodoroDefault.locator('option:checked').innerText(), 'Custom', 'manually changing Mode presents Custom as the Pomodoro default');
+    assert.equal(await pomodoroDefault.inputValue(), 'extended', 'the selected default remains visible while the current Mode configuration is custom');
+    await assert.doesNotReject(dialog.getByText(/Custom:/, { exact: true }).waitFor());
     const extendedVisible = dialog.getByRole('group', { name: 'Presets shown in the Pomodoro menu', exact: true }).getByLabel('Extended (4×25) visible', { exact: true });
     assert.equal(await extendedVisible.isChecked(), true, 'the last explicitly named Pomodoro default stays visible while Custom is selected');
     assert.equal(await extendedVisible.isDisabled(), true, 'the last explicitly named Pomodoro default stays protected while Custom is selected');
@@ -1686,11 +1748,14 @@ test('Timer Presets exposes a custom Pomodoro default and restores a selected pr
 
     dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
     await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).selectOption('extended');
-    await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '25');
-    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '25');
+    assert.equal(await dialog.getByRole('combobox', { name: 'Default Pomodoro preset', exact: true }).inputValue(), 'extended', 'the selected scheme is retained as the default choice');
+    assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '30', 'selecting a default does not overwrite divergent custom focus time');
     assert.equal(await dialog.getByLabel('Short break duration in minutes', { exact: true }).inputValue(), '5');
     assert.equal(await dialog.getByLabel('Long break duration in minutes', { exact: true }).inputValue(), '15');
     assert.equal(await dialog.getByLabel('Number of focus sessions', { exact: true }).inputValue(), '4');
+    await assert.doesNotReject(dialog.getByText('Default: Extended (4×25)', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText('4 × 25 = 1 h 40 min of work', { exact: true }).waitFor());
+    await assert.doesNotReject(dialog.getByText(/Custom:/, { exact: true }).waitFor());
     const extendedVisibleAfterRestore = dialog.getByRole('group', { name: 'Presets shown in the Pomodoro menu', exact: true }).getByLabel('Extended (4×25) visible', { exact: true });
     assert.equal(await extendedVisibleAfterRestore.isChecked(), true, 'the selected Pomodoro default remains visible');
     assert.equal(await extendedVisibleAfterRestore.isDisabled(), true, 'the selected Pomodoro default cannot be hidden');
@@ -1824,11 +1889,13 @@ test('Pomodoro Mode number fields retain invalid drafts without replacing the sa
       const field = dialog.getByLabel(setting.label, { exact: true });
 
       await field.fill(String(setting.valid));
+      assert.equal(await field.inputValue(), String(setting.valid), `${setting.label} keeps a valid draft until the edit completes`);
+      await field.blur();
       await page.waitForFunction(({ key, value }) => {
         const raw = window.localStorage.getItem('timetag-timer-mode-preferences');
         return raw !== null && JSON.parse(raw).pomodoro[key] === value;
       }, { key: setting.key, value: setting.valid });
-      assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} saves a valid integer immediately`);
+      assert.equal((await savedPomodoro())[setting.key], setting.valid, `${setting.label} saves a completed valid integer`);
 
       await field.focus();
       await page.keyboard.press('Control+A');

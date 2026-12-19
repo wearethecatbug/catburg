@@ -48,20 +48,22 @@ export function SettingsShell({ isOpen, panelRef, activeSection, onSectionChange
           <p className={styles.deviceNote}>{t('settingsShell.deviceOnly')}</p>
         </aside>
         <div className={styles.content}>
-          <header className={styles.contentHeader}>
-            <div>
-              <h2 id="timetag-settings-page-title" tabIndex={-1} className={styles.contentTitle}>{sectionTitle}</h2>
-              <p className={styles.intro}>{t(`settingsShell.intro.${activeSection}`)}</p>
-            </div>
-            <button type="button" className={styles.closeButton} onClick={onClose} aria-label={t('settingsShell.close')}><CloseIcon size="sm" /></button>
-          </header>
-          <label className={styles.mobilePicker}>
-            <span>{t('settingsShell.section')}</span>
-            <select value={activeSection} onChange={(event) => onSectionChange(event.currentTarget.value as SettingsSection)}>
-              {SETTINGS_SECTIONS.map((section) => <option key={section} value={section}>{t(`settings.sections.${section}`)}</option>)}
-            </select>
-          </label>
-          {children}
+          <div className={styles.contentInner}>
+            <header className={styles.contentHeader}>
+              <div>
+                <h2 id="timetag-settings-page-title" tabIndex={-1} className={styles.contentTitle}>{sectionTitle}</h2>
+                <p className={styles.intro}>{t(`settingsShell.intro.${activeSection}`)}</p>
+              </div>
+              <button type="button" className={styles.closeButton} onClick={onClose} aria-label={t('settingsShell.close')}><CloseIcon size="sm" /></button>
+            </header>
+            <label className={styles.mobilePicker}>
+              <span>{t('settingsShell.section')}</span>
+              <select value={activeSection} onChange={(event) => onSectionChange(event.currentTarget.value as SettingsSection)}>
+                {SETTINGS_SECTIONS.map((section) => <option key={section} value={section}>{t(`settings.sections.${section}`)}</option>)}
+              </select>
+            </label>
+            {children}
+          </div>
         </div>
       </div>
     </section>

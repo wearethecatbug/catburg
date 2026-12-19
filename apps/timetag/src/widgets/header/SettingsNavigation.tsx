@@ -7,7 +7,7 @@ export type SettingsSection = 'appearance' | 'general' | 'timer' | 'notification
 /** `presets` remains accepted for composer deep links from older controls. */
 export type TimerSettingsTab = 'behavior' | 'duration' | 'pomodoro' | 'deadline' | 'presets';
 
-export const SETTINGS_SECTIONS: SettingsSection[] = ['general', 'timer', 'notifications', 'appearance', 'data', 'workspaces', 'profile'];
+export const SETTINGS_SECTIONS: SettingsSection[] = ['general', 'appearance', 'timer', 'notifications', 'workspaces', 'data', 'profile'];
 
 const sectionIcons = {
   appearance: MonitorIcon,

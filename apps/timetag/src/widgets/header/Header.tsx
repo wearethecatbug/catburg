@@ -13,7 +13,7 @@ import type { TimerPresetSettings } from '@/domain/timer.presets';
 import type { TimerRuntime } from '@/domain/timer.runtime';
 import type { Animations, TimerModePreferences, TimerPresetSettingsUpdate } from '@/features/theme/useThemePreference';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
-import { NotificationSettings, type NotificationPreferences } from '@/features/notifications';
+import { NotificationSettings, type AlertEventKind, type NotificationPreferences } from '@/features/notifications';
 import { AudioSettings } from '@/features/audio/AudioSettings';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { DataSettings } from '@/features/data/DataSettings';
@@ -377,14 +377,14 @@ export function Header({
     options[(index + offset + options.length) % options.length]?.focus();
   };
 
-  const configureSounds = (trigger: HTMLElement) => {
+  const configureSounds = (trigger: HTMLElement, event?: AlertEventKind) => {
     alertsSoundTriggerRef.current = trigger;
     setArrivedFromAlerts(true);
     selectNotificationSettingsTab('sounds');
     requestAnimationFrame(() => {
-      const heading = settingsRef.current?.querySelector<HTMLElement>('#timetag-audio-controls');
-      heading?.scrollIntoView({ block: 'start', behavior: settingsScrollBehavior() });
-      heading?.focus({ preventScroll: true });
+      const target = event ? settingsRef.current?.querySelector<HTMLElement>(`#timetag-audio-event-${event}-sound`) : settingsRef.current?.querySelector<HTMLElement>('#timetag-audio-controls');
+      target?.scrollIntoView({ block: 'center', behavior: settingsScrollBehavior() });
+      target?.focus({ preventScroll: true });
     });
   };
 

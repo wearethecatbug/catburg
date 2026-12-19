@@ -52,6 +52,10 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
     ...message.options,
     ...(message.labelKey ? { label: text(message.labelKey).toLowerCase() } : {}),
   });
+  const messageForEvent = (key: string, kind: AlertEventKind): AudioMessage => ({
+    key,
+    labelKey: EVENT_ROWS.find((row) => row.kind === kind)?.labelKey,
+  });
 
   const clearTransientState = () => {
     sequenceRef.current += 1;
@@ -96,7 +100,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
       setFeedback({ key: 'readyToPreview', options: { filename: file.name } });
     } catch {
       if (token !== sequenceRef.current) return;
-      setError({ key: 'importFailed' });
+      setError(messageForEvent('importFailed', kind));
     }
   };
 
@@ -104,13 +108,14 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
     const token = ++previewSequenceRef.current;
     setError(null);
     setFeedback(null);
+    if (preferences.volume === 0) return;
     const file = stagedImport?.kind === kind ? stagedImport.file : undefined;
     try {
       const played = await preview(kind, file);
       if (token !== previewSequenceRef.current) return;
-      if (!played && !preferences.muted) setFeedback({ key: 'cannotStart' });
+      if (!played && !preferences.muted) setFeedback(messageForEvent('cannotStart', kind));
     } catch {
-      if (token === previewSequenceRef.current) setError({ key: 'previewFailed' });
+      if (token === previewSequenceRef.current) setError(messageForEvent('previewFailed', kind));
     }
   };
 
@@ -139,7 +144,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
       setFeedback({ key: 'nowUsed', options: { filename: file.name }, labelKey: labelKey ?? 'thisAlert' });
     } catch {
       if (token !== sequenceRef.current) return;
-      setError({ key: 'saveFailed' });
+      setError(messageForEvent('saveFailed', kind));
     } finally {
       setSaving(false);
     }
@@ -155,7 +160,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
       <h4 id="timetag-audio-controls" tabIndex={-1}>{text('controls')}</h4>
       <label className="timetag-settings-row timetag-settings-toggle"><span>{text('mute')}</span><input type="checkbox" checked={preferences.muted} disabled={!ready} onChange={(event) => handleMuteChange(event.target.checked)} /></label>
       <label className="timetag-settings-row"><span>{text('volume')} <output htmlFor="timetag-audio-volume">{preferences.volume}%</output></span><input id="timetag-audio-volume" type="range" min="0" max="100" value={preferences.volume} style={{ '--audio-volume': `${preferences.volume}%` } as CSSProperties} disabled={!ready} onChange={(event) => { void updatePreference(() => update({ volume: Number(event.target.value) }), 'preferenceFailed'); }} aria-label={text('volumeLabel')} /></label>
-      <p className="timetag-settings-hint">{text('volumeHelp')}</p>
+      <p className="timetag-settings-hint">{preferences.muted ? text('mutedReason') : preferences.volume === 0 ? text('volumeZeroReason') : preferences.volume === 1 ? text('volumeLowReason') : text('volumeHelp')}</p>
     </section>
     <section className="timetag-settings-group" aria-label={text('choose')}>
       {EVENT_ROWS.map(({ kind, labelKey, helpKey }) => {
@@ -165,22 +170,28 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
         const isPreviewing = previewing === kind;
         const staged = stagedImport?.kind === kind ? stagedImport : null;
         const missingLocalId = selection.kind === 'local' && !preferences.localSounds.some((sound) => sound.id === selection.id) ? selection.id : null;
+        const currentMessage = error ?? feedback;
+        const rowMessage = currentMessage?.labelKey === labelKey ? currentMessage : null;
+        const rowStatusId = `timetag-audio-event-${kind}-status`;
+        const previewDescriptionId = rowMessage ? rowStatusId : currentMessage?.labelKey ? undefined : feedbackId;
         return <fieldset key={kind} className={styles.eventRow}>
           <legend>{label}</legend>
           <p className={styles.fileNote}>{help}</p>
           <div className={styles.controlRow}>
-            <select aria-label={text('sound', { label })} value={selectionValue(selection)} disabled={!ready || isSaving} onChange={(event) => { void updatePreference(() => selectSound(kind, selectionFromValue(event.target.value)), 'preferenceFailed'); }}>
+            <select id={`timetag-audio-event-${kind}-sound`} aria-label={text('sound', { label })} value={selectionValue(selection)} disabled={!ready || isSaving} onChange={(event) => { void updatePreference(() => selectSound(kind, selectionFromValue(event.target.value)), 'preferenceFailed'); }}>
               <option value="none">{text('noSound')}</option>
               {BUILTIN_SOUNDS.map((sound) => <option key={sound.id} value={`builtin:${sound.id}`}>{sound.label}</option>)}
               {preferences.localSounds.map((sound) => <option key={sound.id} value={`local:${sound.id}`}>{sound.name}</option>)}
               {missingLocalId && <option value={`local:${missingLocalId}`}>{text('unavailableLocalSound')}</option>}
             </select>
-            <button type="button" className={styles.previewButton} disabled={!ready || (!staged && selection.kind === 'none') || (preferences.muted && !isPreviewing)} onClick={() => { if (isPreviewing) handleStopPreview(); else void handlePreview(kind); }} aria-label={isPreviewing ? text('stopPreview') : text('previewSound', { label })} aria-describedby={feedbackId}>
+            <button type="button" className={styles.previewButton} disabled={!ready || (!staged && selection.kind === 'none') || (preferences.muted && !isPreviewing)} onClick={() => { if (isPreviewing) handleStopPreview(); else void handlePreview(kind); }} aria-label={isPreviewing ? text('stopPreview') : text('previewSound', { label })} aria-describedby={previewDescriptionId}>
               {isPreviewing ? text('stop') : `▶ ${text('preview')}`}
             </button>
           </div>
           <label className={styles.fileNote}>{text('addSound')} <input className={styles.fileInput} type="file" accept="audio/mpeg,.mp3" disabled={!ready || isSaving} aria-label={text('addMp3', { label })} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void handleImport(kind, file); }} /></label>
           <p className={styles.fileNote}>{text('savedOnDevice')}</p>
+          {missingLocalId && <p className={styles.error} role="status">{text('unavailableLocalSoundReason')}</p>}
+          {rowMessage && <p id={rowStatusId} className={error ? styles.error : styles.status} role="status" aria-live="polite">{renderMessage(rowMessage)}</p>}
           {staged && <div className={styles.importActions}>
             <button type="button" className={styles.primaryButton} disabled={isSaving} onClick={() => void handleUseStagedSound()}>{isSaving ? text('saving') : text('useThisSound')}</button>
             <button type="button" className={styles.secondaryButton} disabled={isSaving} onClick={clearTransientState}>{t('common.cancel')}</button>
@@ -188,7 +199,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
         </fieldset>;
       })}
     </section>
-    <p id={feedbackId} className={error ? styles.error : styles.status} role="status" aria-live="polite">{renderMessage(error ?? feedback)}</p>
+    {!(error ?? feedback)?.labelKey && <p id={feedbackId} className={error ? styles.error : styles.status} role="status" aria-live="polite">{renderMessage(error ?? feedback)}</p>}
     {arrivedFromAlerts && <div className={styles.returnRow}><button type="button" className={styles.secondaryButton} onClick={handleReturn}>{text('backToAlerts')}</button></div>}
   </section>;
 }
