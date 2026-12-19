@@ -83,7 +83,7 @@ export function TimerModeSettings({ preferences, onChange, capturePreferenceExpe
       setPomodoroNumberDraft(null);
       return;
     }
-    if (value === preferences.pomodoro[key]) {
+    if (!draft && value === preferences.pomodoro[key]) {
       setPomodoroNumberDraft(null);
       setPomodoroNumberError(null);
       return;

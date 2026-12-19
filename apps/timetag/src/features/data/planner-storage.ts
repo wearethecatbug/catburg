@@ -59,6 +59,11 @@ export type PlannerStorageChange = {
   activated?: boolean;
 };
 
+type PlannerPeerStorageChange = {
+  previousValue: string | null;
+  value: string | null;
+};
+
 export interface PlannerWriteIntentSnapshot {
   id: number;
   generation: string | null | undefined;
@@ -586,10 +591,10 @@ export async function replacePlannerValues(
   }
 }
 
-export function onPlannerStorageChange(listener: (change: PlannerStorageChange) => void): () => void {
+export function onPlannerStorageChange(listener: (change: PlannerStorageChange, peerChange?: PlannerPeerStorageChange) => void): () => void {
   if (typeof window === 'undefined') return () => {};
   let observedGeneration = getActivePlannerGeneration();
-  const publish = (change: PlannerStorageChange, generation?: string | null) => {
+  const publish = (change: PlannerStorageChange, generation?: string | null, peerChange?: PlannerPeerStorageChange) => {
     if (generation === undefined) {
       try {
         generation = getActivePlannerGenerationStrict();
@@ -604,7 +609,7 @@ export function onPlannerStorageChange(listener: (change: PlannerStorageChange) 
     // cannot reset newly-created local lifecycle state.
     const activated = generation !== observedGeneration;
     observedGeneration = generation;
-    listener({ keys: change.keys, generation, ...(activated ? { activated: true } : {}) });
+    listener({ keys: change.keys, generation, ...(activated ? { activated: true } : {}) }, peerChange);
   };
   const onCustom = (event: Event) => publish((event as CustomEvent<PlannerStorageChange>).detail);
   const onStorage = (event: StorageEvent) => {
@@ -645,13 +650,12 @@ export function onPlannerStorageChange(listener: (change: PlannerStorageChange) 
       publish({ keys: [], generation }, generation);
       return;
     }
-    if (generation === null) {
-      publish({ keys: [event.key], generation }, generation);
-      return;
-    }
-    const prefix = `timetag-planner:${generation}:`;
+    const prefix = generation === null ? '' : `timetag-planner:${generation}:`;
     if (event.key.startsWith(prefix))
-      publish({ keys: [event.key.slice(prefix.length)], generation }, generation);
+      publish({
+        keys: [event.key.slice(prefix.length)],
+        generation,
+      }, generation, { previousValue: event.oldValue, value: event.newValue });
   };
   window.addEventListener(PLANNER_STORAGE_EVENT, onCustom);
   window.addEventListener('storage', onStorage);
