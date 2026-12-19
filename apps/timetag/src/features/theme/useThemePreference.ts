@@ -6,6 +6,8 @@ import { hasHistoricalImplicitDurationPreference } from '@/features/data/backup-
 import {
   onPlannerStorageChange,
   capturePlannerWriteIntent,
+  getActivePlannerGenerationStrict,
+  getPlannerPreferenceRevisionStrict,
   readPlannerSnapshot,
   reconcilePlannerWriteIntent,
   updatePlannerValues,
@@ -37,6 +39,17 @@ export interface TimerModePreferences {
     autoStartBreakAfterFocus: boolean;
     autoStartFocusAfterBreak: boolean;
   };
+}
+
+export interface PlannerPreferenceVersion {
+  generation: string | null;
+  revision: number;
+}
+
+export interface TimerModePreferenceEdit {
+  key: 'cycles' | 'workDurationMin' | 'shortBreakMin' | 'longBreakMin';
+  initialValue: number;
+  plannerPreferenceVersion: PlannerPreferenceVersion | null;
 }
 
 export type TimerPresetSettingsUpdate = (settings: TimerPresetSettings, activeDurationMinutes: number) => TimerPresetSettings;
@@ -268,8 +281,46 @@ export function useThemePreference() {
     setAutoStartNewTasks(enabled);
     writePreferences({ [AUTO_START_NEW_TASKS_STORAGE_KEY]: enabled ? 'on' : 'off' });
   }, []);
-  const selectTimerModePreferences = useCallback((nextPreferences: TimerModePreferences) => {
+  const selectTimerModePreferences = useCallback((nextPreferences: TimerModePreferences, edit?: TimerModePreferenceEdit) => {
     setTimerModePreferences(nextPreferences);
+    if (edit) {
+      // A missing version means the edit began while planner storage was unavailable.
+      // Keep its live value, but never risk replacing recovered planner data later.
+      const plannerPreferenceVersion = edit.plannerPreferenceVersion;
+      if (plannerPreferenceVersion === null) return;
+
+      void updatePlannerValues(
+        [TIMER_MODE_PREFERENCES_STORAGE_KEY],
+        [TIMER_MODE_PREFERENCES_STORAGE_KEY],
+        (stored): PlannerStoredValues => {
+          const currentPreferences = parseTimerModePreferences(stored[TIMER_MODE_PREFERENCES_STORAGE_KEY]);
+          const currentVersion = {
+            generation: getActivePlannerGenerationStrict(),
+            revision: getPlannerPreferenceRevisionStrict(),
+          };
+          const isCurrentEdit = currentVersion.generation === plannerPreferenceVersion.generation
+            && currentVersion.revision === plannerPreferenceVersion.revision
+            && currentPreferences.pomodoro[edit.key] === edit.initialValue;
+          if (!isCurrentEdit) {
+            // An empty patch does not write preference data. Its storage-change
+            // notification refreshes this optimistic value from the durable winner.
+            return {};
+          }
+
+          const resolvedPreferences = {
+            ...currentPreferences,
+            pomodoro: {
+              ...currentPreferences.pomodoro,
+              [edit.key]: nextPreferences.pomodoro[edit.key],
+            },
+          };
+          return { [TIMER_MODE_PREFERENCES_STORAGE_KEY]: JSON.stringify(resolvedPreferences) };
+        },
+      ).catch(() => {
+        // The live in-memory preference remains available when safe storage is unavailable.
+      });
+      return;
+    }
     writePreferences({ [TIMER_MODE_PREFERENCES_STORAGE_KEY]: JSON.stringify(nextPreferences) });
   }, []);
   const selectTimerPresetSettings = useCallback((update: TimerPresetSettingsUpdate) => {

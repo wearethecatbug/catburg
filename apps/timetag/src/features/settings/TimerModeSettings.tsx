@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getActivePlannerGenerationStrict, getPlannerPreferenceRevisionStrict } from '@/features/data/planner-storage';
-import type { TimerModePreferences } from '@/features/theme/useThemePreference';
+import type { PlannerPreferenceVersion, TimerModePreferenceEdit, TimerModePreferences } from '@/features/theme/useThemePreference';
 import styles from './TimerModeSettings.module.css';
 
 interface TimerModeSettingsProps {
   preferences: TimerModePreferences;
-  onChange: (preferences: TimerModePreferences) => void;
+  onChange: (preferences: TimerModePreferences, edit?: TimerModePreferenceEdit) => void;
   section?: 'duration' | 'pomodoro' | 'deadline';
 }
 
@@ -24,11 +24,6 @@ interface PomodoroNumberDraft {
   initialValue: string;
   value: string;
   plannerPreferenceVersion: PlannerPreferenceVersion | null;
-}
-
-interface PlannerPreferenceVersion {
-  generation: string | null;
-  revision: number;
 }
 
 function readPlannerPreferenceVersion(): PlannerPreferenceVersion | null {
@@ -112,6 +107,10 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
     onChange({
       ...preferences,
       pomodoro: { ...preferences.pomodoro, [key]: value },
+    }, {
+      key,
+      initialValue: Number(draft?.initialValue ?? preferences.pomodoro[key]),
+      plannerPreferenceVersion: draft ? draft.plannerPreferenceVersion : readPlannerPreferenceVersion(),
     });
     setPomodoroNumberDraft(null);
     setPomodoroNumberError(null);

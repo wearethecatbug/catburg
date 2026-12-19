@@ -86,11 +86,7 @@ export function TimerPresetsSettings({ defaultDurationMin, settings, modePrefere
   const selectPomodoroDefault = (id: PomodoroPresetId) => {
     const preset = POMODORO_PRESETS.find((item) => item.id === id);
     if (!preset) return;
-    const currentMatchesPreviousPreset = isPomodoroDefaultCurrent;
     onSettingsChange((current) => setPomodoroDefaultPreset(current, preset.id));
-    if (currentMatchesPreviousPreset) {
-      applyPomodoroPreset(preset);
-    }
   };
   const applySelectedPomodoroPreset = () => {
     if (!selectedPomodoroPreset) return;
