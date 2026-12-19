@@ -97,7 +97,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
       await validateImport(file);
       if (token !== sequenceRef.current) return;
       setStagedImport({ kind, file });
-      setFeedback({ key: 'readyToPreview', options: { filename: file.name } });
+      setFeedback({ ...messageForEvent('readyToPreview', kind), options: { filename: file.name } });
     } catch {
       if (token !== sequenceRef.current) return;
       setError(messageForEvent('importFailed', kind));
@@ -184,14 +184,14 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
               {preferences.localSounds.map((sound) => <option key={sound.id} value={`local:${sound.id}`}>{sound.name}</option>)}
               {missingLocalId && <option value={`local:${missingLocalId}`}>{text('unavailableLocalSound')}</option>}
             </select>
-            <button type="button" className={styles.previewButton} disabled={!ready || (!staged && selection.kind === 'none') || (preferences.muted && !isPreviewing)} onClick={() => { if (isPreviewing) handleStopPreview(); else void handlePreview(kind); }} aria-label={isPreviewing ? text('stopPreview') : text('previewSound', { label })} aria-describedby={previewDescriptionId}>
+            <button type="button" className={styles.previewButton} disabled={!ready || (!staged && selection.kind === 'none') || (preferences.volume === 0 && !isPreviewing) || (preferences.muted && !isPreviewing)} onClick={() => { if (isPreviewing) handleStopPreview(); else void handlePreview(kind); }} aria-label={isPreviewing ? text('stopPreview') : text('previewSound', { label })} aria-describedby={previewDescriptionId}>
               {isPreviewing ? text('stop') : `▶ ${text('preview')}`}
             </button>
           </div>
           <label className={styles.fileNote}>{text('addSound')} <input className={styles.fileInput} type="file" accept="audio/mpeg,.mp3" disabled={!ready || isSaving} aria-label={text('addMp3', { label })} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void handleImport(kind, file); }} /></label>
           <p className={styles.fileNote}>{text('savedOnDevice')}</p>
           {missingLocalId && <p className={styles.error} role="status">{text('unavailableLocalSoundReason')}</p>}
-          {rowMessage && <p id={rowStatusId} className={error ? styles.error : styles.status} role="status" aria-live="polite">{renderMessage(rowMessage)}</p>}
+          <p id={rowStatusId} className={`${styles.liveRegion} ${rowMessage && error ? styles.error : styles.status}`} role="status" aria-live="polite">{renderMessage(rowMessage)}</p>
           {staged && <div className={styles.importActions}>
             <button type="button" className={styles.primaryButton} disabled={isSaving} onClick={() => void handleUseStagedSound()}>{isSaving ? text('saving') : text('useThisSound')}</button>
             <button type="button" className={styles.secondaryButton} disabled={isSaving} onClick={clearTransientState}>{t('common.cancel')}</button>
@@ -199,7 +199,7 @@ export function AudioSettings({ audio, arrivedFromAlerts, onReturnToAlerts }: {
         </fieldset>;
       })}
     </section>
-    {!(error ?? feedback)?.labelKey && <p id={feedbackId} className={error ? styles.error : styles.status} role="status" aria-live="polite">{renderMessage(error ?? feedback)}</p>}
+    <p id={feedbackId} className={`${styles.liveRegion} ${error && !(error ?? feedback)?.labelKey ? styles.error : styles.status}`} role="status" aria-live="polite">{renderMessage((error ?? feedback)?.labelKey ? null : error ?? feedback)}</p>
     {arrivedFromAlerts && <div className={styles.returnRow}><button type="button" className={styles.secondaryButton} onClick={handleReturn}>{text('backToAlerts')}</button></div>}
   </section>;
 }

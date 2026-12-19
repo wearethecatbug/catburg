@@ -382,7 +382,8 @@ export function Header({
     setArrivedFromAlerts(true);
     selectNotificationSettingsTab('sounds');
     requestAnimationFrame(() => {
-      const target = event ? settingsRef.current?.querySelector<HTMLElement>(`#timetag-audio-event-${event}-sound`) : settingsRef.current?.querySelector<HTMLElement>('#timetag-audio-controls');
+      const eventSelector = event ? settingsRef.current?.querySelector<HTMLElement>(`#timetag-audio-event-${event}-sound`) : null;
+      const target = eventSelector && !eventSelector.matches(':disabled') ? eventSelector : settingsRef.current?.querySelector<HTMLElement>('#timetag-audio-controls');
       target?.scrollIntoView({ block: 'center', behavior: settingsScrollBehavior() });
       target?.focus({ preventScroll: true });
     });

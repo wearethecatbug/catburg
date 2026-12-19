@@ -9,7 +9,7 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.por
   throw new Error('TIMETAG_E2E_URL must name an isolated loopback origin and cannot target :3003.');
 }
 
-async function withPage(run, viewport, { clockTime, language = 'en' } = {}) {
+async function withPage(run, viewport, { clockTime, language = 'en', initScript, initScriptArg } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport, locale: language === 'ru' ? 'ru-RU' : 'en-US' });
   const page = await context.newPage();
@@ -25,6 +25,7 @@ async function withPage(run, viewport, { clockTime, language = 'en' } = {}) {
     status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }),
   }));
   await page.addInitScript((value) => localStorage.setItem('timetag-language', value), language);
+  if (initScript) await page.addInitScript(initScript, initScriptArg);
   if (clockTime) await page.clock.install({ time: new Date(clockTime) });
 
   try {
@@ -190,6 +191,36 @@ async function openSelection(page, language, title = 'Selection layout task') {
   return { selection, controls, copy };
 }
 
+test('a running Duration allowed into overtime keeps neutral expiry text while retaining a real Pause action', async () => {
+  const title = 'Allowed overtime stays pausable';
+  await withPage(async (page) => {
+    const row = page.locator('div[data-timer-mode]').filter({ hasText: title }).first();
+    await row.waitFor();
+    await row.getByText('Time is up', { exact: true }).waitFor();
+    assert.equal(await row.getByText('Overdue', { exact: true }).count(), 0, 'allowing overtime does not replace neutral expiry text with an overdue label');
+
+    const pause = row.getByRole('button', { name: 'Pause timer', exact: true });
+    await pause.waitFor();
+    await pause.click();
+    await row.getByRole('button', { name: 'Start timer', exact: true }).waitFor();
+  }, { width: 480, height: 820 }, {
+    clockTime: '2035-01-01T09:30:00.000Z',
+    initScript: ({ taskTitle, now, lastTimerUpdateAt }) => {
+      localStorage.setItem('timetag-tasks', JSON.stringify({
+        formatVersion: 1,
+        tasks: [{
+          id: 'allowed-overtime-stays-pausable', title: taskTitle, workspace: 'work', status: 'active', timerMode: 'duration',
+          remainingSec: 1, originalDurationSec: 1, timerStatus: 'running',
+          timerControls: { autoStart: true, autoPlay: false, autoReset: false, allowOverdue: true }, reminders: [],
+          createdAt: now, updatedAt: now, lastTimerUpdateAt,
+        }],
+        reminders: [],
+      }));
+    },
+    initScriptArg: { taskTitle: title, now: '2035-01-01T09:29:00.000Z', lastTimerUpdateAt: '2035-01-01T09:29:55.000Z' },
+  });
+});
+
 test('desktop header and workspace strip share the composer column, while section navigation remains keyboard-operable and centered when compact', async () => {
   await withPage(async (page) => {
     const composer = page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]');
@@ -261,6 +292,12 @@ test('header theme selection stays above two Pinned tasks and restores its launc
     for (const edge of ['center', 'left rim', 'right rim']) {
       await trigger.click();
       const menu = page.getByRole('menu', { name: 'Choose planner style', exact: true });
+      const classicLight = menu.getByRole('menuitemradio', { name: 'Classic Light', exact: true });
+      await classicLight.click();
+      await page.waitForFunction(() => document.querySelector('.timetag-shell')?.getAttribute('data-theme') === 'classic-light');
+      await page.waitForFunction((element) => document.activeElement === element, await trigger.elementHandle());
+
+      await trigger.click();
       const nightShift = menu.getByRole('menuitemradio', { name: 'Night Shift', exact: true });
       await nightShift.waitFor();
       const target = await nightShift.boundingBox();
@@ -319,8 +356,7 @@ test('Pinned keeps the approved linear through 650px and tablet card composition
     for (const width of [481, 525, 650]) {
       await settleViewport(page, width);
       assert.equal(await timerAction.evaluate((element) => document.activeElement === element), true, `the timer action retains focus through the ${width}px compact boundary`);
-      const liveTimeValue = await progress.getAttribute('aria-valuetext');
-      const liveTime = panel.getByText(liveTimeValue, { exact: true });
+      const liveTime = panel.getByText(/^\d+(?::\d{2}){1,2}$/, { exact: true });
       const liveStatus = panel.getByText(/^(Ready|Running|Paused|Time is up|Overdue|Counting down|Set deadline)$/, { exact: true });
       const [middlePanel, middleTime, middleStatus, middleProgress, middleTimer, middleComplete, middleReset, middleDetails] = await Promise.all([
         box(panel), box(liveTime), box(liveStatus), box(progress), box(timerAction), box(complete), box(reset), box(details),
@@ -442,17 +478,19 @@ test('Pinned returns list width on collapse and hides all empty Pinned chrome', 
 
   await withPage(async (page) => {
     const { row } = await pinTask(page, 'Final unpin hides Pinned');
+    const options = row.getByRole('button', { name: 'Task options', exact: true });
+    const results = page.getByLabel('Matching tasks', { exact: true });
     const panel = page.getByRole('region', { name: 'Pinned', exact: true });
     const unpin = panel.getByRole('button', { name: /^Unpin / });
+    await unpin.focus();
+    assert.equal(await unpin.evaluate((element) => document.activeElement === element), true, 'the final Unpin action has real focus before invoking it');
     await unpin.click();
     await panel.waitFor({ state: 'hidden' });
+    await page.waitForFunction((element) => document.activeElement === element, await results.elementHandle());
     assert.equal(await page.getByRole('button', { name: /^Pinned · 0$/ }).count(), 0, 'the empty Pinned disclosure is hidden with the empty panel');
     assert.equal(await page.getByRole('region', { name: 'Pinned', exact: true }).count(), 0, 'the empty Pinned region leaves no decorative chrome');
-    assert.equal(await page.evaluate(() => {
-      const active = document.activeElement;
-      return active instanceof HTMLElement && active !== document.body && active.offsetParent !== null;
-    }), true, 'unpinning the final item leaves keyboard focus on a visible control');
-    assert.equal(await row.getByRole('button', { name: 'Task options', exact: true }).count(), 1, 'the unpinned task remains available in results');
+    assert.equal(await options.count(), 1, 'the unpinned task remains available in results');
+    assert.equal(await results.evaluate((element) => document.activeElement === element && element.contains(document.querySelector('[data-timer-mode]'))), true, 'unpinning the final item asynchronously returns focus to the visible results list containing it');
   }, { width: 921, height: 900 });
 });
 
@@ -473,13 +511,30 @@ test('a collapsed two-item Pinned panel leaves three complete task rows at 390 b
     const disclosure = page.getByRole('button', { name: /^Pinned · 2$/ });
     if (await disclosure.getAttribute('aria-expanded') === 'true') await disclosure.click();
     assert.equal(await disclosure.getAttribute('aria-expanded'), 'false', 'the Pinned panel is collapsed before measuring the task list');
+    await page.waitForFunction(() => {
+      const shell = document.querySelector('.timetag-shell');
+      return shell instanceof HTMLElement && !shell.hasAttribute('data-feedback-active');
+    });
+
+    const content = page.locator('.timetag-content');
+    await content.waitFor({ state: 'visible' });
+    assert.equal(await content.count(), 1, 'the compact task list has its actual content container before the first-screen measurement');
+    assert.equal(await page.evaluate(() => window.scrollY), 0, 'the compact first-screen measurement starts without page scrolling');
+    assert.equal(await content.evaluate((element) => element.scrollTop), 0, 'the compact first-screen measurement starts without content scrolling');
 
     const rows = page.locator('[data-timer-mode]').filter({ has: page.getByRole('button', { name: 'Task options', exact: true }) });
     await rows.nth(2).waitFor();
-    const completeRows = await rows.evaluateAll((elements) => elements.filter((element) => {
-      const rect = element.getBoundingClientRect();
-      return rect.top >= 0 && rect.bottom <= window.innerHeight;
-    }).length);
+    const completeRows = await rows.evaluateAll((elements) => {
+      const content = document.querySelector('.timetag-content');
+      if (!(content instanceof HTMLElement)) throw new Error('Missing .timetag-content during compact first-screen measurement');
+      const contentRect = content.getBoundingClientRect();
+      const viewportTop = Math.max(0, contentRect.top);
+      const viewportBottom = Math.min(window.innerHeight, contentRect.bottom);
+      return elements.filter((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.height > 0 && rect.top >= viewportTop && rect.bottom <= viewportBottom;
+      }).length;
+    });
     assert.ok(completeRows >= 3, '390×844 with two pins and a collapsed panel leaves at least three full task rows visible');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'the compact list does not introduce horizontal overflow');
   }, { width: 390, height: 844 });

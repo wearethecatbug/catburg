@@ -576,23 +576,51 @@ test('Audio explains mute and volume states separately and event links focus the
     let { dialog } = await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' });
     const volume = dialog.getByLabel('TimeTag sound volume', { exact: true });
     const mute = dialog.getByLabel('Mute all TimeTag sounds', { exact: true });
+    const timerEvent = dialog.getByRole('group', { name: 'Timer ends', exact: true });
+    const previewTimerSound = timerEvent.getByRole('button', { name: 'Preview Timer ends sound', exact: true });
 
     await volume.fill('0');
     await assert.doesNotReject(dialog.getByText('Volume is 0%, so TimeTag sounds are silent. System notifications use your device settings.', { exact: true }).waitFor());
+    assert.equal(await previewTimerSound.isDisabled(), true, 'a zero volume makes the event preview unavailable');
     await volume.fill('1');
     await assert.doesNotReject(dialog.getByText('Volume is 1%. TimeTag sounds are enabled but may be difficult to hear.', { exact: true }).waitFor());
+    assert.equal(await previewTimerSound.isDisabled(), false, 'one percent remains usable even though the preview may be difficult to hear');
+    const previewFeedback = timerEvent.getByRole('status');
+    assert.equal(await previewFeedback.count(), 1, 'the Timer ends event owns one persistent status region before preview starts');
+    await previewTimerSound.click();
+    const unavailableAudioMessage = 'This sound could not start in this browser.';
+    await page.waitForFunction(({ element, expected }) => element?.textContent?.trim() === expected, {
+      element: await previewFeedback.elementHandle(),
+      expected: unavailableAudioMessage,
+    });
+    assert.equal(await previewFeedback.innerText(), unavailableAudioMessage, 'the event-owned status reports the exact unavailable-audio failure without putting the event name in its text');
     if (!await mute.isChecked()) {
       await page.getByRole('button', { name: 'Mute all TimeTag sounds', exact: true }).click();
     }
     assert.equal(await mute.isChecked(), true, 'the shared header action mutates the same Audio mute preference');
     await assert.doesNotReject(dialog.getByText('All TimeTag sounds are muted. Turn off mute to hear previews and alerts.', { exact: true }).waitFor());
+    assert.equal(await previewTimerSound.isDisabled(), true, 'mute disables the otherwise usable event preview');
 
     await selectNotificationSettingsTab(dialog, 'Notification channels');
-    const configureTimerSound = dialog.getByRole('button', { name: 'Configure sound for Timer ends', exact: true });
+    const configureTimerSound = dialog.getByRole('button', { name: 'Configure sounds for Timer ends', exact: true });
     await configureTimerSound.click();
     const timerSound = dialog.getByLabel('Timer ends sound', { exact: true });
     await assert.doesNotReject(timerSound.waitFor({ state: 'visible' }));
-    assert.equal(await timerSound.evaluate((element) => document.activeElement === element), true, 'an event-specific sound link sends focus to its matching sound control');
+    await page.waitForFunction((element) => document.activeElement === element, await timerSound.elementHandle());
+    assert.equal(await timerSound.evaluate((element) => document.activeElement === element), true, 'an event-specific sound link sends focus to its matching sound control after the deferred transfer');
+  }, {
+    initScript: () => {
+      Object.defineProperties(window, {
+        AudioContext: {
+          configurable: true,
+          value: undefined,
+        },
+        webkitAudioContext: {
+          configurable: true,
+          value: undefined,
+        },
+      });
+    },
   });
 });
 
@@ -619,6 +647,14 @@ test('Audio settings presents its event rows and controls in Russian', async () 
       await assert.doesNotReject(row.getByRole('button', { name: `Прослушать звук для «${label}»`, exact: true }).waitFor());
       await assert.doesNotReject(row.getByLabel(`Добавить MP3 для «${label}»`, { exact: true }).waitFor());
     }
+    await localizedDialog.getByRole('tablist', { name: 'Уведомления', exact: true })
+      .getByRole('tab', { name: 'Способы уведомления', exact: true }).click();
+    const configureTimerSound = localizedDialog.getByRole('button', { name: 'Настроить звуки для события «Конец таймера»', exact: true });
+    await configureTimerSound.click();
+    const timerSound = localizedDialog.getByRole('combobox', { name: 'Звук для «Конец таймера»', exact: true });
+    await assert.doesNotReject(timerSound.waitFor({ state: 'visible' }));
+    await page.waitForFunction((element) => document.activeElement === element, await timerSound.elementHandle());
+    assert.equal(await timerSound.evaluate((element) => document.activeElement === element), true, 'локальная ссылка настраивает звуки и после отложенной передачи переводит фокус к звуку события');
   });
 });
 
@@ -1006,6 +1042,49 @@ test('Pomodoro number drafts reject an invalid completed value without persistin
     await page.reload({ waitUntil: 'networkidle' });
     dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
     assert.equal(await dialog.getByRole('tabpanel', { name: 'Pomodoro', exact: true }).getByLabel('Focus time in minutes', { exact: true }).inputValue(), '35', 'a completed valid value persists across reload');
+  });
+});
+
+test('An untouched focused Pomodoro field cannot overwrite a peer focus-duration edit on blur', async () => {
+  await withPage(async (page) => {
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(baseUrl, { waitUntil: 'networkidle' });
+      let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
+      const focusedField = dialog.getByLabel('Focus time in minutes', { exact: true });
+      const peerUpdateSignal = dialog.getByLabel('Short break duration in minutes', { exact: true });
+      await focusedField.focus();
+      assert.equal(await focusedField.evaluate((element) => document.activeElement === element), true, 'the first Settings view has focused the untouched focus-duration field');
+
+      const peerDialog = (await openSettings(peer, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      const peerFocus = peerDialog.getByLabel('Focus time in minutes', { exact: true });
+      await peerFocus.fill('40');
+      await peerFocus.blur();
+      await peer.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 40;
+      });
+      const peerShortBreak = peerDialog.getByLabel('Short break duration in minutes', { exact: true });
+      await peerShortBreak.fill('7');
+      await peerShortBreak.blur();
+      await peer.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro.shortBreakMin === 7;
+      });
+      await page.waitForFunction((element) => element?.value === '7', await peerUpdateSignal.elementHandle());
+      assert.equal(await peerUpdateSignal.inputValue(), '7', 'the first Settings view has received the peer preference update before its untouched focus field blurs');
+
+      await focusedField.blur();
+      await page.waitForFunction(() => {
+        const raw = localStorage.getItem('timetag-timer-mode-preferences');
+        return raw !== null && JSON.parse(raw).pomodoro.workDurationMin === 40;
+      });
+      await page.reload({ waitUntil: 'networkidle' });
+      dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+      assert.equal(await dialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '40', 'blurring an untouched stale field preserves the peer-saved focus duration through reload');
+    } finally {
+      await peer.close();
+    }
   });
 });
 
@@ -2023,7 +2102,7 @@ test('Deadline has wall-clock-only controls and persists only an explicit valid 
     const restored = visibleTaskRow(page, 'Editable absolute deadline');
     await restored.getByRole('button', { name: 'Task options', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
-    assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), future, 'explicit valid edit survives reload');
+    assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), `${future}:00`, 'explicit valid edit survives reload');
   });
 });
 
@@ -2088,8 +2167,11 @@ test('Deadline editor keeps a future draft while Running timers filters an expir
     const restored = visibleTaskRow(page, title);
     await assert.doesNotReject(restored.waitFor());
     const restoredOptions = restored.getByRole('button', { name: 'Task options', exact: true });
-    await page.waitForTimeout(0);
     const taskList = page.getByLabel('Matching tasks', { exact: true });
+    await page.waitForFunction(
+      ([trigger, list]) => document.activeElement === trigger || document.activeElement === list,
+      [await restoredOptions.elementHandle(), await taskList.elementHandle()],
+    );
     const focusRestored = await restoredOptions.evaluate((element) => document.activeElement === element)
       || await taskList.evaluate((element) => document.activeElement === element);
     assert.equal(
@@ -2099,7 +2181,7 @@ test('Deadline editor keeps a future draft while Running timers filters an expir
     );
     await restoredOptions.click();
     await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
-    assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), replacementTarget, 'Save commits the replacement target after the old target was filtered out');
+    assert.equal(await page.getByRole('dialog', { name: 'Edit deadline', exact: true }).getByLabel('Deadline date and time', { exact: true }).inputValue(), `${replacementTarget}:00`, 'Save commits the replacement target after the old target was filtered out');
   }, { fixedTime: baseTime });
 });
 

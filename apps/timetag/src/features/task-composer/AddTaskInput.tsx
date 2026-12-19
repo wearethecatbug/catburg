@@ -141,9 +141,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         ? requestedWorkspace
         : composerWorkspaces[0]?.id ?? 'work';
     const effectiveWorkspaceLabel = getWorkspaceLabel(effectiveWorkspace, workspaceEntries);
-    const compactDestination = state.workspace === 'all'
+    const compactDestination = state.workspace === 'all' || (workspace !== undefined && effectiveWorkspace !== state.workspace)
         ? localizeBuiltInWorkspaceLabel(effectiveWorkspace, effectiveWorkspaceLabel, { work: t('workspace.defaultWork'), home: t('workspace.defaultHome') })
         : null;
+    const showsAutoStartHint = autoEnabled && timerMode !== 'deadline';
     const localInputRef = useRef<HTMLInputElement | null>(null);
     const dateInputRef = useRef<HTMLButtonElement | null>(null);
     const deadlinePickerRef = useRef<HTMLButtonElement | null>(null);
@@ -569,14 +570,14 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                                 ref={addTriggerRef}
                                 className={`timetag-composer-add ${styles.addButton}`}
                                 aria-label={t('composer.addTask')}
-                                aria-describedby={autoEnabled ? `task-add-tooltip ${addBehaviorId}` : 'task-add-tooltip'}
+                                aria-describedby={showsAutoStartHint ? `task-add-tooltip ${addBehaviorId}` : 'task-add-tooltip'}
                             >
                                 <PlusIcon size="sm" />
-                                {autoEnabled && <span className={styles.autoStartGlyph}><PlayIcon size="xs" aria-hidden /></span>}
+                                {showsAutoStartHint && <span className={styles.autoStartGlyph}><PlayIcon size="xs" aria-hidden /></span>}
                                 <span className={styles.addLabel}>{t('common.add')}</span>
                             </button>
                             {/* Keep the stable Add task name while describing the configured start behavior. */}
-                            {autoEnabled && <span id={addBehaviorId} className="sr-only">{t('composer.addStartsImmediately')}</span>}
+                            {showsAutoStartHint && <span id={addBehaviorId} className="sr-only">{t('composer.addStartsImmediately')}</span>}
                             <Tooltip anchorRef={addTriggerRef} id="task-add-tooltip" placement="bottom">
                                 {t('composer.addTask')}
                             </Tooltip>

@@ -20,6 +20,7 @@ type PomodoroNumberKey = keyof typeof POMODORO_LIMITS;
 
 interface PomodoroNumberDraft {
   key: PomodoroNumberKey;
+  initialValue: string;
   value: string;
 }
 
@@ -34,16 +35,24 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
   );
 
   const startPomodoroNumberEdit = (key: PomodoroNumberKey) => {
-    setPomodoroNumberDraft({ key, value: String(preferences.pomodoro[key]) });
+    const value = String(preferences.pomodoro[key]);
+    setPomodoroNumberDraft({ key, initialValue: value, value });
     if (pomodoroNumberError === key) setPomodoroNumberError(null);
   };
 
   const updatePomodoroNumber = (key: PomodoroNumberKey, rawValue: string) => {
-    setPomodoroNumberDraft({ key, value: rawValue });
+    setPomodoroNumberDraft((current) => current?.key === key
+      ? { ...current, value: rawValue }
+      : { key, initialValue: String(preferences.pomodoro[key]), value: rawValue });
     setPomodoroNumberError(null);
   };
 
   const finishPomodoroNumberEdit = (key: PomodoroNumberKey, rawValue: string) => {
+    if (pomodoroNumberDraft?.key === key && rawValue === pomodoroNumberDraft.initialValue) {
+      setPomodoroNumberDraft(null);
+      setPomodoroNumberError(null);
+      return;
+    }
     const value = Number(rawValue);
     if (!Number.isInteger(value) || value < 1 || value > POMODORO_LIMITS[key]) {
       setPomodoroNumberError(key);

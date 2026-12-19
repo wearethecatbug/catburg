@@ -233,6 +233,10 @@ export function TaskRow({
   const isVisuallyRunning = task.status === 'active'
     && task.timerStatus === 'running'
     && taskTimeStatus === 'running';
+  // A duration that is allowed to run beyond zero is presented as expired,
+  // but remains actively running and must still offer Pause.
+  const isTimerControlRunning = task.status === 'active'
+    && task.timerStatus === 'running';
   const timeStatus = t(getTaskTimeStatusTranslationKey(taskTimeStatus));
   const timePresentationClass = taskTimeStatus === 'deadline-overdue'
     ? styles.overdue
@@ -385,7 +389,7 @@ export function TaskRow({
 
         {!isDeadline && <div className={styles.play}>
         <TimerRingButton
-            isRunning={isVisuallyRunning}
+            isRunning={isTimerControlRunning}
             onClick={() => {
               if (isRestartable) {
                 onResetTimer(task.id);
