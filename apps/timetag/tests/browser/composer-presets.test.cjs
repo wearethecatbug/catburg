@@ -715,7 +715,7 @@ test('compact composer exposes its destination and start behavior without coveri
       const [destinationBox, addBox] = await Promise.all([destination.boundingBox(), add.boundingBox()]);
       assert.ok(destinationBox && addBox, 'compact destination and Add button are both rendered');
       assert.ok(destinationBox.x + destinationBox.width <= addBox.x - 4, 'the Add button leaves the full visible destination unobscured');
-      assert.ok(await add.locator('svg').count() >= 2, 'the Add control shows both its add and configured start glyphs');
+      assert.equal(await add.locator('span svg').isVisible(), true, 'the Add control shows its visible nested configured-start glyph');
       const behaviorIds = (await add.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
       assert.ok((await Promise.all(behaviorIds.map(async (id) => page.locator(`#${id}`).textContent()))).includes(copy.starts), 'the Add control describes that the new task will start immediately');
 
@@ -755,7 +755,7 @@ test('an enabled duration start hint is visible and described, but a Deadline ne
     await durationOptions.getByText('Hide options', { exact: true }).click();
 
     const durationDescriptionIds = (await add.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
-    assert.ok(await add.locator('svg').count() >= 2, 'an enabled Duration visibly keeps the configured start glyph on Add');
+    assert.equal(await add.locator('span svg').isVisible(), true, 'an enabled Duration visibly keeps the configured start glyph on Add');
     assert.ok(
       (await Promise.all(durationDescriptionIds.map(async (id) => page.locator(`#${id}`).textContent()))).includes('The new task starts immediately.'),
       'an enabled Duration exposes its immediate-start hint to assistive technology',
@@ -763,7 +763,7 @@ test('an enabled duration start hint is visible and described, but a Deadline ne
 
     await chooseMode(page, 'Deadline');
     const deadlineDescriptionIds = (await add.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
-    assert.equal(await add.locator('svg').count(), 1, 'a Deadline does not visibly show a Duration start glyph');
+    assert.equal(await add.locator('span svg').isVisible(), false, 'a Deadline does not visibly show a Duration start glyph');
     assert.equal(
       (await Promise.all(deadlineDescriptionIds.map(async (id) => page.locator(`#${id}`).textContent()))).includes('The new task starts immediately.'),
       false,

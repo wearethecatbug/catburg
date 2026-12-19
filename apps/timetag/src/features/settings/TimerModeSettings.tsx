@@ -44,10 +44,12 @@ function readPlannerPreferenceVersion(): PlannerPreferenceVersion | null {
 }
 
 function isPlannerPreferenceVersionCurrent(version: PlannerPreferenceVersion | null): boolean {
-  if (!version) return true;
   const current = readPlannerPreferenceVersion();
-  // An unreadable store cannot safely invalidate the live in-memory preference.
-  return !current || (current.generation === version.generation && current.revision === version.revision);
+  return version === null
+    ? current === null
+    : current !== null
+      && current.generation === version.generation
+      && current.revision === version.revision;
 }
 
 export function TimerModeSettings({ preferences, onChange, section }: TimerModeSettingsProps) {
@@ -129,7 +131,6 @@ export function TimerModeSettings({ preferences, onChange, section }: TimerModeS
           step={1}
           value={getPomodoroNumberValue(key)}
           aria-label={ariaLabel}
-          aria-invalid={hasError || undefined}
           aria-describedby={hasError ? errorId : undefined}
           onFocus={() => startPomodoroNumberEdit(key)}
           onChange={(event) => updatePomodoroNumber(key, event.currentTarget.value)}

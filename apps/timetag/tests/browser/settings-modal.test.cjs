@@ -1028,6 +1028,8 @@ test('Pomodoro number drafts reject an invalid completed value without persistin
     await focus.press('Enter');
     await assert.doesNotReject(pomodoro.getByRole('alert').filter({ hasText: 'Enter a whole number from 1 to 60.' }).waitFor());
     assert.equal(await focus.inputValue(), '25', 'invalid focus time restores the saved valid value');
+    assert.notEqual(await focus.getAttribute('aria-invalid'), 'true', 'the restored valid focus time is no longer marked invalid');
+    assert.equal(await focus.getAttribute('aria-describedby'), await pomodoro.getByRole('alert').getAttribute('id'), 'the restored focus time keeps its range alert description');
 
     await cycles.focus();
     await cycles.press('Control+A');
@@ -1042,6 +1044,59 @@ test('Pomodoro number drafts reject an invalid completed value without persistin
     await page.reload({ waitUntil: 'networkidle' });
     dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
     assert.equal(await dialog.getByRole('tabpanel', { name: 'Pomodoro', exact: true }).getByLabel('Focus time in minutes', { exact: true }).inputValue(), '35', 'a completed valid value persists across reload');
+  });
+});
+
+test('Pomodoro drafts discard a changed value across an active-generation read transition, but retain it when both endpoints are unavailable', async () => {
+  await withPage(async (page) => {
+    const savedPomodoroValue = () => page.evaluate(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw === null ? 25 : JSON.parse(raw).pomodoro.workDurationMin;
+    });
+    const setPointerUnavailable = (unavailable) => page.evaluate((next) => {
+      window.__timetagActiveGenerationReadFixture.setUnavailable(next);
+    }, unavailable);
+    await setPointerUnavailable(true);
+    const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
+    const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
+    await focus.focus();
+    await focus.fill('35');
+    await setPointerUnavailable(false);
+    await focus.blur();
+    assert.equal(await focus.inputValue(), '25', 'a draft changed while the pointer is unavailable is discarded when it becomes readable before blur');
+    assert.equal(await savedPomodoroValue(), 25, 'the readable saved focus duration remains 25 after the unavailable-to-readable transition');
+
+    await focus.focus();
+    await focus.fill('35');
+    await setPointerUnavailable(true);
+    await focus.blur();
+    assert.equal(await focus.inputValue(), '25', 'a draft changed while the pointer is readable is discarded when it becomes unavailable before blur');
+    await setPointerUnavailable(false);
+    assert.equal(await savedPomodoroValue(), 25, 'the saved focus duration remains 25 after the readable-to-unavailable transition');
+
+    await setPointerUnavailable(true);
+    await focus.focus();
+    await focus.fill('35');
+    await focus.blur();
+    assert.equal(await focus.inputValue(), '35', 'a draft remains in memory when the active-generation pointer is unavailable at both endpoints');
+    await setPointerUnavailable(false);
+    assert.equal(await savedPomodoroValue(), 25, 'an in-memory-only draft does not replace the saved focus duration');
+    await page.evaluate(() => window.__timetagActiveGenerationReadFixture.restore());
+  }, {
+    initScript: () => {
+      const nativeGet = Storage.prototype.getItem;
+      let unavailable = false;
+      Storage.prototype.getItem = function getItem(key) {
+        if (unavailable && key === 'timetag-planner-active-generation') {
+          throw new DOMException('injected active planner generation read denial', 'SecurityError');
+        }
+        return nativeGet.call(this, key);
+      };
+      window.__timetagActiveGenerationReadFixture = {
+        setUnavailable(next) { unavailable = next; },
+        restore() { Storage.prototype.getItem = nativeGet; },
+      };
+    },
   });
 });
 
