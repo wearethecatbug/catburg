@@ -71,6 +71,11 @@
   padding: clamp(1.25rem, 2.5vw, 2rem);
 }
 
+.contentInner {
+  width: min(100%, 45rem);
+  margin: 0 auto;
+}
+
 .contentHeader {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -86,6 +91,8 @@
 
 .page :global(.timetag-settings-section) { padding-top: 0; border-top: 0; }
 .page :global(.timetag-settings-section) + :global(.timetag-settings-section) { margin-top: 1.25rem; }
+.page :global(.timetag-general-settings) { gap: 1.5rem; }
+.page :global(.timetag-general-settings .timetag-settings-group) { gap: .5rem; }
 .page :global(input[type='checkbox']),
 .page :global(input[type='radio']) { accent-color: var(--tt-accent); }
 .page :global(:focus-visible) { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
@@ -103,6 +110,7 @@
   .layout { grid-template-columns: 1fr; border-inline: 0; }
   .sidebar { display: none; }
   .content { padding: 1.25rem .75rem max(1.5rem, env(safe-area-inset-bottom)); }
+  .contentInner { width: 100%; }
   .contentHeader { margin-bottom: 1rem; }
   .mobilePicker { display: grid; gap: .375rem; margin-bottom: 1rem; color: var(--tt-muted); font-size: .75rem; }
   .mobilePicker select { width: 100%; min-height: 2.75rem; border: 1px solid var(--tt-line); border-radius: .5rem; padding: .4rem .625rem; background: var(--tt-surface); color: var(--tt-text); font: inherit; }

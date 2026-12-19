@@ -11,7 +11,7 @@ const ALERT_EVENTS: readonly AlertEventKind[] = ['timer-ended', 'pomodoro-break-
 
 type DeliveryField = 'visual' | 'sound' | 'system';
 
-export function NotificationSettings({ preferences, onChange, onConfigureSounds }: { preferences: NotificationPreferences; onChange: (value: NotificationPreferences) => void; onConfigureSounds: (trigger: HTMLElement) => void }) {
+export function NotificationSettings({ preferences, onChange, onConfigureSounds }: { preferences: NotificationPreferences; onChange: (value: NotificationPreferences) => void; onConfigureSounds: (trigger: HTMLElement, event?: AlertEventKind) => void }) {
   const { i18n } = useTranslation();
   const text = reminderText(i18n.resolvedLanguage ?? i18n.language).notification;
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('unsupported');
@@ -41,7 +41,7 @@ export function NotificationSettings({ preferences, onChange, onConfigureSounds 
           <caption className={styles.srOnly}>{text.alerts}</caption>
           <thead><tr><th scope="col">{text.alerts}</th>{(['visual', 'sound', 'system'] as const).map((field) => <th key={field} scope="col">{channelLabel(field)}</th>)}</tr></thead>
           <tbody>{ALERT_EVENTS.map((kind) => <tr key={kind}>
-            <th scope="row">{eventLabel(kind)}</th>
+            <th scope="row"><span className={styles.eventLabel}>{eventLabel(kind)}</span><button type="button" className={styles.soundLink} aria-label={text.configureSoundsForEvent.replace('{{event}}', eventLabel(kind))} onClick={(event) => onConfigureSounds(event.currentTarget, kind)}>{text.configureSounds}</button></th>
             {(['visual', 'sound', 'system'] as const).map((field) => {
               const disabled = field === 'system' && (permission === 'unsupported' || permission === 'denied');
               const label = `${eventLabel(kind)}: ${channelLabel(field)}`;
@@ -56,6 +56,7 @@ export function NotificationSettings({ preferences, onChange, onConfigureSounds 
       </div>
       {permission === 'default' && <button type="button" className="timetag-settings-inline-button" onClick={requestSystemPermission}>{text.enableSystem}</button>}
       <a href="#timetag-settings-audio" className="timetag-settings-inline-button" onClick={(event) => { event.preventDefault(); onConfigureSounds(event.currentTarget); }}>{text.configureSounds}</a>
+      <p className="timetag-settings-hint">{text.channelReasons}</p>
     </section>
     <section className="timetag-settings-group" aria-labelledby="timetag-settings-focus"><h4 id="timetag-settings-focus">{text.focusMode}</h4>
       <label className="timetag-settings-row timetag-settings-toggle"><span>{text.quietReminders}</span><input type="checkbox" checked={preferences.focusMode} onChange={(event) => onChange({ ...preferences, focusMode: event.target.checked })} /></label>

@@ -162,6 +162,21 @@
 }
 
 @media (max-width: 640px) {
+  .compactSummary {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    padding: 0;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .scope :global(.timetag-task-work-area--pinned-collapsed > .timetag-pinned-slot) {
+    margin-top: .25rem;
+  }
+
   .sectionNavigation {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

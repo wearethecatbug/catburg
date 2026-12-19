@@ -6,6 +6,7 @@ import { useTasks } from '@/store';
 import type { WorkspaceType, CreateTaskInput } from '@/domain/task.types';
 import {
     PlusIcon,
+    PlayIcon,
     ChevronDownIcon,
     SlidersIcon,
 } from '@/shared';
@@ -139,6 +140,11 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const effectiveWorkspace = composerWorkspaces.some((entry) => entry.id === requestedWorkspace)
         ? requestedWorkspace
         : composerWorkspaces[0]?.id ?? 'work';
+    const effectiveWorkspaceLabel = getWorkspaceLabel(effectiveWorkspace, workspaceEntries);
+    const compactDestination = state.workspace === 'all' || (workspace !== undefined && effectiveWorkspace !== state.workspace)
+        ? localizeBuiltInWorkspaceLabel(effectiveWorkspace, effectiveWorkspaceLabel, { work: t('workspace.defaultWork'), home: t('workspace.defaultHome') })
+        : null;
+    const showsAutoStartHint = autoEnabled && timerMode !== 'deadline';
     const localInputRef = useRef<HTMLInputElement | null>(null);
     const dateInputRef = useRef<HTMLButtonElement | null>(null);
     const deadlinePickerRef = useRef<HTMLButtonElement | null>(null);
@@ -148,6 +154,8 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
     const addTriggerRef = useRef<HTMLButtonElement | null>(null);
     const [durationOpen, setDurationOpen] = useState(false);
     const formErrorId = useId();
+    const destinationId = useId();
+    const addBehaviorId = useId();
 
     useEffect(() => {
         if (timerMode !== 'reminder') {
@@ -455,8 +463,11 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         className="w-full rounded-lg border-0 !bg-transparent px-3 py-2.5 text-sm text-gray-700"
                         aria-label={t('composer.addTask')}
                         aria-invalid={formError?.field === 'title'}
-                        aria-describedby={formError?.field === 'title' ? formErrorId : undefined}
+                        aria-describedby={[formError?.field === 'title' ? formErrorId : undefined, compactDestination ? destinationId : undefined].filter(Boolean).join(' ') || undefined}
                     />
+                    {compactDestination && <span id={destinationId} className={styles.workspaceDestination} title={t('composer.destination', { workspace: compactDestination })}>
+                        {t('composer.destination', { workspace: compactDestination })}
+                    </span>}
                 </div>}
                 {formError?.field === 'title' && <p id={formErrorId} className={styles.titleHint} role="alert">
                     <span className={styles.titleHintMarker} aria-hidden="true">!</span>
@@ -559,11 +570,14 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                                 ref={addTriggerRef}
                                 className={`timetag-composer-add ${styles.addButton}`}
                                 aria-label={t('composer.addTask')}
-                                aria-describedby="task-add-tooltip"
+                                aria-describedby={showsAutoStartHint ? `task-add-tooltip ${addBehaviorId}` : 'task-add-tooltip'}
                             >
                                 <PlusIcon size="sm" />
+                                {showsAutoStartHint && <span className={styles.autoStartGlyph}><PlayIcon size="xs" aria-hidden /></span>}
                                 <span className={styles.addLabel}>{t('common.add')}</span>
                             </button>
+                            {/* Keep the stable Add task name while describing the configured start behavior. */}
+                            {showsAutoStartHint && <span id={addBehaviorId} className="sr-only">{t('composer.addStartsImmediately')}</span>}
                             <Tooltip anchorRef={addTriggerRef} id="task-add-tooltip" placement="bottom">
                                 {t('composer.addTask')}
                             </Tooltip>

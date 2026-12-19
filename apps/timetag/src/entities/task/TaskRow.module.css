@@ -626,6 +626,29 @@ label.selectCheckbox {
   color: var(--tt-danger);
 }
 
+/* Keep state meaning separate from a theme's accent. Deadline urgency stays
+   amber while it approaches, an elapsed timer stays neutral, and only a
+   passed deadline uses the error color. */
+.clock.approaching {
+  color: var(--tt-warm);
+}
+
+.clock.elapsed,
+.row[data-time-status='deadline-expired'] .status {
+  color: var(--tt-muted);
+}
+
+.clock.overdue,
+.row[data-time-status='deadline-overdue'] .status {
+  color: var(--tt-danger);
+  font-weight: 600;
+}
+
+:global(.timetag-shell[data-theme='classic-dark']) .row[data-running='true']::before {
+  width: 2px;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--tt-accent) 68%, transparent);
+}
+
 @media (width < 525px), (width > 640px) {
 @container timetag-task-list (max-width: 480px) {
   .row {
@@ -994,9 +1017,12 @@ label.selectCheckbox {
   .row:has(.orderControl):has(.primaryAction):not(.selecting) {
     grid-template-columns: minmax(4.25rem, max-content) minmax(0, 1fr) 44px;
     grid-template-rows: auto auto;
-    min-height: 84px;
-    gap: 0.25rem 0.5rem;
-    padding: 0.75rem;
+    min-height: 96px;
+    /* Two separate 44px action targets occupy the compact card's rows.
+       Keep the surrounding geometry to four pixels so ordinary rows fit
+       three times in the approved short viewport without shrinking targets. */
+    gap: 0 0.375rem;
+    padding: 0.25rem 0.5rem;
   }
 
   .row:not(.selecting) .primaryAction,

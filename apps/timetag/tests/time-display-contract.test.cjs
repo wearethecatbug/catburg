@@ -6,6 +6,8 @@ const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-mod
 
 const taskTimePath = path.join(appRoot, 'src', 'entities', 'task', 'taskTime.ts');
 const { getTaskClock, getTaskTimeDescription, getCompactTaskClock } = loadTypeScriptModule(taskTimePath);
+const taskTimeStatusPath = path.join(appRoot, 'src', 'entities', 'task', 'taskTimeStatus.ts');
+const { getTaskTimeStatus } = loadTypeScriptModule(taskTimeStatusPath);
 
 function task(overrides = {}) {
   return {
@@ -90,6 +92,29 @@ test('under-day, zero, and negative clocks preserve their existing signed forms 
     assert.equal(getTaskClock(zero, surface), '0:00');
     assert.equal(getTaskClock(overdue, surface), '-47:54:00');
   }
+});
+
+test('Deadline status changes once at the shared zero boundary', () => {
+  const targetAt = '2026-12-08T12:00:00.000Z';
+  const before = task({ targetAt, remainingSec: 1, timerStatus: 'running' });
+  const atZero = task({ targetAt, remainingSec: 0, timerStatus: 'running' });
+  const overdue = task({
+    targetAt,
+    remainingSec: -1,
+    timerStatus: 'expired',
+    timerControls: { autoStart: false, autoPlay: false, autoReset: false, allowOverdue: true },
+  });
+  const clamped = task({
+    targetAt,
+    remainingSec: 0,
+    timerStatus: 'expired',
+    timerControls: { autoStart: false, autoPlay: false, autoReset: false, allowOverdue: false },
+  });
+
+  assert.equal(getTaskTimeStatus(before), 'deadline-counting', 'one second before a deadline stays a countdown');
+  assert.equal(getTaskTimeStatus(atZero), 'deadline-expired', 'the deadline instant is expired instead of overdue');
+  assert.equal(getTaskTimeStatus(overdue), 'deadline-overdue', 'an allowed negative deadline is overdue only after zero');
+  assert.equal(getTaskTimeStatus(clamped), 'deadline-expired', 'a non-overdue deadline stays expired at its clamped zero');
 });
 
 test('an overdue Deadline tooltip retains the negative elapsed-time sign', () => {
