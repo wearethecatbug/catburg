@@ -1107,7 +1107,7 @@ test('Pomodoro drafts discard a changed value across an active-generation read t
       window.__timetagActiveGenerationReadFixture.setUnavailable(next);
     }, unavailable);
     await setPointerUnavailable(true);
-    const { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
+    let { dialog } = await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' });
     const focus = dialog.getByLabel('Focus time in minutes', { exact: true });
     await focus.focus();
     await focus.fill('35');
@@ -1131,14 +1131,34 @@ test('Pomodoro drafts discard a changed value across an active-generation read t
     assert.equal(await focus.inputValue(), '35', 'a draft remains in memory when the active-generation pointer is unavailable at both endpoints');
     await setPointerUnavailable(false);
     assert.equal(await savedPomodoroValue(), 25, 'an in-memory-only draft does not replace the saved focus duration');
-    await focus.fill('36');
+    await focus.focus();
     await focus.blur();
+    assert.equal(await savedPomodoroValue(), 25, 'refocusing and blurring the live-only value without a new edit keeps the durable 25-minute value');
+    await focus.focus();
+    await focus.press('Control+A');
+    await focus.pressSequentially('35');
+    await focus.press('Enter');
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '35');
+    assert.equal(await savedPomodoroValue(), 35, 'explicitly re-entering 35 after recovery persists it normally');
+    await page.reload({ waitUntil: 'networkidle' });
+    dialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    const reloadedFocus = dialog.getByLabel('Focus time in minutes', { exact: true });
+    assert.equal(await reloadedFocus.inputValue(), '35', 'the explicitly re-entered value remains durable after reload');
+    await setPointerUnavailable(true);
+    await reloadedFocus.fill('34');
+    await reloadedFocus.blur();
+    assert.equal(await reloadedFocus.inputValue(), '34', 'a second both-endpoint denial retains a distinct memory-only value');
+    await setPointerUnavailable(false);
+    assert.equal(await savedPomodoroValue(), 35, 'the second memory-only value does not replace the durable explicit value');
+    await reloadedFocus.fill('36');
+    await reloadedFocus.blur();
     await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
     await page.waitForFunction(() => document.querySelector('input[aria-label="Focus time in minutes"]')?.value === '36');
-    assert.equal(await savedPomodoroValue(), 36, 'a new valid edit after both endpoints recover persists normally');
+    assert.equal(await savedPomodoroValue(), 36, 'a new valid edit after the second recovery persists normally');
     await page.reload({ waitUntil: 'networkidle' });
-    const reloaded = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
-    assert.equal(await reloaded.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '36', 'the recovered valid edit remains durable after reload');
+    const finalDialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
+    assert.equal(await finalDialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '36', 'the final recovered valid edit remains durable after reload');
     await page.evaluate(() => window.__timetagActiveGenerationReadFixture.restore());
   }, {
     initScript: () => {

@@ -21,7 +21,7 @@ type PomodoroNumberKey = keyof typeof POMODORO_LIMITS;
 
 interface PomodoroNumberDraft {
   key: PomodoroNumberKey;
-  initialValue: string;
+  edited: boolean;
   value: string;
   expectation: TimerModePreferenceExpectation;
 }
@@ -40,7 +40,7 @@ export function TimerModeSettings({ preferences, onChange, capturePreferenceExpe
     const value = String(preferences.pomodoro[key]);
     setPomodoroNumberDraft({
       key,
-      initialValue: value,
+      edited: false,
       value,
       expectation: capturePreferenceExpectation(key),
     });
@@ -50,10 +50,10 @@ export function TimerModeSettings({ preferences, onChange, capturePreferenceExpe
   const updatePomodoroNumber = (key: PomodoroNumberKey, rawValue: string) => {
     const current = pomodoroNumberDraft;
     setPomodoroNumberDraft(current?.key === key
-      ? { ...current, value: rawValue }
+      ? { ...current, value: rawValue, edited: true }
       : {
         key,
-        initialValue: String(preferences.pomodoro[key]),
+        edited: true,
         value: rawValue,
         expectation: capturePreferenceExpectation(key),
       });
@@ -72,7 +72,7 @@ export function TimerModeSettings({ preferences, onChange, capturePreferenceExpe
         return;
       }
     }
-    if (draft && rawValue === draft.initialValue) {
+    if (draft && !draft.edited) {
       setPomodoroNumberDraft(null);
       setPomodoroNumberError(null);
       return;
