@@ -398,7 +398,7 @@ test('Pinned keeps the approved linear through 650px and tablet card composition
   }, { width: 525, height: 900 });
 });
 
-test('the 970px Pinned header keeps disclosure, navigation and unpin integrated after collapse', async () => {
+test('the 970px Pinned header integrates navigation and unpin only while expanded', async () => {
   await withPage(async (page) => {
     await pinTask(page, 'First integrated pin');
     const second = await addTask(page, 'Second integrated pin');
@@ -412,15 +412,18 @@ test('the 970px Pinned header keeps disclosure, navigation and unpin integrated 
     const previous = page.getByRole('button', { name: 'Previous pinned task', exact: true });
     const next = page.getByRole('button', { name: 'Next pinned task', exact: true });
     const unpin = page.getByRole('region', { name: 'Pinned', exact: true }).getByRole('button', { name: /^Unpin / });
-    await Promise.all([previous.waitFor(), next.waitFor(), unpin.waitFor()]);
     const contentId = await disclosure.getAttribute('aria-controls');
     assert.ok(contentId, 'Pinned disclosure identifies the card body it controls');
     const pinnedContent = page.locator(`#${contentId}`);
-    assert.equal(await pinnedContent.isVisible(), false, 'collapsing Pinned hides only its card body, not the matching task-list row');
+    await Promise.all([pinnedContent, previous, next, unpin].map((control) => control.waitFor({ state: 'hidden' })));
+    assert.equal(await second.isVisible(), true, 'collapsing Pinned keeps the matching task-list row');
+    await expectHoverPaint(page, disclosure, 'collapsed Pinned disclosure');
+    await disclosure.click();
+    await Promise.all([pinnedContent.waitFor(), previous.waitFor(), next.waitFor(), unpin.waitFor()]);
 
     const [disclosureBox, previousBox, nextBox, unpinBox] = await Promise.all([box(disclosure), box(previous), box(next), box(unpin)]);
     for (const controlBox of [previousBox, nextBox, unpinBox]) {
-      assert.ok(Math.abs(controlBox.y - disclosureBox.y) <= Math.max(disclosureBox.height, controlBox.height), 'collapsed Pinned controls remain in its header row');
+      assert.ok(Math.abs(controlBox.y - disclosureBox.y) <= Math.max(disclosureBox.height, controlBox.height), 'expanded Pinned controls share the header row');
     }
     assert.ok(disclosureBox.x < previousBox.x && previousBox.x < nextBox.x && nextBox.x < unpinBox.x, 'Pinned disclosure stays at the integrated left while arrows and unpin remain on the right');
     await expectHoverPaint(page, disclosure, 'Pinned disclosure');
@@ -558,7 +561,8 @@ test('narrow task actions use a focus-safe bottom sheet and its pin action mutat
       sheet = await visibleSheet(page);
       await sheet.getByRole('button', { name: 'Pin task', exact: true }).click();
       await sheet.waitFor({ state: 'hidden' });
-      await page.getByRole('button', { name: /^Pinned · 1$/ }).waitFor({ state: 'visible' });
+      await page.getByRole('button', { name: /^Pinned · 1$/ }).click();
+      await page.locator('#timetag-pinned-panel').getByRole('heading', { name: 'Sheet action task ' + width, exact: true }).waitFor();
       assert.ok(await page.locator('#timetag-pinned-panel').getByText('Sheet action task ' + width, { exact: true }).count() >= 1, 'the bottom-sheet pin command changes the live pinned panel at ' + width + 'px');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'the sheet has no narrow-screen horizontal overflow at ' + width + 'px');
     }, { width, height: 820 });
