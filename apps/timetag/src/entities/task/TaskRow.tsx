@@ -22,6 +22,7 @@ import {
 import { getUrgencyLevel, isApproachingRed } from '@/domain/task.urgency';
 import { getActivePomodoroConfig, getDeadlineRemainingSec } from '@/domain/timer.logic';
 import { getCompactTaskClock, getReadableWorkspaceLabel, getTaskClock, getTaskTimeDescription } from './taskTime';
+import { getTaskTimeStatus, getTaskTimeStatusTranslationKey } from './taskTimeStatus';
 import { formatTaskDate, isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import { useTasks } from '@/store';
@@ -219,11 +220,7 @@ export function TaskRow({
     && isDeadline
     && hasDeadlineTarget
     && (deadlineRemainingSec ?? task.remainingSec) < 0;
-  const isVisuallyRunning = task.status === 'active'
-    && task.timerStatus === 'running'
-    && !isDeadline;
-
-  const urgency = getUrgencyLevel(task);
+  const urgency = getUrgencyLevel(displayedTask);
   const pomodoro = task.timerMode === 'pomodoro'
     ? getActivePomodoroConfig(task.pomodoro)
     : null;
@@ -232,17 +229,18 @@ export function TaskRow({
       ? t('plannerText.breakCycle', { current: pomodoro.currentCycle, total: pomodoro.cycles })
       : t('plannerText.workCycle', { current: pomodoro.currentCycle + 1, total: pomodoro.cycles })
     : null;
-  const timeStatus = isDeadline && task.status !== 'active'
-    ? task.status === 'done' ? t('plannerText.completedStatus') : t('plannerText.archivedStatus')
-    : isDeadline
-    ? !hasDeadlineTarget ? t('plannerText.setDeadline')
-      : isOverdueDeadline ? t('task.overdue')
-        : task.timerStatus === 'expired' ? t('task.timeIsUp')
-          : t('plannerText.countingDeadline')
-    : task.timerStatus === 'running' ? t('plannerText.running')
-    : task.timerStatus === 'paused' ? t('plannerText.paused')
-    : task.timerStatus === 'expired' ? t('task.timeIsUp')
-    : t('plannerText.ready');
+  const taskTimeStatus = getTaskTimeStatus(displayedTask);
+  const isVisuallyRunning = task.status === 'active'
+    && task.timerStatus === 'running'
+    && taskTimeStatus === 'running';
+  const timeStatus = t(getTaskTimeStatusTranslationKey(taskTimeStatus));
+  const timePresentationClass = taskTimeStatus === 'deadline-overdue'
+    ? styles.overdue
+    : taskTimeStatus === 'deadline-expired' || taskTimeStatus === 'expired'
+      ? styles.elapsed
+      : taskTimeStatus === 'deadline-counting' && (urgency === 'warn' || urgency === 'danger')
+        ? styles.approaching
+        : undefined;
   const timeDescription = getTaskTimeDescription(displayedTask, {
     breakCycle: (current, total) => t('plannerText.breakCycle', { current, total }),
     workCycle: (current, total) => t('plannerText.workCycle', { current, total }),
@@ -280,7 +278,9 @@ export function TaskRow({
       return negative ? `-${duration}` : duration;
     },
   });
-  const urgencyClass = urgency === 'overdue' || urgency === 'danger'
+  const urgencyClass = isDeadline
+    ? styles.normal
+    : urgency === 'overdue' || urgency === 'danger'
     ? styles.danger
     : urgency === 'warn'
       ? styles.warn
@@ -298,6 +298,7 @@ export function TaskRow({
           className={`${styles.row} grid gap-x-3 gap-y-2 px-4 transition-colors ${isSelecting ? styles.selecting : ''}`}
           data-running={isVisuallyRunning}
           data-timer-mode={task.timerMode}
+          data-time-status={taskTimeStatus}
           data-midwidth-time={usesMidWidthClock || undefined}
       >
         {orderControl && <div className={styles.orderControl}>{orderControl}</div>}
@@ -360,8 +361,8 @@ export function TaskRow({
             <span>{localizedWorkspaceLabel}</span>
             {taskDate && <span>{taskDate}</span>}
             {pomodoroPhaseLabel && <span>{pomodoroPhaseLabel}</span>}
-            {task.timerMode === 'deadline' && <span>{t('task.untilDeadline')}</span>}
-            {isApproachingRed(task, approachingRedWindowMinutes) && <span>{t('plannerText.approachingRedShort')}</span>}
+            {task.timerMode === 'deadline' && taskTimeStatus === 'deadline-counting' && <span>{t('task.untilDeadline')}</span>}
+            {isApproachingRed(displayedTask, approachingRedWindowMinutes) && <span>{t('plannerText.approachingRedShort')}</span>}
           </span>
           {nearestReminder && <span id={`task-reminder-summary-${task.id}`} className={styles.reminderSummary}>{reminderCopy.scheduledFor.replace('{{time}}', formatReminderOccurrence(nearestReminder))}</span>}
           {hasLinkedReminders && !nearestReminder && <span id={`task-reminder-summary-${task.id}`} className={styles.reminderSummary}>{reminderCopy.noFutureForTask}</span>}
@@ -370,7 +371,7 @@ export function TaskRow({
         <div className={styles.time} title={usesMidWidthClock ? undefined : timeDescription}>
           <span
             ref={timeTooltipRef}
-            className={`${styles.clock} ${urgencyClass}`}
+            className={`${styles.clock} ${urgencyClass} ${timePresentationClass ?? ''}`}
             tabIndex={usesMidWidthClock ? 0 : undefined}
             aria-describedby={usesMidWidthClock ? `task-time-tooltip-${task.id}` : undefined}
           >{taskClock}</span>

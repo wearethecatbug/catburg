@@ -226,7 +226,9 @@ body {
   .timetag-task-search-clear { min-width: 2.75rem; min-height: 2.75rem; }
 }
 
-.timetag-shell .timetag-header { position: relative; flex: 0 0 auto; background: var(--tt-bg); font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+/* Keep the header overlay above the planner rail so its whole menu owns every
+   visible pointer target, including where it crosses a Pinned card. */
+.timetag-shell .timetag-header { position: relative; z-index: 10; flex: 0 0 auto; background: var(--tt-bg); font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
 .timetag-navigation-shell,
 .timetag-workspace,
 .timetag-persistence { width: 100%; }

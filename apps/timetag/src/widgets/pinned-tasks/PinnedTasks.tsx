@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { Task } from "@/domain/task.types";
+import { getUrgencyLevel } from "@/domain/task.urgency";
 import { getActivePomodoroConfig, getDeadlineRemainingSec } from "@/domain/timer.logic";
 import { getReadableWorkspaceLabel, getTaskClock, type TaskClockFormatters } from "@/entities/task/taskTime";
-import { formatTaskDate, isCanonicalIsoTimestamp } from "@/domain/task.date";
+import { getTaskTimeStatus, getTaskTimeStatusTranslationKey, type TaskTimeStatus } from "@/entities/task/taskTimeStatus";
+import { formatTaskDate } from "@/domain/task.date";
 import { localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import { useTasks } from "@/store";
 import {
@@ -266,14 +268,18 @@ export function usePinnedTasks(
 interface PinnedTasksProps {
   controller: PinnedTaskController;
   onBeforeLayoutChange: () => void;
+  onEmptyPinnedFocus: () => void;
   onToggleTimer: (id: string) => void;
   onToggleStatus: (id: string) => void;
   onResetTimer: (id: string) => void;
-  pinnedToggleRef: RefObject<HTMLButtonElement | null>;
   disclosure: ReactNode;
 }
-function detail(task: Task, t: TFunction): string {
-  if (task.timerMode === "deadline") return t('task.untilDeadline');
+function detail(task: Task, timeStatus: TaskTimeStatus, t: TFunction): string {
+  if (task.timerMode === "deadline") {
+    return timeStatus === 'deadline-counting'
+      ? t('task.untilDeadline')
+      : t('settingsText.mode.deadline');
+  }
   if (task.timerMode === "pomodoro")
     return `${t('settingsText.mode.pomodoro')} · ${getActivePomodoroConfig(task.pomodoro)?.cycles ?? 0} ${t('settingsText.mode.workSessions').toLowerCase()}`;
   return `${t('settingsText.mode.duration')} · ${t('durationPicker.stockMinutes', { count: Math.round(task.originalDurationSec / 60) })}`;
@@ -299,10 +305,10 @@ function ringProgress(task: Task, remainingSec: number): number {
 export function PinnedTasks({
   controller,
   onBeforeLayoutChange,
+  onEmptyPinnedFocus,
   onToggleTimer,
   onToggleStatus,
   onResetTimer,
-  pinnedToggleRef,
   disclosure,
 }: PinnedTasksProps) {
   const { workspaceEntries } = useTasks();
@@ -312,17 +318,20 @@ export function PinnedTasks({
   const isRestartable = selectedTask?.status === 'active'
     && selectedTask.timerStatus === 'expired'
     && selectedTask.timerMode !== 'deadline';
-  const hasDeadlineTarget = selectedTask?.timerMode === 'deadline'
-    && isCanonicalIsoTimestamp(selectedTask.targetAt);
   const deadlineRemainingSec = selectedTask?.timerMode === 'deadline' && selectedTask.status === 'active'
     ? getDeadlineRemainingSec(selectedTask.targetAt, new Date().toISOString(), Boolean(selectedTask.timerControls?.allowOverdue))
     : null;
   const displayedSelectedTask = selectedTask && deadlineRemainingSec !== null
     ? { ...selectedTask, remainingSec: deadlineRemainingSec }
     : selectedTask;
-  const isOverdueDeadline = selectedTask?.status === 'active'
-    && selectedTask.timerMode === 'deadline'
-    && (deadlineRemainingSec ?? selectedTask.remainingSec) < 0;
+  const selectedTimeStatus = displayedSelectedTask
+    ? getTaskTimeStatus(displayedSelectedTask)
+    : null;
+  const selectedUrgency = displayedSelectedTask
+    ? getUrgencyLevel(displayedSelectedTask)
+    : null;
+  const isApproachingDeadline = selectedTimeStatus === 'deadline-counting'
+    && (selectedUrgency === 'warn' || selectedUrgency === 'danger');
   const clockFormatters: TaskClockFormatters = {
     day: (count) => t('durationPicker.stockDay', { count }),
     hour: (count) => t('durationPicker.stockHour', { count }),
@@ -335,13 +344,12 @@ export function PinnedTasks({
       { work: t('workspace.defaultWork'), home: t('workspace.defaultHome') },
     )
     : '';
-  const selectedTimerState = selectedTask?.timerStatus === 'running'
-    ? t('plannerText.running')
-    : selectedTask?.timerStatus === 'paused'
-      ? t('plannerText.paused')
-      : selectedTask?.timerStatus === 'expired'
-        ? t('task.timeIsUp')
-        : t('plannerText.ready');
+  const selectedTimerState = selectedTimeStatus
+    ? t(getTaskTimeStatusTranslationKey(selectedTimeStatus))
+    : t('plannerText.ready');
+  const selectedDetail = selectedTask
+    ? detail(selectedTask, selectedTimeStatus ?? 'ready', t)
+    : '';
   const handleTimerAction = () => {
     if (!selectedTask) return;
     if (isRestartable) {
@@ -358,24 +366,29 @@ export function PinnedTasks({
   const handleUnpin = (event: MouseEvent<HTMLButtonElement>) => {
     if (!selectedTask) return;
 
-    const shouldRestoreToggleFocus = pinnedTasks.length === 1
+    const shouldMoveFocusToList = pinnedTasks.length === 1
       && document.activeElement === event.currentTarget;
 
     controller.togglePin(selectedTask.id);
 
-    if (shouldRestoreToggleFocus)
-      requestAnimationFrame(() => pinnedToggleRef.current?.focus());
+    if (shouldMoveFocusToList) {
+      const unpinButton = event.currentTarget;
+      requestAnimationFrame(() => {
+        if (document.activeElement === unpinButton || document.activeElement === document.body)
+          onEmptyPinnedFocus();
+      });
+    }
   };
+  if (!selectedTask || pinnedTasks.length === 0) return null;
   return (
     <section
       id="timetag-pinned-panel"
-      className={`${styles.slot} timetag-pinned-slot${selectedTask ? '' : ` ${styles.emptySlot}`}`}
+      className={`${styles.slot} timetag-pinned-slot`}
       aria-label={t('toolbar.pinned', { count: pinnedTasks.length })}
     >
       <div className={styles.header}>
         {disclosure}
-        {selectedTask && (
-          <div className={styles.headerActions}>
+        <div className={styles.headerActions}>
             <div
               className={styles.navigation}
               role="group"
@@ -411,21 +424,15 @@ export function PinnedTasks({
               <span className={styles.unpinLabel}>{t('plannerText.unpin')}</span>
             </button>
           </div>
-        )}
       </div>
         <div
           id="timetag-pinned-content"
-          className={selectedTask ? styles.body : styles.empty}
-          data-pinned-timer-mode={selectedTask?.timerMode}
+          className={styles.body}
+          data-pinned-timer-mode={selectedTask.timerMode}
+          data-time-status={selectedTimeStatus ?? undefined}
+          data-time-approaching={isApproachingDeadline ? 'true' : undefined}
           hidden={collapsed}
         >
-          {!selectedTask ? (
-            <div role="status">
-              <strong>{t('plannerText.noPinned')}</strong>
-              <p>{t('plannerText.pinHelp')}</p>
-            </div>
-          ) : (
-            <>
               <div className={styles.summary}>
                 <div className={styles.content}>
                   <div className={styles.titleStack}>
@@ -439,7 +446,7 @@ export function PinnedTasks({
                   <p className={styles.kicker}>
                     <span>{selectedWorkspaceLabel}</span>
                     <span className={styles.detailSeparator} aria-hidden="true"> · </span>
-                    <span>{detail(selectedTask, t)}</span>
+                    <span>{selectedDetail}</span>
                   </p>
                   <div className={styles.metadata}>
                     {formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt, new Date(), i18n.resolvedLanguage === 'ru' ? 'ru' : 'en') && <p className={styles.meta}>{formatTaskDate(selectedTask.timerMode === 'deadline' ? selectedTask.targetAt : selectedTask.dueAt, new Date(), i18n.resolvedLanguage === 'ru' ? 'ru' : 'en')}</p>}
@@ -478,17 +485,8 @@ export function PinnedTasks({
                   >
                     {selectedClock}
                   </strong>
-                  <span>
-                  {selectedTask.timerMode === 'deadline'
-                      ? !hasDeadlineTarget ? t('plannerText.setDeadline')
-                        : isOverdueDeadline ? t('task.overdue')
-                          : selectedTask.timerStatus === "expired" ? t('task.timeIsUp')
-                            : t('plannerText.countingDeadline')
-                      : isOverdueDeadline ? t('task.overdue')
-                      : selectedTask.timerStatus === "running" ? t('plannerText.running')
-                      : selectedTask.timerStatus === "paused" ? t('plannerText.paused')
-                      : selectedTask.timerStatus === "expired" ? t('task.timeIsUp')
-                      : t('plannerText.ready')}
+                  <span className={styles.timeStatus}>
+                    {selectedTimerState}
                   </span>
                 </div>
               </div>
@@ -535,13 +533,11 @@ export function PinnedTasks({
               {showDetails && (
                 <p id="pinned-task-details" className={styles.details}>
                   {t('plannerText.workspaceDetail', { workspace: selectedWorkspaceLabel })}{" "}
-                  {detail(selectedTask, t)}. {selectedTask.timerMode === "deadline"
+                  {selectedDetail}. {selectedTask.timerMode === "deadline" && selectedTimeStatus === 'deadline-counting'
                     ? t('plannerText.deadlineFollowsTime')
                     : t('plannerText.timerState', { status: selectedTimerState })}
                 </p>
               )}
-            </>
-          )}
         </div>
     </section>
   );

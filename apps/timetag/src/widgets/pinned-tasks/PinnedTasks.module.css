@@ -112,25 +112,7 @@
   border-radius: .75rem;
   background: var(--tt-surface);
 }
-.empty {
-  padding-bottom: 0.375rem;
-  color: var(--tt-muted);
-  font-size: 0.875rem;
-}
-.empty p {
-  margin-top: 0.25rem;
-}
-
-.body[hidden],
-.empty[hidden] { display: none; }
-
-.slot.emptySlot {
-  margin-top: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-}
+.body[hidden] { display: none; }
 .summary {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(7.25rem, max-content);
@@ -238,6 +220,28 @@
   width: 100%;
   max-width: 100%;
   white-space: nowrap;
+}
+
+.body[data-time-approaching='true'] .clock strong,
+.body[data-time-approaching='true'] .timeStatus {
+  color: var(--tt-warm);
+}
+
+.body[data-time-status='deadline-expired'] .clock strong,
+.body[data-time-status='expired'] .clock strong,
+.body[data-time-status='deadline-expired'] .timeStatus,
+.body[data-time-status='expired'] .timeStatus {
+  color: var(--tt-muted);
+}
+
+.body[data-time-status='deadline-overdue'] .clock strong,
+.body[data-time-status='deadline-overdue'] .timeStatus {
+  color: var(--tt-danger);
+  font-weight: 650;
+}
+
+:global(.timetag-shell[data-theme='classic-dark']) .body[data-time-status='running'] .ringValue {
+  stroke: color-mix(in srgb, var(--tt-accent) 72%, white);
 }
 .clock strong[data-long-time="true"] {
   font-size: 1.625rem;
@@ -449,7 +453,7 @@
   .quietActions button { min-height: 2.75rem; }
 }
 
-@media (max-width: 480px) {
+@media (max-width: 650px) {
   .body {
     display: grid;
     grid-template-areas:
