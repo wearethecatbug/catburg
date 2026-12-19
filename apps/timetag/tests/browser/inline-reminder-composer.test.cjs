@@ -65,7 +65,9 @@ async function completeInlineReminder(editor, title) {
   await editor.getByRole('textbox', { name: 'Time', exact: true }).fill('09:30');
   // The composer intentionally keeps non-core schedule choices collapsed;
   // list and task-row editors expose the same fields already expanded.
-  if (await editor.getByRole('combobox', { name: 'Time zone', exact: true }).count() === 0) await editor.locator('summary').click();
+  if (await editor.getByRole('combobox', { name: 'Time zone', exact: true }).count() === 0) {
+    await editor.getByText('Options', { exact: true }).click();
+  }
   await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
   await editor.getByRole('option', { name: 'UTC', exact: true }).click();
   await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();

@@ -136,7 +136,19 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
       const schedule = buildReminderSchedule({ cadence, localDate: previewLocalDate, localTime: time, timeZone, ...(scheduleAnchorDate === undefined ? {} : { anchorDate: scheduleAnchorDate, missingDatePolicy }) }, nowIso);
       return schedule ? previewFutureOccurrences(schedule, nowIso) : [];
     } catch { return []; }
-  }, [cadence, initial, missingDatePolicy, previewLocalDate, scheduleAnchorDate, scheduleLocalDate, time, timeZone, unchangedSchedule]);
+  }, [cadence, initial, missingDatePolicy, previewLocalDate, scheduleAnchorDate, time, timeZone, unchangedSchedule]);
+  const formatPreviewOccurrence = (instant: string) => new Intl.DateTimeFormat(language, {
+    dateStyle: 'medium', timeStyle: 'short', timeZone,
+  }).format(new Date(instant));
+  const cadenceLabel = text.reminder[cadence === 'monthly-last-day' ? 'lastDayOfMonth' : cadence];
+  const missingDateResolution = needsMissingDatePolicy
+    ? (missingDatePolicy === 'last-day'
+      ? (cadence === 'yearly' ? text.reminder.useFebruary28 : text.reminder.useLastDay)
+      : (cadence === 'yearly' ? text.reminder.skipMissingYear : text.reminder.skipMissingMonth))
+    : undefined;
+  const previewSummary = preview[0]
+    ? text.reminder.recurrenceSummary(cadenceLabel, timeZone, formatPreviewOccurrence(preview[0].nextOccurrenceAt), missingDateResolution)
+    : null;
 
   const submit = () => {
     setFormError(null); setTitleError(null); setDateError(null); setTimeError(null); setZoneError(null);
@@ -179,6 +191,13 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
       </div>
       {dateError && <p id={`${dateId}-error`} className={styles.error} role="alert">{dateError}</p>}
       {timeError && <p id={`${timeId}-error`} className={styles.error} role="alert">{timeError}</p>}
+      {previewSummary && <section className={styles.previewSummary} aria-label={text.reminder.nextOccurrences}>
+        <p>{previewSummary}</p>
+        <details className={styles.preview}>
+          <summary>{text.reminder.nextOccurrences}</summary>
+          <ol>{preview.map((occurrence) => <li key={occurrence.nextOccurrenceAt}>{formatPreviewOccurrence(occurrence.nextOccurrenceAt)}</li>)}</ol>
+        </details>
+      </section>}
       <details className={styles.optionalFields} open={!isComposer}>
         <summary>{text.reminder.options}</summary>
         <div className={styles.optionalFieldsContent}>
@@ -189,7 +208,6 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
           </div>
           {zoneChoice === 'custom' && <><label htmlFor={zoneId}>{text.reminder.customTimeZone}<input id={zoneId} name="reminder-time-zone" ref={zoneRef} value={timeZone} autoComplete="off" inputMode="text" spellCheck={false} onChange={(event) => { setTimeZone(event.target.value); setZoneError(null); }} required aria-invalid={zoneError ? true : undefined} aria-describedby={`${zoneId}-help${zoneError ? ` ${zoneId}-error` : ''}`} /></label><span id={`${zoneId}-help`} className={styles.help}>{text.reminder.timeZoneHelp}</span></>}{zoneError && <p id={`${zoneId}-error`} className={styles.error} role="alert">{zoneError}</p>}
           {needsMissingDatePolicy && <label className={styles.repeat}>{cadence === 'yearly' ? text.reminder.ifDateMissingYear : text.reminder.ifDateMissingMonth}<ThemedSelect ariaLabel={cadence === 'yearly' ? text.reminder.ifDateMissingYear : text.reminder.ifDateMissingMonth} value={missingDatePolicy} options={missingDateOptions} onValueChange={(value) => setMissingDatePolicy(value as MissingDatePolicy)} viewportPositioned /></label>}
-          {preview.length > 0 && <div className={styles.preview}><strong>{text.reminder.nextOccurrences}</strong><ol>{preview.map((occurrence) => <li key={occurrence.nextOccurrenceAt}>{new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(occurrence.nextOccurrenceAt))}</li>)}</ol></div>}
         </div>
       </details>
       {formError && <p ref={errorRef} tabIndex={-1} className={styles.error} role="alert">{formError}</p>}
