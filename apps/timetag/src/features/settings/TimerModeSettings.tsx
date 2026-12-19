@@ -112,7 +112,7 @@ export function TimerModeSettings({ preferences, onChange, capturePreferenceExpe
           aria-label={ariaLabel}
           aria-describedby={hasError ? errorId : undefined}
           onFocus={() => startPomodoroNumberEdit(key)}
-          onChange={(event) => updatePomodoroNumber(key, event.currentTarget.value)}
+          onInput={(event) => updatePomodoroNumber(key, event.currentTarget.value)}
           onBlur={(event) => finishPomodoroNumberEdit(key, event.currentTarget.value)}
           onKeyDown={(event) => {
             if (event.key !== 'Enter') return;

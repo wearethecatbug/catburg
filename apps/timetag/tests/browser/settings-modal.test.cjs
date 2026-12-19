@@ -1159,6 +1159,25 @@ test('Pomodoro drafts discard a changed value across an active-generation read t
     await page.reload({ waitUntil: 'networkidle' });
     const finalDialog = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog;
     assert.equal(await finalDialog.getByLabel('Focus time in minutes', { exact: true }).inputValue(), '36', 'the final recovered valid edit remains durable after reload');
+    const shortBreak = finalDialog.getByLabel('Short break duration in minutes', { exact: true });
+    await setPointerUnavailable(true);
+    await shortBreak.fill('7');
+    await shortBreak.blur();
+    assert.equal(await shortBreak.inputValue(), '7', 'a denied single-digit short-break edit remains live-only');
+    await setPointerUnavailable(false);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-timer-mode-preferences')).pomodoro.shortBreakMin), 5, 'restoring reads reveals the durable 5-minute short break');
+    await shortBreak.focus();
+    await shortBreak.press('Control+A');
+    await shortBreak.pressSequentially('7');
+    await shortBreak.press('Enter');
+    await page.evaluate(() => navigator.locks.request('timetag-tasks', () => undefined));
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('timetag-timer-mode-preferences');
+      return raw !== null && JSON.parse(raw).pomodoro.shortBreakMin === 7;
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    const shortBreakReloaded = (await openSettings(page, { section: 'Timers', timerTab: 'Pomodoro' })).dialog.getByLabel('Short break duration in minutes', { exact: true });
+    assert.equal(await shortBreakReloaded.inputValue(), '7', 'explicitly re-entered single-digit short break remains durable after reload');
     await page.evaluate(() => window.__timetagActiveGenerationReadFixture.restore());
   }, {
     initScript: () => {

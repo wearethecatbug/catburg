@@ -133,7 +133,13 @@ test('recurrence summary and expanded occurrences share one monthly short-month 
     assert.ok(firstText, 'the monthly recurrence exposes a first future occurrence');
     assert.match(firstText, /Mar/, 'the default skip policy omits February for a monthly 31st');
     assert.match(await summary.textContent(), /Monthly · UTC · Next:/, 'the compact summary states the same cadence and selected zone');
+    assert.match(await summary.textContent(), /If this date is missing this month\s*[:—]\s*Skip this month/, 'the compact summary states the conditional monthly skip resolution');
     assert.equal((await summary.textContent()).includes(firstText), true, 'the compact summary repeats the first expanded occurrence instead of calculating another date');
+
+    await editor.getByRole('combobox', { name: 'If this date is missing this month', exact: true }).click();
+    await editor.getByRole('option', { name: 'Remind me on the last day of the month', exact: true }).click();
+    await page.waitForFunction(() => /If this date is missing this month\s*[:—]\s*Remind me on the last day of the month/.test(document.querySelector('[aria-label="Upcoming reminders"] p')?.textContent ?? ''));
+    assert.match(await summary.textContent(), /If this date is missing this month\s*[:—]\s*Remind me on the last day of the month/, 'the compact summary updates to the selected monthly fallback resolution');
 
     await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
     await editor.getByRole('option', { name: 'Custom time zone', exact: true }).click();
@@ -142,6 +148,29 @@ test('recurrence summary and expanded occurrences share one monthly short-month 
     await page.waitForFunction(() => document.querySelector('[aria-label="Upcoming reminders"] p')?.textContent?.includes('Asia/Tashkent'));
     const zonedFirst = await preview.locator('ol > li').first().textContent();
     assert.equal((await summary.textContent()).includes(zonedFirst), true, 'changing the time zone updates the summary and expanded first occurrence together');
+  }, { clockTime: '2035-02-01T12:00:00.000Z', timezoneId: 'UTC' });
+});
+
+test('yearly leap-day summaries state the selected missing-date resolution and omit it for last-day monthly recurrence', async () => {
+  await withPage(async (page) => {
+    const editor = await openStandaloneEditor(page);
+    await editor.getByLabel('Date', { exact: true }).fill('2036-02-29');
+    await editor.getByLabel('Time', { exact: true }).fill('10:15');
+    await editor.getByRole('combobox', { name: 'Repeat', exact: true }).click();
+    await editor.getByRole('option', { name: 'Yearly', exact: true }).click();
+    const summary = editor.getByRole('region', { name: 'Upcoming reminders', exact: true }).locator('p');
+    await summary.waitFor();
+    assert.match(await summary.textContent(), /Yearly · UTC · Next: Feb 29, 2036, 10:15 AM · If this date is missing this year — Skip this year/, 'the yearly leap-day summary states its UTC next occurrence and skip resolution');
+
+    await editor.getByRole('combobox', { name: 'If this date is missing this year', exact: true }).click();
+    await editor.getByRole('option', { name: 'Remind me on February 28', exact: true }).click();
+    await page.waitForFunction(() => /If this date is missing this year — Remind me on February 28/.test(document.querySelector('[aria-label="Upcoming reminders"] p')?.textContent ?? ''));
+    assert.match(await summary.textContent(), /Yearly · UTC · Next: Feb 29, 2036, 10:15 AM · If this date is missing this year — Remind me on February 28/, 'the fallback changes only the selected yearly resolution while the next leap-day occurrence remains stable');
+
+    await editor.getByRole('combobox', { name: 'Repeat', exact: true }).click();
+    await editor.getByRole('option', { name: 'On the last day of every month', exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector('[aria-label="Upcoming reminders"] p')?.textContent?.includes('If this date is missing'));
+    assert.doesNotMatch(await summary.textContent(), /If this date is missing/, 'last-day monthly recurrence has no inapplicable missing-date condition');
   }, { clockTime: '2035-02-01T12:00:00.000Z', timezoneId: 'UTC' });
 });
 

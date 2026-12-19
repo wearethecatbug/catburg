@@ -141,10 +141,9 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
     dateStyle: 'medium', timeStyle: 'short', timeZone,
   }).format(new Date(instant));
   const cadenceLabel = text.reminder[cadence === 'monthly-last-day' ? 'lastDayOfMonth' : cadence];
-  const missingDateResolution = needsMissingDatePolicy
-    ? (missingDatePolicy === 'last-day'
-      ? (cadence === 'yearly' ? text.reminder.useFebruary28 : text.reminder.useLastDay)
-      : (cadence === 'yearly' ? text.reminder.skipMissingYear : text.reminder.skipMissingMonth))
+  const selectedMissingDateOption = missingDateOptions.find((option) => option.value === missingDatePolicy)?.label;
+  const missingDateResolution = needsMissingDatePolicy && selectedMissingDateOption
+    ? `${cadence === 'yearly' ? text.reminder.ifDateMissingYear : text.reminder.ifDateMissingMonth} — ${selectedMissingDateOption}`
     : undefined;
   const previewSummary = preview[0]
     ? text.reminder.recurrenceSummary(cadenceLabel, timeZone, formatPreviewOccurrence(preview[0].nextOccurrenceAt), missingDateResolution)
