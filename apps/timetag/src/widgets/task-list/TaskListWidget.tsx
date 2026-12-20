@@ -716,8 +716,15 @@ export function TaskListWidget() {
     setIsExplicitlySelecting(true);
   }, [clearSelection, isSelecting]);
   const returnSelectFocus = useCallback(() => {
+    const active = document.activeElement;
+    const disabledBulkAction = active instanceof HTMLButtonElement && active.disabled && selectionBarRef.current?.contains(active);
+    if (active !== document.body && !disabledBulkAction) return;
+    if (compactList && exitSelectionRef.current) {
+      exitSelectionRef.current.focus({ preventScroll: true });
+      return;
+    }
     if (compactList && mobileSearchOpen) {
-      if (document.activeElement === document.body) searchInputRef.current?.focus({ preventScroll: true });
+      searchInputRef.current?.focus({ preventScroll: true });
       return;
     }
     const trigger = compactList ? mobileMoreButtonRef.current : selectModeButtonRef.current;

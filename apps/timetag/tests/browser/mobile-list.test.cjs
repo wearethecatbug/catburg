@@ -709,3 +709,52 @@ test('AC5: keyboard exit after resizing selection restores focus to expanded sea
     assert.equal(await field.inputValue(), 'Resize task', 'the next key reaches search without refocusing');
   }, { width: 900 });
 });
+
+test('AC5: keyboard Clear selection retains selection mode and focuses Exit selection', async () => {
+  await withPage(async (page) => {
+    await addTask(page, 'Clear selection task');
+    await moreLauncher(page).click();
+    await page.getByRole('dialog', { name: 'More', exact: true }).getByRole('button', { name: 'Select tasks', exact: true }).click();
+    const selection = page.getByRole('group', { name: 'Selected task actions', exact: true });
+    await selection.getByRole('button', { name: 'Select visible tasks', exact: true }).click();
+    await selection.getByText('1 / 1 selected', { exact: true }).waitFor();
+    const clear = selection.getByRole('button', { name: 'Clear selection', exact: true });
+    const exit = selection.getByRole('button', { name: 'Exit selection', exact: true });
+    assert.equal(await clear.isEnabled(), true);
+    await clear.focus();
+    await assertFocused(clear);
+    await page.keyboard.press('Enter');
+    await selection.getByText('0 / 1 selected', { exact: true }).waitFor();
+    assert.equal(await clear.isEnabled(), false);
+    await assertFocused(exit);
+  });
+});
+
+test('AC5: keyboard Clear after resizing keeps Exit focused and restores expanded search on exit', async () => {
+  await withPage(async (page) => {
+    await addTask(page, 'Clear resize task');
+    const tools = page.getByRole('group', { name: 'Task tools', exact: true });
+    await tools.getByRole('button', { name: 'Select', exact: true }).click();
+    const selection = page.getByRole('group', { name: 'Selected task actions', exact: true });
+    const field = searchField(page);
+    await field.fill('Clear resize');
+    await assertFocused(field);
+    await page.setViewportSize({ width: 640, height: 844 });
+    await selection.getByRole('button', { name: 'Select visible tasks', exact: true }).click();
+    await selection.getByText('1 / 1 selected', { exact: true }).waitFor();
+    const clear = selection.getByRole('button', { name: 'Clear selection', exact: true });
+    const exit = selection.getByRole('button', { name: 'Exit selection', exact: true });
+    assert.equal(await clear.isEnabled(), true);
+    await clear.focus();
+    await assertFocused(clear);
+    await page.keyboard.press('Enter');
+    await selection.getByText('0 / 1 selected', { exact: true }).waitFor();
+    assert.equal(await clear.isEnabled(), false);
+    await assertFocused(exit);
+    await page.keyboard.press('Enter');
+    await selection.waitFor({ state: 'hidden' });
+    await field.waitFor();
+    assert.equal(await field.inputValue(), 'Clear resize');
+    await assertFocused(field);
+  }, { width: 641 });
+});
