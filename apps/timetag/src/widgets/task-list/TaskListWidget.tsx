@@ -716,9 +716,13 @@ export function TaskListWidget() {
     setIsExplicitlySelecting(true);
   }, [clearSelection, isSelecting]);
   const returnSelectFocus = useCallback(() => {
+    if (compactList && mobileSearchOpen) {
+      if (document.activeElement === document.body) searchInputRef.current?.focus({ preventScroll: true });
+      return;
+    }
     const trigger = compactList ? mobileMoreButtonRef.current : selectModeButtonRef.current;
     trigger?.focus({ preventScroll: true });
-  }, [compactList]);
+  }, [compactList, mobileSearchOpen]);
   const focusOpenReminderEditor = useCallback((sessionId: number) => {
     requestAnimationFrame(() => {
       document.querySelector<HTMLInputElement>(`#reminder-editor-${sessionId} input[name="reminder-title"]`)?.focus({ preventScroll: true });

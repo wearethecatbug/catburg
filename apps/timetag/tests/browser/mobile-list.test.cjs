@@ -684,3 +684,28 @@ test('AC5: focused visible-selection control survives both breakpoint transition
     }
   }, { width: 640 });
 });
+
+test('AC5: keyboard exit after resizing selection restores focus to expanded search', async () => {
+  await withPage(async (page) => {
+    await addTask(page, 'Resize task');
+    const tools = page.getByRole('group', { name: 'Task tools', exact: true });
+    await tools.getByRole('button', { name: 'Select', exact: true }).click();
+    const selection = page.getByRole('group', { name: 'Selected task actions', exact: true });
+    await selection.waitFor();
+    const field = searchField(page);
+    await field.fill('Resize tas');
+    await assertFocused(field);
+
+    await page.setViewportSize({ width: 640, height: 844 });
+    const exit = selection.getByRole('button', { name: 'Exit selection', exact: true });
+    await exit.waitFor();
+    await assertFocused(exit);
+    await page.keyboard.press('Enter');
+    await selection.waitFor({ state: 'hidden' });
+    await field.waitFor();
+    assert.equal(await field.inputValue(), 'Resize tas', 'exiting selection retains the query');
+    await assertFocused(field);
+    await page.keyboard.press('k');
+    assert.equal(await field.inputValue(), 'Resize task', 'the next key reaches search without refocusing');
+  }, { width: 900 });
+});
