@@ -399,6 +399,46 @@ test('AC3 and AC4: moving from Sort to Filter by keyboard dismisses Sort and res
   });
 });
 
+test('AC3: a newer Filter focus choice survives the frames after keyboard opening Sort', async () => {
+  await withPage(async (page) => {
+    await addTask(page, 'Focus regression task');
+    const toolbar = dock(page);
+    const sort = toolbar.getByRole('button', { name: /^Sort:/ });
+    const filter = toolbar.getByRole('button', { name: 'Filter', exact: true });
+    await sort.focus();
+    await assertFocused(sort);
+
+    const filterHandle = await filter.elementHandle();
+    assert.ok(filterHandle, 'the Filter control exists before the keyboard action');
+    await sort.evaluate((sortButton, filterButton) => {
+      window.__sortFocusObservation = new Promise((resolve) => {
+        const observe = (event) => {
+          if (event.key !== 'Enter' || !event.isTrusted) return;
+          document.removeEventListener('keyup', observe, true);
+          const opened = sortButton.getAttribute('aria-expanded');
+          filterButton.focus();
+          const focused = [document.activeElement === filterButton];
+          requestAnimationFrame(() => {
+            focused.push(document.activeElement === filterButton);
+            requestAnimationFrame(() => {
+              focused.push(document.activeElement === filterButton);
+              resolve({ opened, focused });
+            });
+          });
+        };
+        document.addEventListener('keyup', observe, true);
+      });
+    }, filterHandle);
+    await page.keyboard.press('Enter');
+    const observation = await page.evaluate(() => window.__sortFocusObservation);
+    assert.equal(observation.opened, 'true', 'the real Enter opened Sort before the newer focus choice');
+    assert.deepEqual(observation.focused, [true, true, true], 'Filter keeps the newer focus immediately and through two layout frames');
+    await page.keyboard.press('Enter');
+    await page.getByRole('dialog', { name: 'Filter', exact: true })
+      .getByRole('button', { name: 'Show 1 task', exact: true }).waitFor();
+  });
+});
+
 test('AC4: a completion receipt uses the completed task scope after switching lists during a search', async () => {
   await withPage(async (page) => {
     const title = 'Work receipt task';
@@ -596,10 +636,11 @@ test('AC3: compact sort captions stay contained and retain full names in English
     await accountLauncher(page).click();
     await page.getByRole('menu', { name: 'Account', exact: true }).getByRole('menuitem', { name: 'Settings', exact: true }).click();
     const settings = page.locator('#timetag-settings-panel');
-    await settings.getByRole('combobox', { name: 'Settings section', exact: true }).selectOption({ label: 'General' });
+    await settings.getByRole('button', { name: 'All sections', exact: true }).click();
+    await settings.getByRole('button', { name: 'General', exact: true }).click();
     await settings.getByRole('combobox', { name: 'Interface language', exact: true }).click();
     await page.getByRole('option', { name: 'Russian', exact: true }).click();
-    await settings.getByRole('button', { name: 'Закрыть настройки', exact: true }).click();
+    await settings.getByRole('button', { name: 'К задачам', exact: true }).click();
     await check('Сортировка: По названию (А–Я)', 'А → Я');
     await select('Сортировка: По названию (А–Я)', 'Вручную');
     await check('Сортировка: Вручную', 'Вручную');
@@ -757,4 +798,196 @@ test('AC5: keyboard Clear after resizing keeps Exit focused and restores expande
     assert.equal(await field.inputValue(), 'Clear resize');
     await assertFocused(field);
   }, { width: 641 });
+});
+
+test('AC6: account chevron rotates with app animations off and device motion enabled', async () => {
+  await withPage(async (page) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const avatar = accountLauncher(page);
+    await avatar.click();
+    await page.getByRole('menu', { name: 'Account', exact: true }).getByRole('menuitem', { name: 'Settings', exact: true }).click();
+    const settings = page.locator('#timetag-settings-panel');
+    await settings.getByRole('button', { name: 'All sections', exact: true }).click();
+    await settings.getByRole('button', { name: 'Appearance', exact: true }).click();
+    await settings.getByRole('checkbox', { name: /Subtle animations/ }).uncheck();
+    await settings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+    await avatar.click();
+    await page.getByRole('menu', { name: 'Account', exact: true }).waitFor();
+    const durations = await avatar.locator('svg[aria-hidden="true"]').last().evaluate((node) => getComputedStyle(node).transitionDuration);
+    assert.ok(durations.split(',').every((value) => parseFloat(value) === 0), `chevron transition duration is zero: ${durations}`);
+    await page.waitForFunction((button) => {
+      const chevron = [...button.querySelectorAll('svg[aria-hidden="true"]')].at(-1);
+      const transform = new DOMMatrixReadOnly(getComputedStyle(chevron).transform);
+      return transform.a < -0.99 && transform.d < -0.99;
+    }, await avatar.elementHandle());
+  }, { width: 320 });
+});
+
+test('AC6: compact Settings preserves search, draft, chosen pin and running timer', async () => {
+  await withPage(async (page) => {
+    const row = await addTask(page, 'Kept across settings', { startImmediately: true });
+    await taskTitle(page).fill('Keep my settings draft');
+    await pinTask(page, row);
+    await disclosure(page, 1).click();
+    await row.getByRole('button', { name: 'Pause timer', exact: true }).waitFor();
+    const progress = pinned(page).getByRole('progressbar');
+    const before = await progress.getAttribute('aria-valuetext');
+    assert.ok(before, 'the selected live pin exposes its countdown');
+    await page.getByRole('button', { name: /^Change theme/ }).click();
+    await page.getByRole('menuitemradio', { name: 'Night Shift', exact: true }).click();
+    await page.locator('.timetag-shell[data-theme="night-shift"]').waitFor();
+    assert.equal(await progress.getAttribute('aria-valuetext'), before, 'switching theme preserves the open pinned countdown');
+    await searchLauncher(page).click();
+    await searchField(page).fill('Kept across');
+    await page.getByRole('button', { name: 'Collapse search', exact: true }).click();
+    const avatar = accountLauncher(page);
+    await avatar.click();
+    await page.getByRole('menu', { name: 'Account', exact: true }).getByRole('menuitem', { name: 'Settings', exact: true }).click();
+    const settings = page.locator('#timetag-settings-panel');
+    await settings.waitFor();
+    await page.clock.fastForward(30_000);
+    await settings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+    await page.clock.runFor(40);
+    await assertFocused(avatar);
+    await page.getByRole('button', { name: 'Search: Kept across', exact: true }).waitFor();
+    assert.equal(await taskTitle(page).inputValue(), 'Keep my settings draft');
+    assert.equal(await disclosure(page, 1).getAttribute('aria-expanded'), 'true');
+    await pinned(page).getByRole('heading', { name: 'Kept across settings', exact: true }).waitFor();
+    const after = await progress.getAttribute('aria-valuetext');
+    const seconds = (value) => value.split(':').reduce((total, part) => total * 60 + Number(part), 0);
+    assert.ok(after && seconds(before) - seconds(after) === 30, 'time continues while Settings has focus');
+  }, { clock: true });
+});
+
+test('AC6: returning from compact Settings preserves the bottom of a filtered task list', async () => {
+  const now = new Date().toISOString();
+  const storedTasks = Array.from({ length: 10 }, (_, index) => ({
+    id: `rt${index}`,
+    title: `Running task ${index}`,
+    workspace: 'work',
+    status: 'active',
+    timerMode: 'duration',
+    timerStatus: 'running',
+    remainingSec: 900,
+    originalDurationSec: 1800,
+    createdAt: now,
+    updatedAt: now,
+    lastTimerUpdateAt: now,
+    pinned: index < 2,
+    reminders: [],
+  }));
+
+  await withPage(async (page) => {
+    const pinnedToggle = disclosure(page, 2);
+    const pinnedTask = pinned(page).getByRole('heading').last();
+    await pinnedToggle.click();
+    const firstPin = await pinnedTask.innerText();
+    await pinned(page).getByRole('button', { name: 'Next pinned task', exact: true }).click();
+    const chosenPin = await pinnedTask.innerText();
+    assert.notEqual(chosenPin, firstPin, 'the fixture has a different pin selected before opening Settings');
+
+    const draft = taskTitle(page);
+    await draft.fill('Unsubmitted');
+    await searchLauncher(page).click();
+    await searchField(page).fill('Running');
+    await page.getByRole('button', { name: 'Collapse search', exact: true }).click();
+    const retainedQuery = page.getByRole('button', { name: 'Search: Running', exact: true });
+    await retainedQuery.waitFor();
+    await filterLauncher(page).click();
+    const filter = page.getByRole('dialog', { name: 'Filter', exact: true });
+    await filter.getByRole('checkbox', { name: 'Running timers', exact: true }).check();
+    await filter.getByRole('button', { name: 'Show 10 tasks', exact: true }).click();
+    await filter.waitFor({ state: 'hidden' });
+    const activeFilter = dock(page).getByRole('button', { name: 'Filter 1', exact: true });
+    const summary = page.getByRole('status').filter({ hasText: /^Found 10 of 10$/ });
+    await activeFilter.waitFor();
+    await summary.waitFor();
+    assert.equal(await rows(page).count(), 10);
+
+    const content = page.locator('.timetag-content');
+    const lastRow = rows(page).last();
+    await lastRow.scrollIntoViewIfNeeded();
+    const before = await content.evaluate((element) => ({
+      top: element.scrollTop,
+      max: element.scrollHeight - element.clientHeight,
+    }));
+    const [lastBefore, dockBefore] = await Promise.all([lastRow.boundingBox(), dock(page).boundingBox()]);
+    assert.ok(before.top > 0 && Math.abs(before.top - before.max) <= 2, 'the list is scrolled to its bottom before opening Settings');
+    assert.ok(lastBefore && dockBefore && lastBefore.y + lastBefore.height <= dockBefore.y + 1, 'the final row starts fully above the dock');
+
+    const avatar = accountLauncher(page);
+    await avatar.click();
+    await page.getByRole('menu', { name: 'Account', exact: true }).getByRole('menuitem', { name: 'Settings', exact: true }).click();
+    const settings = page.locator('#timetag-settings-panel');
+    await settings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+    await assertFocused(avatar);
+    await retainedQuery.waitFor();
+    await activeFilter.waitFor();
+    await summary.waitFor();
+    assert.equal(await rows(page).count(), 10);
+    assert.equal(await draft.inputValue(), 'Unsubmitted');
+    assert.equal(await pinnedToggle.getAttribute('aria-expanded'), 'true');
+    await pinned(page).getByRole('heading', { name: chosenPin, exact: true }).waitFor();
+
+    const after = await content.evaluate((element) => element.scrollTop);
+    assert.ok(Math.abs(after - before.top) <= 2, `returning from Settings preserves the bottom scroll offset (before ${before.top}, after ${after})`);
+    const [lastAfter, dockAfter] = await Promise.all([lastRow.boundingBox(), dock(page).boundingBox()]);
+    assert.ok(lastAfter && dockAfter && Math.abs(lastAfter.y - lastBefore.y) <= 2
+      && lastAfter.y + lastAfter.height <= dockAfter.y + 1, 'the final row returns to the same position above the dock');
+  }, { storedTasks });
+});
+
+test('AC6: compact profile opens Settings in two actions for guest, ready, loading and unavailable accounts', async (t) => {
+  for (const account of ['guest', 'ready', 'loading', 'unavailable']) {
+    await t.test(account, async () => {
+      await withPage(async (page, fixture) => {
+        const avatar = accountLauncher(page);
+        await avatar.waitFor();
+        const settings = page.locator('#timetag-settings-panel');
+        assert.equal(await page.getByRole('banner').getByRole('button', { name: 'Settings', exact: true }).count(), 0, 'the compact header has one profile launcher and no separate gear');
+        assert.equal(await avatar.count(), 1);
+        assert.equal(await avatar.getAttribute('aria-expanded'), 'false');
+        await avatar.focus();
+        const avatarPaint = await avatar.evaluate((button) => {
+          const outline = getComputedStyle(button);
+          const icons = [...button.querySelectorAll('svg[aria-hidden="true"]')];
+          const chevron = icons.at(-1);
+          return { visibleFocus: outline.outlineStyle !== 'none' && parseFloat(outline.outlineWidth) >= 1, icons: icons.length, angle: chevron && getComputedStyle(chevron).transform };
+        });
+        assert.ok(avatarPaint.visibleFocus && avatarPaint.icons === 2, 'one focused button contains decorative avatar and chevron');
+        await page.keyboard.press('Tab');
+        assert.equal(await avatar.evaluate((button) => !button.contains(document.activeElement)), true, 'no nested focus stop on the avatar or its chevron');
+        await avatar.focus();
+        await avatar.press('Enter');
+        const menu = page.getByRole('menu', { name: 'Account', exact: true });
+        await menu.waitFor();
+        assert.equal(await avatar.getAttribute('aria-expanded'), 'true');
+        await page.waitForFunction(({ button, angle }) => {
+          const chevron = [...button.querySelectorAll('svg[aria-hidden="true"]')].at(-1);
+          const transform = new DOMMatrixReadOnly(getComputedStyle(chevron).transform === 'none' ? undefined : getComputedStyle(chevron).transform);
+          return getComputedStyle(chevron).transform !== angle && transform.a < -0.99 && transform.d < -0.99;
+        }, { button: await avatar.elementHandle(), angle: avatarPaint.angle });
+        if (account === 'guest') {
+          await menu.getByRole('menuitem', { name: /^(Sign in|Create account|Log in)/ }).first().waitFor();
+        } else if (account === 'ready') {
+          await menu.getByText(readyAccount.email, { exact: true }).waitFor();
+          await menu.getByRole('menuitem', { name: /^(My profile|Manage profile)\b/ }).waitFor();
+        } else if (account === 'loading') {
+          fixture.assertLoading();
+        } else if (account === 'unavailable') {
+          await menu.getByText('Account service unavailable', { exact: true }).waitFor();
+        }
+        assert.equal(await settings.isVisible(), false, 'opening the account menu alone stays in the workspace');
+        await menu.getByRole('menuitem', { name: 'Settings', exact: true }).click();
+        await settings.waitFor();
+        await menu.waitFor({ state: 'hidden' });
+        assert.equal(await avatar.getAttribute('aria-expanded'), 'false');
+        fixture.releaseLoading();
+        await settings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+        await settings.waitFor({ state: 'hidden' });
+        await assertFocused(avatar);
+      }, { width: account === 'guest' ? 320 : 390, account });
+    });
+  }
 });

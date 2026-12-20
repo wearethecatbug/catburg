@@ -87,7 +87,7 @@
 .contentTitle { margin: 0; font-size: clamp(1.25rem, 2.1vw, 1.5rem); font-weight: 650; }
 .intro { margin: .375rem 0 0; color: var(--tt-muted); font-size: .8125rem; line-height: 1.5; }
 .closeButton { display: grid; width: 2.5rem; height: 2.5rem; place-items: center; border-radius: .625rem; }
-.mobilePicker { display: none; }
+.allSections, .compactNavigation { display: none; }
 
 .page :global(.timetag-settings-section) { padding-top: 0; border-top: 0; }
 .page :global(.timetag-settings-section) + :global(.timetag-settings-section) { margin-top: 1.25rem; }
@@ -112,8 +112,11 @@
   .content { padding: 1.25rem .75rem max(1.5rem, env(safe-area-inset-bottom)); }
   .contentInner { width: 100%; }
   .contentHeader { margin-bottom: 1rem; }
-  .mobilePicker { display: grid; gap: .375rem; margin-bottom: 1rem; color: var(--tt-muted); font-size: .75rem; }
-  .mobilePicker select { width: 100%; min-height: 2.75rem; border: 1px solid var(--tt-line); border-radius: .5rem; padding: .4rem .625rem; background: var(--tt-surface); color: var(--tt-text); font: inherit; }
+  .closeButton { display: none; }
+  .allSections { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.75rem; margin: 0 0 1rem; padding: .5rem; border: 0; border-radius: .5rem; background: transparent; color: var(--tt-text); font: inherit; }
+  .allSections:hover { background: var(--tt-hover); }
+  .compactNavigation { display: block; }
+  .compactNavigation :global(.timetag-settings-navigation-item) { min-height: 2.75rem; }
 }
 
 @container (max-width: 390px) {

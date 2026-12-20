@@ -5,7 +5,7 @@ export const settingsShellResources = {
       backToPlanner: "Back to tasks",
       close: 'Close settings',
       deviceOnly: 'Preferences on this device',
-      section: 'Settings section',
+      allSections: 'All sections',
       intro: {
         appearance: "Choose a theme and task spacing.",
         general: "Choose your language and defaults for new tasks.",
@@ -23,7 +23,7 @@ export const settingsShellResources = {
       backToPlanner: "К задачам",
       close: 'Закрыть настройки',
       deviceOnly: 'Настройки на этом устройстве',
-      section: 'Раздел настроек',
+      allSections: 'Все разделы',
       intro: {
         appearance: "Выберите тему и расстояние между задачами.",
         general: "Выберите язык интерфейса и настройки для новых задач.",

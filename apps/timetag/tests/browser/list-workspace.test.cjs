@@ -63,8 +63,11 @@ async function openListsSettings(page) {
   const navigation = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
   if (await navigation.isVisible())
     await navigation.getByRole('button', { name: 'Lists', exact: true }).click();
-  else
-    await dialog.getByRole('combobox', { name: 'Settings section', exact: true }).selectOption({ label: 'Lists' });
+  else {
+    const allSections = dialog.getByRole('button', { name: 'All sections', exact: true });
+    if (await allSections.isVisible()) await allSections.click();
+    await dialog.getByRole('button', { name: 'Lists', exact: true }).click();
+  }
   return dialog;
 }
 
@@ -161,7 +164,7 @@ test('Settings keeps a custom list ID through rename and rolls back durable list
     const lists = await openListsSettings(page);
     await createListFromSettings(lists, 'Client notes');
     await workspaceRow(lists, 'Client notes').waitFor();
-    await lists.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await lists.getByRole('button', { name: 'Back to tasks', exact: true }).click();
 
     const original = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces'))
       .find((entry) => entry.label === 'Client notes'));
@@ -182,11 +185,12 @@ test('Settings keeps a custom list ID through rename and rolls back durable list
     await renameSettings.getByRole('alert').waitFor();
     assert.equal(await collisionInput.getAttribute('aria-invalid'), 'true', 'an invalid create exposes its invalid state to assistive technology');
     assert.equal(await collisionInput.getAttribute('aria-describedby'), 'timetag-workspace-create-error', 'an invalid create describes its field-level error');
+    await page.waitForFunction((element) => document.activeElement === element, await collisionInput.elementHandle());
     assert.equal(await collisionInput.evaluate((element) => document.activeElement === element), true, 'an invalid create keeps focus in the field that needs correction');
     await collisionInput.fill('  CLIENT ARCHIVE  ');
     await renameSettings.getByRole('button', { name: 'Create list', exact: true }).click();
     await renameSettings.getByText('A list with a similar name already exists.', { exact: true }).waitFor();
-    await renameSettings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await renameSettings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
 
     const renamed = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces'))
       .find((entry) => entry.label === 'Client archive'));
@@ -227,6 +231,7 @@ test('Settings keeps a custom list ID through rename and rolls back durable list
     assert.equal(await retryRenameInput.getAttribute('aria-invalid'), 'true', 'an invalid rename exposes its invalid state to assistive technology');
     assert.ok(renameErrorId, 'an invalid rename points to its field-level error');
     await failureSettings.locator(`#${renameErrorId}`).getByText('A list with a similar name already exists.', { exact: true }).waitFor();
+    await page.waitForFunction((element) => document.activeElement === element, await retryRenameInput.elementHandle());
     assert.equal(await retryRenameInput.evaluate((element) => document.activeElement === element), true, 'an invalid rename keeps focus in the field that needs correction');
     await retryRenameInput.fill('Retried rename');
     await page.evaluate(() => window.__timetagWorkspaceFailureProbe.deny());
@@ -286,6 +291,7 @@ test('Settings rejects labels that normalize to the synthetic All list and permi
     await createListFromSettings(lists, 'All!');
     await lists.getByText('“All” is used for the tab that shows every task.', { exact: true }).waitFor();
     assert.equal(await name.getAttribute('aria-invalid'), 'true', 'a label that normalizes to All exposes the existing localized validation state');
+    await page.waitForFunction((element) => document.activeElement === element, await name.elementHandle());
     assert.equal(await name.evaluate((element) => document.activeElement === element), true, 'the rejected synthetic All label keeps focus in the correction field');
     assert.equal(await workspaceRow(lists, 'All!').count(), 0, 'the rejected synthetic All label never creates a settings row');
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces') ?? '[]').some((entry) => entry.id === 'all' || entry.label === 'All!')), false, 'the rejected synthetic All label never persists an aggregate registry entry');
