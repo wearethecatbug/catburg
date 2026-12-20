@@ -550,7 +550,6 @@ body {
   .timetag-header-date { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .timetag-header-actions { width: auto; min-width: 0; justify-content: flex-end; gap: .25rem; }
   .timetag-header-inner[data-header-ready='false'] .timetag-header-language-control,
-  .timetag-header-inner[data-header-ready='false'] .timetag-header-desktop-sound,
   .timetag-header-inner[data-header-ready='false'] .timetag-header-desktop-settings { display: none; }
   .timetag-night-lamp { width: 3.5rem; height: 2.25rem; flex-basis: 3.5rem; }
   .timetag-account-dialog { width: calc(100dvw - 1.5rem); max-width: calc(100dvw - 1.5rem); max-height: calc(100dvh - 1.5rem); padding: 1.25rem 1rem; border-radius: .75rem; }

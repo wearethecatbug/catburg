@@ -71,12 +71,14 @@ test('Settings presents one selected section and reachable Timer subnavigation a
       assert.equal(await page.getByRole('dialog', { name: 'Settings', exact: true }).count(), 0, 'Settings is a workspace region, not a modal dialog');
       const navigation = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
       if (await navigation.isVisible()) {
-        assert.equal(await navigation.getByRole('button').count(), 8, 'desktop navigation exposes all functional Settings sections');
+        assert.equal(await navigation.getByRole('button').count(), 7, 'desktop navigation exposes all functional Settings sections');
         await openSettingsSection(dialog, 'Timers');
       } else {
-        const sectionPicker = dialog.getByRole('combobox', { name: 'Settings section', exact: true });
-        assert.equal(await sectionPicker.locator('option').count(), 8, 'narrow Settings exposes every functional section through its picker');
-        await sectionPicker.selectOption({ label: 'Timers' });
+        await dialog.getByRole('button', { name: 'All sections', exact: true }).click();
+        for (const name of ['General', 'Timers', 'Notifications', 'Appearance', 'Data & backup', 'Lists', 'Profile']) {
+          assert.equal(await dialog.getByRole('button', { name, exact: true }).count(), 1, `narrow Settings exposes ${name}`);
+        }
+        await dialog.getByRole('button', { name: 'Timers', exact: true }).click();
       }
       const timerTabs = dialog.getByRole('tablist', { name: 'Timer settings', exact: true });
       await assert.doesNotReject(timerTabs.waitFor());
@@ -87,6 +89,8 @@ test('Settings presents one selected section and reachable Timer subnavigation a
       const box = await dialog.boundingBox();
       assert.ok(box && box.width <= viewport.width && box.height <= viewport.height, 'Settings stays within the active viewport');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'Settings causes no document-level horizontal overflow');
+      await dialog.getByRole('button', { name: viewport.width <= 640 ? 'Back to tasks' : 'Close settings', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
     }, { viewport });
   }
 });

@@ -19,6 +19,13 @@
 .root :global(.timetag-menu-trigger:focus-visible) { outline: 2px solid currentColor; outline-offset: 2px; }
 .root :global(.timetag-menu-trigger[aria-busy='true']) { opacity: .68; }
 .root :global(.timetag-menu-trigger > svg) { width: 1.0625rem; height: 1.0625rem; }
+.root :global(.timetag-menu-trigger).compactTrigger { display: flex; justify-content: center; gap: .125rem; }
+.root :global(.timetag-menu-trigger) > .triggerChevron { width: .625rem; height: .625rem; transition: transform .15s ease; }
+.root :global(.timetag-menu-trigger[aria-expanded='true']) > .triggerChevron { transform: rotate(180deg); }
+:global(.timetag-shell[data-motion='reduced']) .root :global(.timetag-menu-trigger) > .triggerChevron { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .root :global(.timetag-menu-trigger) > .triggerChevron { transition: none; }
+}
 
 .menu {
   z-index: 70;

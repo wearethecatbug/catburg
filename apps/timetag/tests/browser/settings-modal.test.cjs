@@ -69,13 +69,18 @@ async function openSettings(page, { section, timerTab, notificationTab } = {}) {
   const directTrigger = page.getByRole('button', { name: /^(Settings|Настройки)$/ });
   let trigger = directTrigger;
   let returnFocus = directTrigger;
-  if (!await directTrigger.isVisible()) {
+  const width = await page.evaluate(() => window.innerWidth);
+  if (width <= 480) {
     const accountLauncher = page.getByRole('button', { name: /^(Open profile|Profile|Открыть профиль|Профиль)$/ });
+    await directTrigger.waitFor({ state: 'hidden' });
+    await accountLauncher.waitFor({ state: 'visible' });
     await accountLauncher.click();
     const accountMenu = page.getByRole('menu', { name: /^(Account|Аккаунт)$/ });
     await assert.doesNotReject(accountMenu.waitFor({ state: 'visible' }));
     trigger = accountMenu.getByRole('menuitem', { name: /^(Settings|Настройки)$/ });
     returnFocus = accountLauncher;
+  } else {
+    await directTrigger.waitFor({ state: 'visible' });
   }
   await trigger.click();
   const dialog = page.locator('section#timetag-settings-panel[aria-label="Settings"], section#timetag-settings-panel[aria-label="Настройки"]');
@@ -92,7 +97,11 @@ async function selectSettingsSection(dialog, name) {
     await navigation.getByRole('button', { name, exact: true }).click();
     return;
   }
-  await dialog.getByRole('combobox', { name: /^(Settings section|Раздел настроек)$/ }).selectOption({ label: name });
+  const title = dialog.locator('#timetag-settings-page-title');
+  if (await title.textContent() === name) return;
+  const allSections = dialog.getByRole('button', { name: /^(All sections|Все разделы)$/ });
+  if (await allSections.isVisible()) await allSections.click();
+  await dialog.getByRole('button', { name, exact: true }).click();
 }
 
 async function selectTimerSettingsTab(dialog, name) {
@@ -549,7 +558,7 @@ test('Header theme menu uses the selected interface language for its public choi
   });
 });
 
-test('desktop header mute toggle shares the saved TimeTag audio preference', async () => {
+test('header mute and Sounds settings share audio preferences across compact and desktop layouts', async () => {
   await withPage(async (page) => {
     const theme = page.getByRole('button', { name: /^Change theme\. Current theme:/ });
     const mute = page.getByRole('button', { name: 'Mute all TimeTag sounds', exact: true });
@@ -603,20 +612,40 @@ test('desktop header mute toggle shares the saved TimeTag audio preference', asy
     assert.equal(await page.getByRole('button', { name: 'Mute all TimeTag sounds', exact: true }).getAttribute('aria-pressed'), 'false', 'restored sound state survives reload');
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-audio-preferences')).volume), 43, 'the saved volume also survives reload');
 
-    const desktopMute = page.getByRole('button', { name: 'Mute all TimeTag sounds', exact: true });
+    const headerMute = page.getByRole('banner').getByRole('button', { name: 'Mute all TimeTag sounds', exact: true });
     await page.setViewportSize({ width: 481, height: 740 });
-    await desktopMute.waitFor({ state: 'visible' });
-    await desktopMute.focus();
-    await page.setViewportSize({ width: 480, height: 740 });
-    const account = page.getByRole('button', { name: /^(Open profile|Profile)$/ });
-    await desktopMute.waitFor({ state: 'hidden' });
-    assert.equal(await desktopMute.isVisible(), false, 'compact header hides the direct sound action');
-    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, await account.elementHandle()));
-    assert.equal(await account.evaluate((element) => document.activeElement === element), true, 'shrinking while sound owns focus transfers focus to Account');
-    await page.setViewportSize({ width: 320, height: 740 });
-    await desktopMute.waitFor({ state: 'hidden' });
-    assert.equal(await desktopMute.isVisible(), false, 'the direct sound action stays absent at 320px');
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'compact header keeps its narrow layout without horizontal overflow');
+    await headerMute.focus();
+    for (const width of [481, 480, 320]) {
+      await page.setViewportSize({ width, height: 740 });
+      await headerMute.waitFor({ state: 'visible' });
+      assert.equal(await headerMute.evaluate((element) => element === document.activeElement), true, `header sound retains focus at ${width}px`);
+      await headerMute.press('Enter');
+      await page.waitForFunction((element) => element.getAttribute('aria-pressed') === 'true', await headerMute.elementHandle());
+      assert.equal(await headerMute.getAttribute('aria-pressed'), 'true', `header sound is muted at ${width}px`);
+
+      let opened;
+      if (width <= 480) {
+        const account = page.getByRole('button', { name: /^(Open profile|Profile)$/ });
+        await account.click();
+        await page.getByRole('menu').getByRole('menuitem', { name: 'Sounds', exact: true }).click();
+        opened = { dialog: page.locator('section#timetag-settings-panel[aria-label="Settings"]'), trigger: account };
+      } else {
+        opened = await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' });
+      }
+      const sounds = opened.dialog.getByRole('tab', { name: 'Sounds', exact: true, selected: true });
+      await sounds.waitFor();
+      const sharedMute = opened.dialog.getByLabel('Mute all TimeTag sounds', { exact: true });
+      assert.equal(await sharedMute.isChecked(), true, `Sounds settings reads the live header mute at ${width}px`);
+      assert.equal(await opened.dialog.getByLabel('TimeTag sound volume', { exact: true }).inputValue(), '43', `Sounds settings keeps volume at ${width}px`);
+      await sharedMute.click();
+      await page.waitForFunction((element) => element.checked === false, await sharedMute.elementHandle());
+      await closeSettingsByBack(opened.dialog);
+      await page.waitForFunction((element) => document.activeElement === element, await opened.trigger.elementHandle());
+      await page.waitForFunction((element) => element.getAttribute('aria-pressed') === 'false', await headerMute.elementHandle());
+      assert.equal(await headerMute.getAttribute('aria-pressed'), 'false', `header reads the live settings change at ${width}px`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `header has no horizontal overflow at ${width}px`);
+      await headerMute.focus();
+    }
   });
 });
 
@@ -786,15 +815,14 @@ test('Appearance stays reachable at narrow and desktop widths without duplicate 
       assert.equal(await taskSpacingControl(dialog, 'Comfortable').count(), 1);
       assert.equal(await animationsControl(dialog).count(), 1);
       const desktopNavigation = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
-      const mobilePicker = dialog.getByRole('combobox', { name: 'Settings section', exact: true });
       if (viewport.width <= 640) {
-        assert.equal(await mobilePicker.isVisible(), true, 'mobile uses the compact section picker');
+        assert.equal(await dialog.getByRole('button', { name: 'All sections', exact: true }).isVisible(), true, 'mobile detail exposes the section return');
         await selectSettingsSection(dialog, 'Data & backup');
         await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: 'Data & backup' }).waitFor());
       } else {
         assert.equal(await desktopNavigation.isVisible(), true, 'desktop keeps the sidebar navigation');
       }
-      await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+      await closeSettingsByBack(dialog);
       await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
       assert.equal(await trigger.evaluate((element) => document.activeElement === element), true);
     }
@@ -949,6 +977,115 @@ test('General has no blank spacer before its settings workspace at desktop or mo
       assert.ok(geometry.contentGap <= 36, `General title remains adjacent to Back at ${viewport.width}px (gap ${geometry.contentGap}px)`);
       await closeSettingsByBack(dialog);
     }
+  });
+});
+
+test('compact Settings returns one level through all seven sections and preserves the selected tab across resize and reopen', async () => {
+  await withPage(async (page) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { dialog, trigger } = await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' });
+    const back = dialog.getByRole('button', { name: 'Back to tasks', exact: true });
+    const all = dialog.getByRole('button', { name: 'All sections', exact: true });
+    assert.equal(await back.count(), 1, 'there is exactly one compact return to tasks');
+    assert.equal(await dialog.getByRole('button', { name: 'Close settings', exact: true }).count(), 0, 'compact Settings has no second close control');
+    const tabTo = async (control) => {
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        if (await control.evaluate((element) => document.activeElement === element)) return;
+        await page.keyboard.press('Tab');
+      }
+      assert.fail('the Settings navigation control must be reachable by Tab');
+    };
+    await tabTo(all);
+    await page.keyboard.press('Enter');
+    assert.equal(await dialog.isVisible(), true, 'returning one level does not close Settings');
+    const names = ['General', 'Appearance', 'Timers', 'Notifications', 'Lists', 'Data & backup', 'Profile'];
+    const buttons = [];
+    for (const name of names) {
+      const button = dialog.getByRole('button', { name, exact: true });
+      assert.equal(await button.count(), 1, `the section list exposes exactly one ${name}`);
+      assert.equal(await button.isVisible(), true, `${name} is visible in the section list`);
+      buttons.push(await button.elementHandle());
+    }
+    const order = await dialog.evaluate((_, elements) => elements.every((element, index) => index === 0 || Boolean(elements[index - 1].compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)), buttons);
+    assert.equal(order, true, 'the seven existing sections retain their order');
+    const notifications = dialog.getByRole('button', { name: 'Notifications', exact: true });
+    await tabTo(notifications);
+    await page.keyboard.press('Enter');
+    await dialog.getByRole('tab', { name: 'Sounds', exact: true, selected: true }).waitFor();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await dialog.getByRole('tab', { name: 'Sounds', exact: true, selected: true }).waitFor();
+    const desktop = dialog.getByRole('navigation', { name: 'Settings sections', exact: true });
+    const desktopButtons = [];
+    for (const name of names) {
+      const button = desktop.getByRole('button', { name, exact: true });
+      assert.equal(await button.count(), 1, `desktop navigation exposes ${name}`);
+      desktopButtons.push(await button.elementHandle());
+    }
+    assert.equal(await desktop.evaluate((_, elements) => elements.every((element, index) => index === 0 || Boolean(elements[index - 1].compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)), desktopButtons), true, 'desktop retains the same section order');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await dialog.getByRole('tab', { name: 'Sounds', exact: true, selected: true }).waitFor();
+    await tabTo(back);
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.waitForFunction((element) => document.activeElement === element, await trigger.elementHandle());
+    assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, 'Back to tasks restores focus to the compact avatar launcher');
+    const reopened = await openSettings(page);
+    await reopened.dialog.getByRole('tab', { name: 'Sounds', exact: true, selected: true }).waitFor();
+  });
+});
+
+test('Settings keeps visible keyboard focus when navigation changes at 640 and 641 pixels', async () => {
+  await withPage(async (page) => {
+    await page.setViewportSize({ width: 640, height: 800 });
+    const { dialog } = await openSettings(page, { section: 'Timers' });
+    const all = dialog.getByRole('button', { name: 'All sections', exact: true });
+    const tabTo = async (control) => {
+      await control.waitFor({ state: 'visible' });
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        if (await control.evaluate((element) => document.activeElement === element)) return;
+        await page.keyboard.press('Tab');
+      }
+      assert.fail('the Settings control must be reachable by Tab');
+    };
+    const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const assertVisibleSettingsFocus = async (description) => {
+      await settle();
+      assert.equal(await dialog.evaluate((region) => {
+        const active = document.activeElement;
+        if (!(active instanceof HTMLElement) || !region.contains(active)) return false;
+        const style = getComputedStyle(active);
+        const rect = active.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility === 'visible' && rect.width > 0 && rect.height > 0;
+      }), true, description);
+    };
+
+    await tabTo(all);
+    await page.setViewportSize({ width: 641, height: 800 });
+    await assertVisibleSettingsFocus('compact All sections retains visible focus in Settings when the desktop navigation appears');
+
+    const close = dialog.getByRole('button', { name: 'Close settings', exact: true });
+    await tabTo(close);
+    await page.setViewportSize({ width: 640, height: 800 });
+    await assertVisibleSettingsFocus('desktop Close settings retains visible focus in Settings when compact navigation appears');
+
+    await tabTo(all);
+    await page.setViewportSize({ width: 641, height: 800 });
+    await assertVisibleSettingsFocus('a second compact-to-desktop transition keeps focus in Settings');
+    const desktopSection = dialog.getByRole('navigation', { name: 'Settings sections', exact: true }).getByRole('button', { name: 'Timers', exact: true });
+    await tabTo(desktopSection);
+    await page.setViewportSize({ width: 640, height: 800 });
+    await assertVisibleSettingsFocus('a focused desktop section retains visible focus in Settings at compact width');
+
+    await tabTo(all);
+    await page.setViewportSize({ width: 641, height: 800 });
+    await tabTo(close);
+    await page.setViewportSize({ width: 640, height: 800 });
+    const back = dialog.getByRole('button', { name: 'Back to tasks', exact: true });
+    await tabTo(back);
+    await settle();
+    assert.equal(await back.evaluate((element) => document.activeElement === element), true, 'new keyboard focus is not stolen by a delayed resize restoration');
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
   });
 });
 
@@ -1797,7 +1934,7 @@ test('Data keeps backup and restore available while reset and deletion stay safe
     await assert.doesNotReject(data.download.waitFor({ state: 'visible' }));
     await assert.doesNotReject(data.restore.waitFor({ state: 'visible' }));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'the narrow backup and disclosure layout does not overflow horizontally');
-    await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await closeSettingsByBack(dialog);
     await assert.doesNotReject(visibleTaskRow(page, taskTitle).waitFor());
   });
 });

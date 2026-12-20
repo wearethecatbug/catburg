@@ -187,7 +187,7 @@ test('Timer starts compact, a custom duration is explicit, and Manage quick dura
     await settings.waitFor({ state: 'visible' });
     const timerTabs = settings.getByRole('tablist', { name: 'Timer settings', exact: true });
     assert.equal(await timerTabs.getByRole('tab', { name: 'Timer', exact: true }).getAttribute('aria-selected'), 'true');
-    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await settings.getByRole('button', { name: viewport.width <= 640 ? 'Back to tasks' : 'Close settings', exact: true }).click();
     await page.waitForFunction((element) => document.activeElement === element, await duration.elementHandle());
     await expectFocused(page, duration);
     assert.equal(await title.inputValue(), 'Keep this duration draft');

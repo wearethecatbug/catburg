@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isBuiltInWorkspaceId, localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import type { WorkspaceType } from '@/domain/task.types';
@@ -10,6 +10,7 @@ import styles from './WorkspaceSettings.module.css';
 const ALL_WORKSPACE: WorkspaceType = 'all';
 type MutationFailure = 'empty' | 'reserved' | 'duplicate' | 'built-in' | 'storage';
 type ErrorTarget = 'create' | 'remove' | { kind: 'rename'; id: WorkspaceType };
+type ValidationFocus = { target: 'create' | { kind: 'rename'; id: WorkspaceType }; origin: Element | null };
 
 /** Create, rename, and remove user lists from the settings dialog. */
 export function WorkspaceSettings() {
@@ -23,8 +24,10 @@ export function WorkspaceSettings() {
   const [failedMutation, setFailedMutation] = useState<WorkspaceRegistryMutation | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [errorTarget, setErrorTarget] = useState<ErrorTarget | null>(null);
+  const [validationFocus, setValidationFocus] = useState<ValidationFocus | null>(null);
   const createInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const handledValidationFocus = useRef<ValidationFocus | null>(null);
 
   const userWorkspaces = workspaceEntries.filter((workspace) => workspace.id !== ALL_WORKSPACE);
   const reservedLabels = [t('workspace.all'), t('workspace.defaultWork'), t('workspace.defaultHome')];
@@ -50,20 +53,23 @@ export function WorkspaceSettings() {
     requestAnimationFrame(() => document.getElementById('timetag-settings-page-title')?.focus());
   }, [setWorkspace]);
 
-  const focusValidationError = useCallback((mutation: WorkspaceRegistryMutation, reason: MutationFailure) => {
-    if (reason !== 'empty' && reason !== 'reserved' && reason !== 'duplicate') return;
-
-    requestAnimationFrame(() => {
-      const input = mutation.kind === 'create'
-        ? createInputRef.current
-        : mutation.kind === 'rename' && renameId === mutation.id
-          ? renameInputRef.current
-          : null;
-      if (input?.isConnected) input.focus();
-    });
-  }, [renameId]);
+  useLayoutEffect(() => {
+    if (!validationFocus || handledValidationFocus.current === validationFocus || pendingMutation) return;
+    handledValidationFocus.current = validationFocus;
+    const target = validationFocus.target;
+    const matchesError = target === 'create'
+      ? errorTarget === 'create'
+      : typeof errorTarget === 'object' && errorTarget !== null && errorTarget.id === target.id && renameId === target.id;
+    const input = target === 'create' ? createInputRef.current : renameInputRef.current;
+    const active = document.activeElement;
+    if (matchesError && input?.isConnected && !input.disabled && !input.closest('[hidden], [inert], [aria-hidden="true"]')
+      && input.getClientRects().length > 0 && (active === document.body || active === validationFocus.origin || active === input)) {
+      input.focus();
+    }
+  }, [validationFocus, pendingMutation, errorTarget, renameId]);
 
   const saveMutation = useCallback(async (mutation: WorkspaceRegistryMutation) => {
+    const focusOrigin = document.activeElement;
     setPendingMutation(mutation);
     setFailedMutation(null);
     setError(null);
@@ -80,11 +86,13 @@ export function WorkspaceSettings() {
         setRenameLabel('');
         setRenameExpectedLabel('');
       }
-      focusValidationError(mutation, result.reason);
+      if ((result.reason === 'empty' || result.reason === 'reserved' || result.reason === 'duplicate') && mutation.kind !== 'remove') {
+        setValidationFocus({ target: mutation.kind === 'create' ? 'create' : { kind: 'rename', id: mutation.id }, origin: focusOrigin });
+      }
       return;
     }
     finishMutation(mutation, result.createdId);
-  }, [errorFor, finishMutation, focusValidationError, mutateWorkspaceEntries]);
+  }, [errorFor, finishMutation, mutateWorkspaceEntries]);
 
   const beginRename = useCallback((id: WorkspaceType, label: string) => {
     setRenameId(id);

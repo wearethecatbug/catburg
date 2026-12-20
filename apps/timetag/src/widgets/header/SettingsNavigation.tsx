@@ -19,9 +19,10 @@ const sectionIcons = {
   profile: UserIcon,
 } as const;
 
-export function SettingsNavigation({ activeSection, onSectionChange }: {
+export function SettingsNavigation({ activeSection, onSectionChange, activateOnArrow = true }: {
   activeSection: SettingsSection;
   onSectionChange: (section: SettingsSection) => void;
+  activateOnArrow?: boolean;
 }) {
   const { t } = useTranslation();
   const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
@@ -31,7 +32,7 @@ export function SettingsNavigation({ activeSection, onSectionChange }: {
     const index = Math.max(0, buttons.indexOf(document.activeElement as HTMLButtonElement));
     const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
     const nextSection = SETTINGS_SECTIONS[nextIndex];
-    onSectionChange(nextSection);
+    if (activateOnArrow) onSectionChange(nextSection);
     buttons[nextIndex]?.focus();
   };
   return <nav className="timetag-settings-navigation" aria-label={t('settingsNavigation.sectionsLabel')} onKeyDown={onKeyDown}>

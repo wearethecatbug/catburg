@@ -124,6 +124,7 @@ export function Header({
   const [localDay, setLocalDay] = useState<{ dateTime: string; label: string } | null>(null);
   const [isThemeMenuOpen, setThemeMenuOpen] = useState(false);
   const [isSettingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpenSequence, setSettingsOpenSequence] = useState(0);
   const [compactHeaderControls, setCompactHeaderControls] = useState<boolean | null>(null);
   const [audioToggleError, setAudioToggleError] = useState(false);
   const [isAudioTogglePending, setAudioTogglePending] = useState(false);
@@ -136,7 +137,6 @@ export function Header({
   const [accountState, setAccountState] = useState<ProfileAccountState>({ kind: 'loading' });
   const [profileFocusRequest, setProfileFocusRequest] = useState<'sign-in' | 'register' | 'profile' | null>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
-  const audioTriggerRef = useRef<HTMLButtonElement>(null);
   const audioToggleInFlightRef = useRef(false);
   const languageHeaderControlRef = useRef<HTMLSpanElement>(null);
   const compactAccountControlsRef = useRef<HTMLDivElement>(null);
@@ -185,7 +185,7 @@ export function Header({
     const mediaQuery = window.matchMedia('(max-width: 480px)');
     const syncCompactHeaderControls = () => {
       const activeElement = document.activeElement;
-      const activeDesktopControl = activeElement === settingsTriggerRef.current || activeElement === audioTriggerRef.current || languageHeaderControlRef.current?.contains(activeElement);
+      const activeDesktopControl = activeElement === settingsTriggerRef.current || languageHeaderControlRef.current?.contains(activeElement);
       const activeCompactControl = compactAccountControlsRef.current?.contains(activeElement);
       if (mediaQuery.matches && activeDesktopControl) accountTriggerRef.current?.focus();
       if (!mediaQuery.matches && activeCompactControl) {
@@ -252,6 +252,7 @@ export function Header({
     setThemeMenuOpen(false);
     settingsReturnFocusRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : settingsTriggerRef.current);
     applySettingsLocation(requestedLocation ?? savedSettingsLocationRef.current ?? defaultSettingsLocation);
+    setSettingsOpenSequence((sequence) => sequence + 1);
     setSettingsOpen(true);
     onSettingsVisibilityChange?.(true);
     requestAnimationFrame(() => settingsPageRef.current?.querySelector<HTMLElement>('#timetag-settings-page-title')?.focus());
@@ -469,20 +470,17 @@ export function Header({
               </div>
             )}
           </div>
-          {!compactHeaderControls && (
-            <button
-              ref={audioTriggerRef}
-              type="button"
-              className="timetag-service-action timetag-header-desktop-sound"
-              aria-label={t('settingsText.audio.mute')}
-              aria-pressed={audio.preferences.muted}
-              aria-disabled={!audio.ready || isAudioTogglePending}
-              title={audio.preferences.muted ? t('header.unmuteSounds') : t('header.muteSounds')}
-              onClick={toggleAudio}
-            >
-              {audio.preferences.muted ? <MuteIcon size="sm" aria-hidden /> : <VolumeIcon size="sm" aria-hidden />}
-            </button>
-          )}
+          <button
+            type="button"
+            className="timetag-service-action"
+            aria-label={t('settingsText.audio.mute')}
+            aria-pressed={audio.preferences.muted}
+            aria-disabled={!audio.ready || isAudioTogglePending}
+            title={audio.preferences.muted ? t('header.unmuteSounds') : t('header.muteSounds')}
+            onClick={toggleAudio}
+          >
+            {audio.preferences.muted ? <MuteIcon size="sm" aria-hidden /> : <VolumeIcon size="sm" aria-hidden />}
+          </button>
           {!compactHeaderControls && <button ref={settingsTriggerRef} type="button" className="timetag-service-action timetag-header-desktop-settings" aria-label={t('common.settings')} aria-expanded={isSettingsOpen} aria-controls="timetag-settings-panel" onClick={toggleSettings}>
               <HeaderSettingsIcon size="sm" aria-hidden />
             </button>}
@@ -499,6 +497,7 @@ export function Header({
             compactHeaderControls={compactHeaderControls === true}
             compactControlsRef={compactAccountControlsRef}
             onOpenSettings={() => openSettings(undefined, accountTriggerRef.current)}
+            onOpenSounds={() => openSettings(settingsLocationForSection('notifications', 'sounds') ?? undefined, accountTriggerRef.current)}
           />
         </div>
       </div>
@@ -508,7 +507,7 @@ export function Header({
       </div>
       <div ref={setAccountModalHost} className="timetag-account-modal-host" />
       <span className="sr-only" role="status" aria-live="polite">{audioToggleError ? t('settingsText.audio.preferenceFailed') : ''}</span>
-      <SettingsShell isOpen={isSettingsOpen} panelRef={settingsPageRef} activeSection={settingsSection} onSectionChange={selectSettingsSection} onClose={closeSettings}>
+      <SettingsShell isOpen={isSettingsOpen} openSequence={settingsOpenSequence} panelRef={settingsPageRef} activeSection={settingsSection} onSectionChange={selectSettingsSection} onClose={closeSettings}>
         <div ref={settingsRef} hidden={!isSettingsOpen}>
               <div hidden={settingsSection !== 'appearance'}><AppearanceSettings appearance={appearance} density={density} animations={animations} nightShiftLampOn={nightShiftLampOn} theme={theme} onAppearanceChange={onAppearanceChange} onDensityChange={onDensityChange} onAnimationsChange={onAnimationsChange} onNightShiftLampChange={onNightShiftLampChange} /></div>
               <div hidden={settingsSection !== 'general'}><GeneralSettings onOpenWorkspaces={openWorkspaceSettings} /></div>

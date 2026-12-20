@@ -3,7 +3,7 @@
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CheckIcon, HeaderSettingsIcon, UserIcon } from '@/shared';
+import { CheckIcon, ChevronDownIcon, HeaderSettingsIcon, UserIcon, VolumeIcon } from '@/shared';
 import { moveMenuItemFocus, resolvePlannerPortalHost, useMenuPlacement } from '@/shared/ui/useMenuPlacement';
 import type { ProfileAccountState } from '@/features/profile/ProfileSettings';
 import { useLanguagePreference } from '@/features/language/LanguageProvider';
@@ -23,6 +23,7 @@ interface AccountMenuProps {
   compactHeaderControls: boolean;
   compactControlsRef: RefObject<HTMLDivElement | null>;
   onOpenSettings: () => void;
+  onOpenSounds: () => void;
 }
 
 const menuActionSelector = "button[role='menuitem'], button[role='menuitemradio'], button[role='menuitemcheckbox']";
@@ -52,7 +53,7 @@ function canHover() {
   return typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 }
 
-export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSignal, suppressHover, onRequestExplicitOpen, onRequestRefresh, onSignIn, onRegister, onManageProfile, compactHeaderControls, compactControlsRef, onOpenSettings }: AccountMenuProps) {
+export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSignal, suppressHover, onRequestExplicitOpen, onRequestRefresh, onSignIn, onRegister, onManageProfile, compactHeaderControls, compactControlsRef, onOpenSettings, onOpenSounds }: AccountMenuProps) {
   const { t } = useTranslation();
   const { language, selectLanguage, storageError } = useLanguagePreference();
   const [isOpen, setOpen] = useState(false);
@@ -194,7 +195,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
       <button
         ref={setTrigger}
         type="button"
-        className="timetag-menu-trigger"
+        className={`timetag-menu-trigger ${compactHeaderControls ? styles.compactTrigger : ''}`}
         aria-label={ready ? t('common.profile') : t('header.accountAccess')}
         aria-busy={account.kind === 'loading' || undefined}
         aria-expanded={isOpen}
@@ -230,6 +231,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
         }}
       >
         <UserIcon size="md" aria-hidden />
+        {compactHeaderControls && <ChevronDownIcon size="xs" aria-hidden className={styles.triggerChevron} />}
       </button>
       {compactHeaderControls && storageError && <span className="sr-only" role="status">{t('language.saveFailed')}</span>}
       {isOpen && portalRoot && createPortal(
@@ -273,6 +275,9 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
           {compactHeaderControls && <div ref={compactControlsRef} className={styles.compactControls}>
             <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onOpenSettings)}>
               <CompactMenuRow icon={<HeaderSettingsIcon size="sm" aria-hidden />} label={t('common.settings')} />
+            </button>
+            <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onOpenSounds)}>
+              <CompactMenuRow icon={<VolumeIcon size="sm" aria-hidden />} label={t('settings.notificationTabs.sounds')} />
             </button>
             <div className={styles.languageGroup} role="group" aria-label={t('language.interface')}>
               <span className={styles.languageLabel}>{t('language.interface')}</span>

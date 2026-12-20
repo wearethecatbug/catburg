@@ -69,8 +69,11 @@ export function Dropdown({
     else if (externalTriggerRef) externalTriggerRef.current = node;
   };
   const focusFirstAction = () => {
+    const trigger = triggerRef.current;
     requestAnimationFrame(() => {
-      const first = menuRef.current?.querySelector<HTMLElement>(':is(button, input, [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]):not(:disabled):not([aria-disabled="true"])');
+      const menu = menuRef.current;
+      if (!trigger?.isConnected || triggerRef.current !== trigger || document.activeElement !== trigger || !menu?.isConnected) return;
+      const first = menu.querySelector<HTMLElement>(':is(button, input, [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]):not(:disabled):not([aria-disabled="true"])');
       if (first?.isConnected) first.focus();
     });
   };
