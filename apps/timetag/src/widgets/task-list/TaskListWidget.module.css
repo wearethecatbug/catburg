@@ -51,6 +51,8 @@
   font-size: .75rem;
 }
 
+.suppressedResultCount { visibility: hidden; }
+
 .sectionNavigation {
   display: flex;
   justify-content: center;

@@ -139,11 +139,16 @@ test('mid-width clock localizes compact units in Russian and survives selection 
     const clock = row.locator('[aria-describedby^="task-time-tooltip-"]');
     assert.match((await clock.textContent()).trim(), /^\d+д \d+ч$/, 'Russian mid-width clock uses localized day/hour abbreviations');
 
-    await page.getByRole('button', { name: /^(Select|Выбрать)$/ }).click();
+    const more = page.getByRole('button', { name: 'Ещё', exact: true });
+    await more.click();
+    const moreSheet = page.getByRole('dialog', { name: 'Ещё', exact: true });
+    await moreSheet.getByRole('button', { name: 'Выбрать задачи', exact: true }).click();
+    await moreSheet.waitFor({ state: 'hidden' });
     await row.getByRole('checkbox').check();
     await assertNoOverflow(page, 'selection mode at 600px');
 
     await page.getByRole('button', { name: /^(Exit selection|Завершить выбор)$/ }).click();
+    await more.and(page.locator(':focus')).waitFor();
     await page.getByRole('button', { name: /^(Sort|Сортировка)/ }).click();
     await page.getByRole('menuitem', { name: /^(Edit order…|Изменить порядок…)$/ }).click();
     await row.getByRole('button', { name: /^(Move task:|Переместить задачу:)/ }).waitFor();

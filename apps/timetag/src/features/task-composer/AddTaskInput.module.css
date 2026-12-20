@@ -191,6 +191,11 @@
 }
 
 @container timetag-composer (max-width: 360px) {
+  .title { padding-inline-start: 0; }
+  .titleIcon { width: 0; flex-basis: 0; }
+  .titleIcon > :global(svg) { display: none; }
+  .title input { padding-inline: 0.375rem; text-overflow: ellipsis; }
+  .title input:focus { text-overflow: clip; }
   .options :global(.timetag-composer-options-trigger) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .addButton { min-width: 3.5rem; justify-content: center; padding-inline: 0.5rem; }
   .addButton > :global(svg) { display: none; }

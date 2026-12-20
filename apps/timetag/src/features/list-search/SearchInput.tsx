@@ -1,12 +1,12 @@
 'use client';
 
-import React, { forwardRef } from 'react';
+import React, { forwardRef, useImperativeHandle, useRef } from 'react';
 import { useTasks } from '@/store';
 import { CloseIcon, IconBase } from '@/shared/icons';
 import { useTranslation } from 'react-i18next';
 import styles from './SearchInput.module.css';
 
-function SearchGlyph() {
+export function SearchGlyph() {
   return (
     <IconBase size="sm" aria-hidden>
       <circle cx="11" cy="11" r="8" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} />
@@ -15,16 +15,32 @@ function SearchGlyph() {
   );
 }
 
-export const SearchInput = forwardRef<HTMLInputElement>(
-  function SearchInput(_props, ref) {
+type SearchInputProps = { onEscape?: () => void };
+
+export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
+  function SearchInput({ onEscape }, ref) {
     const { state, setSearch } = useTasks();
     const { t } = useTranslation();
+    const inputRef = useRef<HTMLInputElement>(null);
+    useImperativeHandle(ref, () => inputRef.current!, []);
+
+    const clear = () => {
+      setSearch('');
+      if (onEscape) inputRef.current?.focus({ preventScroll: true });
+    };
 
     return (
-      <div className={`${styles.search} timetag-task-search`}>
+      <div className={`${styles.search} timetag-task-search`} onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !onEscape) return;
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        if (state.searchQuery) clear();
+        else onEscape();
+      }}>
         <SearchGlyph />
         <input
-          ref={ref}
+          ref={inputRef}
           type="text"
           value={state.searchQuery}
           onChange={(e) => setSearch(e.target.value)}
@@ -36,7 +52,7 @@ export const SearchInput = forwardRef<HTMLInputElement>(
         {state.searchQuery && (
           <button
             type="button"
-            onClick={() => setSearch('')}
+            onClick={clear}
             className="timetag-task-search-clear"
             aria-label={t('plannerText.clearSearch')}
           >

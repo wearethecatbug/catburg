@@ -26,6 +26,9 @@ interface BulkActionsBarProps {
   onDeleteSelected: () => void;
   onExit: () => void;
   returnFocus: () => void;
+  compact?: boolean;
+  exitRef?: React.Ref<HTMLButtonElement>;
+  barRef?: React.Ref<HTMLDivElement>;
 }
 
 export function BulkActionsBar({
@@ -46,6 +49,9 @@ export function BulkActionsBar({
   onDeleteSelected,
   onExit,
   returnFocus,
+  compact = false,
+  exitRef,
+  barRef,
 }: BulkActionsBarProps) {
   const { t } = useTranslation();
   const hasSelection = selectedCount > 0;
@@ -67,11 +73,12 @@ export function BulkActionsBar({
   };
 
   return (
-    <div className={styles.bar} role="group" aria-label={t('plannerText.selectionActions')}>
+    <div ref={barRef} className={compact ? `${styles.bar} ${styles.compact}` : styles.bar} role="group" aria-label={t('plannerText.selectionActions')}>
       <div className={styles.statusRow}>
         <span className={styles.count} aria-live="polite">{t('plannerText.selectedCountOfVisible', { selected: selectedCount, visible: visibleCount })}</span>
         <button
           type="button"
+          data-bulk-action="select-visible"
           className={styles.selectVisible}
           onClick={selectVisibleAction}
           disabled={visibleCount === 0}
@@ -83,35 +90,35 @@ export function BulkActionsBar({
         </button>
       </div>
       <div className={styles.quietActions}>
-        <button type="button" className={styles.quietAction} onClick={restoreFocusAfter(onClearSelection)} disabled={!hasSelection} aria-label={t('plannerText.clearSelection')}>{t('plannerText.clearSelectionShort')}</button>
-        <button type="button" className={styles.exit} onClick={restoreFocusAfter(onExit)}><CloseIcon size="xs" aria-hidden />{t('plannerText.exitSelection')}</button>
+        <button data-bulk-action="clear" type="button" className={styles.quietAction} onClick={restoreFocusAfter(onClearSelection)} disabled={!hasSelection} aria-label={t('plannerText.clearSelection')}>{t('plannerText.clearSelectionShort')}</button>
+        <button data-bulk-action="exit" ref={exitRef} type="button" className={styles.exit} onClick={restoreFocusAfter(onExit)}><CloseIcon size="xs" aria-hidden />{t('plannerText.exitSelection')}</button>
       </div>
       <div className={styles.commandRow}>
       {isActive && <>
         <div className={`${styles.commandGroup} ${styles.timerCommands}`}>
           <span className={styles.startControl}>
-            <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={handleStart} disabled={startIsDisabled} aria-disabled={startIsBlockedBySelection || undefined} aria-describedby={startIsBlockedBySelection ? startHintId : undefined}>{t('plannerText.start')}</button>
+            <button data-bulk-action="start" type="button" className={`${styles.action} ${styles.mutation}`} onClick={handleStart} disabled={startIsDisabled} aria-disabled={startIsBlockedBySelection || undefined} aria-describedby={startIsBlockedBySelection ? startHintId : undefined}>{t('plannerText.start')}</button>
             {startIsBlockedBySelection && <span id={startHintId} className={styles.startHint} role="tooltip">{t('plannerText.startSelectionHint')}</span>}
           </span>
-          <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={onPauseSelected} disabled={!hasSelection || !selectedTimerActions.canPause}>{t('plannerText.pause')}</button>
-          <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={onResetSelected} disabled={!hasSelection || !selectedTimerActions.canReset}>{t('plannerText.reset')}</button>
+          <button data-bulk-action="pause" type="button" className={`${styles.action} ${styles.mutation}`} onClick={onPauseSelected} disabled={!hasSelection || !selectedTimerActions.canPause}>{t('plannerText.pause')}</button>
+          <button data-bulk-action="reset" type="button" className={`${styles.action} ${styles.mutation}`} onClick={onResetSelected} disabled={!hasSelection || !selectedTimerActions.canReset}>{t('plannerText.reset')}</button>
         </div>
         <div className={`${styles.commandGroup} ${styles.lifecycleCommands}`}>
-          <button type="button" className={`${styles.action} ${styles.mutation} ${styles.complete}`} onClick={restoreFocusAfter(onMarkDone)} disabled={!hasSelection} aria-label={t('plannerText.complete')}>{t('plannerText.completeShort')}</button>
-          <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={restoreFocusAfter(onArchive)} disabled={!hasSelection}>{t('plannerText.archive')}</button>
-          <button type="button" className={`${styles.action} ${styles.mutation} ${styles.delete}`} onClick={restoreFocusAfter(onDeleteSelected)} disabled={!hasSelection}>{t('plannerText.delete')}</button>
+          <button data-bulk-action="complete" type="button" className={`${styles.action} ${styles.mutation} ${styles.complete}`} onClick={restoreFocusAfter(onMarkDone)} disabled={!hasSelection} aria-label={t('plannerText.complete')}>{t('plannerText.completeShort')}</button>
+          <button data-bulk-action="archive" type="button" className={`${styles.action} ${styles.mutation}`} onClick={restoreFocusAfter(onArchive)} disabled={!hasSelection}>{t('plannerText.archive')}</button>
+          <button data-bulk-action="delete" type="button" className={`${styles.action} ${styles.mutation} ${styles.delete}`} onClick={restoreFocusAfter(onDeleteSelected)} disabled={!hasSelection}>{t('plannerText.delete')}</button>
         </div>
       </>}
       {isDone && <>
         <div className={styles.commandGroup}>
-          <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={restoreFocusAfter(onReopenSelected)} disabled={!hasSelection}>{t('plannerText.reopenTask')}</button>
-          <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={restoreFocusAfter(onArchive)} disabled={!hasSelection}>{t('plannerText.archive')}</button>
-          <button type="button" className={`${styles.action} ${styles.mutation} ${styles.delete}`} onClick={restoreFocusAfter(onDeleteSelected)} disabled={!hasSelection}>{t('plannerText.delete')}</button>
+          <button data-bulk-action="reopen" type="button" className={`${styles.action} ${styles.mutation}`} onClick={restoreFocusAfter(onReopenSelected)} disabled={!hasSelection}>{t('plannerText.reopenTask')}</button>
+          <button data-bulk-action="archive" type="button" className={`${styles.action} ${styles.mutation}`} onClick={restoreFocusAfter(onArchive)} disabled={!hasSelection}>{t('plannerText.archive')}</button>
+          <button data-bulk-action="delete" type="button" className={`${styles.action} ${styles.mutation} ${styles.delete}`} onClick={restoreFocusAfter(onDeleteSelected)} disabled={!hasSelection}>{t('plannerText.delete')}</button>
         </div>
       </>}
       {isArchived && <div className={styles.commandGroup}>
-        <button type="button" className={`${styles.action} ${styles.mutation}`} onClick={restoreFocusAfter(onRestoreSelected)} disabled={!hasSelection}>{t('plannerText.unarchiveTask')}</button>
-        <button type="button" className={`${styles.action} ${styles.mutation} ${styles.delete}`} onClick={restoreFocusAfter(onDeleteSelected)} disabled={!hasSelection}>{t('plannerText.delete')}</button>
+        <button data-bulk-action="restore" type="button" className={`${styles.action} ${styles.mutation}`} onClick={restoreFocusAfter(onRestoreSelected)} disabled={!hasSelection}>{t('plannerText.unarchiveTask')}</button>
+        <button data-bulk-action="delete" type="button" className={`${styles.action} ${styles.mutation} ${styles.delete}`} onClick={restoreFocusAfter(onDeleteSelected)} disabled={!hasSelection}>{t('plannerText.delete')}</button>
       </div>}
       </div>
     </div>

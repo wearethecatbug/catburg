@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useLayoutEffect, useRef, useCallback, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Header } from '@/widgets/header';
 import {
@@ -36,6 +37,15 @@ import { reminderText } from '@/features/language/reminderResources';
 import { rebaseReminderEditorSave, sameReminderScheduleIntent } from '@/features/reminders/reminder-editor.model';
 import styles from './TaskListWidget.module.css';
 import { sectionsNavigationText } from './sectionsNavigationResources';
+import { useActiveFilterCount } from '@/features/list-filter';
+import { MobileTaskDock } from './MobileTaskDock';
+
+const COMPACT_LIST_QUERY = '(max-width: 640px)';
+
+function getControlledElement(control: Element | null) {
+  const id = control?.getAttribute('aria-controls');
+  return id ? document.getElementById(id) : null;
+}
 
 function TasksNavigationGlyph() {
   return <IconBase size="sm" aria-hidden><rect x="5" y="4.5" width="14" height="17" rx="1" strokeWidth={1.7} /><path d="M9 4.5v-2h6v2M9 10h6M9 14h6M9 18h3.5" strokeLinecap="round" strokeWidth={1.7} /></IconBase>;
@@ -76,6 +86,7 @@ export function TaskListWidget() {
     state,
     setFilter,
     setSearch,
+    clearSearchAndFilters,
     persistence,
     retryPersistence,
     reloadPersistedTasks,
@@ -97,8 +108,17 @@ export function TaskListWidget() {
   const [isExplicitlySelecting, setIsExplicitlySelecting] = useState(false);
   const [isOrderEditing, setIsOrderEditing] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const [compactList, setCompactList] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [mobileSheet, setMobileSheet] = useState<'filter' | 'more' | null>(null);
   const [screen, setScreen] = useState<'tasks' | 'reminders'>('tasks');
   const [isSettingsOpen, setSettingsOpen] = useState(false);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLElement>(null);
+  const settingsScrollTopRef = useRef<number | null>(null);
+  const showMobileDock = compactList && screen === 'tasks' && !isSettingsOpen;
+  const filterCount = useActiveFilterCount();
+  const hasRestrictions = state.searchQuery.trim() !== '' || filterCount > 0;
   const [reminderSession, setReminderSession] = useState<{
     id: number;
     reminder?: ReminderRecord;
@@ -125,8 +145,15 @@ export function TaskListWidget() {
     if (!editing && restoreFocus) requestAnimationFrame(() => sortTriggerRef.current?.focus({ preventScroll: true }));
   }, []);
   const handleSettingsVisibilityChange = useCallback((open: boolean) => {
+    if (open) {
+      const content = contentRef.current;
+      if (content && !content.hidden && workspaceRef.current && !workspaceRef.current.hidden) {
+        settingsScrollTopRef.current ??= content.scrollTop;
+      }
+      setIsFilterOpen(false);
+      setMobileSheet(null);
+    }
     setSettingsOpen(open);
-    if (open) setIsFilterOpen(false);
   }, []);
   const { toasts, showToast, removeToast } = useToast();
   const { preferences: notificationPreferences, update: updateNotificationPreferences } = useNotificationPreferences();
@@ -220,6 +247,11 @@ export function TaskListWidget() {
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchControlsRef = useRef<HTMLDivElement>(null);
+  const mobileSearchButtonRef = useRef<HTMLButtonElement>(null);
+  const mobileMoreButtonRef = useRef<HTMLButtonElement>(null);
+  const exitSelectionRef = useRef<HTMLButtonElement>(null);
+  const selectionBarRef = useRef<HTMLDivElement>(null);
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
   const selectModeButtonRef = useRef<HTMLButtonElement>(null);
   const pinnedToggleRef = useRef<HTMLButtonElement>(null);
@@ -239,8 +271,6 @@ export function TaskListWidget() {
       delayedDoneToastTimersRef.current.delete(id);
     });
   }, []);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const workspaceRef = useRef<HTMLElement>(null);
   const lifecycleAnchorRef = useRef<{ scrollTop: number; resultsContentTop: number } | null>(null);
   const reserveRef = useRef(0);
   const expectedScrollTopRef = useRef<number | null>(null);
@@ -350,6 +380,15 @@ export function TaskListWidget() {
     lifecycleAnchorRef.current = null;
   }, [clearCompactAnchor, getCompactNaturalMaximum, getStackedResultsContentTop, releaseCompactReserveIfNatural, state, setCompactAnchorReserve]);
 
+  useLayoutEffect(() => {
+    if (isSettingsOpen || settingsScrollTopRef.current === null) return;
+
+    // Hiding the list and removing the dock can clamp its scroll position.
+    const content = contentRef.current;
+    if (content) content.scrollTop = settingsScrollTopRef.current;
+    settingsScrollTopRef.current = null;
+  }, [isSettingsOpen]);
+
   useEffect(() => {
     const content = contentRef.current;
     if (!content) return;
@@ -436,6 +475,7 @@ export function TaskListWidget() {
         label: t('toast.viewCompleted'),
         emphasis: 'quiet' as const,
         onClick: () => {
+          settingsScrollTopRef.current = null;
           setScreen('tasks');
           if (viewCompletedGroup) viewTaskGroup(receipt.targets.map((target) => target.id), 'done');
           else viewTaskById(receipt.targets[0].id, 'done');
@@ -508,13 +548,105 @@ export function TaskListWidget() {
     pinnedTasks.toggleCollapsed();
   }, [clearCompactAnchor, pinnedTasks]);
 
+  useLayoutEffect(() => {
+    const media = window.matchMedia(COMPACT_LIST_QUERY);
+    setCompactList(media.matches);
+    const syncLayout = () => {
+      const compact = media.matches;
+      const active = document.activeElement;
+      const searchInput = searchInputRef.current;
+      const searchFocused = active === mobileSearchButtonRef.current || searchControlsRef.current?.contains(active);
+      const filterTrigger = filterTriggerRef.current;
+      const filterPanel = getControlledElement(filterTrigger);
+      const filterArea = filterPanel?.closest('dialog') ?? filterPanel;
+      const filterPortalFocused = filterPanel && Array.from(filterPanel.querySelectorAll('[aria-controls]')).some((control) => getControlledElement(control)?.contains(active));
+      const bulkAction = active instanceof HTMLButtonElement && selectionBarRef.current?.contains(active)
+        ? active.dataset.bulkAction : undefined;
+      const sortTrigger = sortTriggerRef.current;
+      const moreButton = mobileMoreButtonRef.current;
+      let target: React.RefObject<HTMLElement | null> | undefined;
+
+      if (active) {
+        if (searchFocused) {
+          target = searchInputRef;
+        } else if (active === filterTrigger || filterArea?.contains(active) || filterPortalFocused) {
+          target = filterTriggerRef;
+        } else if (active === sortTrigger || getControlledElement(sortTrigger)?.contains(active)) {
+          target = sortTriggerRef;
+        } else if (active === moreButton || active === selectModeButtonRef.current || getControlledElement(moreButton)?.contains(active)) {
+          target = compact ? mobileMoreButtonRef : selectModeButtonRef;
+        } else if (bulkAction) {
+          target = exitSelectionRef;
+        }
+      }
+
+      const updateLayout = () => {
+        setCompactList(compact);
+        setIsFilterOpen(false);
+        setMobileSheet(null);
+        if (compact && target) setMobileSearchOpen(Boolean(searchFocused));
+      };
+      if (!target) {
+        updateLayout();
+        return;
+      }
+
+      const selection = searchInput && active === searchInput ? {
+        start: searchInput.selectionStart,
+        end: searchInput.selectionEnd,
+        direction: searchInput.selectionDirection,
+      } : null;
+      const clearFocused = searchFocused && active?.matches('.timetag-task-search-clear');
+      // The two layouts mount separate controls, so restore focus after their refs have switched.
+      flushSync(updateLayout);
+      if (document.activeElement !== document.body && document.activeElement !== active) return;
+
+      const clearButton = clearFocused ? searchControlsRef.current?.querySelector<HTMLButtonElement>('.timetag-task-search-clear') : null;
+      const nextBulkAction = bulkAction
+        ? Array.from(selectionBarRef.current?.querySelectorAll<HTMLButtonElement>('[data-bulk-action]') ?? [])
+          .find((button) => button.dataset.bulkAction === bulkAction && !button.disabled && button.getAttribute('aria-disabled') !== 'true')
+        : undefined;
+      const next = clearButton ?? nextBulkAction ?? target.current ?? exitSelectionRef.current;
+      next?.focus({ preventScroll: true });
+      if (next === searchInputRef.current && selection && selection.start !== null && selection.end !== null) {
+        searchInputRef.current?.setSelectionRange(selection.start, selection.end, selection.direction ?? undefined);
+      }
+    };
+    media.addEventListener('change', syncLayout);
+    return () => media.removeEventListener('change', syncLayout);
+  }, []);
+
+  const openMobileSearch = () => {
+    if (isSelecting) return;
+    // The focused input must exist while the touch event can still open the keyboard.
+    flushSync(() => setMobileSearchOpen(true));
+    searchInputRef.current?.focus({ preventScroll: true });
+  };
+  const collapseMobileSearch = () => {
+    setMobileSearchOpen(false);
+    requestAnimationFrame(() => mobileSearchButtonRef.current?.focus({ preventScroll: true }));
+  };
+  const closeMobileSheet = () => {
+    const triggerRef = mobileSheet === 'filter' ? filterTriggerRef : mobileMoreButtonRef;
+    setMobileSheet(null);
+    requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
+  };
+  const focusMobileResults = () => {
+    setMobileSheet(null);
+    requestAnimationFrame(() => listResultRef.current?.focus());
+  };
+
   // Keyboard shortcuts
   useKeyboardShortcuts({
-    enabled: screen === 'tasks' && !isSettingsOpen,
+    enabled: screen === 'tasks' && !isSettingsOpen && !mobileSheet,
     onAddFocus: () => addInputRef.current?.focus(),
-    onSearchFocus: () => searchInputRef.current?.focus(),
+    onSearchFocus: () => {
+      if (compactList) openMobileSearch();
+      else searchInputRef.current?.focus();
+    },
     onSearchClear: () => {
-      setSearch('');
+      if (!compactList || mobileSearchOpen && !isSelecting && state.searchQuery) setSearch('');
+      else if (mobileSearchOpen && !isSelecting) collapseMobileSearch();
     },
   });
 
@@ -584,8 +716,9 @@ export function TaskListWidget() {
     setIsExplicitlySelecting(true);
   }, [clearSelection, isSelecting]);
   const returnSelectFocus = useCallback(() => {
-    selectModeButtonRef.current?.focus({ preventScroll: true });
-  }, []);
+    const trigger = compactList ? mobileMoreButtonRef.current : selectModeButtonRef.current;
+    trigger?.focus({ preventScroll: true });
+  }, [compactList]);
   const focusOpenReminderEditor = useCallback((sessionId: number) => {
     requestAnimationFrame(() => {
       document.querySelector<HTMLInputElement>(`#reminder-editor-${sessionId} input[name="reminder-title"]`)?.focus({ preventScroll: true });
@@ -686,12 +819,47 @@ export function TaskListWidget() {
     : state.filter.status === 'archived'
       ? t('plannerText.archived')
       : t('plannerText.active');
-  const currentStatusTaskCount = state.tasks.filter((task) => (
+  const resultTotal = state.viewTarget ? filteredTasks.length : state.tasks.filter((task) => (
     (state.workspace === 'all' || task.workspace === state.workspace)
     && (state.filter.status === 'all' || task.status === state.filter.status)
   )).length;
-  const hasDistinctListSummary = state.viewTarget !== null || filteredTasks.length !== currentStatusTaskCount;
+  const hasDistinctListSummary = state.viewTarget !== null || filteredTasks.length !== resultTotal;
   const allVisibleSelected = visibleCount > 0 && state.selectedIds.size === visibleCount;
+  // A keyboard-opened sheet skips the Sort menu's outside-mousedown dismissal.
+  const sortControl = (
+    <SortDropdown
+      key={mobileSheet === null ? 'list' : 'sheet'}
+      compact={showMobileDock}
+      isOrderEditing={isOrderEditing}
+      onOrderEditingChange={handleOrderEditingChange}
+      editDisabled={isSelecting || (!state.viewTarget && visibleCount < 2)}
+      triggerRef={sortTriggerRef}
+    />
+  );
+  const selectionControls = isSelecting ? (
+    <BulkActionsBar
+      compact={showMobileDock}
+      barRef={selectionBarRef}
+      exitRef={exitSelectionRef}
+      selectedCount={state.selectedIds.size}
+      selectedStatus={selectedStatus}
+      visibleCount={visibleCount}
+      allVisibleSelected={allVisibleSelected}
+      onSelectVisible={selectAll}
+      onClearSelection={clearSelection}
+      onPauseSelected={pauseSelected}
+      onPlaySelected={playSelected}
+      onResetSelected={resetSelected}
+      selectedTimerActions={selectedTimerActions}
+      onMarkDone={handleBulkDone}
+      onArchive={handleBulkArchive}
+      onReopenSelected={handleBulkReopen}
+      onRestoreSelected={handleBulkRestore}
+      onDeleteSelected={handleDeleteSelected}
+      onExit={toggleSelectMode}
+      returnFocus={returnSelectFocus}
+    />
+  ) : null;
 
   const disableApproachingRed = () => {
     setFilter({
@@ -707,6 +875,7 @@ export function TaskListWidget() {
   const selectScreen = useCallback((nextScreen: 'tasks' | 'reminders') => {
     // Each screen owns its inline editor. Navigation explicitly cancels the
     // local draft rather than moving it to another host.
+    settingsScrollTopRef.current = null;
     setReminderSession(null);
     setScreen(nextScreen);
     requestAnimationFrame(() => {
@@ -716,7 +885,7 @@ export function TaskListWidget() {
   }, []);
 
   return (
-    <div ref={shellRef} className={`${styles.scope} timetag-shell flex flex-col h-screen bg-gray-100`} data-theme={theme} data-density={density} data-motion={animations === 'off' ? 'reduced' : undefined} data-settings-open={isSettingsOpen || undefined} data-reminders-view={screen === 'reminders' && !isSettingsOpen || undefined} data-feedback-active={toasts.length > 0 || undefined}>
+    <div ref={shellRef} className={`${styles.scope} timetag-shell flex flex-col h-screen bg-gray-100`} data-theme={theme} data-density={density} data-motion={animations === 'off' ? 'reduced' : undefined} data-settings-open={isSettingsOpen || undefined} data-reminders-view={screen === 'reminders' && !isSettingsOpen || undefined} data-feedback-active={toasts.length > 0 || undefined} data-mobile-dock={showMobileDock || undefined}>
       <Header
         audio={audio}
         appearance={appearance}
@@ -843,18 +1012,12 @@ export function TaskListWidget() {
               />
             </div>
 
-            {/* Search + Tools Row */}
-            <div className={`${styles.toolbar} timetag-task-toolbar`}>
-              <div className="timetag-task-toolbar-search">
+            {!compactList && <div className={`${styles.toolbar} timetag-task-toolbar`}>
+              <div ref={searchControlsRef} className="timetag-task-toolbar-search">
                 <SearchInput ref={searchInputRef} />
               </div>
               <div className={styles.actionGroup} role="group" aria-label={t('toolbar.taskTools')}>
-                <SortDropdown
-                  triggerRef={sortTriggerRef}
-                  isOrderEditing={isOrderEditing}
-                  editDisabled={isSelecting || (!state.viewTarget && visibleCount < 2)}
-                  onOrderEditingChange={handleOrderEditingChange}
-                />
+                {sortControl}
                 <FilterDropdown
                   isOpen={isFilterOpen}
                   onToggle={() => setIsFilterOpen((open) => !open)}
@@ -877,37 +1040,18 @@ export function TaskListWidget() {
                   AR {state.filter.approachingRed.windowMinutes}m
                 </Chip>
               )}
-            </div>
-            <InlineFilterPanel
+            </div>}
+            {!compactList && <InlineFilterPanel
               isOpen={isFilterOpen}
+              resultTotal={resultTotal}
               onClose={() => setIsFilterOpen(false)}
               onShowTasks={() => {
                 setIsFilterOpen(false);
                 requestAnimationFrame(() => listResultRef.current?.focus({ preventScroll: true }));
               }}
               triggerRef={filterTriggerRef}
-            />
-            {isSelecting && (
-              <BulkActionsBar
-                selectedCount={state.selectedIds.size}
-                selectedStatus={selectedStatus}
-                visibleCount={visibleCount}
-                allVisibleSelected={allVisibleSelected}
-                onSelectVisible={selectAll}
-                onClearSelection={clearSelection}
-                onPauseSelected={pauseSelected}
-                onPlaySelected={playSelected}
-                onResetSelected={resetSelected}
-                selectedTimerActions={selectedTimerActions}
-                onMarkDone={handleBulkDone}
-                onArchive={handleBulkArchive}
-                onReopenSelected={handleBulkReopen}
-                onRestoreSelected={handleBulkRestore}
-                onDeleteSelected={handleDeleteSelected}
-                onExit={toggleSelectMode}
-                returnFocus={returnSelectFocus}
-              />
-            )}
+            />}
+            {!compactList && selectionControls}
           </div>
 
           <div className={`timetag-task-work-area${showPinnedRail ? ' timetag-task-work-area--rail' : hasPinnedTasks ? ' timetag-task-work-area--pinned-collapsed' : ''}`}>
@@ -938,9 +1082,13 @@ export function TaskListWidget() {
 
             {/* Task List */}
             <div className="timetag-task-results">
-              <div className={`timetag-list-heading${hasDistinctListSummary ? '' : ` ${styles.compactSummary}`}`}>
+              <div className={`timetag-list-heading${hasDistinctListSummary || compactList && hasRestrictions ? '' : ` ${styles.compactSummary}`}`}>
                 <h2>{t('plannerText.yourTasks')}</h2>
-                <p>{filteredTasks.length} · {currentStatusLabel}</p>
+                {compactList && hasRestrictions ? (
+                  <p role="status" className={mobileSheet === 'filter' ? styles.suppressedResultCount : undefined}>
+                    {t('mobileDock.results', { matching: filteredTasks.length, total: resultTotal })}
+                  </p>
+                ) : <p>{filteredTasks.length} · {currentStatusLabel}</p>}
               </div>
               <TaskList
                 resultRef={listResultRef}
@@ -953,6 +1101,7 @@ export function TaskListWidget() {
                 onEditReminder={(id, trigger, reminder) => openReminderEditor(id, trigger, reminder)}
                 reminderEditor={reminderSession?.taskId && reminderSession.source === 'tasks' ? { taskId: reminderSession.taskId, content: reminderEditor } : null}
                 isSelecting={isSelecting}
+                compact={compactList}
                 isOrderEditing={isOrderEditing}
                 onOrderEditingChange={handleOrderEditingChange}
               />
@@ -963,6 +1112,45 @@ export function TaskListWidget() {
       </div>
 
       <ToastContainer toasts={toasts} onRemove={removeToast} />
+      {showMobileDock && (
+        <MobileTaskDock
+          query={state.searchQuery}
+          resultTotal={resultTotal}
+          searchOpen={mobileSearchOpen}
+          sheet={mobileSheet}
+          searchInputRef={searchInputRef}
+          searchControlsRef={searchControlsRef}
+          searchButtonRef={mobileSearchButtonRef}
+          filterButtonRef={filterTriggerRef}
+          moreButtonRef={mobileMoreButtonRef}
+          onOpenSearch={openMobileSearch}
+          onCollapseSearch={collapseMobileSearch}
+          onOpenSheet={setMobileSheet}
+          onCloseSheet={closeMobileSheet}
+          onShowTasks={focusMobileResults}
+          onStartSelection={() => {
+            flushSync(() => {
+              setMobileSheet(null);
+              toggleSelectMode();
+            });
+            exitSelectionRef.current?.focus({ preventScroll: true });
+          }}
+          onFocusComposer={state.filter.status === 'active' ? () => {
+            flushSync(() => setMobileSheet(null));
+            addInputRef.current?.focus();
+          } : undefined}
+          onClearRestrictions={hasRestrictions ? () => {
+            clearSearchAndFilters();
+            closeMobileSheet();
+          } : undefined}
+          onBackToTop={() => {
+            contentRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+            closeMobileSheet();
+          }}
+          sortControl={sortControl}
+          selection={selectionControls}
+        />
+      )}
     </div>
   );
 }

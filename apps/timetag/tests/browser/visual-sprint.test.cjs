@@ -447,9 +447,15 @@ test('mobile navigation/actions and the 760px search toolbar remain reachable wi
     await withPage(async (page) => {
       const workspaceTabs = page.getByRole('tablist', { name: 'Lists', exact: true });
       const search = page.getByRole('textbox', { name: 'Search tasks', exact: true });
-      const tools = page.getByRole('group', { name: 'Task tools', exact: true });
+      const compact = viewport.width <= 640;
+      const tools = page.getByRole(compact ? 'navigation' : 'group', { name: 'Task tools', exact: true });
       await assert.doesNotReject(workspaceTabs.waitFor());
-      await assert.doesNotReject(search.waitFor());
+      if (compact) {
+        await tools.getByRole('button', { name: 'Search', exact: true }).waitFor();
+        assert.equal(await search.isVisible(), false, 'compact Search starts collapsed');
+      } else {
+        await assert.doesNotReject(search.waitFor());
+      }
       assert.equal(await tools.getByRole('button', { name: 'Filter', exact: true }).isVisible(), true);
       assert.equal(await page.getByRole('button', { name: /^Pinned · 0$/ }).isVisible(), false, 'empty Pinned has no disclosure');
       assert.equal(await page.getByRole('button', { name: 'Add task', exact: true }).isVisible(), true);

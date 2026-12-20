@@ -143,6 +143,8 @@ const selectionCopy = {
     archive: 'Archive',
     remove: 'Delete',
     toolbarSelect: 'Select',
+    more: 'More',
+    selectTasks: 'Select tasks',
     add: 'Add task',
   },
   ru: {
@@ -157,6 +159,8 @@ const selectionCopy = {
     archive: 'В архив',
     remove: 'Удалить',
     toolbarSelect: 'Выбрать',
+    more: 'Ещё',
+    selectTasks: 'Выбрать задачи',
     add: 'Добавить задачу',
   },
 };
@@ -170,11 +174,23 @@ async function addLocalizedTask(page, language, title) {
   return row;
 }
 
+async function enterSelection(page, copy) {
+  const compact = page.viewportSize().width <= 640;
+  const launcher = page.getByRole('button', { name: compact ? copy.more : copy.toolbarSelect, exact: true });
+  await launcher.click();
+  if (compact) {
+    const more = page.getByRole('dialog', { name: copy.more, exact: true });
+    await more.getByRole('button', { name: copy.selectTasks, exact: true }).click();
+    await more.waitFor({ state: 'hidden' });
+  }
+  return launcher;
+}
+
 async function openSelection(page, language, title = 'Selection layout task') {
   const copy = selectionCopy[language];
   await addLocalizedTask(page, language, title);
   await addLocalizedTask(page, language, title + ' second');
-  await page.getByRole('button', { name: copy.toolbarSelect, exact: true }).click();
+  const launcher = await enterSelection(page, copy);
   const selection = page.getByRole('group', { name: copy.group, exact: true });
   const controls = {
     visible: selection.getByRole('button', { name: copy.select, exact: true }),
@@ -188,7 +204,7 @@ async function openSelection(page, language, title = 'Selection layout task') {
     remove: selection.getByRole('button', { name: copy.remove, exact: true }),
   };
   await Promise.all([selection.waitFor(), ...Object.values(controls).map((control) => control.waitFor())]);
-  return { selection, controls, copy };
+  return { selection, controls, copy, launcher };
 }
 
 test('a running Duration allowed into overtime keeps neutral expiry text while retaining a real Pause action', async () => {
@@ -574,14 +590,17 @@ test('Escape closes narrow task actions without losing its originating ellipsis 
     await withPage(async (page) => {
       const title = 'Escape task ' + width;
       const row = await addTask(page, title);
+      await page.getByRole('button', { name: 'Search', exact: true }).click();
       const search = page.getByRole('textbox', { name: 'Search tasks', exact: true });
       await search.fill(title);
+      await page.getByRole('button', { name: 'Collapse search', exact: true }).click();
       const options = row.getByRole('button', { name: 'Task options', exact: true });
       await options.click();
       const sheet = await visibleSheet(page);
       await page.keyboard.press('Escape');
       await sheet.waitFor({ state: 'hidden' });
       assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'Escape restores focus to the ' + width + 'px task ellipsis');
+      await page.getByRole('button', { name: `Search: ${title}`, exact: true }).click();
       assert.equal(await search.inputValue(), title, 'Escape keeps the ' + width + 'px matching search draft');
     }, { width, height: 820 });
   }
@@ -661,8 +680,10 @@ test('mobile task-sheet destructive and completion actions restore task-list res
     await withPage(async (page) => {
       const title = action + ' fallback task';
       const row = await addTask(page, title);
+      await page.getByRole('button', { name: 'Search', exact: true }).click();
       const search = page.getByRole('textbox', { name: 'Search tasks', exact: true });
       await search.fill(title);
+      await page.getByRole('button', { name: 'Collapse search', exact: true }).click();
       await row.getByRole('button', { name: 'Task options', exact: true }).click();
       const sheet = await visibleSheet(page);
       await sheet.getByRole('button', { name: action, exact: true }).click();
@@ -696,7 +717,8 @@ test('selected mobile deadline rows keep their countdown, title, metadata, and e
       await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
       await page.getByRole('menuitem', { name: 'Deadline', exact: true }).click();
       const row = await addTask(page, title);
-      await page.getByRole('button', { name: 'Select', exact: true }).click();
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByRole('dialog', { name: 'More', exact: true }).getByRole('button', { name: 'Select tasks', exact: true }).click();
       await row.getByRole('checkbox', { name: 'Select ' + title, exact: true }).check();
       const timer = row.locator(':scope > div[title]').locator('span').first();
       const titleNode = row.getByText(title, { exact: true });
@@ -922,7 +944,7 @@ test('selection actions preserve the compact neutral toolbar, explicit visible-s
   await withPage(async (page) => {
     await addTask(page, 'Narrow selection first');
     await addTask(page, 'Narrow selection second');
-    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    await enterSelection(page, selectionCopy.en);
     const selection = page.getByRole('group', { name: 'Selected task actions', exact: true });
     const clear = selection.getByRole('button', { name: 'Clear selection', exact: true });
     const exit = selection.getByRole('button', { name: 'Exit selection', exact: true });
@@ -1057,7 +1079,7 @@ test('selection toolbar reflows commands without losing the quiet pair, Exit fee
 
   for (const width of [1248, 320]) {
     await withPage(async (page) => {
-      const { selection, controls, copy } = await openSelection(page, 'en', 'Keyboard ' + width);
+      const { selection, controls, copy, launcher } = await openSelection(page, 'en', 'Keyboard ' + width);
       await controls.visible.click();
       await controls.visible.focus();
       await page.keyboard.press('Tab');
@@ -1082,9 +1104,8 @@ test('selection toolbar reflows commands without losing the quiet pair, Exit fee
       await controls.exit.focus();
       await page.keyboard.press('Enter');
       await selection.waitFor({ state: 'hidden' });
-      const toolbarSelect = page.getByRole('button', { name: copy.toolbarSelect, exact: true });
-      await page.waitForFunction((element) => document.activeElement === element, await toolbarSelect.elementHandle());
-      assert.equal(await toolbarSelect.evaluate((element) => document.activeElement === element), true, width + 'px Exit restores focus to Select');
+      await page.waitForFunction((element) => document.activeElement === element, await launcher.elementHandle());
+      assert.equal(await launcher.evaluate((element) => document.activeElement === element), true, width + 'px Exit restores focus to the selection launcher');
     }, { width, height: 820 });
   }
 });

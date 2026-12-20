@@ -305,14 +305,14 @@ test('filter applies immediately, exposes count and close separately, while sear
   await withPage(async page => {
     await addTask(page, 'Duration list task');
     await page.getByRole('button', { name: 'Filter', exact: true }).click();
-    const filters = page.getByRole('region', { name: 'Task filters', exact: true });
+    const filters = page.getByRole('dialog', { name: 'Filter', exact: true });
     await filters.waitFor();
     const mode = filters.getByRole('button', { name: /^Modes:/ });
     await mode.click();
     const modeMenu = page.getByRole('menu');
     const timerMode = modeMenu.getByRole('menuitemcheckbox', { name: 'Timer', exact: true });
     await timerMode.click();
-    await assert.doesNotReject(filters.getByText('Matching: 1 of 1 tasks', { exact: true }).waitFor(), 'filter count reflects the single matching task');
+    await assert.doesNotReject(filters.getByRole('button', { name: 'Show 1 task', exact: true }).waitFor(), 'filter count reflects the single matching task');
     await timerMode.focus();
     await page.keyboard.press('Tab');
     await modeMenu.waitFor({ state: 'hidden' });
@@ -328,9 +328,11 @@ test('filter applies immediately, exposes count and close separately, while sear
     assert.equal(await mode.evaluate((element) => document.activeElement === element), true, 'Escape closes the Mode menu and restores its trigger focus');
     await filters.getByRole('button', { name: 'Close filters', exact: true }).click();
     await filters.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
     await page.getByRole('textbox', { name: 'Search tasks', exact: true }).fill('Duration list');
     await page.getByText('Duration list task', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Clear search', exact: true }).click();
+    await page.getByRole('button', { name: 'Collapse search', exact: true }).click();
 
     const row = page.getByText('Duration list task', { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
     await row.getByRole('button', { name: 'Task options', exact: true }).click();

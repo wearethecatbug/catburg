@@ -1,2 +1,2 @@
-export { SearchInput } from './SearchInput';
+export { SearchGlyph, SearchInput } from './SearchInput';
 

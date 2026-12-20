@@ -47,6 +47,7 @@ type FilterDisclosureProps = {
   onToggle: () => void;
   onClose: () => void;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
+  compact?: boolean;
 };
 
 type FilterSummary = {
@@ -59,7 +60,7 @@ function stopEscape(
   event: React.KeyboardEvent<HTMLElement>,
   onClose: () => void,
 ) {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
   event.preventDefault();
   event.stopPropagation();
   onClose();
@@ -161,17 +162,30 @@ function useFilterPresentation() {
   return { ...tasks, t, modeOptions, selectedModes, timeBandOptions, summaries, resetModes };
 }
 
+export function useActiveFilterCount() {
+  return useFilterPresentation().summaries.length;
+}
+
 export function FilterDropdown({
   isOpen,
   onToggle,
   onClose,
   triggerRef,
+  compact = false,
 }: FilterDisclosureProps) {
   const { t, summaries } = useFilterPresentation();
   const filterCount = summaries.length;
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (isOpen) stopEscape(event, onClose);
   };
+  const caption = (
+    <>
+      <span>{t("plannerText.filter")}</span>
+      <span className={styles.count} data-empty={filterCount === 0 || undefined} aria-hidden="true">
+        {filterCount || ""}
+      </span>
+    </>
+  );
 
   return (
     <button
@@ -180,28 +194,31 @@ export function FilterDropdown({
       onClick={onToggle}
       onKeyDown={handleKeyDown}
       aria-expanded={isOpen}
-      aria-controls={TASK_FILTERS_PANEL_ID}
+      aria-controls={!compact || isOpen ? TASK_FILTERS_PANEL_ID : undefined}
+      aria-haspopup={compact ? "dialog" : undefined}
       aria-label={filterCount > 0 ? `${t("plannerText.filter")} ${filterCount}` : t("plannerText.filter")}
       className={`timetag-task-toolbar-control timetag-task-filter ${styles.filterTrigger}`}
+      data-compact={compact || undefined}
       data-active={isOpen || undefined}
       data-filtered={filterCount > 0 || undefined}
     >
       <FunnelGlyph />
-      <span>{t("plannerText.filter")}</span>
-      <span className={styles.count} data-empty={filterCount === 0 || undefined} aria-hidden="true">
-        {filterCount || ""}
-      </span>
-      <ChevronDownIcon size="xs" className={styles.chevron} aria-hidden />
+      {compact ? <span className={styles.compactCaption}>{caption}</span> : caption}
+      {!compact && <ChevronDownIcon size="xs" className={styles.chevron} aria-hidden />}
     </button>
   );
 }
 
+type InlineFilterPanelProps = Omit<FilterDisclosureProps, "onToggle"> & { resultTotal: number; onShowTasks: () => void };
+
 export function InlineFilterPanel({
   isOpen,
+  resultTotal,
   onClose,
   onShowTasks,
   triggerRef,
-}: Omit<FilterDisclosureProps, "onToggle"> & { onShowTasks: () => void }) {
+  compact = false,
+}: InlineFilterPanelProps) {
   const {
     state,
     setFilter,
@@ -220,14 +237,6 @@ export function InlineFilterPanel({
   const timeLeftControlRef = React.useRef<HTMLDivElement>(null);
   const closeButtonRef = React.useRef<HTMLButtonElement>(null);
   const showTasksButtonRef = React.useRef<HTMLButtonElement>(null);
-  const baseTaskCount = isOpen
-    ? state.viewTarget
-      ? filteredTasks.length
-      : state.tasks.filter((task) => (
-        (state.workspace === "all" || task.workspace === state.workspace)
-        && (state.filter.status === "all" || task.status === state.filter.status)
-      )).length
-    : 0;
   const modeCount = selectedModes.length;
   const modesUnrestricted = modeCount === 0 || modeCount === modeOptions.length;
   const extraFilterCount = summaries.filter(
@@ -244,7 +253,7 @@ export function InlineFilterPanel({
       : t("plannerText.modeCount", { count: modeCount });
   const closeAndRestoreFocus = () => {
     onClose();
-    requestAnimationFrame(() => triggerRef.current?.focus());
+    if (!compact) requestAnimationFrame(() => triggerRef.current?.focus());
   };
   const focusTimeLeftControl = () => {
     requestAnimationFrame(() => {
@@ -299,6 +308,7 @@ export function InlineFilterPanel({
         aria-label={t("plannerText.filters")}
         hidden={!isOpen}
         className={styles.panel}
+        data-compact={compact || undefined}
         onKeyDown={(event) => stopEscape(event, closeAndRestoreFocus)}
       >
         <header className={styles.header}>
@@ -475,7 +485,7 @@ export function InlineFilterPanel({
           </div>
         )}
         <footer className={styles.footer}>
-          <span role="status">{t("filter.matchingTasks", { matching: filteredTasks.length, total: baseTaskCount })}</span>
+          <span role="status">{t(compact ? "mobileDock.results" : "filter.matchingTasks", { matching: filteredTasks.length, total: resultTotal })}</span>
           <div className={styles.footerActions}>
             <button
               type="button"
@@ -494,7 +504,7 @@ export function InlineFilterPanel({
               onClick={onShowTasks}
               className={styles.showTasksButton}
             >
-              {t("filter.showTasks", { count: filteredTasks.length })}
+              {t(compact ? "mobileDock.showTasks" : "filter.showTasks", { count: filteredTasks.length })}
             </button>
           </div>
         </footer>

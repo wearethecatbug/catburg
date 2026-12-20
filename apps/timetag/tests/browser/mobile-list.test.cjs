@@ -106,8 +106,18 @@ async function withPage(run, { width = 390, height = 844, clock = false, account
 const taskTitle = (page) => page.getByRole('textbox', { name: 'Add task', exact: true });
 const results = (page) => page.getByLabel('Matching tasks', { exact: true });
 const rows = (page) => results(page).locator('div[data-timer-mode]');
+const dock = (page) => page.getByRole('navigation', { name: 'Task tools', exact: true });
+const searchField = (page) => page.getByRole('textbox', { name: 'Search tasks', exact: true });
+const searchLauncher = (page) => page.getByRole('button', { name: /^Search(?::|$)/ });
+const filterLauncher = (page) => page.getByRole('button', { name: /^Filter(?:\b|$)/ });
+const moreLauncher = (page) => dock(page).getByRole('button', { name: 'More', exact: true });
 const disclosure = (page, count) => page.getByRole('button', { name: `Pinned · ${count}`, exact: true });
 const pinned = (page) => page.getByRole('region', { name: 'Pinned', exact: true });
+const accountLauncher = (page) => page.getByRole('button', { name: /^(Open profile|Profile)$/ });
+
+async function assertFocused(locator) {
+  await locator.and(locator.page().locator(':focus')).waitFor();
+}
 
 async function addTask(page, title, { startImmediately } = {}) {
   await taskTitle(page).fill(title);
@@ -128,6 +138,15 @@ async function pinTask(page, row) {
   const sheetAction = page.getByRole('dialog', { name: 'Task actions', exact: true }).getByRole('button', { name: 'Pin task', exact: true });
   const menuAction = page.getByRole('menuitem', { name: 'Pin task', exact: true });
   await sheetAction.or(menuAction).click();
+}
+
+async function assertDock(page) {
+  await dock(page).waitFor();
+  const ordered = [searchLauncher(page), filterLauncher(page), dock(page).getByRole('button', { name: /^Sort:/ }), moreLauncher(page)];
+  const boxes = await Promise.all(ordered.map((control) => control.boundingBox()));
+  assert.equal(await dock(page).getByRole('button').count(), 4, 'the normal dock has four commands');
+  assert.equal(await page.getByRole('button', { name: /^Sort:/ }).count(), 1, 'no duplicate sort command above the dock');
+  assert.ok(boxes.every(Boolean) && boxes.every((box, index) => index === 0 || boxes[index - 1].x + boxes[index - 1].width <= box.x + 1), 'the four visible controls follow the approved left-to-right order');
 }
 
 test('AC1 and AC2: a pinned 30-minute timer fills from the left, pauses in place, and keeps its cursor and Undo', async () => {
@@ -247,4 +266,421 @@ test('AC2: a stored deadline without interval length shows a live clock and no i
       updatedAt: '2035-01-01T00:00:01.000Z', reminders: [],
     }],
   });
+});
+
+test('AC3 and AC4: the compact dock keeps search, live filter count, sort and focus independent', async () => {
+  for (const width of [320, 360]) {
+    await withPage(async (page) => {
+      const query = 'Full task search query that stays available at compact widths';
+      await addTask(page, `A ${query}`);
+      await addTask(page, `B ${query}`);
+      await addTask(page, 'Unrelated task');
+      await assertDock(page);
+      assert.equal(await searchField(page).isVisible(), false, 'a clean visit shows the Search launcher without an input');
+      await searchLauncher(page).tap();
+      const field = searchField(page);
+      await assertFocused(field);
+      await field.fill(query);
+      const collapse = page.getByRole('button', { name: 'Collapse search', exact: true });
+      await collapse.click();
+      const retained = page.getByRole('button', { name: `Search: ${query}`, exact: true });
+      await assertFocused(retained);
+      const truncated = await retained.evaluate((button) => [...button.querySelectorAll('*')].some((node) => {
+        const css = getComputedStyle(node);
+        return node.textContent.includes('Full task search query') && css.textOverflow === 'ellipsis' && node.scrollWidth > node.clientWidth;
+      }));
+      assert.equal(truncated, true, 'only the long visual query is elided while the accessible name stays complete');
+      const resultCount = page.getByRole('status').filter({ hasText: /^Found 2 of 3$/ });
+      await resultCount.waitFor();
+      assert.equal(await resultCount.count(), 1, 'there is one overall match summary');
+
+      const sort = dock(page).getByRole('button', { name: /^Sort:/ });
+      await sort.click();
+      await page.getByRole('menuitemradio', { name: 'Title (A–Z)', exact: true }).click();
+      const sorted = dock(page).getByRole('button', { name: /^Sort: Title \(A–Z\).*A → Z$/ });
+      await sorted.waitFor();
+      assert.match(await rows(page).first().innerText(), /^.*A Full task search query/m);
+      const filter = filterLauncher(page);
+      await filter.click();
+      const sheet = page.getByRole('dialog', { name: 'Filter', exact: true });
+      const modes = sheet.getByRole('button', { name: /^Modes:/ });
+      const showTwo = sheet.getByRole('button', { name: 'Show 2 tasks', exact: true });
+      await showTwo.waitFor();
+      await modes.click();
+      await page.getByRole('menuitemcheckbox', { name: 'Deadline', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await assertFocused(modes);
+      const showZero = sheet.getByRole('button', { name: 'Show 0 tasks', exact: true });
+      await showZero.waitFor();
+      await showZero.click();
+      await sheet.waitFor({ state: 'hidden' });
+      await assertFocused(results(page));
+      await page.getByRole('status').filter({ hasText: /^Found 0 of 3$/ }).waitFor();
+      await page.getByText('No tasks match your search and filters.', { exact: true }).waitFor();
+      assert.equal(await page.getByText('No active tasks yet.', { exact: true }).isVisible(), false, 'zero matches is distinct from a genuinely empty list');
+      await dock(page).getByRole('button', { name: 'Filter 1', exact: true }).waitFor();
+
+      const clearRestrictions = page.getByRole('button', { name: 'Clear search and filters', exact: true });
+      await clearRestrictions.waitFor();
+
+      await filter.click();
+      await sheet.getByRole('button', { name: 'Close filters', exact: true }).click();
+      await assertFocused(filter);
+      await filter.click();
+      await showZero.waitFor();
+      await sheet.getByRole('button', { name: 'Reset filters', exact: true }).click();
+      await showTwo.waitFor();
+      await page.keyboard.press('Escape');
+      await assertFocused(filter);
+      await dock(page).getByRole('button', { name: 'Filter', exact: true }).waitFor();
+      await sorted.waitFor();
+      await retained.click();
+      assert.equal(await field.inputValue(), query, 'sorting and resetting filters preserve the search text');
+      await page.getByRole('button', { name: 'Clear search', exact: true }).click();
+      assert.equal(await field.inputValue(), '');
+      await field.fill(query);
+      await page.keyboard.press('Escape');
+      await assertFocused(field);
+      assert.equal(await field.inputValue(), '', 'first Escape clears the query');
+      await page.keyboard.press('Escape');
+      await field.waitFor({ state: 'hidden' });
+      await assertFocused(searchLauncher(page));
+      await sorted.waitFor();
+      assert.equal(await rows(page).count(), 3, 'all underlying tasks survive both clear operations');
+      await searchLauncher(page).click();
+      await field.fill('No matching title');
+      await collapse.click();
+      await clearRestrictions.click();
+      await searchLauncher(page).waitFor();
+      await sorted.waitFor();
+      assert.equal(await rows(page).count(), 3, 'the combined clear restores matches within the same list, status and sort');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the long query never creates document overflow');
+    }, { width });
+  }
+});
+
+test('AC3 and AC4: moving from Sort to Filter by keyboard dismisses Sort and restores Filter focus', async () => {
+  await withPage(async (page) => {
+    await addTask(page, 'Alpha filter task');
+    await addTask(page, 'Zulu filter task');
+    const toolbar = dock(page);
+    const options = page.getByRole('menu').filter({ has: page.getByRole('menuitemradio', { name: 'Title (A–Z)', exact: true }) });
+    await toolbar.getByRole('button', { name: /^Sort:/ }).click();
+    await options.getByRole('menuitemradio', { name: 'Title (A–Z)', exact: true }).click();
+    const sort = toolbar.getByRole('button', { name: /^Sort: Title \(A–Z\).*A → Z$/ });
+    const filter = toolbar.getByRole('button', { name: 'Filter', exact: true });
+    const selectedOrder = options.getByRole('menuitemradio', { name: 'Title (A–Z)', exact: true, checked: true });
+    await rows(page).first().getByText('Alpha filter task', { exact: true }).waitFor();
+    await sort.focus();
+    await page.keyboard.press('Enter');
+    await selectedOrder.waitFor();
+    assert.equal(await sort.getAttribute('aria-expanded'), 'true', 'keyboard activation opens the actual Sort menu');
+
+    // The open menu can move focus to its first item before reverse Tab reaches the dock.
+    const focusedFilter = filter.and(page.locator(':focus'));
+    for (let tab = 0; tab < 3 && !await focusedFilter.isVisible(); tab += 1) await page.keyboard.press('Shift+Tab');
+    await assertFocused(filter);
+    await page.keyboard.press('Enter');
+    const sheet = page.getByRole('dialog', { name: 'Filter', exact: true });
+    await sheet.getByRole('button', { name: 'Show 2 tasks', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'hidden' });
+    await assertFocused(filter);
+    assert.equal(await sort.getAttribute('aria-expanded'), 'false', 'closing Filter leaves Sort dismissed');
+    await options.waitFor({ state: 'hidden' });
+    await rows(page).first().getByText('Alpha filter task', { exact: true }).waitFor();
+    await rows(page).last().getByText('Zulu filter task', { exact: true }).waitFor();
+    assert.equal(await rows(page).count(), 2, 'opening and closing Filter keeps both tasks in the chosen order');
+    await sort.focus();
+    await page.keyboard.press('Enter');
+    await selectedOrder.waitFor();
+    await page.keyboard.press('Escape');
+    await options.waitFor({ state: 'hidden' });
+  });
+});
+
+test('AC4: a completion receipt uses the completed task scope after switching lists during a search', async () => {
+  await withPage(async (page) => {
+    const title = 'Work receipt task';
+    const lists = page.getByRole('tablist', { name: 'Lists', exact: true });
+    await lists.getByRole('tab', { name: 'All', exact: true, selected: true }).waitFor();
+    const composerOptions = page.locator('button[aria-controls="task-composer-details"]');
+    await composerOptions.click();
+    await page.getByRole('combobox', { name: 'Workspace', exact: true }).click();
+    await page.getByRole('option', { name: 'Work', exact: true }).click();
+    await composerOptions.click();
+    const workRow = await addTask(page, title);
+
+    const query = 'Work receipt';
+    await searchLauncher(page).click();
+    await searchField(page).fill(query);
+    await page.getByRole('button', { name: 'Collapse search', exact: true }).click();
+    const retainedSearch = page.getByRole('button', { name: `Search: ${query}`, exact: true });
+    await retainedSearch.waitFor();
+    await workRow.getByRole('button', { name: 'Task options', exact: true }).click();
+    const taskActions = page.getByRole('dialog', { name: 'Task actions', exact: true });
+    await taskActions.getByRole('button', { name: 'Mark as done', exact: true }).click();
+    const home = lists.getByRole('tab', { name: 'Home', exact: true });
+    await home.click();
+    assert.equal(await home.getAttribute('aria-selected'), 'true', 'the completion receipt is opened from Home');
+    const receipt = page.locator('.timetag-toast-card').filter({ hasText: `“${title}” moved to Completed` });
+    await receipt.getByRole('button', { name: 'View completed tasks', exact: true }).click();
+
+    await workRow.waitFor();
+    assert.equal(await rows(page).count(), 1, 'the completed Work task is the sole matching row');
+    await retainedSearch.waitFor();
+    const summary = page.getByRole('status').filter({ hasText: /^Found \d+ of \d+$/ });
+    await summary.waitFor();
+    const receiptCount = await summary.innerText();
+    await filterLauncher(page).click();
+    const filter = page.getByRole('dialog', { name: 'Filter', exact: true });
+    await filter.getByRole('button', { name: 'Show 1 task', exact: true }).waitFor();
+    assert.equal(receiptCount, 'Found 1 of 1', 'the receipt and Filter count the same Work task in the completed scope');
+  });
+});
+
+test('AC3: a focused search accepts the next key in both directions across 640 and 641px', async (t) => {
+  for (const [from, to] of [[640, 641], [641, 640]]) {
+    await t.test(`${from}px to ${to}px`, async () => {
+      await withPage(async (page) => {
+        await addTask(page, 'Resize task');
+        if (from === 640) await searchLauncher(page).click();
+        const field = searchField(page);
+        await field.fill('Resize tas');
+        await assertFocused(field);
+
+        await page.setViewportSize({ width: to, height: 844 });
+        const collapse = page.getByRole('button', { name: 'Collapse search', exact: true });
+        await collapse.waitFor({ state: to === 640 ? 'visible' : 'hidden' });
+        await field.waitFor();
+        assert.equal(await field.inputValue(), 'Resize tas', 'resizing keeps the query in the editor');
+        await assertFocused(field);
+        await page.keyboard.press('k');
+        assert.equal(await field.inputValue(), 'Resize task', 'the next key updates the query without refocusing the field');
+      }, { width: from });
+    });
+  }
+});
+
+test('AC4: resizing an open compact Filter to 641px closes it and focuses the desktop Filter', async () => {
+  await withPage(async (page) => {
+    await addTask(page, 'Filter resize task');
+    const filter = filterLauncher(page);
+    await filter.click();
+    const sheet = page.getByRole('dialog', { name: 'Filter', exact: true });
+    const close = sheet.getByRole('button', { name: 'Close filters', exact: true });
+    await close.focus();
+    await assertFocused(close);
+
+    await page.setViewportSize({ width: 641, height: 844 });
+    await dock(page).waitFor({ state: 'hidden' });
+    await sheet.waitFor({ state: 'hidden' });
+    await filter.waitFor();
+    await assertFocused(filter);
+  }, { width: 640 });
+});
+
+test('AC5: three full rows fit at 390 × 844 and the compact panel keeps selection, drafts and Undo reachable', async () => {
+  await withPage(async (page) => {
+    const first = await addTask(page, 'Mobile task 01');
+    const second = await addTask(page, 'Mobile task 02');
+    await pinTask(page, first);
+    await pinTask(page, second);
+    for (let index = 3; index <= 12; index += 1) await addTask(page, `Mobile task ${String(index).padStart(2, '0')}`);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await assertDock(page);
+    assert.equal(await disclosure(page, 2).getAttribute('aria-expanded'), 'false');
+    const pages = page.getByRole('navigation', { name: 'Task pages', exact: true });
+    await pages.getByText('Tasks 1–10 of 12', { exact: true }).waitFor();
+    assert.equal(await rows(page).count(), 10);
+    const dockBox = await dock(page).boundingBox();
+    assert.ok(dockBox && dockBox.y + dockBox.height <= 844.5 && dockBox.y >= 720, 'the dock hugs the bottom of the compact viewport');
+    const completeRows = await rows(page).evaluateAll((items, dockY) => items.filter((item) => {
+      const box = item.getBoundingClientRect();
+      return box.height > 0 && box.top >= 0 && box.bottom <= dockY + 0.5;
+    }).length, dockBox.y);
+    assert.ok(completeRows >= 3, `at least three whole task rows above the dock; observed ${completeRows}`);
+
+    const draft = taskTitle(page);
+    await draft.fill('Unsaved mobile draft');
+    await disclosure(page, 2).click();
+    await pinned(page).getByRole('button', { name: 'Next pinned task', exact: true }).click();
+    const selectedPin = await pinned(page).getByRole('heading').last().innerText();
+    await searchLauncher(page).click();
+    await searchField(page).fill('Mobile task');
+    await page.setViewportSize({ width: 390, height: 520 });
+    const searchBox = await searchField(page).boundingBox();
+    assert.ok(searchBox && searchBox.y + searchBox.height <= 520, 'search remains inside the reduced viewport during keyboard emulation');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: 'Collapse search', exact: true }).click();
+    assert.equal(await draft.inputValue(), 'Unsaved mobile draft');
+    assert.equal(await disclosure(page, 2).getAttribute('aria-expanded'), 'true');
+    await pinned(page).getByRole('heading', { name: selectedPin, exact: true }).waitFor();
+    await disclosure(page, 2).click();
+
+    await pages.getByRole('button', { name: 'Next page', exact: true }).click();
+    await pages.getByText('Tasks 11–12 of 12', { exact: true }).waitFor();
+    const last = rows(page).last();
+    await last.getByRole('button', { name: 'Task options', exact: true }).scrollIntoViewIfNeeded();
+    await moreLauncher(page).click();
+    const more = page.getByRole('dialog', { name: 'More', exact: true });
+    await more.getByRole('button', { name: 'Select tasks', exact: true }).click();
+    await more.waitFor({ state: 'hidden' });
+    const selection = page.getByRole('group', { name: 'Selected task actions', exact: true });
+    const complete = selection.getByRole('button', { name: /^(Mark as complete|Complete)$/ });
+    const archive = selection.getByRole('button', { name: 'Archive', exact: true });
+    await selection.getByText('0 / 2 selected', { exact: true }).waitFor();
+    assert.equal(await complete.isEnabled(), false);
+    assert.equal(await archive.isEnabled(), false);
+    const checkbox = last.getByRole('checkbox', { name: /^Select / });
+    await checkbox.check();
+    await selection.getByText('1 / 2 selected', { exact: true }).waitFor();
+    assert.equal(await complete.isEnabled(), true);
+    assert.equal(await archive.isEnabled(), true);
+    await last.getByRole('button', { name: /^(Start|Pause) timer$/ }).waitFor();
+    const exit = selection.getByRole('button', { name: 'Exit selection', exact: true });
+    const beforeExit = await last.boundingBox();
+    await exit.click();
+    await selection.waitFor({ state: 'hidden' });
+    const afterExit = await last.boundingBox();
+    assert.ok(beforeExit && afterExit && Math.abs(beforeExit.y - afterExit.y) <= 2, 'selection exit keeps the last row in the same scroll position');
+    await dock(page).getByRole('button', { name: 'Search: Mobile task', exact: true }).waitFor();
+    await last.getByRole('button', { name: 'Task options', exact: true }).click();
+    const rowSheet = page.getByRole('dialog', { name: 'Task actions', exact: true });
+    assert.equal(await page.getByRole('dialog').count(), 1, 'one bottom sheet owns the screen');
+    await rowSheet.getByRole('button', { name: 'Mark as done', exact: true }).click();
+    await rowSheet.waitFor({ state: 'hidden' });
+    const undo = page.getByRole('button', { name: 'Undo', exact: true });
+    await undo.waitFor();
+    const undoBox = await undo.boundingBox();
+    const restoredDock = await dock(page).boundingBox();
+    assert.ok(undoBox && restoredDock && undoBox.y + undoBox.height <= restoredDock.y + 0.5, 'Undo remains visible above the dock');
+    await undo.click();
+    await pages.getByText(/^Tasks \d+–\d+ of 12$/).waitFor();
+
+    await page.setViewportSize({ width: 640, height: 844 });
+    await dock(page).waitFor();
+    await page.setViewportSize({ width: 641, height: 844 });
+    await dock(page).waitFor({ state: 'hidden' });
+    const desktopSearch = searchField(page);
+    await desktopSearch.waitFor();
+    assert.equal(await desktopSearch.inputValue(), 'Mobile task', 'desktop search receives the retained compact query');
+  });
+});
+
+test('AC3: compact sort captions stay contained and retain full names in English and Russian', async () => {
+  await withPage(async (page) => {
+    const sortDock = page.getByRole('navigation', { name: /^(Task tools|Инструменты задач)$/ });
+    async function check(name, caption) {
+      const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const accessibleName = new RegExp(`^${escape(name)}${name.includes(caption) ? '' : `.*${escape(caption)}`}$`);
+      const button = sortDock.getByRole('button', { name: accessibleName });
+      await button.waitFor();
+      const label = button.getByText(caption, { exact: true });
+      await label.waitFor({ state: 'visible' });
+      const [outer, inner] = await Promise.all([button.boundingBox(), label.boundingBox()]);
+      assert.ok(outer && inner && inner.x >= outer.x && inner.x + inner.width <= outer.x + outer.width, `${caption} stays inside its sort control`);
+      assert.equal(await label.evaluate((node) => node.scrollWidth <= node.clientWidth), true, `${caption} is not clipped`);
+    }
+    async function select(current, option) {
+      await sortDock.getByRole('button', { name: new RegExp(`^${current.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) }).click();
+      await page.getByRole('menuitemradio', { name: option, exact: true }).click();
+    }
+    const initial = sortDock.getByRole('button', { name: /^Sort:/ });
+    await initial.click();
+    await page.getByRole('menuitemradio', { name: 'My order', exact: true }).click();
+    await check('Sort: My order', 'Manual');
+    await select('Sort: My order', 'Title (A–Z)');
+    await check('Sort: Title (A–Z)', 'A → Z');
+
+    await accountLauncher(page).click();
+    await page.getByRole('menu', { name: 'Account', exact: true }).getByRole('menuitem', { name: 'Settings', exact: true }).click();
+    const settings = page.locator('#timetag-settings-panel');
+    await settings.getByRole('combobox', { name: 'Settings section', exact: true }).selectOption({ label: 'General' });
+    await settings.getByRole('combobox', { name: 'Interface language', exact: true }).click();
+    await page.getByRole('option', { name: 'Russian', exact: true }).click();
+    await settings.getByRole('button', { name: 'Закрыть настройки', exact: true }).click();
+    await check('Сортировка: По названию (А–Я)', 'А → Я');
+    await select('Сортировка: По названию (А–Я)', 'Вручную');
+    await check('Сортировка: Вручную', 'Вручную');
+    await select('Сортировка: Вручную', 'По названию (А–Я)');
+    await check('Сортировка: По названию (А–Я)', 'А → Я');
+  }, { width: 320 });
+});
+
+test('AC3: Escape from Clear search clears only the query before collapsing search', async () => {
+  await withPage(async (page) => {
+    await addTask(page, 'Zulu search task');
+    await addTask(page, 'Alpha search task');
+    await dock(page).getByRole('button', { name: /^Sort:/ }).click();
+    await page.getByRole('menuitemradio', { name: 'Title (A–Z)', exact: true }).click();
+    const sorted = dock(page).getByRole('button', { name: /^Sort: Title \(A–Z\).*A → Z$/ });
+    await sorted.waitFor();
+    await filterLauncher(page).click();
+    const sheet = page.getByRole('dialog', { name: 'Filter', exact: true });
+    await sheet.getByRole('button', { name: /^Modes:/ }).click();
+    await page.getByRole('menuitemcheckbox', { name: 'Timer', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await sheet.getByRole('button', { name: 'Show 2 tasks', exact: true }).click();
+    const activeFilter = dock(page).getByRole('button', { name: 'Filter 1', exact: true });
+    await activeFilter.waitFor();
+    await searchLauncher(page).click();
+    const field = searchField(page);
+    await field.fill('Zulu');
+    await page.getByRole('status').filter({ hasText: /^Found 1 of 2$/ }).waitFor();
+    await assertFocused(field);
+    await page.keyboard.press('Tab');
+    const clear = page.getByRole('button', { name: 'Clear search', exact: true });
+    await assertFocused(clear);
+    await page.keyboard.press('Escape');
+    await assertFocused(field);
+    assert.equal(await field.inputValue(), '', 'Escape on Clear search empties the query');
+    await page.getByRole('status').filter({ hasText: /^Found 2 of 2$/ }).waitFor();
+    await page.keyboard.press('Escape');
+    await field.waitFor({ state: 'hidden' });
+    await assertFocused(searchLauncher(page));
+    await activeFilter.waitFor();
+    await sorted.waitFor();
+    await rows(page).first().getByText('Alpha search task', { exact: true }).waitFor();
+    await rows(page).last().getByText('Zulu search task', { exact: true }).waitFor();
+    assert.equal(await rows(page).count(), 2, 'clearing search retains both filtered tasks and their sort order');
+  });
+});
+
+test('AC4: resizing desktop Filter with a focused Modes option closes the popup and focuses Filter', async () => {
+  await withPage(async (page) => {
+    await addTask(page, 'Desktop filter task');
+    const filter = filterLauncher(page);
+    await filter.click();
+    const sheet = page.getByRole('region', { name: 'Task filters', exact: true });
+    await sheet.getByRole('button', { name: /^Modes:/ }).click();
+    const option = page.getByRole('menuitemcheckbox', { name: 'Deadline', exact: true });
+    await option.waitFor();
+    await option.focus();
+    await assertFocused(option);
+    await page.setViewportSize({ width: 640, height: 844 });
+    await option.waitFor({ state: 'hidden' });
+    await sheet.waitFor({ state: 'hidden' });
+    await assertFocused(filterLauncher(page));
+  }, { width: 641 });
+});
+
+test('AC5: focused visible-selection control survives both breakpoint transitions', async () => {
+  await withPage(async (page) => {
+    await addTask(page, 'Selection resize task');
+    await moreLauncher(page).click();
+    await page.getByRole('dialog', { name: 'More', exact: true }).getByRole('button', { name: 'Select tasks', exact: true }).click();
+    const selection = page.getByRole('group', { name: 'Selected task actions', exact: true });
+    const selectVisible = selection.getByRole('button', { name: 'Select visible tasks', exact: true });
+    await selectVisible.waitFor();
+    assert.equal(await selectVisible.isEnabled(), true);
+    await selectVisible.focus();
+    await assertFocused(selectVisible);
+    for (const width of [641, 640]) {
+      await page.setViewportSize({ width, height: 844 });
+      await selectVisible.waitFor();
+      assert.equal(await selectVisible.isEnabled(), true);
+      await assertFocused(selectVisible);
+    }
+  }, { width: 640 });
 });

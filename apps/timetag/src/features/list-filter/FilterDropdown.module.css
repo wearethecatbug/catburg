@@ -663,3 +663,37 @@
   }
 
 }
+.filterTrigger[data-compact] .count[data-empty] { display: none; }
+
+.compactCaption {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1875rem;
+}
+
+.filterTrigger[data-compact] .count {
+  min-width: 1rem;
+  padding-inline: 0.1875rem;
+}
+
+.panel[data-compact] {
+  display: grid;
+  max-height: calc(var(--tt-usable-viewport-height, 100dvh) - env(safe-area-inset-bottom) - 0.75rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  border-radius: inherit;
+  scroll-padding-block-end: 5.25rem;
+}
+
+.panel[data-compact] .footer {
+  position: sticky;
+  z-index: 1;
+  bottom: -1rem;
+  background: inherit;
+}
+
+.panel[data-compact] .closeButton,
+.panel[data-compact] .extraDisclosure {
+  min-height: 2.75rem;
+}
