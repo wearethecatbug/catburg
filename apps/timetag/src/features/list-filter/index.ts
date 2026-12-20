@@ -1,2 +1,2 @@
-export { FilterDropdown, InlineFilterPanel } from './FilterDropdown';
+export { FilterDropdown, InlineFilterPanel, useActiveFilterCount } from './FilterDropdown';
 

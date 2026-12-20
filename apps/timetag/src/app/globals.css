@@ -93,6 +93,7 @@ body {
 
 .timetag-shell[data-feedback-active] { --tt-feedback-track: fit-content(var(--tt-feedback-reserve-effective)); }
 .timetag-shell[data-settings-open] { grid-template-rows: minmax(0, 1fr) var(--tt-feedback-track); }
+.timetag-shell[data-mobile-dock] { grid-template-rows: auto minmax(0, 1fr) var(--tt-feedback-track) auto; }
 .timetag-shell[data-settings-open] .timetag-header { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
 .timetag-account-modal-host { display: contents; }
 

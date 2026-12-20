@@ -13,6 +13,7 @@ interface SortDropdownProps {
   onOrderEditingChange?: (editing: boolean, restoreFocus?: boolean) => void;
   editDisabled?: boolean;
   triggerRef?: React.RefObject<HTMLButtonElement | null>;
+  compact?: boolean;
 }
 
 function SortGlyph() {
@@ -23,7 +24,7 @@ function SortGlyph() {
   );
 }
 
-export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, editDisabled = false, triggerRef: externalTriggerRef }: SortDropdownProps) {
+export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, editDisabled = false, triggerRef: externalTriggerRef, compact = false }: SortDropdownProps) {
   const { state, setSort } = useTasks();
   const { t } = useTranslation();
   const [sortOpen, setSortOpen] = useState(false);
@@ -66,6 +67,8 @@ export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, edi
 
   const currentOption = sortOptions.find((option) => option.field === state.sort.field) ?? sortOptions[0];
   const currentLabel = currentOption.labels[state.sort.direction];
+  const dockLabel = compact ? t(`mobileDock.sort.${currentOption.field}.${state.sort.direction}`) : currentLabel;
+  const triggerLabel = `${t('toolbar.sort')}: ${currentLabel}${compact && !currentLabel.includes(dockLabel) ? `, ${dockLabel}` : ''}`;
 
   return (
     <>
@@ -74,16 +77,16 @@ export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, edi
         <span className={`${styles.trigger} timetag-task-toolbar-control`} data-active={isOrderEditing || undefined}>
           <SortGlyph />
           <span className={styles.sortLabel}>{t('toolbar.sort')}</span>
-          <span className={styles.currentLabel}>{currentLabel}</span>
-          <ChevronDownIcon size="xs" aria-hidden />
+          <span className={styles.currentLabel}>{dockLabel}</span>
+          {!compact && <ChevronDownIcon size="xs" aria-hidden />}
         </span>
       }
       align="left"
-      className={styles.dropdown}
+      className={compact ? `${styles.dropdown} ${styles.compact}` : styles.dropdown}
       menuClassName={styles.menu}
       triggerRef={triggerRef}
-      triggerAriaLabel={`${t('toolbar.sort')}: ${currentLabel}`}
-      triggerDescribedBy={sortOpen ? undefined : 'timetag-sort-current'}
+      triggerAriaLabel={triggerLabel}
+      triggerDescribedBy={compact || sortOpen ? undefined : 'timetag-sort-current'}
       isOpen={sortOpen}
       onOpen={() => setSortOpen(true)}
       onClose={() => setSortOpen(false)}
@@ -120,9 +123,11 @@ export function SortDropdown({ isOrderEditing = false, onOrderEditingChange, edi
         {isOrderEditing ? t('plannerText.finishEditingOrder') : t('plannerText.editOrder')}
       </button>
       </Dropdown>
-      <Tooltip anchorRef={triggerRef} id="timetag-sort-current" placement="bottom" disabled={sortOpen}>
-        {currentLabel}
-      </Tooltip>
+      {!compact && (
+        <Tooltip anchorRef={triggerRef} id="timetag-sort-current" placement="bottom" disabled={sortOpen}>
+          {currentLabel}
+        </Tooltip>
+      )}
     </>
   );
 }

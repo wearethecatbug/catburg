@@ -23,6 +23,7 @@ interface TaskListProps {
   onEditReminder: (id: string, trigger: HTMLButtonElement | null, reminder?: ReminderRecord) => void;
   animationsEnabled: boolean;
   isSelecting: boolean;
+  compact?: boolean;
   isOrderEditing: boolean;
   onOrderEditingChange: (editing: boolean, restoreFocus?: boolean) => void;
   reminderEditor?: { taskId: string; content: React.ReactNode } | null;
@@ -39,7 +40,7 @@ interface DeadlineEditingSession {
   returnFocusTarget: HTMLButtonElement | null;
 }
 
-export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, animationsEnabled, isSelecting, isOrderEditing, onOrderEditingChange, reminderEditor = null }: TaskListProps) {
+export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, animationsEnabled, isSelecting, compact = false, isOrderEditing, onOrderEditingChange, reminderEditor = null }: TaskListProps) {
   const { t } = useTranslation();
   const {
     filteredTasks,
@@ -342,7 +343,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
             onClick={handleClearSearchAndFilters}
             className="mt-4 rounded-lg px-3 py-2 text-sm font-medium text-blue-600 hover:bg-blue-50"
           >
-            {t('plannerText.clearFilters')}
+            {t(compact ? 'mobileDock.clearRestrictions' : 'plannerText.clearFilters')}
           </button>
         )}
       </div>,

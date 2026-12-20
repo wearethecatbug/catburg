@@ -1,4 +1,5 @@
 import { toolbarResources } from './toolbarResources';
+import { mobileDockResources } from './mobileDockResources';
 import { settingsResources } from './settingsResources';
 import { settingsShellResources } from './settingsShellResources';
 import { plannerResources } from './plannerResources';
@@ -21,6 +22,7 @@ export const resources = {
       "timerButton": {"start": "Start timer", "pause": "Pause timer", "restart": "Restart timer", "overdue": "Overdue"},
       "toast": {"undo": "Undo", "taskDeleted": "Task deleted", "tasksDeleted": "Tasks deleted", "taskDeletedNamed": "“{{title}}” deleted", "taskPinned": "Task pinned", "taskUnpinned": "Task unpinned", "viewCompleted": "View completed tasks", "noLongerCompleted": "This task is no longer in Completed.", "actionCannotUndo": "The task has changed. This action can no longer be undone.", "deletedCannotUndo": "Task deleted. Saved tasks have changed, so this deletion can no longer be undone.", "tasksDeletedCannotUndo": "Tasks deleted. Saved tasks have changed, so this deletion can no longer be undone.", "taskTitle": "“{{title}}”", "taskCount_one": "{{count}} task", "taskCount_other": "{{count}} tasks", "completed": "Completed", "archived": "Archived", "active": "Active", "movedTo": "{{subject}} moved to {{status}}"},
       ...toolbarResources.en,
+      mobileDock: mobileDockResources.en,
       ...settingsResources.en,
       ...settingsShellResources.en,
       ...plannerResources.en,
@@ -56,6 +58,7 @@ export const resources = {
       "timerButton": {"start": "Запустить таймер", "pause": "Приостановить таймер", "restart": "Запустить таймер заново", "overdue": "Срок прошёл"},
       "toast": {"undo": "Отменить действие", "taskDeleted": "Задача удалена", "tasksDeleted": "Задачи удалены", "taskDeletedNamed": "Задача «{{title}}» удалена", "taskPinned": "Задача закреплена", "taskUnpinned": "Задача откреплена", "viewCompleted": "К выполненным", "noLongerCompleted": "Этой задачи больше нет в выполненных.", "actionCannotUndo": "Задача изменилась. Отменить действие уже нельзя.", "deletedCannotUndo": "Задача удалена. Сохранённые задачи изменились, поэтому отмена уже недоступна.", "tasksDeletedCannotUndo": "Задачи удалены. Сохранённые задачи изменились, поэтому отмена уже недоступна.", "taskTitle": "задача «{{title}}»", "taskCount_one": "{{count}} задача", "taskCount_few": "{{count}} задачи", "taskCount_many": "{{count}} задач", "taskCount_other": "{{count}} задачи", "completed": "Выполненные", "archived": "Архив", "active": "Активные", "movedTo": "В разделе «{{status}}» — {{subject}}"},
       ...toolbarResources.ru,
+      mobileDock: mobileDockResources.ru,
       ...settingsResources.ru,
       ...settingsShellResources.ru,
       ...plannerResources.ru,

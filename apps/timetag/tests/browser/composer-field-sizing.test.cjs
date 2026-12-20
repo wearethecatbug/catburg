@@ -102,11 +102,9 @@ test('compact composer keeps readable touch fields, stacks Options, and keeps th
       const options = await openOptions(page);
       const due = options.locator('#task-composer-date-time');
       const workspace = options.getByRole('combobox', { name: 'Workspace', exact: true });
-      const [titleBox, searchBox, searchShellBox, dueBox, workspaceBox] = await Promise.all([metrics(title), metrics(search), metrics(searchShell), metrics(due), metrics(workspace)]);
+      const [titleBox, dueBox, workspaceBox] = await Promise.all([metrics(title), metrics(due), metrics(workspace)]);
 
       assert.deepEqual([titleBox.fontSize, titleBox.height], [16, 44], `task title remains a readable touch input at ${viewport.width}px`);
-      assert.equal(searchBox.fontSize, 16, `Search text remains readable at ${viewport.width}px`);
-      assert.equal(searchShellBox.height, 44, `Search shell remains 44px high at ${viewport.width}px`);
       assert.deepEqual([dueBox.fontSize, dueBox.height], [14, 44], `Due date keeps its compact trigger scale at ${viewport.width}px`);
       assert.deepEqual([workspaceBox.fontSize, workspaceBox.height], [14, 44], `Workspace keeps its compact trigger scale at ${viewport.width}px`);
       fitsViewport(dueBox, viewport, `Due date at ${viewport.width}px`);
@@ -124,6 +122,11 @@ test('compact composer keeps readable touch fields, stacks Options, and keeps th
       await page.keyboard.press('Escape');
       await calendar.waitFor({ state: 'hidden' });
       await page.waitForFunction((element) => document.activeElement === element, await due.elementHandle());
+      await page.getByRole('button', { name: 'Search', exact: true }).click();
+      await search.waitFor();
+      const [searchBox, searchShellBox] = await Promise.all([metrics(search), metrics(searchShell)]);
+      assert.equal(searchBox.fontSize, 16, `Search text remains readable at ${viewport.width}px`);
+      assert.equal(searchShellBox.height, 44, `Search shell remains 44px high at ${viewport.width}px`);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `compact composer has no horizontal page overflow at ${viewport.width}px`);
     }, viewport);
   }
