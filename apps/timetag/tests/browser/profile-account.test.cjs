@@ -1327,39 +1327,46 @@ test('closing during a delayed Profile refresh leaves the next account opening a
   });
 });
 
-test('a stale focus refresh cannot replace a confirmed same-owner profile revision', async () => {
+async function runStaleSameOwnerProfileRevisionTest(refreshScenario) {
   const account = { id: 'same-owner-save', name: 'Same owner', email: 'same-owner@example.test', emailVerified: true };
   const staleProfile = { displayName: 'Before save', avatar: { kind: 'initials' }, revision: 'same-owner-revision-0001' };
   const confirmedProfile = { displayName: 'Confirmed after save', avatar: { kind: 'preset', id: 'star' }, revision: 'same-owner-revision-0002' };
   const draftDisplayName = 'Edited locally';
   let releaseSave;
   let notifySave;
-  let releaseFocusRefresh;
-  let notifyFocusRefresh;
+  let releaseStaleRefresh;
+  let notifyStaleRefreshRequest;
+  let notifyStaleRefresh;
   const saveHeld = new Promise((resolve) => { releaseSave = resolve; });
   const saveStarted = new Promise((resolve) => { notifySave = resolve; });
-  const focusRefreshHeld = new Promise((resolve) => { releaseFocusRefresh = resolve; });
-  const focusRefreshStarted = new Promise((resolve) => { notifyFocusRefresh = resolve; });
+  const staleRefreshHeld = new Promise((resolve) => { releaseStaleRefresh = resolve; });
+  const staleRefreshRequested = new Promise((resolve) => { notifyStaleRefreshRequest = resolve; });
+  const staleRefreshFinished = new Promise((resolve) => { notifyStaleRefresh = resolve; });
 
   await withPage(async ({ page }) => {
     let currentCalls = 0;
-    let focusRequested = false;
+    let saveSucceeded = false;
+    let staleRefreshCalls = 0;
     let confirmedRevisionRead = false;
     await page.route('**/api/account/current', async (route) => {
       currentCalls += 1;
-      if (focusRequested) {
-        focusRequested = false;
-        await focusRefreshHeld;
-        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: staleProfile }) });
-        notifyFocusRefresh();
-        return;
-      }
       if (currentCalls <= 2) {
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: staleProfile }) });
         return;
       }
-      confirmedRevisionRead = true;
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: confirmedProfile }) });
+
+      staleRefreshCalls += 1;
+      const beganWhileSavePending = !saveSucceeded;
+      if (beganWhileSavePending) {
+        notifyStaleRefreshRequest();
+        await staleRefreshHeld;
+      }
+      assert.equal(saveSucceeded, true, 'each current-profile read begun while Save is pending remains held until the successful POST confirms the new revision');
+      const isFocusFollowUp = refreshScenario === 'focus' && !beganWhileSavePending;
+      confirmedRevisionRead ||= isFocusFollowUp;
+      const currentProfile = isFocusFollowUp ? confirmedProfile : staleProfile;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: currentProfile }) });
+      notifyStaleRefresh();
     });
     await page.route('**/api/account/profile', async (route) => {
       assert.equal(await route.request().headerValue('if-match'), staleProfile.revision, 'Save starts from the rendered current revision');
@@ -1367,33 +1374,59 @@ test('a stale focus refresh cannot replace a confirmed same-owner profile revisi
       notifySave();
       await saveHeld;
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: confirmedProfile }) });
+      saveSucceeded = true;
     });
 
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await waitForHeaderHydration(page);
     const profile = await openProfileInSettings(page);
     const accountPanel = profile.locator('#timetag-profile-account-panel');
+    if (refreshScenario === 'Account-menu') {
+      await page.setViewportSize({ width: 420, height: 800 });
+    }
     await accountPanel.getByLabel('Display name', { exact: true }).fill(draftDisplayName);
     await accountPanel.getByRole('button', { name: 'Save', exact: true }).click();
     await saveStarted;
-    focusRequested = true;
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+    let menu;
+    if (refreshScenario === 'focus') {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    } else {
+      const launcher = page.getByRole('banner').getByRole('button', { name: 'Profile', exact: true });
+      await launcher.click();
+      menu = page.getByRole('menu', { name: 'Account', exact: true });
+      await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    }
+    await staleRefreshRequested;
 
     releaseSave();
     await assert.doesNotReject(accountPanel.getByText('Profile saved.', { exact: true }).waitFor());
-    releaseFocusRefresh();
-    await focusRefreshStarted;
+    releaseStaleRefresh();
+    await staleRefreshFinished;
 
-    assert.equal(await accountPanel.getByLabel('Display name', { exact: true }).inputValue(), confirmedProfile.displayName, 'the confirmed server profile, rather than the submitted draft, remains after the stale focus read');
-    assert.equal(await accountPanel.getByText(staleProfile.displayName, { exact: true }).count(), 0, 'the delayed focus read cannot render the prior same-owner profile');
-    await profile.getByRole('button', { name: 'Close settings', exact: true }).click();
-    const launcher = page.getByRole('button', { name: 'Profile', exact: true });
-    await launcher.click();
-    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    assert.ok(staleRefreshCalls >= 1, `${refreshScenario} starts at least one stale current-profile read`);
+    assert.equal(await accountPanel.getByLabel('Display name', { exact: true }).inputValue(), confirmedProfile.displayName, `the confirmed server profile, rather than the submitted draft, remains after the stale ${refreshScenario} read`);
+    assert.equal(await accountPanel.getByText(staleProfile.displayName, { exact: true }).count(), 0, `the delayed ${refreshScenario} read cannot render the prior same-owner profile`);
+    if (refreshScenario === 'focus') {
+      const headerProfile = page.getByRole('banner').getByRole('button', { name: 'Profile', exact: true }).getByRole('img', { name: confirmedProfile.displayName, exact: true });
+      await assert.doesNotReject(headerProfile.waitFor({ state: 'visible' }));
+      assert.equal(await headerProfile.locator('svg').count(), 1, 'the visible header avatar is the confirmed preset mark, not the stale initials');
+      assert.equal(await headerProfile.locator('span[aria-hidden="true"]').count(), 0, 'the visible header avatar no longer renders the stale initials');
+      await profile.getByRole('button', { name: 'Close settings', exact: true }).click();
+      const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+      await launcher.click();
+      menu = page.getByRole('menu', { name: 'Account', exact: true });
+    }
     await assert.doesNotReject(menu.getByText(confirmedProfile.displayName, { exact: true }).waitFor());
-    assert.equal(confirmedRevisionRead, true, 'a post-save authoritative read carries the confirmed server revision into the header');
+    assert.equal(await menu.getByText(staleProfile.displayName, { exact: true }).count(), 0, 'the Account menu shows the POST-confirmed profile after stale current-profile reads');
+    if (refreshScenario === 'focus') {
+      assert.equal(confirmedRevisionRead, true, 'the focus case performs a fresh confirmed current-profile read after Save succeeds');
+    }
   });
-});
+}
+
+test('a stale focus refresh cannot replace a confirmed same-owner profile revision', () => runStaleSameOwnerProfileRevisionTest('focus'));
+test('an Account-menu refresh cannot replace a confirmed same-owner profile revision', () => runStaleSameOwnerProfileRevisionTest('Account-menu'));
 
 test('a same-owner focus refresh during pending Sign out submits once and settles as guest', async () => {
   const account = { id: 'same-owner-logout', name: 'Same owner logout', email: 'same-owner-logout@example.test', emailVerified: true };

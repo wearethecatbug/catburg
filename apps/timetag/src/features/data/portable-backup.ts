@@ -294,13 +294,17 @@ async function settlePendingPortableReplacementUnderLock(): Promise<void> {
 }
 
 function semanticToken(values: PlannerStoredValues): string {
+  // The reference follows the task payload and may rotate during timer
+  // maintenance; it is generation metadata, not a user-visible edit.
+  const semanticValues = { ...values };
+  delete semanticValues[TASK_V2_REFERENCE_KEY];
   const raw = values[TASK_STORAGE_KEY];
   const decoded = raw === null ? null : decodeTaskStorage(raw);
-  if (!decoded) return JSON.stringify(values);
+  if (!decoded) return JSON.stringify(semanticValues);
   // A running timer's clock fields are deterministic maintenance. They are
   // not a user edit and must not starve a confirmation dialog indefinitely.
   const tasks = decoded.tasks.map(({ remainingSec: _remainingSec, lastTimerUpdateAt: _lastTimerUpdateAt, ...task }) => task);
-  return JSON.stringify({ ...values, [TASK_STORAGE_KEY]: { tasks, reminders: decoded.reminders, todos: decoded.todos } });
+  return JSON.stringify({ ...semanticValues, [TASK_STORAGE_KEY]: { tasks, reminders: decoded.reminders, todos: decoded.todos } });
 }
 
 export function captureRestoreExpectation(): RestoreExpectation {

@@ -10,6 +10,7 @@ import type { TodoItem } from '@/domain/todo.types';
 import {
   onPlannerStorageChange,
   getActivePlannerGenerationStrict,
+  readLocalDeletionJournalStrict,
   readPlannerValueStrict,
   writePlannerValuesUnderLock,
 } from '@/features/data/planner-storage';
@@ -350,9 +351,6 @@ function message(kind: TaskPersistenceStatus['kind']): string {
   if (kind === 'conflict') return 'Tasks changed in another tab. Reload to use that version; this tab was not overwritten.';
   return 'Tasks could not be safely saved. Your stored data was left unchanged.';
 }
-function recoveryKey(raw: string, sourceGeneration: string | null): string {
-  return `${TASK_RECOVERY_KEY}-${sourceGeneration ?? 'default'}-${recoveryKeySuffix(raw)}`;
-}
 function recoveryKeySuffix(raw: string): string {
   let hash = 0x811c9dc5;
   for (let index = 0; index < raw.length; index += 1) {
@@ -362,16 +360,68 @@ function recoveryKeySuffix(raw: string): string {
   return `${raw.length}-${(hash >>> 0).toString(16)}`;
 }
 export function legacyRecoveryKey(raw: string): string { return `${TASK_RECOVERY_KEY}-${recoveryKeySuffix(raw)}`; }
+
+function preservedRecoveryKey(raw: string, sourceGeneration: string | null): string {
+  // Retain the legacy cleanup shape while binding non-default generations into
+  // the digest. The stored payload itself remains the original raw value.
+  return sourceGeneration === null ? legacyRecoveryKey(raw) : legacyRecoveryKey(`${sourceGeneration}:${raw}`);
+}
+
 export function preserveTaskRecoveryRawUnderLock(raw: string, expectedGeneration: string | null): boolean {
   try {
     if (getActivePlannerGenerationStrict() !== expectedGeneration) return false;
-    const key = recoveryKey(raw, expectedGeneration);
+    const key = preservedRecoveryKey(raw, expectedGeneration);
+    // A pending delete owns its recorded keys. Never recreate one while its
+    // cleanup may still remove it on a retry.
+    if (readLocalDeletionJournalStrict()?.cleanupKeys.includes(key)) return false;
     const existing = window.localStorage.getItem(key);
     if (existing === raw) return true;
     if (existing !== null) return false;
     window.localStorage.setItem(key, raw);
-    return window.localStorage.getItem(key) === raw;
+    return getActivePlannerGenerationStrict() === expectedGeneration && window.localStorage.getItem(key) === raw;
   } catch { return false; }
+}
+
+interface V2RecoveryMarker {
+  version: 1;
+  next: string;
+  fallback: string | null;
+  /** Whether the fallback key already existed before this publication. */
+  fallbackWasPresent: boolean;
+}
+
+function recoveryRawAtKey(key: string | null): string | null {
+  if (key === null || !new RegExp(`^${TASK_RECOVERY_KEY}-\\d+-[0-9a-f]+$`).test(key)) return null;
+  const raw = window.localStorage.getItem(key);
+  let parsed: unknown;
+  try { parsed = raw === null ? null : JSON.parse(raw); } catch { return null; }
+  return raw !== null && isRecord(parsed) && parsed.formatVersion === 2 && decodeTaskStorage(raw) && legacyRecoveryKey(raw) === key ? raw : null;
+}
+
+function rawFormatVersion(raw: string | null): number | undefined {
+  if (raw === null) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isRecord(parsed) && typeof parsed.formatVersion === 'number' ? parsed.formatVersion : undefined;
+  }
+  catch { return undefined; }
+}
+
+function v2RecoveryMarker(nextRaw: string, currentRaw: string | null, currentVersion: number | undefined): string {
+  const fallback = currentRaw !== null && currentVersion === 2 ? legacyRecoveryKey(currentRaw) : null;
+  const marker: V2RecoveryMarker = {
+    version: 1,
+    next: legacyRecoveryKey(nextRaw),
+    fallback,
+    fallbackWasPresent: fallback !== null && window.localStorage.getItem(fallback) !== null,
+  };
+  return JSON.stringify(marker);
+}
+
+function isV2RecoveryMarker(value: unknown): value is V2RecoveryMarker {
+  return isRecord(value) && value.version === 1 && typeof value.next === 'string' &&
+    (typeof value.fallback === 'string' || value.fallback === null) &&
+    typeof value.fallbackWasPresent === 'boolean';
 }
 
 function readV2RecoveryReference(generation: string | null): string | null {
@@ -379,13 +429,31 @@ function readV2RecoveryReference(generation: string | null): string | null {
     throw new Error('Planner data changed while reading the v2 recovery reference.');
   const rawReference = readPlannerValueStrict(TASK_V2_REFERENCE_KEY);
   if (rawReference === null) return null;
-  if (!new RegExp(`^${TASK_RECOVERY_KEY}-\\d+-[0-9a-f]+$`).test(rawReference)) return null;
-  const raw = window.localStorage.getItem(rawReference);
-  let parsed: unknown;
-  try { parsed = raw === null ? null : JSON.parse(raw); } catch { return null; }
+  // Historical releases stored the raw recovery key directly. Keep that
+  // portable-restore form readable, but new writes use the bounded marker.
+  const historical = recoveryRawAtKey(rawReference);
+  if (historical !== null) {
+    if (getActivePlannerGenerationStrict() !== generation)
+      throw new Error('Planner data changed while reading the v2 recovery reference.');
+    return historical;
+  }
+  let marker: unknown;
+  try { marker = JSON.parse(rawReference); } catch { return null; }
+  if (!isV2RecoveryMarker(marker)) return null;
+  const fallback = recoveryRawAtKey(marker.fallback);
+  const next = recoveryRawAtKey(marker.next);
+  // If the prior v2 copy appeared after this marker, a legacy peer displaced
+  // it before the proposed next value became active. Prefer that predecessor
+  // over an older, already-present next key (for example, after undo).
+  // If both keys predate the marker, localStorage has no ordering signal; the
+  // proposed next remains the conservative choice rather than auto-restoring
+  // an already-stale predecessor.
+  const raw = fallback !== null && (!marker.fallbackWasPresent || next === null)
+    ? fallback
+    : next;
   if (getActivePlannerGenerationStrict() !== generation)
     throw new Error('Planner data changed while reading the v2 recovery reference.');
-  return raw !== null && isRecord(parsed) && parsed.formatVersion === 2 && decodeTaskStorage(raw) && legacyRecoveryKey(raw) === rawReference ? raw : null;
+  return raw;
 }
 function normalizeLegacyRunningTasks(tasks: Task[], nowIso: string): { tasks: Task[]; changed: boolean } {
   let changed = false;
@@ -525,17 +593,21 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
             }
             if (queuedGeneration !== generationRef.current) return;
             const nextRaw = JSON.stringify(latestDesired);
-            const reference = legacyRecoveryKey(nextRaw);
             // Never replace a readable pre-v2 payload until its exact bytes are
             // durably recoverable under the same generation and lock.
+            const currentVersion = rawFormatVersion(currentRaw);
             if (currentRaw !== null) {
-              const currentVersion = (() => { try { const value: unknown = JSON.parse(currentRaw); return isRecord(value) ? value.formatVersion : undefined; } catch { return undefined; } })();
               if (currentVersion !== 2 && !preserveRawUnderLock(currentRaw, queuedPlannerGeneration)) {
                 fail({ kind: 'unsaved', reason: 'recovery', message: message('unsaved') });
                 return;
               }
             }
-            writePlannerValuesUnderLock({ [TASK_STORAGE_KEY]: nextRaw, [TASK_V2_REFERENCE_KEY]: reference });
+            const reference = v2RecoveryMarker(nextRaw, currentRaw, currentVersion);
+            if (getActivePlannerGenerationStrict() !== queuedPlannerGeneration || readPlannerValueStrict(TASK_STORAGE_KEY) !== currentRaw) {
+              fail({ kind: 'conflict', message: message('conflict'), localTasks: projectTaskReminders(desiredRef.current.tasks, desiredRef.current.reminders), externalTasks: [] });
+              return;
+            }
+            writePlannerValuesUnderLock({ [TASK_V2_REFERENCE_KEY]: reference, [TASK_STORAGE_KEY]: nextRaw });
             rawRef.current = nextRaw;
             confirmedTasksRef.current = latestDesired;
             migrationRef.current = false;
@@ -621,7 +693,7 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
           generationRef.current !== readStateGeneration ||
           getActivePlannerGenerationStrict() !== plannerGeneration ||
           readPlannerValueStrict(TASK_STORAGE_KEY) !== raw ||
-          readPlannerValueStrict(TASK_V2_REFERENCE_KEY) !== legacyRecoveryKey(displacedV2) ||
+          readV2RecoveryReference(plannerGeneration) !== displacedV2 ||
           window.localStorage.getItem(legacyRecoveryKey(displacedV2)) !== displacedV2
         ) {
           void readLive(source);
@@ -819,14 +891,18 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
           return;
         }
         if (expectedReplacementRaw !== null &&
-          (readPlannerValueStrict(TASK_V2_REFERENCE_KEY) !== legacyRecoveryKey(replacementRaw) ||
+          (readV2RecoveryReference(recoveryPlannerGeneration) !== replacementRaw ||
             window.localStorage.getItem(legacyRecoveryKey(replacementRaw)) !== replacementRaw)) {
           fail({ kind: 'conflict', message: message('conflict'), localTasks: projectTaskReminders(desiredRef.current.tasks ?? [], desiredRef.current.reminders ?? []), externalTasks: replacement.tasks });
           return;
         }
+        if (getActivePlannerGenerationStrict() !== recoveryPlannerGeneration || readPlannerValueStrict(TASK_STORAGE_KEY) !== expectedRaw) {
+          fail({ kind: 'conflict', message: message('conflict'), localTasks: projectTaskReminders(desiredRef.current.tasks ?? [], desiredRef.current.reminders ?? []), externalTasks: replacement.tasks });
+          return;
+        }
         writePlannerValuesUnderLock({
+          [TASK_V2_REFERENCE_KEY]: v2RecoveryMarker(replacementRaw, currentRaw, rawFormatVersion(currentRaw)),
           [TASK_STORAGE_KEY]: replacementRaw,
-          [TASK_V2_REFERENCE_KEY]: legacyRecoveryKey(replacementRaw),
         });
         publishExternal(replacement.tasks, replacement.reminders, replacement.todos, replacementRaw, false);
         migrationRef.current = false;

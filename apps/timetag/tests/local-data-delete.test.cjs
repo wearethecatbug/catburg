@@ -20,6 +20,7 @@ const {
 const ACTIVE = 'timetag-planner-active-generation';
 const DELETION_JOURNAL = 'timetag-planner-local-deletion';
 const TASKS = 'timetag-tasks';
+const TASK_V2_REFERENCE = 'timetag-tasks-v2-recovery-reference';
 const WORKSPACES = 'timetag-workspaces';
 const WEEK_START_STORAGE_KEY = 'timetag-week-start';
 const NEW_TASK_DEFAULT_MODE_STORAGE_KEY = 'timetag-new-task-default-mode';
@@ -194,7 +195,7 @@ test('deletion counts the whole active snapshot and removes only owned local pay
   } finally { platform.restore(); }
 });
 
-test('a timer tick keeps confirmation valid, but same-count peer content changes conflict without deleting', async () => {
+test('a timer tick and its derived recovery reference keep confirmation valid, but same-count peer content changes conflict without deleting', async () => {
   const platform = installPlatform(fixtureEntries());
   try {
     const confirmation = await captureLocalDeletionConfirmation();
@@ -202,7 +203,8 @@ test('a timer tick keeps confirmation valid, but same-count peer content changes
     raw.tasks[0].remainingSec = 599;
     raw.tasks[0].lastTimerUpdateAt = '2026-12-09T12:00:01.000Z';
     platform.storage.setItem(scoped('old-generation', TASKS), JSON.stringify(raw));
-    assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'deleted' }, 'clock-only maintenance does not starve confirmation');
+    platform.storage.setItem(scoped('old-generation', TASK_V2_REFERENCE), 'timetag-tasks-recovery-1700000000001-cafebabe');
+    assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'deleted' }, 'timer maintenance and its derived recovery reference do not starve confirmation');
   } finally { platform.restore(); }
 
   const peer = installPlatform(fixtureEntries());

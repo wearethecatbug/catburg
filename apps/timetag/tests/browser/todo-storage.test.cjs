@@ -87,8 +87,8 @@ async function withPlanner(run, initialStorage = {}, configureFirstPage) {
   }
 }
 
-function recoveryKeys(snapshot, sourceGeneration = 'default') {
-  return Object.keys(snapshot).filter((key) => key.startsWith(`timetag-tasks-recovery-${sourceGeneration}-`));
+function recoveryKeys(snapshot) {
+  return Object.keys(snapshot).filter((key) => /^timetag-tasks-recovery-\d+-[0-9a-f]+$/.test(key));
 }
 
 async function storageSnapshot(page) {
@@ -133,7 +133,7 @@ async function openTodo(page) {
   assert.equal(await todo.getAttribute('aria-current'), 'page', 'TODO is the active section before checking checklist content');
 }
 
-test('a valid v1 snapshot is copied byte-for-byte to the default-generation recovery key before the first v2 commit', async () => {
+test('a valid v1 snapshot is copied byte-for-byte to an old-client-owned recovery key before the first v2 commit', async () => {
   const legacyRaw = JSON.stringify(v1());
   await withPlanner(async ({ first }) => {
     await first.getByText(V1_TASK.title, { exact: true }).waitFor({ state: 'visible' });
@@ -141,11 +141,11 @@ test('a valid v1 snapshot is copied byte-for-byte to the default-generation reco
 
     const after = await storageSnapshot(first);
     const recovery = recoveryKeys(after);
-    assert.ok(recovery.length > 0, 'the v1 source has a default-generation recovery key');
+    assert.ok(recovery.length > 0, 'the v1 source has a recovery key an old client can clean up');
     assert.ok(recovery.some((key) => after[key] === legacyRaw), 'the recovery key retains the exact valid v1 bytes');
 
     const writes = await storageWrites(first);
-    const recoveryWrite = writes.findIndex(([key, value]) => key.startsWith('timetag-tasks-recovery-default-') && value === legacyRaw);
+    const recoveryWrite = writes.findIndex(([key, value]) => /^timetag-tasks-recovery-\d+-[0-9a-f]+$/.test(key) && value === legacyRaw);
     const firstV2Commit = writes.findIndex(([key, value]) => {
       if (key !== STORAGE_KEY) return false;
       try { return JSON.parse(value).formatVersion === 2; } catch { return false; }
@@ -154,6 +154,31 @@ test('a valid v1 snapshot is copied byte-for-byte to the default-generation reco
     assert.ok(firstV2Commit >= 0, 'the browser observed a v2 task commit');
     assert.ok(recoveryWrite < firstV2Commit, 'recovery is durable before the first v2 task commit');
   }, { [STORAGE_KEY]: legacyRaw });
+});
+
+test('identical v1 bytes from separate source generations receive distinct old-client-owned recovery keys', async () => {
+  const legacyRaw = JSON.stringify(v1());
+  async function migrateAndFindRecovery(initialStorage, title) {
+    let key;
+    await withPlanner(async ({ first }) => {
+      await first.getByText(V1_TASK.title, { exact: true }).waitFor({ state: 'visible' });
+      await createTask(first, title);
+      const snapshot = await storageSnapshot(first);
+      key = recoveryKeys(snapshot).find((candidate) => snapshot[candidate] === legacyRaw);
+    }, initialStorage);
+    return key;
+  }
+
+  const defaultRecovery = await migrateAndFindRecovery({ [STORAGE_KEY]: legacyRaw }, 'Migrate default source');
+  const alternateGeneration = 'independent-v1-source';
+  const alternateRecovery = await migrateAndFindRecovery({
+    'timetag-planner-active-generation': alternateGeneration,
+    [`timetag-planner:${alternateGeneration}:${STORAGE_KEY}`]: legacyRaw,
+  }, 'Migrate independent source');
+
+  assert.match(defaultRecovery ?? '', /^timetag-tasks-recovery-\d+-[0-9a-f]+$/, 'the default source copy remains eligible for historical cleanup');
+  assert.match(alternateRecovery ?? '', /^timetag-tasks-recovery-\d+-[0-9a-f]+$/, 'the independent source copy remains eligible for historical cleanup');
+  assert.notEqual(alternateRecovery, defaultRecovery, 'the recovery-key binding distinguishes identical bytes from different active generations');
 });
 
 test('malformed task storage remains byte-for-byte intact and offers the user recovery', async () => {
@@ -264,7 +289,7 @@ test('a normalization drain racing a legacy peer retains the confirmed TODO inst
         let recoveryRaw = null;
         for (let index = 0; index < localStorage.length; index += 1) {
           const key = localStorage.key(index);
-          if (key?.startsWith('timetag-tasks-recovery-default-') && localStorage.getItem(key) === expectedRaw) {
+          if (key && /^timetag-tasks-recovery-(?:[a-z0-9-]+-)?\d+-[0-9a-f]+$/.test(key) && localStorage.getItem(key) === expectedRaw) {
             recoveryRaw = localStorage.getItem(key);
             break;
           }
@@ -288,30 +313,54 @@ test('a normalization drain racing a legacy peer retains the confirmed TODO inst
   });
 });
 
-test('a legacy unscoped v2 recovery is offered explicitly and restores its exact TODO snapshot without reseeding', async () => {
+test('an old tab interrupted after a real v2 active write recovers that exact latest snapshot instead of its stale earlier reference', async () => {
   const legacyRaw = JSON.stringify(v1());
   await withPlanner(async ({ first, newPage }) => {
     await openTodo(first);
     const input = first.getByRole('textbox', { name: 'Add to-do', exact: true });
-    await input.fill('Written by the v2 client');
+    await input.fill('Earlier v2 target');
     await input.press('Enter');
-    await first.getByRole('button', { name: 'Written by the v2 client', exact: true }).waitFor({ state: 'visible' });
+    await first.getByRole('button', { name: 'Earlier v2 target', exact: true }).waitFor({ state: 'visible' });
     await first.waitForFunction((key) => {
       try {
         const value = JSON.parse(localStorage.getItem(key));
-        return value.formatVersion === 2 && value.todos.some((todo) => todo.title === 'Written by the v2 client');
+        return value.formatVersion === 2 && value.todos.some((todo) => todo.title === 'Earlier v2 target');
       } catch {
         return false;
       }
     }, STORAGE_KEY);
-    const v2Raw = await first.evaluate((key) => localStorage.getItem(key), STORAGE_KEY);
+    await first.evaluate((key) => {
+      const original = Storage.prototype.setItem;
+      let armed = true;
+      Storage.prototype.setItem = function captureActiveWrite(candidate, value) {
+        let parsed;
+        try { parsed = candidate === key ? JSON.parse(value) : null; } catch { parsed = null; }
+        if (!armed || candidate !== key || parsed?.formatVersion !== 2) return original.call(this, candidate, value);
+        window.__timetagInterruptedWrite = { before: Object.fromEntries(Object.keys(localStorage).map((name) => [name, localStorage.getItem(name)])) };
+        const result = original.call(this, candidate, value);
+        window.__timetagInterruptedWrite.after = Object.fromEntries(Object.keys(localStorage).map((name) => [name, localStorage.getItem(name)]));
+        armed = false;
+        Storage.prototype.setItem = original;
+        return result;
+      };
+    }, STORAGE_KEY);
+    await input.fill('Latest interrupted v2 target');
+    await input.press('Enter');
+    await first.getByRole('button', { name: 'Latest interrupted v2 target', exact: true }).waitFor({ state: 'visible' });
+    await first.waitForFunction(() => Boolean(window.__timetagInterruptedWrite?.after));
+    const interrupted = await first.evaluate(() => window.__timetagInterruptedWrite);
+    const latestV2Raw = interrupted.after[STORAGE_KEY];
+    assert.notEqual(interrupted.before[STORAGE_KEY], latestV2Raw, 'the observer captured the real active v2 write boundary');
 
-    // The old page protected v2 under its unscoped recovery key, then made a
-    // v1 snapshot active. No current persistence code participates here.
-    await first.evaluate(([activeKey, recoveryKey, preserved, replacement]) => {
-      localStorage.setItem(recoveryKey, preserved);
+    // Replay only the state captured at the real active-write cut. The old
+    // client preserves its active raw bytes, then publishes its v1 view.
+    await first.evaluate(({ snapshot, activeKey, recoveryKey, replacement }) => {
+      localStorage.clear();
+      Object.entries(snapshot).forEach(([key, value]) => localStorage.setItem(key, value));
+      const active = localStorage.getItem(activeKey);
+      localStorage.setItem(recoveryKey, active);
       localStorage.setItem(activeKey, replacement);
-    }, [STORAGE_KEY, legacyUnscopedV2RecoveryKey(v2Raw), v2Raw, legacyRaw]);
+    }, { snapshot: interrupted.after, activeKey: STORAGE_KEY, recoveryKey: legacyUnscopedV2RecoveryKey(latestV2Raw), replacement: legacyRaw });
     await first.close();
 
     const restarted = await newPage();
@@ -322,11 +371,68 @@ test('a legacy unscoped v2 recovery is offered explicitly and restores its exact
 
     await restarted.getByRole('button', { name: 'Recover storage', exact: true }).click();
     await openTodo(restarted);
-    await restarted.getByRole('button', { name: 'Written by the v2 client', exact: true }).waitFor({ state: 'visible' });
-    assert.equal(await restarted.evaluate((key) => localStorage.getItem(key), STORAGE_KEY), v2Raw, 'Recover restores the exact validated v2 snapshot rather than a reconstructed merge');
+    await restarted.getByRole('button', { name: 'Latest interrupted v2 target', exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await restarted.evaluate((key) => localStorage.getItem(key), STORAGE_KEY), latestV2Raw, 'Recover restores the exact latest v2 snapshot rather than the stale reference or a reconstructed merge');
     const after = await storageSnapshot(restarted);
-    assert.ok(recoveryKeys(after).some((key) => after[key] === legacyRaw), 'the displaced v1 bytes become recoverable after the explicit choice');
+    const migrationCopies = recoveryKeys(after);
+    assert.ok(migrationCopies.length > 0 && migrationCopies.every((key) => /^timetag-tasks-recovery-\d+-[0-9a-f]+$/.test(key)), 'all migration raw copies use the historical unscoped recovery-key ownership pattern');
+    assert.ok(Object.values(after).includes(legacyRaw), 'the explicit recovery retains the displaced legacy v1 bytes for the old client to clean up');
     assert.equal(await restarted.getByRole('button', { name: 'Recover storage', exact: true }).count(), 0, 'the resolved old-tab recovery is not offered again as stale work');
+    await restarted.evaluate(() => {
+      for (const key of Object.keys(localStorage)) {
+        if (key === 'timetag-tasks' || /^timetag-tasks-recovery-\d+-[0-9a-f]+$/.test(key)) localStorage.removeItem(key);
+      }
+    });
+    const afterOldDelete = await storageSnapshot(restarted);
+    assert.equal(Object.keys(afterOldDelete).filter((key) => key.startsWith('timetag-tasks-recovery-')).length, 0, 'the historical old-client Delete cleanup leaves no recovery-prefixed keys');
+    assert.equal(Object.values(afterOldDelete).filter((value) => value === legacyRaw || value === latestV2Raw).length, 0, 'the historical old-client Delete cleanup owns every raw v1 and v2 migration copy');
+  });
+});
+
+test('an old tab interrupted before a real v2 active write preserves the prior v2 and never selects the uncommitted update', async () => {
+  const legacyRaw = JSON.stringify(v1());
+  await withPlanner(async ({ first, newPage }) => {
+    await openTodo(first);
+    await first.getByRole('textbox', { name: 'Add to-do', exact: true }).fill('Earlier v2 target');
+    await first.getByRole('textbox', { name: 'Add to-do', exact: true }).press('Enter');
+    await first.getByRole('button', { name: 'Earlier v2 target', exact: true }).waitFor({ state: 'visible' });
+    await first.evaluate((key) => {
+      const original = Storage.prototype.setItem;
+      let armed = true;
+      Storage.prototype.setItem = function captureBeforeActiveWrite(candidate, value) {
+        let parsed;
+        try { parsed = candidate === key ? JSON.parse(value) : null; } catch { parsed = null; }
+        if (armed && candidate === key && parsed?.formatVersion === 2) {
+          window.__timetagInterruptedWrite = { before: Object.fromEntries(Object.keys(localStorage).map((name) => [name, localStorage.getItem(name)])) };
+          armed = false;
+          Storage.prototype.setItem = original;
+        }
+        return original.call(this, candidate, value);
+      };
+    }, STORAGE_KEY);
+    await first.getByRole('textbox', { name: 'Add to-do', exact: true }).fill('Uncommitted latest target');
+    await first.getByRole('textbox', { name: 'Add to-do', exact: true }).press('Enter');
+    await first.waitForFunction(() => Boolean(window.__timetagInterruptedWrite?.before));
+    const before = await first.evaluate(() => window.__timetagInterruptedWrite.before);
+    const priorV2Raw = before[STORAGE_KEY];
+    await first.evaluate(({ snapshot, activeKey, recoveryKey, replacement }) => {
+      localStorage.clear();
+      Object.entries(snapshot).forEach(([key, value]) => localStorage.setItem(key, value));
+      const active = localStorage.getItem(activeKey);
+      localStorage.setItem(recoveryKey, active);
+      localStorage.setItem(activeKey, replacement);
+    }, { snapshot: before, activeKey: STORAGE_KEY, recoveryKey: legacyUnscopedV2RecoveryKey(priorV2Raw), replacement: legacyRaw });
+    await first.close();
+
+    const restarted = await newPage();
+    await restarted.goto(baseUrl, { waitUntil: 'networkidle' });
+    await openTodo(restarted);
+    await expectRecoveryMessage(restarted);
+    await restarted.getByRole('button', { name: 'Recover storage', exact: true }).click();
+    await openTodo(restarted);
+    await restarted.getByRole('button', { name: 'Earlier v2 target', exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await restarted.evaluate((key) => localStorage.getItem(key), STORAGE_KEY), priorV2Raw, 'before the real active write commits, recovery retains the prior v2 bytes');
+    assert.equal(await restarted.getByRole('button', { name: 'Uncommitted latest target', exact: true }).count(), 0, 'the uncommitted active-write target is never selected');
   });
 });
 

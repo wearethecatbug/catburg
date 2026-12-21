@@ -12,12 +12,12 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.pat
 const copy = {
   en: {
     nav: 'Planner sections', tasks: 'Tasks', reminders: 'Reminders', todo: 'TODO', add: 'Add to-do', submit: 'Add', blank: 'Enter a to-do before adding it.',
-    completed: /^Completed · \d+$/, empty: 'No to-dos yet', allDone: 'Everything is completed', undo: 'Undo', save: 'Save', rename: 'Rename', remove: 'Delete', restore: 'Restore',
+    completed: /^Completed · \d+$/, empty: 'No to-dos yet', allDone: 'Everything is completed', undo: 'Undo', save: 'Save', cancel: 'Cancel', rename: 'Rename', remove: 'Delete', restore: 'Restore',
     completedList: 'Completed to-dos', openList: 'Open to-dos',
   },
   ru: {
     nav: 'Разделы планировщика', tasks: 'Задачи', reminders: 'Напоминания', todo: 'TODO', add: 'Добавить дело', submit: 'Добавить', blank: 'Введите дело перед добавлением.',
-    completed: /^Готово · \d+$/, empty: 'Дел пока нет', allDone: 'Всё выполнено', undo: 'Отменить', save: 'Сохранить', rename: 'Переименовать', remove: 'Удалить', restore: 'Вернуть',
+    completed: /^Готово · \d+$/, empty: 'Дел пока нет', allDone: 'Всё выполнено', undo: 'Отменить', save: 'Сохранить', cancel: 'Отмена', rename: 'Переименовать', remove: 'Удалить', restore: 'Вернуть',
     completedList: 'Выполненные дела', openList: 'Открытые дела',
   },
 };
@@ -286,7 +286,7 @@ test('TODO keeps the last open and completed action menus fully reachable on a s
   }, { width: 320, todos: seed });
 });
 
-test('a stale TODO rename retains the draft, reports a conflict, and cannot overwrite a newer peer value', async () => {
+test('a stale TODO rename retains the draft, tells the user to copy, cancel, and reopen, and cannot overwrite a newer peer value', async () => {
   const text = copy.en;
   const originalTitle = 'Original checklist item';
   const peerTitle = 'Peer rename wins';
@@ -325,12 +325,17 @@ test('a stale TODO rename retains the draft, reports a conflict, and cannot over
     await editor.getByRole('button', { name: text.save, exact: true }).click();
     const conflict = editor.getByRole('alert');
     await conflict.waitFor();
-    assert.equal(await conflict.textContent(), 'This to-do changed elsewhere. Keep your draft and try again.', 'the stale rename explains that the newer peer value was retained');
+    assert.equal(await conflict.textContent(), 'This to-do changed elsewhere. Copy your draft first, then cancel and reopen it to see the latest version.', 'the stale rename gives an accurate non-destructive resolution path');
     assert.equal(await liveRename.inputValue(), retainedDraft, 'the rejected rename preserves the user draft for resolution');
     const persisted = await page.evaluate(() => {
       const generation = localStorage.getItem('timetag-planner-active-generation');
       return JSON.parse(localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks'));
     });
     assert.equal(persisted.todos.find((todo) => todo.title === peerTitle)?.title, peerTitle, 'the stale submission cannot overwrite the newer peer rename');
+    await editor.getByRole('button', { name: text.cancel, exact: true }).click();
+    await page.getByRole('button', { name: peerTitle, exact: true }).click();
+    const reopened = page.getByRole('textbox', { name: `Rename ${peerTitle}`, exact: true });
+    await reopened.waitFor();
+    assert.equal(await reopened.inputValue(), peerTitle, 'after copying the retained draft and cancelling, reopening reads the peer’s latest title');
   });
 });

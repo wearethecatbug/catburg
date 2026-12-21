@@ -568,9 +568,13 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         const nextAccount = responseBody.account;
         const nextProfile = responseBody.profile;
         profileStateVersionRef.current += 1;
-        setAccountState((current) => current.kind === 'ready' && current.account.id === owner
-          ? { ...current, account: nextAccount, profile: nextProfile }
-          : current);
+        setAccountState((current) => {
+          if (accountOwnerRef.current !== owner) return current;
+          if (current.kind === 'ready' && current.account.id === owner) return { ...current, account: nextAccount, profile: nextProfile };
+          return current.kind === 'loading'
+            ? { kind: 'ready', account: nextAccount, capabilities: accountState.capabilities, profile: nextProfile }
+            : current;
+        });
         setDraft(profileDraft(nextProfile));
         setConflictProfile(null);
         setNotice({ kind: 'status', message: t('profile.profileSaved') });
