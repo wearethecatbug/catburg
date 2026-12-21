@@ -24,6 +24,40 @@
   background: var(--tt-bg);
 }
 
+.scope :global(.timetag-toast-pager) {
+  min-height: 2.25rem;
+  padding-inline: .25rem;
+  border-radius: .5rem;
+  background: var(--tt-surface);
+  color: var(--tt-muted);
+  box-shadow: 0 4px 12px var(--tt-shadow-small);
+}
+
+.scope :global(.timetag-toast-pager button) {
+  display: inline-grid;
+  width: 2.25rem;
+  min-height: 2.25rem;
+  place-items: center;
+  border-radius: .375rem;
+  color: var(--tt-accent);
+}
+
+.scope :global(.timetag-toast-pager button:not(:disabled):hover) { background: var(--tt-hover); }
+.scope :global(.timetag-toast-pager button:focus-visible) { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
+
+@media (min-width: 761px) {
+  .scope :global(.timetag-task-toolbar-search) {
+    flex: 0 1 clamp(17.5rem, 28vw, 22.5rem);
+    max-width: 22.5rem;
+    transition: flex-basis 160ms ease, max-width 160ms ease;
+  }
+
+  .scope :global(.timetag-task-toolbar-search:focus-within) {
+    flex-basis: min(100%, 28rem);
+    max-width: 28rem;
+  }
+}
+
 @media (max-width: 520px) {
   .actionGroup {
     flex: 1 1 auto;
@@ -92,13 +126,15 @@
 .sectionControl[aria-current='page'] {
   background: var(--tt-header-active);
   color: var(--tt-header-text);
+  box-shadow: inset 0 -3px 0 currentColor;
+  font-weight: 700;
 }
 
 .sectionControl svg { display: block; }
 
 .sectionControl:focus-visible {
-  outline: 2px solid var(--tt-focus);
-  outline-offset: -2px;
+  outline: 3px solid var(--tt-header-text);
+  outline-offset: 2px;
 }
 
 .taskContext {
@@ -246,7 +282,7 @@
   .actionGroup { flex: 1 1 auto; }
 }
 
-@media (max-width: 920px) {
+@media (max-width: 1200px) {
   .sectionNavigation { grid-template-columns: minmax(0, 1fr); gap: 0; background: var(--tt-header-background); }
   .sectionNavigation:not(:has(.taskContext)) { border-bottom: 0; }
   .scope :global(.timetag-navigation-shell) { padding-block-start: 0; padding-inline: 0; }
@@ -256,14 +292,12 @@
   .sectionControl svg { display: block; }
   .sectionControl:hover { background: var(--tt-header-hover); color: var(--tt-header-text); }
   .sectionControl[aria-current='page'] { background: var(--tt-bg); color: var(--tt-text); }
-  .sectionControl:not([aria-current='page']):focus-visible { outline-color: var(--tt-header-text); }
-  .sectionControl[aria-current='page']:focus-visible { outline-offset: -2px; }
   .taskContext { background: var(--tt-bg); }
   :global(.timetag-shell:is([data-theme='classic-dark'], [data-theme='night-shift'])) .sectionControl[aria-current='page'] { position: relative; }
   :global(.timetag-shell:is([data-theme='classic-dark'], [data-theme='night-shift'])) .sectionControl[aria-current='page']::after { position: absolute; inset: 0; border: 1px solid color-mix(in srgb, var(--tt-accent) 40%, var(--tt-header-background)); border-bottom: 0; border-radius: inherit; content: ''; pointer-events: none; }
 }
 
-@media (min-width: 921px) {
+@media (min-width: 1201px) {
   .scope :global(.timetag-header-primary) {
     position: absolute;
     z-index: 1;
@@ -280,6 +314,16 @@
     border: 0;
     background: transparent;
   }
+}
+
+@media (min-width: 1201px) and (max-width: 1320px) {
+  .sectionControl { gap: .35rem; padding-inline: .75rem; }
+}
+
+@media (max-width: 400px) {
+  .sectionControls { padding-inline: .5rem; }
+  .sectionControl { min-width: 0; padding-inline: .55rem; gap: .3rem; font-size: .8125rem; }
+  .sectionControl svg { display: none; }
 }
 
 @media (min-width: 921px) {

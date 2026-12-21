@@ -41,6 +41,7 @@ import {
   type TimerRuntime,
 } from '@/domain/timer.runtime';
 import { generateId } from '@/domain/helpers';
+import type { TodoItem } from '@/domain/todo.types';
 import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord } from '@/domain/reminder.contract';
 import { canonicalTaskSnapshot, decodeTaskStorage, projectTaskReminders, useTaskPersistence, type DecodedTasks, type TaskPersistenceStatus } from './task.persistence';
@@ -70,6 +71,7 @@ const EMPTY_DURATION_PAUSE_SAMPLES: ReadonlyMap<string, string> = new Map();
 interface TaskState {
   tasks: Task[];
   reminders: ReminderRecord[];
+  todos: TodoItem[];
   workspace: WorkspaceType;
   filter: FilterState;
   sort: SortState;
@@ -186,7 +188,12 @@ type TaskAction =
   | { type: 'SET_TASKS'; payload: Task[] }
   | { type: 'UPSERT_REMINDER'; payload: ReminderRecord; expected?: ReminderRecord | null }
   | { type: 'APPLY_REMINDER_RESULT'; payload: { reminderId: string; idempotencyKey: string; result: ReminderCommandResult } }
-  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; clearSelection: boolean; liveTimerBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> }
+  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; todos?: TodoItem[]; clearSelection: boolean; liveTimerBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> }
+  | { type: 'ADD_TODO'; payload: { id: string; title: string; nowIso: string } }
+  | { type: 'UPDATE_TODO'; payload: { id: string; title: string; expectedUpdatedAt: string; nowIso: string } }
+  | { type: 'SET_TODO_COMPLETED'; payload: { id: string; completed: boolean; expectedUpdatedAt: string; nowIso: string } }
+  | { type: 'DELETE_TODO'; payload: { id: string; expectedUpdatedAt: string } }
+  | { type: 'UNDO_TODO'; payload: { before: TodoItem | null; after: TodoItem | null; generation: number } }
   | { type: 'ADD_TASK'; payload: CreateTaskInput; nowIso?: string }
   | { type: 'UPDATE_TASK'; payload: { id: string; updates: Partial<Task>; nowIso: string } }
   | { type: 'SET_PINNED'; payload: { id: string; pinned: boolean } }
@@ -262,6 +269,7 @@ interface TaskPage {
 const initialState: TaskState = {
   tasks: [],
   reminders: [],
+  todos: [],
   workspace: 'all',
   filter: initialFilter,
   sort: initialSort,
@@ -873,12 +881,72 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         } : {}),
         tasks: action.reminders ? projectTaskReminders(action.payload, action.reminders) : action.payload,
         reminders: action.reminders ?? state.reminders,
+        todos: action.todos ?? state.todos,
         selectedIds: action.clearSelection ? new Set() : state.selectedIds,
         // A confirmed peer/reload snapshot supersedes local deletion history.
         undoGeneration: state.undoGeneration + 1,
         lifecyclePointers: new Map(),
         viewTarget,
       };
+    }
+
+    case 'ADD_TODO': {
+      const id = action.payload.id.trim();
+      const title = action.payload.title.trim();
+      if (!id || !title || !isCanonicalIsoTimestamp(action.payload.nowIso) || state.todos.some((todo) => todo.id === id)) return state;
+      const todo: TodoItem = {
+        id,
+        title,
+        createdAt: action.payload.nowIso,
+        updatedAt: action.payload.nowIso,
+        completedAt: null,
+      };
+      return { ...state, todos: [...state.todos, todo] };
+    }
+
+    case 'UPDATE_TODO': {
+      const title = action.payload.title.trim();
+      if (!title || !isCanonicalIsoTimestamp(action.payload.nowIso)) return state;
+      let changed = false;
+      const todos = state.todos.map((todo) => {
+        if (todo.id !== action.payload.id) return todo;
+        if (todo.updatedAt !== action.payload.expectedUpdatedAt || todo.title === title) return todo;
+        changed = true;
+        return { ...todo, title, updatedAt: action.payload.nowIso };
+      });
+      return changed ? { ...state, todos } : state;
+    }
+
+    case 'SET_TODO_COMPLETED': {
+      if (!isCanonicalIsoTimestamp(action.payload.nowIso)) return state;
+      let changed = false;
+      const todos = state.todos.map((todo) => {
+        if (todo.id !== action.payload.id) return todo;
+        if (todo.updatedAt !== action.payload.expectedUpdatedAt || (todo.completedAt !== null) === action.payload.completed) return todo;
+        changed = true;
+        return { ...todo, updatedAt: action.payload.nowIso, completedAt: action.payload.completed ? action.payload.nowIso : null };
+      });
+      return changed ? { ...state, todos } : state;
+    }
+
+    case 'DELETE_TODO': {
+      const current = state.todos.find((todo) => todo.id === action.payload.id);
+      if (!current || current.updatedAt !== action.payload.expectedUpdatedAt) return state;
+      return { ...state, todos: state.todos.filter((todo) => todo.id !== current.id) };
+    }
+
+    case 'UNDO_TODO': {
+      if (action.payload.generation !== state.undoGeneration) return state;
+      const { before, after } = action.payload;
+      if (before === null && after === null) return state;
+      const current = after === null ? undefined : state.todos.find((todo) => todo.id === after.id);
+      if (after === null) {
+        if (!before || state.todos.some((todo) => todo.id === before.id)) return state;
+        return { ...state, todos: [...state.todos, before] };
+      }
+      if (!current || JSON.stringify(current) !== JSON.stringify(after)) return state;
+      if (before === null) return { ...state, todos: state.todos.filter((todo) => todo.id !== after.id) };
+      return { ...state, todos: state.todos.map((todo) => todo.id === before.id ? before : todo) };
     }
 
     case 'ADD_TASK': {
@@ -1310,6 +1378,10 @@ interface TaskContextValue {
   pendingReminderOperations: readonly ReminderRecord[];
   applyReminderResult: (reminderId: string, idempotencyKey: string, result: ReminderCommandResult) => void;
   saveReminder: (reminder: ReminderRecord, expected?: ReminderRecord | null) => boolean;
+  addTodo: (title: string) => TodoItem | null;
+  renameTodo: (id: string, title: string) => boolean;
+  setTodoCompleted: (id: string, completed: boolean) => TodoUndoHandle | null;
+  deleteTodo: (id: string) => TodoUndoHandle | null;
   filteredTasks: Task[];
   taskPage: TaskPage;
   dispatch: React.Dispatch<TaskAction>;
@@ -1379,6 +1451,11 @@ interface UndoHandle {
   isAvailable: () => boolean;
 }
 
+export interface TodoUndoHandle {
+  undo: () => boolean;
+  isAvailable: () => boolean;
+}
+
 export interface LifecycleUndoHandle {
   targets: Array<{ id: string; title: string }>;
   undo: () => string[];
@@ -1444,8 +1521,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       // original order, while the reordered tasks inherit their occupied slots.
       slots.forEach(({ index, token }) => taskOrdersRef.current.set(next.tasks[index].id, token));
     }
-    if (persistTasks && (JSON.stringify(next.tasks) !== JSON.stringify(previous.tasks) || JSON.stringify(next.reminders) !== JSON.stringify(previous.reminders))) {
-      registerLocalSnapshot(canonicalTaskSnapshot(next.tasks, next.reminders));
+    if (persistTasks && (JSON.stringify(next.tasks) !== JSON.stringify(previous.tasks) || JSON.stringify(next.reminders) !== JSON.stringify(previous.reminders) || JSON.stringify(next.todos) !== JSON.stringify(previous.todos))) {
+      registerLocalSnapshot(canonicalTaskSnapshot(next.tasks, next.reminders, next.todos));
       persist();
     }
     return next;
@@ -1513,6 +1590,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       type: 'REPLACE_PERSISTED_TASKS',
       payload: reconciledTasks,
       reminders: snapshot.reminders,
+      todos: snapshot.todos,
       clearSelection,
       queryNowMs: now.getTime(),
       ...(live ? { liveTimerBoundaries: timerPhaseBoundaries } : {}),
@@ -1531,7 +1609,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     const candidate = current.reminders.some((item) => item.id === reminder.id)
       ? current.reminders.map((item) => item.id === reminder.id ? reminder : item)
       : [...current.reminders, reminder];
-    if (decodeTaskStorage(JSON.stringify(canonicalTaskSnapshot(current.tasks, candidate))) === null) return false;
+    if (decodeTaskStorage(JSON.stringify(canonicalTaskSnapshot(current.tasks, candidate, current.todos))) === null) return false;
     const next = dispatchWithIntent({ type: 'UPSERT_REMINDER', payload: reminder, expected });
     return next.reminders !== current.reminders;
   }, [dispatchWithIntent]);
@@ -1600,6 +1678,55 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const updateTask = useCallback((id: string, updates: Partial<Task>) => dispatchWithIntent({ type: 'UPDATE_TASK', payload: { id, updates, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
   const setPinned = useCallback((id: string, pinned: boolean) => dispatchWithIntent({ type: 'SET_PINNED', payload: { id, pinned } }), [dispatchWithIntent]);
   const getTaskById = useCallback((id: string) => stateRef.current.tasks.find((task) => task.id === id), []);
+  const createTodoUndoHandle = useCallback((before: TodoItem | null, after: TodoItem | null): TodoUndoHandle => {
+    const generation = stateRef.current.undoGeneration;
+    let consumed = false;
+    const currentMatchesAfter = () => {
+      if (after === null) return before !== null && !stateRef.current.todos.some((todo) => todo.id === before.id);
+      const current = stateRef.current.todos.find((todo) => todo.id === after.id);
+      return current !== undefined && JSON.stringify(current) === JSON.stringify(after);
+    };
+    const isAvailable = () => !consumed && stateRef.current.undoGeneration === generation && currentMatchesAfter();
+    return {
+      isAvailable,
+      undo: () => {
+        if (!isAvailable()) return false;
+        consumed = true;
+        const beforeState = stateRef.current;
+        const next = dispatchWithIntent({ type: 'UNDO_TODO', payload: { before, after, generation } });
+        return next !== beforeState;
+      },
+    };
+  }, [dispatchWithIntent]);
+  const addTodo = useCallback((input: string): TodoItem | null => {
+    const title = input.trim();
+    if (!title) return null;
+    const id = generateId();
+    const nowIso = new Date().toISOString();
+    const next = dispatchWithIntent({ type: 'ADD_TODO', payload: { id, title, nowIso } });
+    return next.todos.find((todo) => todo.id === id) ?? null;
+  }, [dispatchWithIntent]);
+  const renameTodo = useCallback((id: string, input: string): boolean => {
+    const before = stateRef.current.todos.find((todo) => todo.id === id);
+    const title = input.trim();
+    if (!before || !title || before.title === title) return false;
+    dispatchWithIntent({ type: 'UPDATE_TODO', payload: { id, title, expectedUpdatedAt: before.updatedAt, nowIso: new Date().toISOString() } });
+    const after = stateRef.current.todos.find((todo) => todo.id === id);
+    return after !== undefined && JSON.stringify(after) !== JSON.stringify(before);
+  }, [dispatchWithIntent]);
+  const setTodoCompleted = useCallback((id: string, completed: boolean): TodoUndoHandle | null => {
+    const before = stateRef.current.todos.find((todo) => todo.id === id);
+    if (!before || (before.completedAt !== null) === completed) return null;
+    dispatchWithIntent({ type: 'SET_TODO_COMPLETED', payload: { id, completed, expectedUpdatedAt: before.updatedAt, nowIso: new Date().toISOString() } });
+    const after = stateRef.current.todos.find((todo) => todo.id === id);
+    return after && JSON.stringify(after) !== JSON.stringify(before) ? createTodoUndoHandle(before, after) : null;
+  }, [createTodoUndoHandle, dispatchWithIntent]);
+  const deleteTodo = useCallback((id: string): TodoUndoHandle | null => {
+    const before = stateRef.current.todos.find((todo) => todo.id === id);
+    if (!before) return null;
+    dispatchWithIntent({ type: 'DELETE_TODO', payload: { id, expectedUpdatedAt: before.updatedAt } });
+    return stateRef.current.todos.some((todo) => todo.id === id) ? null : createTodoUndoHandle(before, null);
+  }, [createTodoUndoHandle, dispatchWithIntent]);
   const createUndoHandle = useCallback((tasks: Task[]): UndoHandle => {
     const generation = stateRef.current.undoGeneration;
     const currentIds = stateRef.current.tasks.map((task) => task.id);
@@ -1784,6 +1911,10 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     pendingReminderOperations: state.reminders.filter((reminder) => reminder.kind === 'scheduled' && reminder.remote.state === 'pending'),
     applyReminderResult,
     saveReminder,
+    addTodo,
+    renameTodo,
+    setTodoCompleted,
+    deleteTodo,
     filteredTasks,
     taskPage,
     dispatch: dispatchWithIntent,

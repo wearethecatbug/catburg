@@ -31,7 +31,7 @@ import {
 
 export interface LocalDeletionConfirmation {
   expectation: RestoreExpectation;
-  counts: { tasks: number; workspaces: number };
+  counts: { tasks: number; todos: { open: number; completed: number }; workspaces: number };
 }
 
 export type LocalDeletionResult =
@@ -71,12 +71,15 @@ function confirmationFromValues(values: PlannerStoredValues, generation: string 
   const rawTasks = values[TASK_STORAGE_KEY];
   if (rawTasks === null && generation !== null)
     throw new Error('The active task snapshot is missing.');
-  const decoded = rawTasks === null ? { tasks: [] } : decodeTaskStorage(rawTasks);
+  const decoded = rawTasks === null ? { tasks: [], todos: [] } : decodeTaskStorage(rawTasks);
   if (!decoded) throw new Error('The task snapshot is invalid.');
   return {
     expectation: captureRestoreExpectationFromValues(values, generation),
     counts: {
       tasks: decoded.tasks.length,
+      todos: decoded.todos.reduce((counts, todo) => todo.completedAt === null
+        ? { ...counts, open: counts.open + 1 }
+        : { ...counts, completed: counts.completed + 1 }, { open: 0, completed: 0 }),
       workspaces: parseWorkspaceCount(values[WORKSPACE_STORAGE_KEY], generation === null),
     },
   };
@@ -94,7 +97,7 @@ export async function captureLocalDeletionConfirmation(): Promise<LocalDeletionC
 
 function emptyValues(): PlannerStoredValues {
   return {
-    [TASK_STORAGE_KEY]: JSON.stringify(canonicalTaskSnapshot([], [])),
+    [TASK_STORAGE_KEY]: JSON.stringify(canonicalTaskSnapshot([], [], [])),
     [WORKSPACE_STORAGE_KEY]: JSON.stringify([]),
     [TIMER_RUNTIME_STORAGE_KEY]: DEFAULT_TIMER_RUNTIME,
     ...Object.fromEntries(PLANNER_BACKUP_STORAGE_KEYS

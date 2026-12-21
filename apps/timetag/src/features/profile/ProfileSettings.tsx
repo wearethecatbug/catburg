@@ -4,6 +4,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffec
 import type { FormEvent, KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { profileEditorMessages } from '@/features/language/translations';
 import styles from './ProfileSettings.module.css';
 
 type Account = {
@@ -17,24 +18,30 @@ type AccountCapabilities = {
   passwordReset: boolean;
 };
 
+export type ProfileAvatar = { kind: 'initials' } | { kind: 'preset'; id: 'sun' | 'moon' | 'leaf' | 'star' };
+type Avatar = ProfileAvatar;
+type AccountProfile = { displayName: string; nickname?: string; firstName?: string; lastName?: string; avatar: Avatar; revision: string };
+type ProfileDraft = AccountProfile;
+
 type AccountState =
   | { kind: 'loading' }
   | { kind: 'unavailable' }
   | { kind: 'signed-out'; capabilities: AccountCapabilities }
-  | { kind: 'ready'; account: Account; capabilities: AccountCapabilities };
+  | { kind: 'ready'; account: Account; capabilities: AccountCapabilities; profile?: AccountProfile };
 
 type Notice = { kind: 'error' | 'status'; message: string } | null;
 type ProfileTab = 'account' | 'security';
-type CurrentAccountRefresh = 'ready' | 'signed-out' | 'unavailable' | 'superseded';
+export type CurrentAccountRefresh = 'ready' | 'signed-out' | 'unavailable' | 'superseded';
 
 const ACCOUNT_CURRENT_URL = '/api/account/current';
 
 export type ProfileAccountState =
   | { kind: 'loading' | 'unavailable' | 'signed-out' }
-  | { kind: 'ready'; account: Pick<Account, 'name' | 'email' | 'emailVerified'> };
+  | { kind: 'ready'; account: Pick<Account, 'name' | 'email' | 'emailVerified'>; profile?: Pick<AccountProfile, 'displayName' | 'avatar'> };
 
 export interface ProfileSettingsHandle {
-  refreshAccount: () => void;
+  refreshAccount: () => Promise<CurrentAccountRefresh>;
+  logout: () => Promise<boolean>;
 }
 
 interface ProfileSettingsProps {
@@ -62,6 +69,45 @@ function readCapabilities(value: unknown): AccountCapabilities {
   return { passwordReset: capabilities.passwordReset === true };
 }
 
+function isProfile(value: unknown): value is AccountProfile {
+  if (!value || typeof value !== 'object') return false;
+  const profile = value as Record<string, unknown>;
+  return Object.keys(profile).every((key) => ['displayName', 'nickname', 'firstName', 'lastName', 'avatar', 'revision'].includes(key))
+    && typeof profile.displayName === 'string'
+    && profile.displayName.trim().length > 0
+    && typeof profile.revision === 'string'
+    && /^[A-Za-z0-9_-]{16,128}$/.test(profile.revision)
+    && [profile.nickname, profile.firstName, profile.lastName].every((field) => field === undefined || (typeof field === 'string' && Array.from(field).length <= 80))
+    && isProfileAvatar(profile.avatar);
+}
+
+function isProfileAvatar(value: unknown): value is ProfileAvatar {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const avatar = value as Record<string, unknown>;
+  if (avatar.kind === 'initials') return Object.keys(avatar).length === 1;
+  return avatar.kind === 'preset'
+    && Object.keys(avatar).length === 2
+    && typeof avatar.id === 'string'
+    && ['sun', 'moon', 'leaf', 'star'].includes(avatar.id);
+}
+
+export function ProfileAvatarMark({ avatar, label, className }: { avatar: ProfileAvatar; label: string; className?: string }) {
+  const preset = avatar.kind === 'preset' ? avatar.id : null;
+  return (
+    <span className={className} aria-label={label} role="img">
+      {preset === 'sun' && <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1" /></svg>}
+      {preset === 'moon' && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.1A8.5 8.5 0 0 1 8.9 4 8.5 8.5 0 1 0 20 15.1Z" /></svg>}
+      {preset === 'leaf' && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 4.5C12.5 4.5 6 8.1 6 15.2c0 2.2 1.8 4.3 4.2 4.3 6.5 0 9.3-7.2 9.3-15Z" /><path d="M4.5 20.2c3.1-3 6.5-5.6 10.5-7.6" /></svg>}
+      {preset === 'star' && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1L3.2 9.4l6.1-.9Z" /></svg>}
+      {!preset && <span aria-hidden="true">{label.slice(0, 1).toUpperCase()}</span>}
+    </span>
+  );
+}
+
+function profileDraft(profile: AccountProfile): ProfileDraft {
+  return { ...profile };
+}
+
 async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
@@ -80,7 +126,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   accountModalHost = null,
   onAccountModalClose,
 }, ref) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [activeTab, setActiveTab] = useState<ProfileTab>('account');
   const [accountState, setAccountState] = useState<AccountState>({ kind: 'loading' });
   const [email, setEmail] = useState('');
@@ -93,12 +139,21 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   const [notice, setNotice] = useState<Notice>(null);
   const [registrationOutcome, setRegistrationOutcome] = useState<'delivered' | 'delivery-unavailable' | null>(null);
   const [credentialFocusTarget, setCredentialFocusTarget] = useState<'email' | 'name' | null>(null);
+  const [draft, setDraft] = useState<ProfileDraft | null>(null);
+  const [conflictProfile, setConflictProfile] = useState<AccountProfile | null>(null);
+  const [profilePending, setProfilePending] = useState(false);
+  const [logoutPending, setLogoutPending] = useState(false);
+  const [profileEditorReopenRequired, setProfileEditorReopenRequired] = useState(false);
   const settingsEmailRef = useRef<HTMLInputElement>(null);
   const modalEmailRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const requestVersionRef = useRef(0);
   const accountRequestVersionRef = useRef(0);
+  const profileOperationVersionRef = useRef(0);
+  const logoutOperationVersionRef = useRef(0);
+  const accountOwnerRef = useRef<string | null>(null);
+  const isOpenRef = useRef(isOpen);
   const actionAbortRef = useRef<AbortController | null>(null);
   const accountModalRef = useRef<HTMLDialogElement>(null);
   const accountBackdropPointerIdRef = useRef<number | null>(null);
@@ -124,6 +179,10 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   }, [mode]);
 
   useEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
+
+  useEffect(() => {
     if (mode !== 'password-reset') return;
     if (accountState.kind === 'signed-out' && accountState.capabilities.passwordReset) return;
     setMode('sign-in');
@@ -147,14 +206,40 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         setAccountState({ kind: 'unavailable' });
         return 'unavailable';
       }
-      const current = (body as { account: unknown; capabilities?: unknown }).account;
+      const current = (body as { account: unknown; capabilities?: unknown; profile?: unknown }).account;
       const capabilities = readCapabilities((body as { capabilities?: unknown }).capabilities);
       if (current === null) {
+        accountOwnerRef.current = null;
+        profileOperationVersionRef.current += 1;
+        logoutOperationVersionRef.current += 1;
+        setProfilePending(false);
+        setLogoutPending(false);
+        setDraft(null);
+        setConflictProfile(null);
         setAccountState({ kind: 'signed-out', capabilities });
         return 'signed-out';
       }
       if (isAccount(current)) {
-        setAccountState({ kind: 'ready', account: current, capabilities });
+        const responseProfile = (body as { profile?: unknown }).profile;
+        const profile = isProfile(responseProfile) ? responseProfile : undefined;
+        if (accountOwnerRef.current !== current.id) {
+          const changedOwner = accountOwnerRef.current !== null;
+          profileOperationVersionRef.current += 1;
+          logoutOperationVersionRef.current += 1;
+          setProfilePending(false);
+          setLogoutPending(false);
+          setDraft(null);
+          setConflictProfile(null);
+          if (changedOwner && isOpenRef.current) {
+            // A profile draft belongs to one account. Keep the replacement
+            // account read-only until this settings surface is closed and reopened.
+            setProfileEditorReopenRequired(true);
+            setActiveTab('account');
+            requestAnimationFrame(() => document.getElementById('timetag-profile-account-tab')?.focus());
+          }
+        }
+        accountOwnerRef.current = current.id;
+        setAccountState({ kind: 'ready', account: current, capabilities, profile });
         return 'ready';
       }
       setAccountState({ kind: 'unavailable' });
@@ -165,10 +250,6 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       return 'unavailable';
     }
   }, []);
-
-  useImperativeHandle(ref, () => ({
-    refreshAccount: () => void loadCurrentAccount(undefined, true),
-  }), [loadCurrentAccount]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -225,11 +306,22 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         name: accountState.account.name,
         email: accountState.account.email,
         emailVerified: accountState.account.emailVerified,
-      } });
+      }, profile: accountState.profile ? { displayName: accountState.profile.displayName, avatar: accountState.profile.avatar } : undefined });
       return;
     }
     onAccountStateChange?.({ kind: accountState.kind });
   }, [accountState, onAccountStateChange]);
+
+  useEffect(() => {
+    if (accountState.kind !== 'ready' || !accountState.profile || profileEditorReopenRequired) return;
+    setDraft((current) => current ?? profileDraft(accountState.profile!));
+  }, [accountState, profileEditorReopenRequired]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setProfileEditorReopenRequired(false);
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     if (accountModalOpen && accountState.kind === 'ready' && registrationOutcome === null) onAccountModalClose?.();
@@ -424,9 +516,130 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     }
   };
 
+  const saveProfile = useCallback(async (profileToSave = draft) => {
+    if (profilePending || accountState.kind !== 'ready' || !accountState.profile || !profileToSave) return;
+    const displayName = profileToSave.displayName.trim();
+    if (!displayName) {
+      setNotice({ kind: 'error', message: t('profile.displayNameRequired') });
+      return;
+    }
+
+    const owner = accountState.account.id;
+    const operationVersion = ++profileOperationVersionRef.current;
+    const payload = {
+      displayName,
+      ...(profileToSave.nickname?.trim() ? { nickname: profileToSave.nickname.trim() } : {}),
+      ...(profileToSave.firstName?.trim() ? { firstName: profileToSave.firstName.trim() } : {}),
+      ...(profileToSave.lastName?.trim() ? { lastName: profileToSave.lastName.trim() } : {}),
+      avatar: profileToSave.avatar,
+    };
+    setProfilePending(true);
+    setNotice(null);
+    try {
+      const response = await fetch('/api/account/profile', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'if-match': profileToSave.revision },
+        cache: 'no-store',
+        body: JSON.stringify({ expectedAccountId: owner, profile: payload }),
+      });
+      const body = await readJson(response);
+      if (operationVersion !== profileOperationVersionRef.current || accountOwnerRef.current !== owner) return;
+
+      const responseBody = body && typeof body === 'object' ? body as { account?: unknown; profile?: unknown } : null;
+      if (response.status === 200 && responseBody && isAccount(responseBody.account) && responseBody.account.id !== owner) {
+        setDraft(null);
+        setConflictProfile(null);
+        if ((await loadCurrentAccount()) !== 'ready') setNotice({ kind: 'error', message: t('profile.sessionExpired') });
+      } else if (response.status === 200 && responseBody && isAccount(responseBody.account) && isProfile(responseBody.profile) && responseBody.account.id === owner) {
+        const nextAccount = responseBody.account;
+        const nextProfile = responseBody.profile;
+        setAccountState((current) => current.kind === 'ready' && current.account.id === owner
+          ? { ...current, account: nextAccount, profile: nextProfile }
+          : current);
+        setDraft(profileDraft(nextProfile));
+        setConflictProfile(null);
+        setNotice({ kind: 'status', message: t('profile.profileSaved') });
+      } else if (response.status === 409 && responseBody && isProfile(responseBody.profile)) {
+        // The old draft remains visible until the person explicitly adopts the
+        // current profile or retries it with the current server revision.
+        setConflictProfile(responseBody.profile);
+        setNotice({ kind: 'error', message: t('profile.profileConflict') });
+      } else if (response.status === 401 || response.status === 412 || response.status === 428) {
+        setDraft(null);
+        setConflictProfile(null);
+        if ((await loadCurrentAccount()) !== 'ready') setNotice({ kind: 'error', message: t('profile.sessionExpired') });
+      } else {
+        setNotice({ kind: 'error', message: t('profile.profileUnavailable') });
+      }
+    } catch {
+      if (operationVersion === profileOperationVersionRef.current && accountOwnerRef.current === owner) {
+        setNotice({ kind: 'error', message: t('profile.profileUnavailable') });
+      }
+    } finally {
+      if (operationVersion === profileOperationVersionRef.current) setProfilePending(false);
+    }
+  }, [accountState, draft, loadCurrentAccount, profilePending, t]);
+
+  const logout = useCallback(async (): Promise<boolean> => {
+    if (logoutPending || accountState.kind !== 'ready') return false;
+    const owner = accountState.account.id;
+    const operationVersion = ++logoutOperationVersionRef.current;
+    setLogoutPending(true);
+    setNotice(null);
+    try {
+      const response = await fetch('/api/account/logout', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ expectedAccountId: owner }),
+      });
+      if (operationVersion !== logoutOperationVersionRef.current || accountOwnerRef.current !== owner) return false;
+      if (response.status !== 204) {
+        setNotice({ kind: 'error', message: t('profile.signOutFailed') });
+        return false;
+      }
+
+      const current = await loadCurrentAccount();
+      // `loadCurrentAccount` invalidates the prior logout token when it reaches
+      // signed-out. Its returned state is the confirmation that matters here.
+      if (current !== 'signed-out') return false;
+      setDraft(null);
+      setConflictProfile(null);
+      return true;
+    } catch {
+      if (operationVersion === logoutOperationVersionRef.current && accountOwnerRef.current === owner) {
+        setNotice({ kind: 'error', message: t('profile.signOutFailed') });
+      }
+      return false;
+    } finally {
+      if (operationVersion === logoutOperationVersionRef.current) setLogoutPending(false);
+    }
+  }, [accountState, loadCurrentAccount, logoutPending, t]);
+
+  const useCurrentConflictProfile = () => {
+    if (!conflictProfile || accountState.kind !== 'ready') return;
+    setAccountState({ ...accountState, profile: conflictProfile });
+    setDraft(profileDraft(conflictProfile));
+    setConflictProfile(null);
+    setNotice({ kind: 'status', message: t('profile.currentProfileUsed') });
+  };
+
+  const retryWithCurrentRevision = () => {
+    if (!draft || !conflictProfile || profilePending) return;
+    // Keep the person's fields intact while making the next write conditional on
+    // the current server version that was returned with the conflict.
+    void saveProfile({ ...draft, revision: conflictProfile.revision });
+  };
+
+  useImperativeHandle(ref, () => ({
+    refreshAccount: () => loadCurrentAccount(undefined, true),
+    logout,
+  }), [loadCurrentAccount, logout]);
+
   const isCredentialPending = pendingAction === 'sign-in' || pendingAction === 'register' || pendingAction === 'reset';
   const formBusy = pendingAction !== null;
   const errorId = notice?.kind === 'error' ? 'timetag-profile-error' : undefined;
+  const profileEditorMessage = profileEditorMessages[i18n.language.startsWith('ru') ? 'ru' : 'en'];
   const isCloudAccountMode = (accountState.kind === 'signed-out' || accountState.kind === 'ready') && accountState.capabilities.passwordReset;
   const switchProfileTab = (tab: ProfileTab) => {
     setActiveTab(tab);
@@ -536,7 +749,80 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       <section className={styles.panel} role="tabpanel" id="timetag-profile-account-panel" aria-labelledby="timetag-profile-account-tab" hidden={activeTab !== 'account'}>
           {accountState.kind === 'loading' && <p className={styles.note} role="status" aria-busy="true">{t('profile.loadingStatus')}</p>}
           {accountState.kind === 'unavailable' && <div className={styles.stateAction} role="alert"><p className={`${styles.note} ${styles.alertNote}`}>{t('profile.unavailable')}</p><div className={styles.actionRow}><button type="button" className={`timetag-settings-inline-button ${styles.authControl} ${styles.secondaryAction}`} onClick={() => void loadCurrentAccount()}>{t('profile.tryAgain')}</button></div></div>}
-          {accountState.kind === 'ready' && <div className={styles.profileRows}>{accountState.account.name && <p className={styles.accountRow}>{t('profile.name')}: {accountState.account.name}</p>}<p className={styles.accountRow}>{t('profile.email')}: {accountState.account.email}</p><p className={styles.accountRow} role="status">{accountState.account.emailVerified ? t('profile.verified') : t('profile.verificationPending')}</p>{!accountState.account.emailVerified && accountState.capabilities.passwordReset && <div className={styles.actionRow}><button type="button" className={`timetag-settings-inline-button ${styles.authControl} ${styles.secondaryAction}`} aria-busy={pendingAction === 'resend'} disabled={pendingAction !== null} onClick={() => void requestVerification()}>{pendingAction === 'resend' ? t('profile.requesting') : t('profile.resendVerification')}</button></div>}{notice && <p id={errorId} className={`${styles.note} ${notice.kind === 'error' ? styles.alertNote : ''}`} role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.message}</p>}</div>}
+          {accountState.kind === 'ready' && <div className={styles.profileRows}>
+            {profileEditorReopenRequired && <p className={styles.note} role="status">{profileEditorMessage.reopen}</p>}
+            {!accountState.profile && accountState.account.name && <p className={styles.accountRow}>{t('profile.name')}: {accountState.account.name}</p>}
+            <p className={styles.accountRow}>{t('profile.email')}: {accountState.account.email}</p>
+            <p className={styles.accountRow} role="status">{accountState.account.emailVerified ? t('profile.verified') : t('profile.verificationPending')}</p>
+            {accountState.profile && draft ? (
+              <form
+                className={styles.editor}
+                onSubmit={(event) => { event.preventDefault(); void saveProfile(); }}
+                aria-busy={profilePending}
+              >
+                <label className={styles.settingsField}>
+                  <span>{t('profile.displayName')}</span>
+                  <input
+                    className={styles.settingsInput}
+                    value={draft.displayName}
+                    maxLength={80}
+                    required
+                    disabled={profilePending}
+                    onChange={(event) => setDraft({ ...draft, displayName: event.target.value })}
+                  />
+                </label>
+                <label className={styles.settingsField}>
+                  <span>{t('profile.nickname')}</span>
+                  <input
+                    className={styles.settingsInput}
+                    value={draft.nickname ?? ''}
+                    maxLength={32}
+                    disabled={profilePending}
+                    onChange={(event) => setDraft({ ...draft, nickname: event.target.value || undefined })}
+                  />
+                </label>
+                <div className={styles.fieldPair}>
+                  <label className={styles.settingsField}>
+                    <span>{t('profile.firstName')}</span>
+                    <input className={styles.settingsInput} value={draft.firstName ?? ''} maxLength={80} disabled={profilePending} onChange={(event) => setDraft({ ...draft, firstName: event.target.value || undefined })} />
+                  </label>
+                  <label className={styles.settingsField}>
+                    <span>{t('profile.lastName')}</span>
+                    <input className={styles.settingsInput} value={draft.lastName ?? ''} maxLength={80} disabled={profilePending} onChange={(event) => setDraft({ ...draft, lastName: event.target.value || undefined })} />
+                  </label>
+                </div>
+                <fieldset className={styles.avatarPicker}>
+                  <legend>{t('profile.avatar')}</legend>
+                  {(['initials', 'sun', 'moon', 'leaf', 'star'] as const).map((choice) => {
+                    const avatar = choice === 'initials' ? { kind: 'initials' as const } : { kind: 'preset' as const, id: choice };
+                    const label = choice === 'initials' ? t('profile.initials') : t(`profile.avatar${choice[0].toUpperCase()}${choice.slice(1)}`);
+                    const selected = draft.avatar.kind === 'preset' ? draft.avatar.id === choice : choice === 'initials';
+                    return (
+                      <button key={choice} type="button" aria-label={label} title={label} aria-pressed={selected} disabled={profilePending} onClick={() => setDraft({ ...draft, avatar })}>
+                        <ProfileAvatarMark avatar={avatar} label={choice === 'initials' ? draft.displayName : label} className={styles.avatarIcon} />
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+                </fieldset>
+                {conflictProfile && (
+                  <div className={styles.conflict}>
+                    <p>{t('profile.currentProfile')}: {conflictProfile.displayName} · {conflictProfile.nickname || '—'} · {conflictProfile.firstName || '—'} {conflictProfile.lastName || ''}</p>
+                    <ProfileAvatarMark avatar={conflictProfile.avatar} label={conflictProfile.displayName} className={styles.avatarIcon} />
+                    <div className={styles.actionRow}>
+                      <button type="button" className={`timetag-settings-inline-button ${styles.secondaryAction}`} disabled={profilePending} onClick={retryWithCurrentRevision}>{t('profile.tryAgain')}</button>
+                      <button type="button" className={`timetag-settings-inline-button ${styles.secondaryAction}`} onClick={useCurrentConflictProfile}>{t('profile.useCurrent')}</button>
+                    </div>
+                  </div>
+                )}
+                <div className={styles.actionRow}>
+                  <button type="submit" className={`timetag-settings-inline-button ${styles.authControl} ${styles.primaryAction}`} disabled={profilePending}>{profilePending ? t('profile.working') : t('common.save')}</button>
+                </div>
+              </form>
+            ) : !profileEditorReopenRequired && <p className={styles.note}>{t('profile.profileReadOnly')}</p>}
+            {!accountState.account.emailVerified && accountState.capabilities.passwordReset && <div className={styles.actionRow}><button type="button" className={`timetag-settings-inline-button ${styles.authControl} ${styles.secondaryAction}`} aria-busy={pendingAction === 'resend'} disabled={pendingAction !== null} onClick={() => void requestVerification()}>{pendingAction === 'resend' ? t('profile.requesting') : t('profile.resendVerification')}</button></div>}
+            {notice && !profileEditorReopenRequired && <p id={errorId} className={`${styles.note} ${notice.kind === 'error' ? styles.alertNote : ''}`} role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.message}</p>}
+          </div>}
           {accountState.kind === 'signed-out' && <div className={styles.credentials}>{!accountModalOpen && credentialForm('settings')}</div>}
       </section>
       {mounted && accountModalHost && createPortal(<dialog ref={accountModalRef} className="timetag-account-dialog" aria-labelledby="timetag-account-title" onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeAccountSurface(); } }} onPointerDown={(event) => {

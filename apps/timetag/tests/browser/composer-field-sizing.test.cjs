@@ -70,7 +70,7 @@ function fitsViewport(box, viewport, label) {
   assert.ok(box.x + box.width <= viewport.width + 0.5, `${label} does not protrude beyond the right viewport edge`);
 }
 
-test('desktop composer fields match the approved readable scale and use available search space', async () => {
+test('desktop composer keeps the task entry primary while Search expands only for active search', async () => {
   const viewport = { width: 1248, height: 900 };
   await withPage(async (page) => {
     const title = page.getByRole('textbox', { name: 'Add task', exact: true });
@@ -88,7 +88,15 @@ test('desktop composer fields match the approved readable scale and use availabl
     assert.equal(searchShellBox.height, 44, 'Search shell is 44px high on desktop');
     assert.ok(dueBox.width <= 260.5 && workspaceBox.width <= 260.5, 'desktop Options fields never expand beyond their approved 260px columns');
     assert.ok(Math.abs(dueBox.width - workspaceBox.width) <= 1, 'the paired Options columns remain balanced');
-    assert.ok(searchShellBox.width >= 700, 'desktop Search consumes the free row space rather than retaining a compact fixed width');
+    assert.ok(searchShellBox.width >= 280 && searchShellBox.width <= 360, 'idle desktop Search stays within the approved 280–360px range so task entry remains primary');
+    await search.focus();
+    await page.waitForTimeout(220);
+    const focusedSearchBox = await metrics(searchShell);
+    assert.ok(focusedSearchBox.width > searchShellBox.width, 'desktop Search expands only after it receives focus');
+    await title.focus();
+    await page.waitForTimeout(220);
+    const blurredSearchBox = await metrics(searchShell);
+    assert.ok(Math.abs(blurredSearchBox.width - searchShellBox.width) <= 1, 'desktop Search returns to its compact idle width after blur');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, 'desktop composer has no horizontal page overflow');
   }, viewport);
 });

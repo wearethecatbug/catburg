@@ -36,7 +36,7 @@ async function withPage(run, viewport) {
 
 async function addTask(page, title) {
   await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
-  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
   const row = page.locator('div[data-timer-mode]').filter({ hasText: title }).first();
   await row.waitFor();
   return row;
@@ -306,10 +306,17 @@ test('task reminder creation uses the compact action sheet only when its direct 
           viewportBottom: window.innerHeight,
           documentHeight: document.documentElement.scrollHeight,
           documentClientHeight: document.documentElement.clientHeight,
+          dock: [...document.querySelectorAll('nav[aria-label="Task tools"]')].map((dock) => {
+            const box = dock.parentElement.getBoundingClientRect();
+            return { top: box.top, bottom: box.bottom, height: box.height };
+          }),
         };
       });
       assert.equal(scroll.count, 1, 'the inline editor has one primary vertical scrolling surface');
-      assert.ok(scroll.primary.bottom >= scroll.viewportBottom - 4, 'the primary scroll surface reaches the viewport instead of reserving an empty feedback rail');
+      assert.equal(scroll.dock.length, 1, 'a visible mobile task dock is present while the inline editor is open');
+      assert.ok(Math.abs(scroll.dock[0].height - 56) <= 2, 'the mobile task dock consumes its 56px bottom track');
+      assert.ok(Math.abs(scroll.dock[0].bottom - scroll.viewportBottom) <= 2, 'the mobile task dock stays anchored to the viewport bottom');
+      assert.ok(Math.abs(scroll.primary.bottom - scroll.dock[0].top) <= 4, 'the sole scrolling surface reaches the visible top of the dock without a blank rail');
       assert.ok(scroll.documentHeight <= scroll.documentClientHeight, 'a visually empty feedback rail does not create a second document scrollbar');
 
       await editor.getByRole('textbox', { name: 'What would you like to remember?', exact: true }).fill(`Saved ${title}`);

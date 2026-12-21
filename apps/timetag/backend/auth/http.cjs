@@ -19,7 +19,7 @@ function readCookie(request, name) {
 }
 
 function defaultService() {
-  const key = `${process.env.TIMETAG_AUTH_PROVIDER ?? 'local'}\n${process.env.TIMETAG_AUTH_ORIGIN ?? ''}\n${process.env.TIMETAG_AUTH_DATA_DIR ?? ''}\n${process.env.TIMETAG_FIREBASE_PROJECT_ID ?? ''}\n${process.env.TIMETAG_FIREBASE_WEB_API_KEY ?? ''}\n${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? ''}`;
+  const key = `${process.env.TIMETAG_AUTH_PROVIDER ?? 'local'}\n${process.env.TIMETAG_AUTH_ORIGIN ?? ''}\n${process.env.TIMETAG_AUTH_DATA_DIR ?? ''}\n${process.env.TIMETAG_PROFILE_DATA_DIR ?? ''}\n${process.env.TIMETAG_FIREBASE_PROJECT_ID ?? ''}\n${process.env.TIMETAG_FIREBASE_WEB_API_KEY ?? ''}\n${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? ''}`;
   if (!cachedService || cachedEnvironmentKey !== key) {
     cachedService?.close();
     const provider = process.env.TIMETAG_AUTH_PROVIDER ?? 'local';
@@ -78,6 +78,35 @@ function sessionCookie(token, origin, name = 'timetag_auth_session', maxAge = 86
   // Cookies are host-scoped by the browser, not port-scoped. The configured origin and request checks above prevent this handler from accepting another port.
   return `${name}=${encodeURIComponent(token)}; Path=/api/account; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
 }
+
+function normalizedOptionalText(value, maximum) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  return Array.from(text).length <= maximum ? text || undefined : null;
+}
+
+function profilePayload(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some((key) => !['displayName', 'nickname', 'firstName', 'lastName', 'avatar'].includes(key))) return null;
+  if (typeof value.displayName !== 'string') return null;
+  const displayName = value.displayName.trim();
+  if (!displayName || Array.from(displayName).length > 80) return null;
+  const nickname = normalizedOptionalText(value.nickname, 32);
+  const firstName = normalizedOptionalText(value.firstName, 80);
+  const lastName = normalizedOptionalText(value.lastName, 80);
+  if (nickname === null || firstName === null || lastName === null) return null;
+  if (value.avatar === undefined) return { displayName, ...(nickname === undefined ? {} : { nickname }), ...(firstName === undefined ? {} : { firstName }), ...(lastName === undefined ? {} : { lastName }) };
+  if (!value.avatar || typeof value.avatar !== 'object' || Array.isArray(value.avatar)) return null;
+  const avatarKeys = Object.keys(value.avatar);
+  let avatar;
+  if (value.avatar.kind === 'initials' && avatarKeys.length === 1) avatar = { kind: 'initials' };
+  else if (value.avatar.kind === 'preset' && avatarKeys.length === 2 && typeof value.avatar.id === 'string' && ['sun', 'moon', 'leaf', 'star'].includes(value.avatar.id)) avatar = { kind: 'preset', id: value.avatar.id };
+  else return null;
+  return { displayName, ...(nickname === undefined ? {} : { nickname }), ...(firstName === undefined ? {} : { firstName }), ...(lastName === undefined ? {} : { lastName }), avatar };
+}
+
+function validAccountId(value) { return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value); }
+function validRevision(value) { return typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value); }
 
 /**
  * The App Router adapter forwards the original Request unchanged. This module
@@ -139,6 +168,30 @@ async function handleAccountRequest(request) {
       if (result.state === 'quota') return json(429, { error: 'rate-limited' });
       if (result.state === 'unavailable') return json(503, { error: 'auth-unavailable' });
       return json(202, { state: 'accepted' });
+    }
+    if (request.method === 'POST' && action === '/profile') {
+      const expectedRevision = request.headers.get('if-match');
+      if (expectedRevision === null || expectedRevision === '') return json(428, { error: 'precondition-required' });
+      const payload = await body(request);
+      const profile = payload && profilePayload(payload.profile);
+      if (!payload || Object.keys(payload).some((key) => !['expectedAccountId', 'profile'].includes(key)) || !validAccountId(payload.expectedAccountId) || !validRevision(expectedRevision) || !profile) return json(412, { error: 'precondition-failed' });
+      const result = await service.updateProfile(readCookie(request, sessionName), payload.expectedAccountId, expectedRevision, profile);
+      if (result.state === 'unauthenticated') return json(401, { error: 'unauthenticated' });
+      if (result.state === 'precondition-failed') return json(412, { error: 'precondition-failed' });
+      if (result.state === 'conflict') return json(409, { error: 'profile-conflict', profile: result.profile });
+      if (result.state !== 'updated') return json(503, { error: 'auth-unavailable' });
+      return json(200, { account: result.account, profile: result.profile });
+    }
+    if (request.method === 'POST' && action === '/logout') {
+      const payload = await body(request);
+      if (!payload || Object.keys(payload).some((key) => key !== 'expectedAccountId') || !validAccountId(payload.expectedAccountId)) return json(412, { error: 'precondition-failed' });
+      const result = await service.logout(readCookie(request, sessionName), payload.expectedAccountId);
+      if (result.state === 'unauthenticated') return json(401, { error: 'unauthenticated' });
+      if (result.state === 'precondition-failed') return json(412, { error: 'precondition-failed' });
+      if (result.state !== 'logged-out') return json(503, { error: 'auth-unavailable' });
+      // Do not clear the cookie: fixed-name Firebase cookies may now name a
+      // newer session, and local cookies need no browser mutation after revoke.
+      return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
     }
     if (request.method === 'GET' && action === '/current') {
       const result = await service.current(readCookie(request, sessionName));

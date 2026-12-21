@@ -123,6 +123,16 @@ function openDatabase(dataDir) {
         verification_url TEXT NOT NULL,
         created_at INTEGER NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS profiles (
+        account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        display_name TEXT NOT NULL,
+        nickname TEXT,
+        first_name TEXT,
+        last_name TEXT,
+        avatar_kind TEXT NOT NULL,
+        avatar_id TEXT,
+        revision TEXT NOT NULL UNIQUE
+      ) STRICT;
     `);
     const accountColumns = database.prepare('PRAGMA table_info(accounts)').all();
     if (!accountColumns.some((column) => column.name === 'display_name')) {
@@ -152,6 +162,20 @@ function createAuthService({ origin, dataDir, now = () => Date.now(), random = r
     catch (error) { try { connection.exec('ROLLBACK'); } catch { /* preserve original failure */ } throw error; }
   };
   const verificationUrl = (email, token) => `${configuredOrigin.origin}/verify-email#${new URLSearchParams({ email, token }).toString()}`;
+  const accountForSession = (connection, sessionToken, timestamp) => {
+    if (typeof sessionToken !== 'string' || sessionToken.length < 32 || sessionToken.length > 128) return null;
+    return connection.prepare(`SELECT accounts.id, accounts.email, accounts.display_name AS displayName FROM sessions JOIN accounts ON accounts.id = sessions.account_id WHERE sessions.token_hash = ? AND sessions.revoked_at IS NULL AND sessions.expires_at > ? AND accounts.email_verified_at IS NOT NULL`).get(digest(sessionToken), timestamp);
+  };
+  const publicAccount = (account) => ({ id: account.id, email: account.email, ...(account.displayName === null ? {} : { name: account.displayName }), emailVerified: true });
+  const publicProfile = (row) => ({ displayName: row.display_name, ...(row.nickname === null ? {} : { nickname: row.nickname }), ...(row.first_name === null ? {} : { firstName: row.first_name }), ...(row.last_name === null ? {} : { lastName: row.last_name }), avatar: row.avatar_kind === 'preset' ? { kind: 'preset', id: row.avatar_id } : { kind: 'initials' }, revision: row.revision });
+  const ensureProfile = (connection, account) => {
+    let profile = connection.prepare('SELECT display_name, nickname, first_name, last_name, avatar_kind, avatar_id, revision FROM profiles WHERE account_id = ?').get(account.id);
+    if (!profile) {
+      connection.prepare('INSERT INTO profiles (account_id, display_name, nickname, first_name, last_name, avatar_kind, avatar_id, revision) VALUES (?, ?, NULL, NULL, NULL, ?, NULL, ?)').run(account.id, account.displayName || account.email, 'initials', randomToken());
+      profile = connection.prepare('SELECT display_name, nickname, first_name, last_name, avatar_kind, avatar_id, revision FROM profiles WHERE account_id = ?').get(account.id);
+    }
+    return publicProfile(profile);
+  };
   const issueVerification = (connection, account, timestamp) => {
     const active = connection.prepare('SELECT created_at FROM verification_tokens WHERE account_id = ? AND redeemed_at IS NULL AND invalidated_at IS NULL ORDER BY created_at DESC LIMIT 1').get(account.id);
     const recent = connection.prepare('SELECT COUNT(*) AS count FROM verification_tokens WHERE account_id = ? AND created_at >= ?').get(account.id, timestamp - RESEND_WINDOW_MS);
@@ -230,9 +254,40 @@ function createAuthService({ origin, dataDir, now = () => Date.now(), random = r
   }
 
   function current(sessionToken) {
+    // Guests must not initialize or recover the local database merely by
+    // visiting current; this preserves the old no-session behavior.
     if (typeof sessionToken !== 'string' || sessionToken.length < 32 || sessionToken.length > 128) return { account: null };
-    const account = db().prepare(`SELECT accounts.id, accounts.email, accounts.display_name AS displayName FROM sessions JOIN accounts ON accounts.id = sessions.account_id WHERE sessions.token_hash = ? AND sessions.revoked_at IS NULL AND sessions.expires_at > ? AND accounts.email_verified_at IS NOT NULL`).get(digest(sessionToken), now());
-    return { account: account ? { id: account.id, email: account.email, ...(account.displayName === null ? {} : { name: account.displayName }), emailVerified: true } : null };
+    return withTransaction((connection) => {
+      const account = accountForSession(connection, sessionToken, now());
+      return account ? { account: publicAccount(account), profile: ensureProfile(connection, account) } : { account: null };
+    });
+  }
+
+  function updateProfile(sessionToken, expectedAccountId, expectedRevision, profile) {
+    return withTransaction((connection) => {
+      // Session validation, revision comparison and write share one lock: logout or
+      // another update cannot turn this response into a false success.
+      const account = accountForSession(connection, sessionToken, now());
+      if (!account) return { state: 'unauthenticated' };
+      if (account.id !== expectedAccountId) return { state: 'precondition-failed' };
+      const currentProfile = ensureProfile(connection, account);
+      if (currentProfile.revision !== expectedRevision) return { state: 'conflict', profile: currentProfile };
+      const nextProfile = { ...profile, avatar: profile.avatar ?? currentProfile.avatar };
+      const revision = randomToken();
+      const changed = connection.prepare('UPDATE profiles SET display_name = ?, nickname = ?, first_name = ?, last_name = ?, avatar_kind = ?, avatar_id = ?, revision = ? WHERE account_id = ? AND revision = ?').run(nextProfile.displayName, nextProfile.nickname ?? null, nextProfile.firstName ?? null, nextProfile.lastName ?? null, nextProfile.avatar.kind, nextProfile.avatar.kind === 'preset' ? nextProfile.avatar.id : null, revision, account.id, expectedRevision);
+      if (changed.changes !== 1) throw new AuthUnavailableError('Profile state changed during update');
+      return { state: 'updated', account: publicAccount(account), profile: { ...nextProfile, revision } };
+    });
+  }
+
+  function logout(sessionToken, expectedAccountId) {
+    return withTransaction((connection) => {
+      const account = accountForSession(connection, sessionToken, now());
+      if (!account) return { state: 'unauthenticated' };
+      if (account.id !== expectedAccountId) return { state: 'unauthenticated' };
+      const changed = connection.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?').run(now(), digest(sessionToken), now());
+      return changed.changes === 1 ? { state: 'logged-out' } : { state: 'unauthenticated' };
+    });
   }
 
   // Trusted local/test seam. It is deliberately not exported by the HTTP surface.
@@ -247,7 +302,7 @@ function createAuthService({ origin, dataDir, now = () => Date.now(), random = r
     }
   }
 
-  return { register, requestVerification, verify, login, current, readLocalOutbox, close, origin: configuredOrigin.origin };
+  return { register, requestVerification, verify, login, current, updateProfile, logout, readLocalOutbox, close, origin: configuredOrigin.origin };
 }
 
 function createAuthServiceFromEnvironment(environment = process.env) {

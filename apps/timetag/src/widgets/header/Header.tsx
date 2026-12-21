@@ -344,11 +344,11 @@ export function Header({
     setAccountModalOpen(true);
   };
 
-  const refreshAccountMenu = useCallback(() => {
+  const refreshAccountMenu = useCallback(async () => {
     // Do not show a cached signed-in identity while a new server-authoritative
     // read is in flight. Signed-out actions stay usable during their refresh.
     setAccountState((current) => current.kind === 'ready' ? { kind: 'loading' } : current);
-    profileSettingsRef.current?.refreshAccount();
+    return profileSettingsRef.current?.refreshAccount() ?? 'unavailable';
   }, []);
 
   const closeAccountDialog = () => {
@@ -494,6 +494,7 @@ export function Header({
             onSignIn={() => openAccountDialog('sign-in')}
             onRegister={() => openAccountDialog('register')}
             onManageProfile={() => openProfile('profile', accountTriggerRef.current)}
+            onSignOut={() => profileSettingsRef.current?.logout() ?? Promise.resolve(false)}
             compactHeaderControls={compactHeaderControls === true}
             compactControlsRef={compactAccountControlsRef}
             onOpenSettings={() => openSettings(undefined, accountTriggerRef.current)}

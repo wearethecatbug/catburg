@@ -187,7 +187,12 @@ test('Timer starts compact, a custom duration is explicit, and Manage quick dura
     await settings.waitFor({ state: 'visible' });
     const timerTabs = settings.getByRole('tablist', { name: 'Timer settings', exact: true });
     assert.equal(await timerTabs.getByRole('tab', { name: 'Timer', exact: true }).getAttribute('aria-selected'), 'true');
-    await settings.getByRole('button', { name: viewport.width <= 640 ? 'Back to tasks' : 'Close settings', exact: true }).click();
+    if (viewport.width <= 640) {
+      await settings.getByRole('button', { name: 'All sections', exact: true }).click();
+      await settings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+    } else {
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    }
     await page.waitForFunction((element) => document.activeElement === element, await duration.elementHandle());
     await expectFocused(page, duration);
     assert.equal(await title.inputValue(), 'Keep this duration draft');
@@ -277,7 +282,7 @@ test('English existing-deadline editor applies the saved first weekday without c
       const title = `Existing ${weekStart} deadline`;
       await chooseMode(page, 'Deadline');
       await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
-      await page.getByRole('button', { name: 'Add task', exact: true }).click();
+      await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
       const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
       await row.waitFor();
       await row.getByRole('button', { name: 'Task options', exact: true }).click();
@@ -314,7 +319,7 @@ test('English existing-deadline editor opens its calendar from an ISO fractional
     const title = 'Fractional second deadline';
     await chooseMode(page, 'Deadline');
     await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
     await row.waitFor();
     await row.getByRole('button', { name: 'Task options', exact: true }).click();
@@ -353,7 +358,7 @@ test('Enter from a nested deadline-calendar spinner waits for explicit Apply and
     const title = 'Nested picker Enter deadline';
     await chooseMode(page, 'Deadline');
     await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const row = page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
     await row.waitFor();
     await row.getByRole('button', { name: 'Task options', exact: true }).click();
@@ -503,7 +508,7 @@ test('an empty task title reports an accessible error without losing the selecte
     await page.getByRole('option', { name: 'Home', exact: true }).click();
 
     await title.fill('   ');
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const error = page.locator('[role="alert"]').filter({ hasText: /\S/ });
     await error.waitFor();
     assert.equal(await title.getAttribute('aria-invalid'), 'true');
@@ -519,7 +524,7 @@ test('an empty task title reports an accessible error without losing the selecte
     assert.match(await duration.textContent(), /15 min/, 'the chosen duration remains selected');
 
     await title.fill('Retained composer task');
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const row = page.getByText('Retained composer task', { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
     await row.waitFor();
     assert.equal(await row.getAttribute('data-timer-mode'), 'duration');
@@ -535,7 +540,7 @@ test('an empty task title reports an accessible error without losing the selecte
     await page.getByRole('region', { name: 'Настройки', exact: true }).getByRole('button', { name: 'Закрыть настройки', exact: true }).click();
     const russianTitle = page.getByRole('textbox', { name: 'Добавить задачу', exact: true });
     await russianTitle.fill('  ');
-    await page.getByRole('button', { name: 'Добавить задачу', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Добавить задачу', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     await page.getByRole('alert').filter({ hasText: 'Введите название задачи.' }).waitFor();
     await expectFocused(page, russianTitle);
   });
@@ -565,7 +570,7 @@ test('Russian deadline entry accepts a bare DD.MM.YYYY date and preserves the ex
 
     await picker.waitFor({ state: 'hidden' });
     await deadlineMenu.waitFor({ state: 'visible' });
-    await page.getByRole('button', { name: 'Добавить задачу', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Добавить задачу', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
 
     const row = page.getByText('Проверить срок в русском формате', { exact: true }).locator('xpath=ancestor-or-self::*[@data-timer-mode][1]');
     await row.waitFor();
@@ -638,7 +643,7 @@ test('a persisted new-task mode initializes only a fresh composer and remains se
 
       const title = `Fresh ${expectedLabel} task`;
       await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
-      await page.getByRole('button', { name: 'Add task', exact: true }).click();
+      await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
 
       const row = page.getByText(title, { exact: true }).locator('xpath=ancestor-or-self::*[@data-timer-mode][1]');
       await row.waitFor();
@@ -685,7 +690,7 @@ test('changing New task mode preserves a live manual composer draft and only app
     assert.equal(await title.inputValue(), 'Keep this manual Pomodoro draft', 'returning from Reminder keeps the protected task draft');
     assert.match(await mode.textContent(), /\bPomodoro\b/, 'returning from Reminder keeps the protected manual mode');
 
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const row = page.getByText('Keep this manual Pomodoro draft', { exact: true }).locator('xpath=ancestor-or-self::*[@data-timer-mode][1]');
     await row.waitFor();
     assert.equal(await row.getAttribute('data-timer-mode'), 'pomodoro', 'the live manual mode, rather than the changed default, creates the current task');
@@ -698,12 +703,12 @@ test('changing New task mode preserves a live manual composer draft and only app
 
 test('compact composer exposes its destination and start behavior without covering the destination', async () => {
   for (const copy of [
-    { language: 'en', add: 'Add task', work: 'Work', home: 'Home', to: 'To: ', starts: 'The new task starts immediately.', pause: 'Pause timer' },
-    { language: 'ru', add: 'Добавить задачу', work: 'Работа', home: 'Дом', to: 'В: ', starts: 'Новая задача начнётся сразу.', pause: 'Приостановить таймер' },
+    { language: 'en', add: 'Add task', start: 'Add & start', work: 'Work', home: 'Home', to: 'To: ', starts: 'The new task starts immediately.', pause: 'Pause timer' },
+    { language: 'ru', add: 'Добавить задачу', start: 'Добавить и запустить', work: 'Работа', home: 'Дом', to: 'В: ', starts: 'Новая задача начнётся сразу.', pause: 'Приостановить таймер' },
   ]) {
     await withPage(async (page) => {
       const title = page.getByRole('textbox', { name: copy.add, exact: true });
-      const add = page.getByRole('button', { name: copy.add, exact: true });
+      const add = title.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add');
       const destination = page.locator('[class*="workspaceDestination"]');
 
       await assert.doesNotReject(destination.waitFor());
@@ -712,10 +717,17 @@ test('compact composer exposes its destination and start behavior without coveri
       const destinationId = await destination.getAttribute('id');
       assert.ok((await title.getAttribute('aria-describedby'))?.split(/\s+/).includes(destinationId), 'the title names the destination for assistive technology');
 
-      const [destinationBox, addBox] = await Promise.all([destination.boundingBox(), add.boundingBox()]);
-      assert.ok(destinationBox && addBox, 'compact destination and Add button are both rendered');
-      assert.ok(destinationBox.x + destinationBox.width <= addBox.x - 4, 'the Add button leaves the full visible destination unobscured');
-      assert.equal(await add.locator('span svg').isVisible(), true, 'the Add control shows its visible nested configured-start glyph');
+      const mode = page.locator('#task-mode-btn');
+      const options = page.getByLabel(copy.language === 'ru' ? 'Показать параметры' : 'Show options', { exact: true });
+      const [titleBox, destinationBox, modeBox, optionsBox, addBox] = await Promise.all([title.boundingBox(), destination.boundingBox(), mode.boundingBox(), options.boundingBox(), add.boundingBox()]);
+      assert.ok(titleBox && destinationBox && modeBox && optionsBox && addBox, 'compact title, destination, controls, and submit are all rendered');
+      assert.ok(destinationBox.y >= titleBox.y && destinationBox.y + destinationBox.height <= titleBox.y + titleBox.height, 'the destination shares the title row');
+      assert.ok(titleBox.y + titleBox.height <= modeBox.y - 4 && titleBox.y + titleBox.height <= optionsBox.y - 4, 'the title row is separate from the compact mode actions');
+      assert.ok(destinationBox.y + destinationBox.height <= modeBox.y - 4 && destinationBox.y + destinationBox.height <= optionsBox.y - 4, 'the destination cannot overlap the compact mode actions');
+      assert.ok(titleBox.y + titleBox.height <= addBox.y - 4, 'the submit sits below the title row');
+      assert.ok(destinationBox.y + destinationBox.height <= addBox.y - 4, 'the submit cannot cover the destination');
+      assert.equal((await add.innerText()).trim(), copy.start, 'the enabled Timer exposes the full localized Add & start label');
+      assert.equal(await add.locator('svg').count(), 0, 'the text submit contains no glyph');
       const behaviorIds = (await add.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
       assert.ok((await Promise.all(behaviorIds.map(async (id) => page.locator(`#${id}`).textContent()))).includes(copy.starts), 'the Add control describes that the new task will start immediately');
 
@@ -745,37 +757,53 @@ test('compact composer exposes its destination and start behavior without coveri
   }
 });
 
-test('an enabled duration start hint is visible and described, but a Deadline never inherits it', async () => {
-  await withPage(async (page) => {
-    const add = page.getByRole('button', { name: 'Add task', exact: true });
-    await page.getByLabel('Show options', { exact: true }).click();
-    const durationOptions = page.getByRole('region', { name: 'Task options', exact: true });
-    const autoStart = page.getByLabel('Start immediately', { exact: true });
-    await autoStart.check();
-    await durationOptions.getByText('Hide options', { exact: true }).click();
+test('an enabled duration start uses localized submit labels and behavior descriptions without glyphs', async () => {
+  for (const copy of [
+    { language: 'en', add: 'Add task', start: 'Add & start', plain: 'Add', options: 'Show options', closeOptions: 'Hide options', autoStart: 'Start immediately', timerMode: 'Timer mode', pomodoro: 'Pomodoro', deadline: 'Deadline', starts: 'The new task starts immediately.', withoutStarting: 'The new task is added without starting.', deadlineStarts: 'The deadline countdown starts.' },
+    { language: 'ru', add: 'Добавить задачу', start: 'Добавить и запустить', plain: 'Добавить', options: 'Показать параметры', closeOptions: 'Свернуть параметры', autoStart: 'Запускать сразу', timerMode: 'Режим таймера', pomodoro: 'Помодоро', deadline: 'Дедлайн', starts: 'Новая задача начнётся сразу.', withoutStarting: 'Новая задача добавится без запуска.', deadlineStarts: 'Начнётся отсчёт до срока.' },
+  ]) {
+    await withPage(async (page) => {
+      const add = page.getByRole('textbox', { name: copy.add, exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add');
+      const description = async () => Promise.all(((await add.getAttribute('aria-describedby'))?.split(/\s+/) ?? []).map(async (id) => page.locator(`#${id}`).textContent()));
+      const setAutoStart = async (enabled) => {
+        await page.getByLabel(copy.options, { exact: true }).click();
+        const autoStart = page.getByLabel(copy.autoStart, { exact: true });
+        if (enabled) await autoStart.check();
+        else await autoStart.uncheck();
+        await page.locator('#task-composer-details').getByText(copy.closeOptions, { exact: true }).click();
+      };
+      const chooseLocalizedMode = async (label) => {
+        await page.getByRole('button', { name: copy.timerMode, exact: true }).click();
+        await page.getByRole('menuitem', { name: label, exact: true }).click();
+      };
 
-    const durationDescriptionIds = (await add.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
-    assert.equal(await add.locator('span svg').isVisible(), true, 'an enabled Duration visibly keeps the configured start glyph on Add');
-    assert.ok(
-      (await Promise.all(durationDescriptionIds.map(async (id) => page.locator(`#${id}`).textContent()))).includes('The new task starts immediately.'),
-      'an enabled Duration exposes its immediate-start hint to assistive technology',
-    );
+      assert.equal((await add.innerText()).trim(), copy.start, 'Timer with autostart on exposes the full localized Add & start label');
+      assert.ok((await description()).includes(copy.starts), 'Timer with autostart on describes immediate start');
+      assert.equal(await add.locator('svg').count(), 0, 'Timer submit has no glyph');
 
-    await chooseMode(page, 'Deadline');
-    const deadlineDescriptionIds = (await add.getAttribute('aria-describedby'))?.split(/\s+/) ?? [];
-    assert.equal(await add.locator('span svg').isVisible(), false, 'a Deadline does not visibly show a Duration start glyph');
-    assert.equal(
-      (await Promise.all(deadlineDescriptionIds.map(async (id) => page.locator(`#${id}`).textContent()))).includes('The new task starts immediately.'),
-      false,
-      'a Deadline does not announce the Duration immediate-start hint',
-    );
-  }, { viewport: { width: 390, height: 844 }, clockTime: '2035-01-01T09:30:00.000Z' });
+      await setAutoStart(false);
+      assert.equal((await add.innerText()).trim(), copy.plain, 'Timer with autostart off exposes the full localized Add label');
+      assert.ok((await description()).includes(copy.withoutStarting), 'Timer with autostart off describes no immediate start');
+
+      await chooseLocalizedMode(copy.pomodoro);
+      await setAutoStart(true);
+      assert.equal((await add.innerText()).trim(), copy.start, 'Pomodoro with autostart on exposes the full localized Add & start label');
+      assert.ok((await description()).includes(copy.starts), 'Pomodoro with autostart on describes immediate start');
+      assert.equal(await add.locator('svg').count(), 0, 'Pomodoro submit has no glyph');
+
+      await chooseLocalizedMode(copy.deadline);
+      assert.equal((await add.innerText()).trim(), copy.plain, 'Deadline exposes the full localized Add label');
+      assert.ok((await description()).includes(copy.deadlineStarts), 'Deadline retains its countdown behavior description');
+      assert.equal((await description()).includes(copy.starts), false, 'Deadline never announces the immediate-start behavior');
+      assert.equal(await add.locator('svg').count(), 0, 'Deadline submit has no glyph');
+    }, { viewport: { width: 390, height: 844 }, language: copy.language, clockTime: '2035-01-01T09:30:00.000Z' });
+  }
 });
 
 test('an explicit Home draft destination remains truthful when Work is the selected list', async () => {
   await withPage(async (page) => {
     const title = page.getByRole('textbox', { name: 'Add task', exact: true });
-    const add = page.getByRole('button', { name: 'Add task', exact: true });
+    const add = title.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add');
     await page.getByRole('tab', { name: 'Work', exact: true }).click();
     const workTab = page.getByRole('tab', { name: 'Work', exact: true });
     assert.equal(await workTab.getAttribute('aria-selected'), 'true', 'Work is the concrete selected list before the draft override');

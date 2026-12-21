@@ -49,7 +49,10 @@ function scoped(generation, key) {
 function fixtureEntries(generation = 'old-generation') {
   const snapshot = canonicalTaskSnapshot([
     task('running'), task('done', 'done'), task('archived', 'archived'),
-  ], []);
+  ], [], [
+    { id: 'open-todo', title: 'Open local item', createdAt: '2026-12-09T12:00:00.000Z', updatedAt: '2026-12-09T12:00:00.000Z', completedAt: null },
+    { id: 'done-todo', title: 'Completed local item', createdAt: '2026-12-09T12:00:00.000Z', updatedAt: '2026-12-09T12:00:00.000Z', completedAt: '2026-12-10T12:00:00.000Z' },
+  ]);
   return new Map([
     [ACTIVE, generation],
     [scoped(generation, TASKS), JSON.stringify(snapshot)],
@@ -155,7 +158,7 @@ test('deletion counts the whole active snapshot and removes only owned local pay
   const platform = installPlatform(fixtureEntries());
   try {
     const confirmation = await captureLocalDeletionConfirmation();
-    assert.deepEqual(confirmation.counts, { tasks: 3, workspaces: 2 }, 'counts include active, done, archived and only real workspaces');
+    assert.deepEqual(confirmation.counts, { tasks: 3, todos: { open: 1, completed: 1 }, workspaces: 2 }, 'counts include active, done, archived, indefinite checklist history, and only real workspaces');
     assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'deleted' });
 
     const active = platform.storage.getItem(ACTIVE);
@@ -196,7 +199,7 @@ test('a timer tick keeps confirmation valid, but same-count peer content changes
     peer.storage.setItem(scoped('old-generation', TASKS), JSON.stringify(raw));
     const result = await deleteLocalPlannerData(confirmation);
     assert.equal(result.status, 'conflict');
-    assert.deepEqual(result.confirmation.counts, { tasks: 3, workspaces: 2 }, 'conflict refreshes real counts even when unchanged');
+    assert.deepEqual(result.confirmation.counts, { tasks: 3, todos: { open: 1, completed: 1 }, workspaces: 2 }, 'conflict refreshes task and checklist counts even when unchanged');
     assert.equal(peer.storage.getItem(ACTIVE), 'old-generation', 'conflict never publishes deletion');
     assert.equal(peer.stores.get('sounds').size, 2, 'conflict cannot delete audio');
   } finally { peer.restore(); }
@@ -251,7 +254,7 @@ test('a one-shot pointer failure rolls back uncommitted staging and requires a f
     assert.equal(platform.storage.getItem(DELETION_JOURNAL), null);
     const replacementConfirmation = await captureLocalDeletionConfirmation();
     assert.notStrictEqual(replacementConfirmation, confirmation, 'the caller must reacquire explicit confirmation after abort');
-    assert.deepEqual(replacementConfirmation.counts, { tasks: 3, workspaces: 2 });
+    assert.deepEqual(replacementConfirmation.counts, { tasks: 3, todos: { open: 1, completed: 1 }, workspaces: 2 });
     assert.ok(platform.storage.getItem(scoped('old-generation', TASKS)), 'abort preserves the full old snapshot');
     assert.equal(platform.storage.getItem(ACTIVE), 'old-generation', 'rollback never treats the original confirmation as a second delete request');
   } finally { platform.restore(); }

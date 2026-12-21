@@ -2,11 +2,13 @@ export const sectionsNavigationResources = {
   en: {
     navigationLabel: 'Planner sections',
     tasks: 'Tasks',
+    todos: 'TODO',
     taskControls: 'Task controls',
   },
   ru: {
     navigationLabel: 'Разделы планировщика',
     tasks: 'Задачи',
+    todos: 'TODO',
     taskControls: 'Управление задачами',
   },
 } as const;

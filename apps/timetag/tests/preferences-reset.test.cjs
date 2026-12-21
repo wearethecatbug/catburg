@@ -135,9 +135,40 @@ function resetFixture(generation = null) {
     { id: 'assigned-mp3', name: 'Focus signal.mp3' },
     { id: 'unassigned-mp3', name: 'Quiet bell.mp3' },
   ];
+  const at = '2026-12-09T08:00:00.000Z';
+  const taskSnapshot = {
+    formatVersion: 2,
+    tasks: [{
+      id: 'duration-running',
+      title: 'Keep running duration',
+      workspace: 'work',
+      status: 'active',
+      timerMode: 'duration',
+      remainingSec: 1_800,
+      originalDurationSec: 1_800,
+      timerStatus: 'running',
+      reminders: [],
+      createdAt: at,
+      updatedAt: at,
+      lastTimerUpdateAt: at,
+    }],
+    reminders: [
+      {
+        id: 'linked', taskId: 'duration-running', enabled: true, kind: 'scheduled',
+        schedule: { cadence: 'once', localDate: '2026-12-09', localTime: '08:30', timeZone: 'UTC', nextOccurrenceAt: '2026-12-09T08:30:00.000Z' },
+        remote: { state: 'active', scheduleId: 'linked-schedule', version: 1 },
+      },
+      {
+        id: 'standalone', enabled: true, kind: 'scheduled',
+        schedule: { cadence: 'once', localDate: '2026-12-09', localTime: '08:45', timeZone: 'UTC', nextOccurrenceAt: '2026-12-09T08:45:00.000Z' },
+        remote: { state: 'active', scheduleId: 'standalone-schedule', version: 1 },
+      },
+    ],
+    todos: [{ id: 'completed-history', title: 'Retain this item', createdAt: at, updatedAt: at, completedAt: '2026-12-09T09:00:00.000Z' }],
+  };
   const values = new Map([
     [ACTIVE_GENERATION_KEY, generation],
-    [storageKey(generation, 'timetag-tasks'), JSON.stringify({ tasks: [{ id: 'duration-running', status: 'active', startedAt: '2026-12-09T08:00:00.000Z' }], reminders: [{ id: 'linked', taskId: 'duration-running' }, { id: 'standalone', taskId: 'standalone' }] })],
+    [storageKey(generation, 'timetag-tasks'), JSON.stringify(taskSnapshot)],
     [storageKey(generation, 'timetag-workspaces'), JSON.stringify([{ id: 'work', name: 'Work' }, { id: 'client', name: 'Client' }])],
     [storageKey(generation, 'timetag-data-last-exported-at'), '2026-12-08T23:59:00.000Z'],
     ['timetag-tasks-recovery-84-a1b2c3d4', '{"version":2,"recovery":true}'],

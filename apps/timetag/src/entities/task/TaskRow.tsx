@@ -166,7 +166,13 @@ export function TaskRow({
   useEffect(() => {
     const dialog = taskActionsDialogRef.current;
     if (!dialog) return;
-    if (taskActionsOpen && !dialog.open) dialog.showModal();
+    if (taskActionsOpen && !dialog.open) {
+      dialog.showModal();
+      // Native dialogs initially choose the Close button in this sheet. Put
+      // focus on the first available task action instead, so the ellipsis
+      // follows the same action-first keyboard contract as the desktop menu.
+      dialog.querySelector<HTMLButtonElement>(`.${styles.taskActionsList} button:not(:disabled)`)?.focus({ preventScroll: true });
+    }
     if (!taskActionsOpen && dialog.open) dialog.close();
   }, [taskActionsOpen]);
 

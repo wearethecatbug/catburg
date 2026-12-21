@@ -332,11 +332,115 @@ async function runChildScenario() {
   process.stdout.write(JSON.stringify({ passed: true }));
 }
 
+async function runProfileContractScenario() {
+  const root = process.env.TIMETAG_AUTH_DATA_DIR;
+  const origin = process.env.TIMETAG_AUTH_ORIGIN;
+  const { closeCachedAuthService, handleAccountRequest } = require(path.join(__dirname, '..', 'backend', 'auth', 'http.cjs'));
+  const password = 'profile-contract-password';
+  const email = 'profile-contract@example.test';
+
+  async function request(route, payload, cookie, options = {}) {
+    const headers = { host: options.host ?? new URL(origin).host };
+    if (payload !== undefined) {
+      headers.origin = options.requestOrigin ?? origin;
+      headers['content-type'] = 'application/json';
+    }
+    if (options.ifMatch !== undefined) headers['if-match'] = options.ifMatch;
+    if (cookie) headers.cookie = cookie;
+    const response = await handleAccountRequest(new Request(`${origin}${route}`, {
+      method: payload === undefined ? 'GET' : 'POST', headers,
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    }));
+    const text = response.status === 204 ? '' : await response.text();
+    return { status: response.status, json: text ? JSON.parse(text) : null, headers: response.headers, cookie: response.headers.get('set-cookie') };
+  }
+
+  try {
+    assert.equal((await request('/api/account/register', { email, password, name: '  Legacy display name  ' })).status, 202);
+    const { createAuthService } = require(path.join(__dirname, '..', 'backend', 'auth', 'service.cjs'));
+    const service = createAuthService({ origin, dataDir: root });
+    const message = service.readLocalOutbox().find((entry) => entry.recipientEmail === email);
+    service.close();
+    const fragment = new URL(message.verificationUrl).hash.slice(1);
+    const verification = Object.fromEntries(new URLSearchParams(fragment));
+    assert.equal((await request('/api/account/verify', verification)).status, 200);
+    const firstLogin = await request('/api/account/login', { email, password });
+    assert.equal(firstLogin.status, 204);
+    const first = await request('/api/account/current', undefined, firstLogin.cookie);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get('cache-control'), 'no-store');
+    assert.equal(first.json.account.name, 'Legacy display name');
+    assert.ok(first.json.profile && typeof first.json.profile.revision === 'string' && first.json.profile.revision.length > 0, 'owned current response has an opaque profile revision');
+    assert.deepEqual(first.json.profile, { displayName: 'Legacy display name', avatar: { kind: 'initials' }, revision: first.json.profile.revision }, 'legacy account display name migrates into the initial profile without changing its session');
+    assert.equal(Object.hasOwn(first.json, 'capabilities'), false, 'local current retains its established account-only contract while adding the profile');
+
+    const noSession = await request('/api/account/current');
+    assert.equal(noSession.status, 200);
+    assert.equal(noSession.json.account, null);
+    assert.equal(Object.hasOwn(noSession.json, 'profile'), false, 'guests never receive a profile record');
+
+    const revision = first.json.profile.revision;
+    const missingPrecondition = await request('/api/account/profile', { expectedAccountId: first.json.account.id, profile: { displayName: 'Ada', avatar: { kind: 'initials' } } }, firstLogin.cookie);
+    assert.equal(missingPrecondition.status, 428, 'profile writes require the exact received revision');
+    for (const invalid of [
+      { expectedAccountId: first.json.account.id, profile: { displayName: '' } },
+      { expectedAccountId: first.json.account.id, profile: { displayName: 'Ada', avatar: { kind: 'preset', id: 'url' } } },
+      { expectedAccountId: first.json.account.id, profile: { displayName: 'Ada', avatar: { kind: 'initials', extra: true } } },
+      { expectedAccountId: `${first.json.account.id}-other`, profile: { displayName: 'Ada' } },
+    ]) {
+      const rejected = await request('/api/account/profile', invalid, firstLogin.cookie, { ifMatch: revision });
+      assert.equal(rejected.status, 412, 'malformed profile data or an unowned identity is rejected without a write');
+    }
+    const saved = await request('/api/account/profile', {
+      expectedAccountId: first.json.account.id,
+      profile: { displayName: '  Ada Lovelace  ', nickname: 'Ada', firstName: 'Ada', lastName: 'Lovelace', avatar: { kind: 'preset', id: 'star' } },
+    }, firstLogin.cookie, { ifMatch: revision });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.headers.get('cache-control'), 'no-store');
+    assert.equal(saved.json.account.id, first.json.account.id);
+    assert.deepEqual(saved.json.profile, { displayName: 'Ada Lovelace', nickname: 'Ada', firstName: 'Ada', lastName: 'Lovelace', avatar: { kind: 'preset', id: 'star' }, revision: saved.json.profile.revision });
+    assert.notEqual(saved.json.profile.revision, revision, 'a successful compare-and-write issues a new opaque revision');
+    const conflict = await request('/api/account/profile', { expectedAccountId: first.json.account.id, profile: { displayName: 'Other', avatar: { kind: 'initials' } } }, firstLogin.cookie, { ifMatch: revision });
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(conflict.json, { error: 'profile-conflict', profile: saved.json.profile }, 'a stale same-owner write returns current profile without overwriting it');
+
+    const [raceOne, raceTwo] = await Promise.all([
+      request('/api/account/profile', { expectedAccountId: first.json.account.id, profile: { displayName: 'Race one', avatar: { kind: 'preset', id: 'sun' } } }, firstLogin.cookie, { ifMatch: saved.json.profile.revision }),
+      request('/api/account/profile', { expectedAccountId: first.json.account.id, profile: { displayName: 'Race two', avatar: { kind: 'preset', id: 'leaf' } } }, firstLogin.cookie, { ifMatch: saved.json.profile.revision }),
+    ]);
+    const raceResults = [raceOne, raceTwo];
+    assert.deepEqual(raceResults.map((result) => result.status).sort(), [200, 409], 'competing writes with one revision have exactly one winner');
+    const raceWinner = raceResults.find((result) => result.status === 200);
+    const raceLoser = raceResults.find((result) => result.status === 409);
+    assert.deepEqual(raceLoser.json, { error: 'profile-conflict', profile: raceWinner.json.profile }, 'the losing concurrent writer receives the winning current profile');
+
+    closeCachedAuthService();
+    const afterRestart = await request('/api/account/current', undefined, firstLogin.cookie);
+    assert.deepEqual(afterRestart.json.profile, raceWinner.json.profile, 'the profile store persists the sole competing-write winner across an auth-service restart');
+
+    const secondLogin = await request('/api/account/login', { email, password });
+    assert.equal(secondLogin.status, 204);
+    const logout = await request('/api/account/logout', { expectedAccountId: first.json.account.id }, firstLogin.cookie);
+    assert.equal(logout.status, 204);
+    assert.equal(logout.cookie, null, 'logout revokes server state only and never overwrites a newer browser cookie');
+    assert.equal(logout.headers.get('cache-control'), 'no-store');
+    assert.equal((await request('/api/account/current', undefined, firstLogin.cookie)).json.account, null, 'only the presented valid session is revoked');
+    assert.equal((await request('/api/account/current', undefined, secondLogin.cookie)).json.account.id, first.json.account.id, 'another valid session survives logout');
+    const wrongIdentity = await request('/api/account/logout', { expectedAccountId: 'wrong-account' }, secondLogin.cookie);
+    assert.equal(wrongIdentity.status, 401, 'a mismatched identity cannot revoke a valid session');
+  } finally { closeCachedAuthService(); }
+}
+
 if (!isMainThread && workerData?.timetagAuthRace) {
   runRaceWorker();
 } else if (process.env.TIMETAG_AUTH_CHILD === '1') {
   runChildScenario().catch((error) => {
     // Do not serialize request bodies, links, tokens, or passwords into test output.
+    process.stderr.write(`${error.name}: ${error.message}\n`);
+    process.exitCode = 1;
+  });
+} else if (process.env.TIMETAG_PROFILE_CONTRACT_CHILD === '1') {
+  runProfileContractScenario().catch((error) => {
     process.stderr.write(`${error.name}: ${error.message}\n`);
     process.exitCode = 1;
   });
@@ -361,5 +465,18 @@ if (!isMainThread && workerData?.timetagAuthRace) {
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
+  });
+  test('profile HTTP contract isolates revisions, persistence, and current-session logout', () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'timetag-profile-contract-'));
+    const authDir = path.join(tempRoot, 'auth');
+    fs.mkdirSync(authDir);
+    try {
+      const result = spawnSync(process.execPath, [__filename], {
+        cwd: path.join(__dirname, '..'),
+        env: { ...process.env, TIMETAG_PROFILE_CONTRACT_CHILD: '1', TIMETAG_AUTH_ORIGIN: 'http://127.0.0.1:43198', TIMETAG_AUTH_DATA_DIR: authDir },
+        encoding: 'utf8', timeout: 120_000,
+      });
+      assert.equal(result.status, 0, withoutSecretOutput(result.stderr || result.stdout || 'profile contract child failed'));
+    } finally { fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
   });
 }

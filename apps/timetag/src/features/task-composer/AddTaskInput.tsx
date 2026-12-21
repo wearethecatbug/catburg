@@ -6,7 +6,6 @@ import { useTasks } from '@/store';
 import type { WorkspaceType, CreateTaskInput } from '@/domain/task.types';
 import {
     PlusIcon,
-    PlayIcon,
     ChevronDownIcon,
     SlidersIcon,
 } from '@/shared';
@@ -145,6 +144,11 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         ? localizeBuiltInWorkspaceLabel(effectiveWorkspace, effectiveWorkspaceLabel, { work: t('workspace.defaultWork'), home: t('workspace.defaultHome') })
         : null;
     const showsAutoStartHint = autoEnabled && timerMode !== 'deadline';
+    const addBehavior = timerMode === 'deadline'
+        ? { description: t('composer.addStartsDeadline'), label: t('common.add') }
+        : showsAutoStartHint
+            ? { description: t('composer.addStartsImmediately'), label: t('composer.addAndStart') }
+            : { description: t('composer.addWithoutStarting'), label: t('common.add') };
     const localInputRef = useRef<HTMLInputElement | null>(null);
     const dateInputRef = useRef<HTMLButtonElement | null>(null);
     const deadlinePickerRef = useRef<HTMLButtonElement | null>(null);
@@ -475,6 +479,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                 </p>}
 
                 <div className={styles.actions}>
+                    <div className={styles.compactActions}>
                     <div className={styles.settings}>
                         <div className={styles.modeControl}>
                         {timerMode !== 'reminder' && <>
@@ -533,8 +538,7 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                         </div>
                     </div>
 
-                    {timerMode !== 'reminder' && <div className={styles.trailingActions}>
-                        <div className={`${styles.options} flex-shrink-0`}>
+                    {timerMode !== 'reminder' && <div className={`${styles.options} flex-shrink-0`}>
                             <button
                                 ref={optionsTriggerRef}
                                 type="button"
@@ -561,27 +565,23 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
                             <Tooltip anchorRef={optionsTriggerRef} id="task-options-tooltip" placement="bottom" disabled={showDetails}>
                                 {t('composer.showOptions')}
                             </Tooltip>
-                        </div>
+                    </div>}
+                    </div>
 
-                        {/* Add button */}
-                        <div className={styles.add}>
+                    {timerMode !== 'reminder' && <div className={styles.add}>
                             <button
                                 type="submit"
                                 ref={addTriggerRef}
                                 className={`timetag-composer-add ${styles.addButton}`}
-                                aria-label={t('composer.addTask')}
-                                aria-describedby={showsAutoStartHint ? `task-add-tooltip ${addBehaviorId}` : 'task-add-tooltip'}
+                                aria-describedby={`task-add-tooltip ${addBehaviorId}`}
                             >
-                                <PlusIcon size="sm" />
-                                {showsAutoStartHint && <span className={styles.autoStartGlyph}><PlayIcon size="xs" aria-hidden /></span>}
-                                <span className={styles.addLabel}>{t('common.add')}</span>
+                                {addBehavior.label}
                             </button>
-                            {/* Keep the stable Add task name while describing the configured start behavior. */}
-                            {showsAutoStartHint && <span id={addBehaviorId} className="sr-only">{t('composer.addStartsImmediately')}</span>}
+                            {/* Describe the configured result without replacing the visible action name. */}
+                            <span id={addBehaviorId} className="sr-only">{addBehavior.description}</span>
                             <Tooltip anchorRef={addTriggerRef} id="task-add-tooltip" placement="bottom">
                                 {t('composer.addTask')}
                             </Tooltip>
-                        </div>
                     </div>}
                 </div>
             </div>

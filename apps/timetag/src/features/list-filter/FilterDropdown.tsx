@@ -238,6 +238,7 @@ export function InlineFilterPanel({
   const closeButtonRef = React.useRef<HTMLButtonElement>(null);
   const showTasksButtonRef = React.useRef<HTMLButtonElement>(null);
   const modeCount = selectedModes.length;
+  const hasRestrictions = state.searchQuery.trim() !== '' || summaries.length > 0;
   const modesUnrestricted = modeCount === 0 || modeCount === modeOptions.length;
   const extraFilterCount = summaries.filter(
     ({ id }) =>
@@ -485,7 +486,7 @@ export function InlineFilterPanel({
           </div>
         )}
         <footer className={styles.footer}>
-          <span role="status">{t(compact ? "mobileDock.results" : "filter.matchingTasks", { matching: filteredTasks.length, total: resultTotal })}</span>
+          {isOpen && (compact || hasRestrictions) && <span role="status">{t(compact ? "mobileDock.results" : "filter.matchingTasks", { matching: filteredTasks.length, total: resultTotal })}</span>}
           <div className={styles.footerActions}>
             <button
               type="button"

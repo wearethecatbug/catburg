@@ -107,6 +107,8 @@
 
 @container (max-width: 640px) {
   .backRow { padding-inline: .75rem; }
+  .compactDetail .backRow { display: none; }
+  .compactDetail { grid-template-rows: minmax(0, 1fr); }
   .layout { grid-template-columns: 1fr; border-inline: 0; }
   .sidebar { display: none; }
   .content { padding: 1.25rem .75rem max(1.5rem, env(safe-area-inset-bottom)); }

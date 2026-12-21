@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ReminderRecord, ScheduledReminderRecord } from '@/domain/reminder.contract';
 import { nextFutureOccurrence } from '@/domain/reminder.contract';
@@ -19,7 +19,6 @@ interface Props {
   onToggle: (record: ReminderRecord, enabled: boolean, trigger: HTMLInputElement) => void;
   onDelete: (record: ReminderRecord, trigger: HTMLButtonElement) => void;
   onSnooze: (record: ReminderRecord, trigger: HTMLButtonElement) => void;
-  onBack: () => void;
   newReminderRef: RefObject<HTMLButtonElement | null>;
   editor?: { content: ReactNode; recordId?: string };
 }
@@ -85,11 +84,10 @@ function nextTime(record: ReminderRecord, now: number, text: ReturnType<typeof r
   return { label: record.remote.state === 'active' ? copy.estimatedNext : copy.awaitingConfirmation, instant: record.schedule.nextOccurrenceAt };
 }
 
-export function RemindersScreen({ reminders, actionError, taskTitle, taskIsActive, onCreate, onEdit, onToggle, onDelete, onSnooze, onBack, newReminderRef, editor }: Props) {
+export function RemindersScreen({ reminders, actionError, taskTitle, taskIsActive, onCreate, onEdit, onToggle, onDelete, onSnooze, newReminderRef, editor }: Props) {
   const { i18n } = useTranslation();
   const text = reminderText(i18n.resolvedLanguage ?? i18n.language);
   const [clockRevision, refreshClock] = useState(0);
-  const backRef = useRef<HTMLButtonElement>(null);
   const now = Date.now();
   const scheduled = reminders.filter((record): record is ScheduledReminderRecord => record.kind === 'scheduled' && !record.deleted);
   const reminderItems = scheduled.map((record) => ({ record, occurrence: nextTime(record, now, text) }));
@@ -100,7 +98,6 @@ export function RemindersScreen({ reminders, actionError, taskTitle, taskIsActiv
     const candidate = occurrenceRefresh === null ? midnightRefresh : Math.min(occurrenceRefresh, midnightRefresh);
     return earliest === null || candidate < earliest ? candidate : earliest;
   }, null);
-  useEffect(() => { backRef.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
     if (nextRefreshAt === null) return undefined;
     const delay = Math.min(Math.max(1, nextRefreshAt - Date.now()), 2_147_483_647);
@@ -109,8 +106,7 @@ export function RemindersScreen({ reminders, actionError, taskTitle, taskIsActiv
   }, [clockRevision, nextRefreshAt]);
 
   return <main className={styles.screen} aria-labelledby="reminders-heading">
-    <button ref={backRef} className={styles.back} type="button" onClick={onBack}><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19 12H5" /><path d="m12 19-7-7 7-7" /></svg>{text.reminder.backToTasks}</button>
-    <div className={styles.screenHeading}><div><h2 id="reminders-heading">{text.reminder.screenTitle}</h2><p>{text.reminder.screenDescription}</p></div><div className={styles.screenActions}><button ref={newReminderRef} type="button" onClick={onCreate}><span aria-hidden="true">+</span>{text.reminder.newReminder}</button></div></div>
+    <div className={styles.screenHeading}><div><h2 id="reminders-heading">{text.reminder.screenTitle}</h2><p>{text.reminder.screenDescription}</p></div>{!editor && <div className={styles.screenActions}><button ref={newReminderRef} type="button" onClick={onCreate}><span aria-hidden="true">+</span>{text.reminder.newReminder}</button></div>}</div>
     {editor && editor.recordId === undefined ? editor.content : null}
     {actionError && <p className={styles.error} role="alert">{actionError}</p>}
     {scheduled.length === 0 ? <p className={styles.empty} role="status">{text.reminder.noReminders}</p> : <ul className={styles.list} aria-label={text.reminder.listLabel}>{reminderItems.map(({ record, occurrence }) => {
@@ -138,6 +134,6 @@ export function RemindersScreen({ reminders, actionError, taskTitle, taskIsActiv
         {editor?.recordId === record.id && <div className={styles.inlineEditorRow}>{editor.content}</div>}
       </li>;
     })}</ul>}
-    <p className={styles.footnote}>{text.reminder.openTabFootnote}</p>
+    {!editor && <p className={styles.footnote}>{text.reminder.openTabFootnote}</p>}
   </main>;
 }

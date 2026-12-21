@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const test = require('node:test');
 const { chromium } = require('playwright');
 const { createAuthService } = require('../../backend/auth/service.cjs');
+const { handleAccountRequest, closeCachedAuthService } = require('../../backend/auth/http.cjs');
 
 // This suite intentionally receives only a disposable URL and directories. It
 // never starts TimeTag, targets the protected :3003 listener, or prints a test
@@ -50,9 +51,39 @@ function responseKey(response) {
   return `${request.method()} ${new URL(response.url()).pathname} ${response.status()}`;
 }
 
+async function installOptInInProcessAccountApi(context) {
+  if (process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS !== '1') return false;
+  // This route keeps browser assertions on the public HTTP handler while the
+  // test-owned disposable auth directory remains outside the user service.
+  process.env.TIMETAG_AUTH_PROVIDER = 'local';
+  process.env.TIMETAG_AUTH_ORIGIN = isolatedOrigin.origin;
+  process.env.TIMETAG_AUTH_DATA_DIR = authDataDir;
+  closeCachedAuthService();
+
+  await context.route('**/api/account/**', async (route) => {
+    const request = route.request();
+    const requestUrl = new URL(request.url());
+    if (requestUrl.origin !== isolatedOrigin.origin) return route.continue();
+    const headers = new Headers(await request.allHeaders());
+    if (!headers.has('host')) headers.set('host', requestUrl.host);
+    const body = request.postDataBuffer();
+    const response = await handleAccountRequest(new Request(request.url(), {
+      method: request.method(),
+      headers,
+      body: body?.byteLength ? body : undefined,
+      duplex: body?.byteLength ? 'half' : undefined,
+    }));
+    const responseHeaders = Object.fromEntries(response.headers.entries());
+    await route.fulfill({ status: response.status, headers: responseHeaders, body: Buffer.from(await response.arrayBuffer()) });
+  });
+  return true;
+}
+
 async function withPage(run, options = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US' });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: options.locale ?? 'en-US' });
+  if (options.language) await context.addInitScript((language) => localStorage.setItem('timetag-language', language), options.language);
+  if (process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS === '1') await installOptInInProcessAccountApi(context);
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
@@ -173,13 +204,21 @@ async function openAccountModal(page) {
   return { dialog, launcher };
 }
 
+async function closeProfileSettings(page) {
+  const settings = page.locator('#timetag-settings-panel');
+  const allSections = settings.getByRole('button', { name: /^(All sections|Все разделы)$/ });
+  if (await allSections.isVisible()) await allSections.click();
+  await settings.getByRole('button', { name: /^(Back to tasks|Вернуться к задачам)$/ }).click();
+  await settings.waitFor({ state: 'hidden' });
+}
+
 async function openReadyProfileFromHeader(page) {
   const launcher = page.getByRole('button', { name: 'Profile', exact: true });
   await assert.doesNotReject(launcher.waitFor());
   await launcher.click();
   const menu = page.getByRole('menu', { name: 'Account', exact: true });
   await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
-  await menu.getByRole('menuitem', { name: /Manage profile/ }).click();
+  await menu.getByRole('menuitem', { name: /Edit profile/ }).click();
   const dialog = page.locator('#timetag-settings-panel');
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
   await assert.doesNotReject(dialog.locator('#timetag-settings-page-title').filter({ hasText: 'Profile' }).waitFor());
@@ -201,8 +240,10 @@ test('header account card keeps its hover bridge, keyboard escape, and signed-ou
     await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
     await launcher.hover();
     await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
-    await assert.doesNotReject(menu.getByText('Your account', { exact: true }).waitFor());
-    await assert.doesNotReject(menu.getByText('Not signed in', { exact: true }).waitFor());
+    assert.equal(await menu.getByText('Your account', { exact: true }).count(), 0, 'the compact menu omits its redundant account heading');
+    assert.equal(await menu.getByText('Not signed in', { exact: true }).count(), 0, 'the compact menu omits the redundant signed-out description');
+    await assert.doesNotReject(menu.getByRole('menuitem', { name: /Sign in/ }).waitFor());
+    await assert.doesNotReject(menu.getByRole('menuitem', { name: /Sign up/ }).waitFor());
 
     const menuBox = await menu.boundingBox();
     assert.ok(menuBox, 'the portalled account card has a measurable hover target');
@@ -222,16 +263,62 @@ test('header account card keeps its hover bridge, keyboard escape, and signed-ou
     await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
     assert.equal(await menu.getByRole('menuitem', { name: /Sign in/ }).evaluate((element) => document.activeElement === element), true, 'ArrowDown moves keyboard focus to the first account action');
 
-    await menu.getByRole('menuitem', { name: /Create account/ }).click();
+    await menu.getByRole('menuitem', { name: /Sign up/ }).click();
     const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
     await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
-    assert.equal(await dialog.getByRole('tab', { name: 'Sign up', exact: true }).getAttribute('aria-selected'), 'true', 'Create account opens the existing account dialog in registration mode');
+    assert.equal(await dialog.getByRole('tab', { name: 'Sign up', exact: true }).getAttribute('aria-selected'), 'true', 'Sign up opens the existing account dialog in registration mode');
     await dialog.getByRole('button', { name: 'Close account dialog', exact: true }).click();
     assert.equal(await launcher.evaluate((element) => document.activeElement === element), true, 'closing the account dialog returns focus to the compact-card launcher');
   });
 });
 
-test('ready account card exposes profile details and opens Settings only through Manage profile', async () => {
+test('compact unavailable Account retries one current read at a time and returns focus to the fresh guest action', async () => {
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    let recover = false;
+    await page.route('**/api/account/current', (route) => {
+      currentCalls += 1;
+      return route.fulfill(recover
+        ? { status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) }
+        : { status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'auth-unavailable' }) });
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
+    await launcher.press('ArrowDown');
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    const retry = menu.getByRole('menuitem', { name: 'Try again', exact: true });
+    await assert.doesNotReject(retry.waitFor());
+    assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'an unavailable Account retry stays in the compact menu');
+
+    const beforeFailedRetry = currentCalls;
+    const failedRetry = page.waitForResponse((response) => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/account/current' && response.status() === 503);
+    await retry.click();
+    await failedRetry;
+    assert.equal(currentCalls, beforeFailedRetry + 1, 'one unavailable retry makes exactly one additional current request');
+    assert.equal(await retry.evaluate((element) => document.activeElement === element), true, 'a failed retry restores focus to Try again');
+
+    recover = true;
+    const signedOut = page.waitForResponse(async (response) => {
+      if (response.request().method() !== 'GET' || new URL(response.url()).pathname !== '/api/account/current' || response.status() !== 200) return false;
+      return (await response.json().catch(() => null))?.account === null;
+    });
+    await retry.click();
+    await signedOut;
+    const signIn = menu.getByRole('menuitem', { name: 'Sign in', exact: true });
+    await assert.doesNotReject(signIn.waitFor());
+    const signInHandle = await signIn.elementHandle();
+    assert.ok(signInHandle, 'the recovered guest action has a stable target');
+    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, signInHandle, { timeout: 1_000 }));
+    assert.equal(currentCalls, beforeFailedRetry + 2, 'the successful retry adds one current request after the failed retry');
+  }, {
+    expectedResponses: [['GET /api/account/current 503', 3]],
+    expectedConsoleErrors: [['/api/account/current 503', 3]],
+  });
+});
+
+test('ready account card exposes profile details and opens Settings only through Edit profile', async () => {
   const fixture = {
     id: 'ready-account',
     name: 'Fixture account',
@@ -253,13 +340,231 @@ test('ready account card exposes profile details and opens Settings only through
     await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
     await assert.doesNotReject(menu.getByText(fixture.name, { exact: true }).waitFor());
     await assert.doesNotReject(menu.getByText(fixture.email, { exact: true }).waitFor());
-    await assert.doesNotReject(menu.getByText('Email verified', { exact: true }).waitFor());
     assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'opening the account card does not enter Settings');
-    await menu.getByRole('menuitem', { name: /Manage profile/ }).click();
+    await menu.getByRole('menuitem', { name: /Edit profile/ }).click();
     const settings = page.locator('#timetag-settings-panel');
     await assert.doesNotReject(settings.waitFor({ state: 'visible' }));
     await assert.doesNotReject(settings.locator('#timetag-settings-page-title').filter({ hasText: 'Profile' }).waitFor());
+    await assert.doesNotReject(settings.getByText('Email verified', { exact: true }).waitFor());
   }, { accountFixture: fixture });
+});
+
+test('compact account menu keeps localized account actions reachable from 320px through the language breakpoint', async () => {
+  const cases = [
+    { language: 'en', launcher: 'Profile', menu: 'Account', signOut: 'Sign out', edit: 'Edit profile' },
+    { language: 'ru', launcher: 'Профиль', menu: 'Аккаунт', signOut: 'Выйти', edit: 'Редактировать профиль' },
+  ];
+  for (const variant of cases) {
+    await withPage(async ({ page }) => {
+      await page.route('**/api/account/current', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ account: { id: `${variant.language}-compact`, name: 'Compact account', email: `${variant.language}@example.test`, emailVerified: true }, profile: { displayName: 'Compact account', avatar: { kind: 'initials' }, revision: 'compact-revision-0001' } }),
+      }));
+      await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+      const launcher = page.getByRole('button', { name: variant.launcher, exact: true });
+      for (const width of [320, 420, 430, 431, 480, 481]) {
+        await page.setViewportSize({ width, height: 800 });
+        await launcher.click();
+        const menu = page.getByRole('menu', { name: variant.menu, exact: true });
+        await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+        await assert.doesNotReject(menu.getByRole('menuitem', { name: variant.edit, exact: true }).waitFor());
+        const signOut = menu.getByRole('menuitem', { name: variant.signOut, exact: true });
+        await assert.doesNotReject(signOut.waitFor());
+        await signOut.click({ trial: true });
+        assert.equal(await menu.getByRole('menuitem').last().innerText(), variant.signOut, `${variant.language} Sign out remains last at ${width}px`);
+        const box = await signOut.boundingBox();
+        assert.ok(box && box.width > 0 && box.height >= 44 && box.x >= 0 && box.x + box.width <= width, `${variant.language} Sign out stays fully tappable at ${width}px`);
+        await page.keyboard.press('Escape');
+      }
+    }, { language: variant.language, locale: variant.language === 'ru' ? 'ru-RU' : 'en-US' });
+  }
+});
+
+test('profile editor sends one revision-bound update, retains its draft on conflict, and keeps Sign out last', async () => {
+  const account = { id: 'profile-editor-account', name: 'Legacy name', email: 'profile-editor@example.test', emailVerified: true };
+  const initialProfile = { displayName: 'Visible name', nickname: 'friend', firstName: 'Visible', lastName: 'Name', avatar: { kind: 'initials' }, revision: 'profile-revision-0001' };
+  const currentProfile = { displayName: 'Updated elsewhere', nickname: 'fresh', firstName: 'Updated', lastName: 'Elsewhere', avatar: { kind: 'preset', id: 'leaf' }, revision: 'profile-revision-0002' };
+  const confirmedProfile = { displayName: 'Draft that survives', nickname: 'friend', firstName: 'Visible', lastName: 'Name', avatar: { kind: 'initials' }, revision: 'profile-revision-0003' };
+
+  await withPage(async ({ page }) => {
+    let updateCalls = 0;
+    await page.route('**/api/account/current', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ account, profile: initialProfile }),
+    }));
+    await page.route('**/api/account/profile', async (route) => {
+      updateCalls += 1;
+      assert.equal(route.request().method(), 'POST', 'profile update uses the public mutation endpoint');
+      const payload = route.request().postDataJSON();
+      assert.equal(payload.expectedAccountId, account.id, 'profile update protects the current account identity');
+      assert.equal(payload.profile.displayName, 'Draft that survives', 'the edited draft reaches the server unchanged');
+      if (updateCalls === 1) {
+        assert.equal(await route.request().headerValue('if-match'), initialProfile.revision, 'the first update carries the revision returned by current');
+        await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'profile-conflict', profile: currentProfile }) });
+        return;
+      }
+      assert.equal(await route.request().headerValue('if-match'), currentProfile.revision, 'an explicit retry uses the current conflict revision');
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: confirmedProfile }) });
+    });
+
+    await page.setViewportSize({ width: 420, height: 800 });
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+    await launcher.click();
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    const menuItems = menu.getByRole('menuitem');
+    assert.equal(await menuItems.last().innerText(), 'Sign out', 'Sign out is separated as the last compact menu action');
+    await menu.getByRole('menuitem', { name: 'Edit profile', exact: true }).click();
+
+    const settings = page.locator('#timetag-settings-panel');
+    await assert.doesNotReject(settings.waitFor({ state: 'visible' }));
+    const accountPanel = settings.locator('#timetag-profile-account-panel');
+    await accountPanel.getByLabel('Display name', { exact: true }).fill('Draft that survives');
+    await accountPanel.getByRole('button', { name: 'Save', exact: true }).click();
+    await assert.doesNotReject(accountPanel.getByRole('alert').waitFor());
+    assert.equal(await accountPanel.getByLabel('Display name', { exact: true }).inputValue(), 'Draft that survives', 'a same-account conflict preserves the user draft for an explicit retry');
+    assert.equal(await accountPanel.evaluate((element) => {
+      const text = element.textContent ?? '';
+      return ['Updated elsewhere', 'fresh', 'Updated', 'Elsewhere'].every((value) => text.includes(value));
+    }), true, 'the Account panel exposes the complete current same-owner profile without discarding the draft');
+    assert.equal(updateCalls, 1, 'Save remains single-flight for one activation');
+    await assert.doesNotReject(accountPanel.getByRole('button', { name: 'Use current', exact: true }).waitFor());
+    const retry = accountPanel.getByRole('button', { name: 'Try again', exact: true });
+    await assert.doesNotReject(retry.waitFor());
+    const retryResponse = page.waitForResponse((response) => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/account/profile' && response.status() === 200);
+    await retry.click();
+    await retryResponse;
+    assert.equal(updateCalls, 2, 'Retry save makes exactly one revision-bound second update');
+    assert.equal(await accountPanel.getByLabel('Display name', { exact: true }).inputValue(), confirmedProfile.displayName, 'the confirmed server profile replaces the in-memory draft after a successful retry');
+    assert.equal(await accountPanel.getByText(currentProfile.displayName, { exact: true }).count(), 0, 'the resolved conflict no longer renders stale server profile details');
+    assert.equal(await page.evaluate(() => Object.keys(localStorage).some((key) => /profile|account|session|revision/i.test(key))), false, 'profile drafts and revisions are not persisted in browser storage');
+  }, {
+    expectedResponses: [['POST /api/account/profile 409', 1]],
+    expectedConsoleErrors: [['/api/account/profile 409', 1]],
+  });
+});
+
+test('a 412 profile response refreshes the current owner and removes the previous owner draft', async () => {
+  const former = { id: 'former-owner', name: 'Former owner', email: 'former@example.test', emailVerified: true };
+  const replacement = { id: 'replacement-owner', name: 'Replacement owner', email: 'replacement@example.test', emailVerified: true };
+  const formerProfile = { displayName: 'Former profile', avatar: { kind: 'initials' }, revision: 'former-revision-0001' };
+  const replacementProfile = { displayName: 'Replacement profile', avatar: { kind: 'preset', id: 'star' }, revision: 'replacement-revision-0001' };
+
+  await withPage(async ({ page }) => {
+    let ownerChanged = false;
+    await page.route('**/api/account/current', (route) => {
+      const next = ownerChanged ? { account: replacement, profile: replacementProfile } : { account: former, profile: formerProfile };
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(next) });
+    });
+    await page.route('**/api/account/profile', (route) => {
+      ownerChanged = true;
+      return route.fulfill({ status: 412, contentType: 'application/json', body: JSON.stringify({ error: 'precondition-failed' }) });
+    });
+    await page.setViewportSize({ width: 420, height: 800 });
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+    await launcher.click();
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await menu.getByRole('menuitem', { name: 'Edit profile', exact: true }).click();
+    const accountPanel = page.locator('#timetag-profile-account-panel');
+    await accountPanel.getByLabel('Display name', { exact: true }).fill('Former private draft');
+    const refresh = page.waitForResponse((response) => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/account/current' && response.status() === 200 && ownerChanged);
+    await accountPanel.getByRole('button', { name: 'Save', exact: true }).click();
+    await refresh;
+    await accountPanel.getByLabel('Display name', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(await accountPanel.getByLabel('Display name', { exact: true }).count(), 0, 'the former owner editor closes instead of retaining their private draft');
+    await page.keyboard.press('Escape');
+    await page.getByRole('banner').getByRole('button', { name: 'Profile', exact: true }).click();
+    await assert.doesNotReject(menu.getByText('Replacement profile', { exact: true }).waitFor());
+  }, {
+    expectedResponses: [['POST /api/account/profile 412', 1]],
+    expectedConsoleErrors: [['/api/account/profile 412', 1]],
+  });
+});
+
+test('Sign out keeps the menu actionable after failure, then closes only after current confirms guest', async () => {
+  const account = { id: 'logout-owner', name: 'Logout owner', email: 'logout@example.test', emailVerified: true };
+  const profile = { displayName: 'Logout owner', avatar: { kind: 'initials' }, revision: 'logout-revision-0001' };
+  await withPage(async ({ page }) => {
+    let logoutCalls = 0;
+    await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: logoutCalls >= 2 ? null : account, profile: logoutCalls >= 2 ? undefined : profile }) }));
+    await page.route('**/api/account/logout', (route) => {
+      logoutCalls += 1;
+      return route.fulfill(logoutCalls === 1
+        ? { status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'logout-unavailable' }) }
+        : { status: 204 });
+    });
+    await page.setViewportSize({ width: 420, height: 800 });
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    const readyLauncher = page.getByRole('button', { name: 'Profile', exact: true });
+    await readyLauncher.click();
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    const signOut = menu.getByRole('menuitem', { name: 'Sign out', exact: true });
+    const firstFailure = page.waitForResponse((response) => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/account/logout' && response.status() === 500);
+    await signOut.click();
+    await firstFailure;
+    await assert.doesNotReject(menu.getByRole('alert').waitFor());
+    assert.equal(await signOut.evaluate((element) => document.activeElement === element), true, 'a failed sign-out keeps focus on its retry action');
+    const success = page.waitForResponse((response) => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/account/logout' && response.status() === 204);
+    const confirmedGuest = page.waitForResponse((response) => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/account/current' && response.status() === 200 && logoutCalls >= 2);
+    await signOut.click();
+    await success;
+    await confirmedGuest;
+    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
+    const guestLauncher = page.getByRole('button', { name: 'Open profile', exact: true });
+    assert.equal(await guestLauncher.evaluate((element) => document.activeElement === element), true, 'confirmed sign-out restores the guest launcher focus');
+  }, {
+    expectedResponses: [['POST /api/account/logout 500', 1]],
+    expectedConsoleErrors: [['/api/account/logout 500', 1]],
+  });
+});
+
+test('a delayed logout success cannot replace a newer authoritative account with guest state', async () => {
+  const oldAccount = { id: 'old-session', name: 'Old session', email: 'old@example.test', emailVerified: true };
+  const newAccount = { id: 'new-session', name: 'New session', email: 'new@example.test', emailVerified: true };
+  let releaseLogout;
+  let captureLogout;
+  let newerSession = false;
+  const logoutStarted = new Promise((resolve) => { releaseLogout = resolve; });
+  const logoutCaptured = new Promise((resolve) => { captureLogout = resolve; });
+  await withPage(async ({ page }) => {
+    await page.route('**/api/account/current', (route) => {
+      const account = newerSession ? newAccount : oldAccount;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: { displayName: account.name, avatar: { kind: 'initials' }, revision: `${account.id}-revision-0001` } }) });
+    });
+    await page.route('**/api/account/logout', async (route) => {
+      const payload = route.request().postDataJSON();
+      assert.equal(payload.expectedAccountId, oldAccount.id, 'the delayed logout remains bound to the old session owner');
+      captureLogout();
+      await logoutStarted;
+      newerSession = true;
+      await route.fulfill({ status: 204 });
+    });
+    await page.setViewportSize({ width: 420, height: 800 });
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    const launcher = page.getByRole('banner').getByRole('button', { name: 'Profile', exact: true });
+    await launcher.click();
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await menu.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+    await logoutCaptured;
+    const confirmedNewer = page.waitForResponse((response) => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/account/current' && response.status() === 200 && newerSession);
+    await releaseLogout();
+    await confirmedNewer;
+    if (!(await menu.isVisible())) await launcher.click();
+    await assert.doesNotReject(menu.getByText('New session', { exact: true }).waitFor());
+    assert.equal(await menu.getByRole('menuitem', { name: 'Sign out', exact: true }).count(), 1, 'the newer authenticated account remains ready after the delayed logout response');
+    assert.equal(await menu.getByRole('alert').count(), 0, 'the previous session logout does not announce a stale failure for the newer account');
+  });
 });
 
 async function reopenAccount(page) {
@@ -289,6 +594,56 @@ async function signInAndReadAccountId(page, dialog, password) {
   await assert.doesNotReject(page.getByRole('button', { name: 'Profile', exact: true }).waitFor(), 'the authenticated current-account response updates the visible header state');
   return payload.account.id;
 }
+
+test('opt-in in-process account handler persists a profile and logs out only the current browser session', { skip: process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS !== '1' }, async () => {
+  const runId = crypto.randomBytes(12).toString('hex');
+  const fixture = { email: `inprocess-${runId}@example.test`, password: crypto.randomBytes(24).toString('base64url'), name: 'In-process account' };
+  await trustedLocalMailbox.register(fixture);
+  const message = trustedLocalMailbox.readLocalOutbox().find((candidate) => candidate.recipientEmail === fixture.email);
+  assert.ok(message, 'the disposable local account has an isolated verification receipt');
+  const verification = new URLSearchParams(new URL(message.verificationUrl).hash.slice(1));
+  assert.equal(trustedLocalMailbox.verify({ email: fixture.email, token: verification.get('token') }).state, 'verified');
+
+  await withPage(async ({ page }) => {
+    assert.equal(process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS, '1', 'the test explicitly enabled the real in-process handler');
+    const { dialog } = await openAccountModal(page);
+    await dialog.getByLabel('Email', { exact: true }).fill(fixture.email);
+    await dialog.getByLabel('Password', { exact: true }).fill(fixture.password);
+    const login = page.waitForResponse((response) => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/account/login' && response.status() === 204);
+    await dialog.getByRole('button', { name: 'Sign in', exact: true }).last().click();
+    await login;
+    const launcher = page.getByRole('banner').getByRole('button', { name: 'Profile', exact: true });
+    await assert.doesNotReject(launcher.waitFor());
+    await launcher.click();
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await menu.getByRole('menuitem', { name: 'Edit profile', exact: true }).click();
+    const accountPanel = page.locator('#timetag-profile-account-panel');
+    await accountPanel.getByLabel('Display name', { exact: true }).fill('Persisted through handler');
+    const update = page.waitForResponse((response) => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/account/profile' && response.status() === 200);
+    await accountPanel.getByRole('button', { name: 'Save', exact: true }).click();
+    await update;
+    await assert.doesNotReject(accountPanel.getByText('Profile saved.', { exact: true }).waitFor());
+
+    await closeProfileSettings(page);
+    await launcher.click();
+    await assert.doesNotReject(menu.getByText('Persisted through handler', { exact: true }).waitFor());
+    const signOut = menu.getByRole('menuitem', { name: 'Sign out', exact: true });
+    const logout = page.waitForResponse((response) => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/account/logout' && response.status() === 204);
+    const confirmedGuest = page.waitForResponse(async (response) => {
+      if (response.request().method() !== 'GET' || new URL(response.url()).pathname !== '/api/account/current' || response.status() !== 200) return false;
+      return (await response.json().catch(() => null))?.account === null;
+    });
+    await signOut.click();
+    await logout;
+    await confirmedGuest;
+    await assert.doesNotReject(page.getByRole('button', { name: 'Open profile', exact: true }).waitFor());
+    assert.equal(await page.evaluate(() => Object.keys(localStorage).some((key) => /profile|account|session|revision/i.test(key))), false, 'the real handler result leaves no account data in browser storage');
+  });
+  closeCachedAuthService();
+});
 
 test('local registration, one explicit confirmation, and a fresh verified sign-in preserve one account', async () => {
   let registeredAccountId;
@@ -355,7 +710,7 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
     const profile = await openReadyProfileFromHeader(page);
     await assert.equal(await profile.locator('#timetag-profile-account-panel').evaluate((panel, email) => panel.textContent?.includes(email) ?? false, account.email), true, 'the authoritative account email is rendered in Settings');
     await assert.doesNotReject(profile.getByText('Email verified', { exact: true }).waitFor());
-    await assert.doesNotReject(profile.getByText('Name: Browser account', { exact: true }).waitFor());
+    await assert.equal(await profile.getByLabel('Display name', { exact: true }).inputValue(), 'Browser account', 'an editable profile exposes its authoritative display name as a field');
     const tabs = profile.getByRole('tablist', { name: 'Profile', exact: true });
     assert.equal(await tabs.getByRole('tab').count(), 2, 'Profile has exactly Account and Security tabs');
     await tabs.getByRole('tab', { name: 'Security', exact: true }).click();
@@ -489,7 +844,7 @@ test('keyboard Account opening refreshes a ready header session without exposing
       releaseSignedOut();
       const signIn = menu.getByRole('menuitem', { name: /Sign in/ });
       await assert.doesNotReject(signIn.waitFor());
-      await assert.doesNotReject(menu.getByRole('menuitem', { name: /Create account/ }).waitFor());
+      await assert.doesNotReject(menu.getByRole('menuitem', { name: /Sign up/ }).waitFor());
       const signInHandle = await signIn.elementHandle();
       assert.ok(signInHandle, 'the fresh Sign in action has a stable DOM target');
       await assert.doesNotReject(
@@ -504,7 +859,7 @@ test('keyboard Account opening refreshes a ready header session without exposing
   });
 });
 
-test('keyboard Account keeps the signed-out action usable while a fresh ready session is pending, then focuses Manage profile', async () => {
+test('keyboard Account keeps the signed-out action usable while a fresh ready session is pending, then focuses Edit profile', async () => {
   await withPage(async ({ page }) => {
     let currentCalls = 0;
     let releaseReady;
@@ -557,14 +912,14 @@ test('keyboard Account keeps the signed-out action usable while a fresh ready se
       await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, signInHandle, { timeout: 1_000 }));
 
       releaseReady();
-      const manageProfile = menu.getByRole('menuitem', { name: /Manage profile/ });
+      const manageProfile = menu.getByRole('menuitem', { name: /Edit profile/ });
       await assert.doesNotReject(manageProfile.waitFor());
       assert.equal(await signIn.count(), 0, 'the fresh ready session replaces the stale signed-out action');
       const manageProfileHandle = await manageProfile.elementHandle();
       assert.ok(manageProfileHandle, 'the fresh ready action has a stable DOM target');
       await assert.doesNotReject(
         page.waitForFunction((element) => document.activeElement === element, manageProfileHandle, { timeout: 1_000 }),
-        'the fresh ready result transfers keyboard focus to Manage profile',
+        'the fresh ready result transfers keyboard focus to Edit profile',
       );
       assert.equal(await page.locator('#timetag-settings-panel').isVisible(), false, 'the ready result remains in the compact Account card');
     } finally {
@@ -630,7 +985,7 @@ test('Profile keeps compact underlined tabs and divided ready rows contained at 
     await assert.doesNotReject(launcher.waitFor());
     await launcher.click();
     await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
-    const manageProfile = menu.getByRole('menuitem', { name: /Manage profile/ });
+    const manageProfile = menu.getByRole('menuitem', { name: /Edit profile/ });
     await assert.doesNotReject(manageProfile.waitFor());
     await manageProfile.click();
     const dialog = page.locator('#timetag-settings-panel');

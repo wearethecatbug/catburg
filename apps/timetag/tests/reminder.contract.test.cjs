@@ -135,9 +135,21 @@ test('versioned snapshots round-trip canonical reminders and rebuild task projec
     JSON.stringify(canonical),
     'reload preserves the JSON-persisted canonical record exactly',
   );
-  const cleanV1 = decodeTaskStorage(JSON.stringify(canonical));
-  assert.ok(cleanV1);
-  assert.equal(cleanV1.migrated, false, 'an already canonical v1 envelope is not rewritten on reload');
+  const cleanV1 = { formatVersion: 1, tasks: decoded.tasks, reminders: decoded.reminders };
+  const migratedV1 = decodeTaskStorage(JSON.stringify(cleanV1));
+  assert.ok(migratedV1);
+  assert.equal(migratedV1.migrated, true, 'a clean v1 reminder envelope migrates to the current format');
+  assert.deepEqual(migratedV1.tasks, decoded.tasks, 'v1 migration preserves canonical task projections');
+  assert.deepEqual(migratedV1.reminders, decoded.reminders, 'v1 migration preserves every valid reminder record');
+  assert.deepEqual(migratedV1.todos, [], 'v1 migration introduces no implicit todos');
+
+  assert.equal(canonical.formatVersion, 2, 'canonical snapshots always use the current v2 envelope');
+  const cleanV2 = decodeTaskStorage(JSON.stringify(canonical));
+  assert.ok(cleanV2);
+  assert.equal(cleanV2.migrated, false, 'a clean v2 envelope is not migrated again on reload');
+  assert.deepEqual(cleanV2.tasks, decoded.tasks, 'v2 round-trip retains task projections');
+  assert.deepEqual(cleanV2.reminders, decoded.reminders, 'v2 round-trip retains reminders');
+  assert.deepEqual(cleanV2.todos, [], 'v2 round-trip retains the empty todo collection');
 });
 
 test('an older scheduled reminder without a display title remains a valid canonical record', () => {
@@ -156,7 +168,7 @@ test('decoder rejects malformed or internally inconsistent reminder envelopes ra
   malformedSchedule.reminders[0].schedule.timeZone = 'not/a-time-zone';
   const duplicateRecord = structuredClone(valid);
   duplicateRecord.reminders.push(structuredClone(duplicateRecord.reminders[0]));
-  const wrongFormat = { ...valid, formatVersion: 2 };
+  const wrongFormat = { ...valid, formatVersion: 3 };
 
   assert.equal(decodeTaskStorage(JSON.stringify(malformedSchedule)), null, 'invalid timezone is never a deliverable schedule');
   assert.equal(decodeTaskStorage(JSON.stringify(duplicateRecord)), null, 'a duplicate canonical id is ambiguous and rejected');

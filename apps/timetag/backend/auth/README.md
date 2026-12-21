@@ -88,3 +88,37 @@ For the Auth Emulator only, set `FIREBASE_AUTH_EMULATOR_HOST` to a loopback
 host and port and use project `demo-timetag-auth`. The provider rejects any
 other emulator project so a real TimeTag Dev project cannot redirect its
 authentication traffic to an emulator.
+
+## Profile and current-session logout
+
+An authenticated local `GET /api/account/current` adds a top-level `profile`
+to the established account response. It contains `displayName`, optional
+`nickname`, `firstName` and `lastName`, an `avatar` (`{ kind: "initials" }` or
+`{ kind: "preset", id: "sun" | "moon" | "leaf" | "star" }`), and an opaque
+`revision`. Guests never receive a profile. Existing local accounts receive an
+initial profile from their stored display name without changing their sessions.
+
+`POST /api/account/profile` accepts `{ expectedAccountId, profile }` and the
+exact profile revision in `If-Match`. `displayName` is required (trimmed 1–80
+characters); the other text fields are optional, trimmed, and empty values
+clear them. Unknown fields, URLs and uploaded files are rejected. A successful
+compare-and-update returns `200 { account, profile }` with a replacement
+revision. A missing `If-Match` is `428 { error: "precondition-required" }`;
+malformed input or an unowned expected account is `412 { error:
+"precondition-failed" }`; a stale revision for the same owner is `409 {
+error: "profile-conflict", profile }`.
+
+`POST /api/account/logout` accepts `{ expectedAccountId }`. It revokes only the
+presented valid session and returns `204` without `Set-Cookie`; other sessions
+remain valid. Missing, expired, revoked, or mismatched sessions return `401 {
+error: "unauthenticated" }`.
+
+Firebase Dev profile persistence is deliberately opt-in: set
+`TIMETAG_PROFILE_DATA_DIR` to an existing absolute non-symlink private
+directory. The provider then uses only `timetag-profile.sqlite`, keyed by the
+Firebase Dev provider, verified project ID and Firebase `localId`; it never
+opens the local auth database. Without this variable Firebase Dev preserves
+its prior `/current` response and profile writes return unavailable. If the
+configured directory is absent or unavailable, existing Firebase Dev login,
+current and logout operations keep working with that same no-profile response;
+profile writes return unavailable and never fall back to the auth database.

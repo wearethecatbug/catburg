@@ -241,7 +241,7 @@ function completionReceipt(page, title) {
 
 async function createActiveTask(page, title) {
   await composerTaskTitleControl(page).fill(title);
-  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  await composerTaskTitleControl(page).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
   const row = visibleTaskRow(page, title);
   await assert.doesNotReject(row.waitFor());
   return row;
@@ -328,6 +328,8 @@ async function openComposerTimerControls(page) {
 }
 
 async function closeSettingsByBack(dialog) {
+  const allSections = dialog.getByRole('button', { name: /^(All sections|Все разделы)$/ });
+  if (await allSections.isVisible()) await allSections.click();
   await dialog.getByRole('button', { name: 'Back to tasks', exact: true }).click();
   await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
 }
@@ -365,7 +367,7 @@ async function createDeadlineTask(page, title) {
   }
   await assert.equal(await composerAutoStartControl(page).count(), 0, 'Deadline has no inapplicable Auto Start control');
   await composerTaskTitleControl(page).fill(title);
-  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  await composerTaskTitleControl(page).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
   const row = visibleTaskRow(page, title);
   await assert.doesNotReject(row.waitFor());
   return row;
@@ -791,10 +793,17 @@ test('Appearance previews real theme tokens and makes compact spacing visibly sm
     await chooseSettingsRadio(theme);
     assert.equal(await shell.getAttribute('data-theme'), 'classic-dark');
     assert.equal(await dialog.locator('[data-theme-card]').count(), 4, 'each theme card contains its own visual preview');
+    const previews = dialog.locator('[data-theme-card] [aria-hidden="true"]');
+    assert.equal(await previews.count(), 4, 'all four themes retain a visual preview rather than a color-only selector');
+    for (const preview of await previews.all()) {
+      const visibleCopy = await preview.innerText();
+      assert.match(visibleCopy, /Prepare sprint update/, 'each theme preview includes a readable example task title');
+      assert.match(visibleCopy, /(15|30) min/, 'each theme preview includes a readable example duration');
+    }
 
     assert.equal(await densityPreview.count(), 1);
-    await assert.doesNotReject(dialog.getByText('Prepare sprint update').waitFor());
-    await assert.doesNotReject(dialog.getByText('Review design notes').waitFor());
+    await assert.doesNotReject(densityPreview.getByText('Prepare sprint update').waitFor());
+    await assert.doesNotReject(densityPreview.getByText('Review design notes').waitFor());
     const comfortableSampleHeight = await densityPreview.evaluate((element) => element.getBoundingClientRect().height);
 
     await chooseSettingsRadio(spacing);
@@ -844,30 +853,32 @@ test('mobile header moves language and Settings into Account without overflow or
 
       const tasks = navigation.getByRole('button', { name: 'Tasks', exact: true });
       const reminders = navigation.getByRole('button', { name: 'Reminders', exact: true });
-      const [identityBox, themeBox, accountBox, navigationBox, tasksBox, remindersBox] = await Promise.all([
+      const todo = navigation.getByRole('button', { name: 'TODO', exact: true });
+      const [identityBox, themeBox, accountBox, navigationBox, tasksBox, remindersBox, todoBox] = await Promise.all([
         page.locator('.timetag-header-identity').boundingBox(),
         theme.boundingBox(),
         account.boundingBox(),
         navigation.boundingBox(),
         tasks.boundingBox(),
         reminders.boundingBox(),
+        todo.boundingBox(),
       ]);
-      assert.ok(identityBox && themeBox && accountBox && navigationBox && tasksBox && remindersBox, `${width}px header controls are measurable`);
+      assert.ok(identityBox && themeBox && accountBox && navigationBox && tasksBox && remindersBox && todoBox, `${width}px header controls are measurable`);
       assert.ok(identityBox.y < themeBox.y + themeBox.height && themeBox.y < identityBox.y + identityBox.height, `${width}px theme overlaps the brand row vertically`);
       assert.ok(identityBox.y < accountBox.y + accountBox.height && accountBox.y < identityBox.y + identityBox.height, `${width}px Account overlaps the brand row vertically`);
       assert.ok(themeBox.x + themeBox.width <= accountBox.x || accountBox.x + accountBox.width <= themeBox.x, `${width}px theme and Account do not overlap horizontally`);
       assert.ok(themeBox.y < navigationBox.y && accountBox.y < navigationBox.y, `${width}px theme and Account stay in the brand row above section navigation`);
-      const navLeft = Math.min(tasksBox.x, remindersBox.x);
-      const navRight = Math.max(tasksBox.x + tasksBox.width, remindersBox.x + remindersBox.width);
-      assert.ok(Math.abs(((navLeft + navRight) / 2) - width / 2) <= 8, `${width}px Tasks and Reminders stay centered as a pair on their own row`);
+      const navLeft = Math.min(tasksBox.x, remindersBox.x, todoBox.x);
+      const navRight = Math.max(tasksBox.x + tasksBox.width, remindersBox.x + remindersBox.width, todoBox.x + todoBox.width);
+      assert.ok(Math.abs(((navLeft + navRight) / 2) - width / 2) <= 8, `${width}px Tasks, Reminders, and TODO stay centered on their own row`);
 
       await account.click();
       const accountMenu = page.getByRole('menu', { name: 'Account', exact: true });
       await assert.doesNotReject(accountMenu.waitFor({ state: 'visible' }));
       const settings = accountMenu.getByRole('menuitem', { name: 'Settings', exact: true });
-      const russian = accountMenu.getByRole('menuitemradio', { name: 'Russian', exact: true });
+      const language = accountMenu.getByRole('menuitem', { name: /Language.*English/ });
       await assert.doesNotReject(settings.waitFor());
-      await assert.doesNotReject(russian.waitFor());
+      await assert.doesNotReject(language.waitFor());
       await page.keyboard.press('Escape');
       await assert.doesNotReject(accountMenu.waitFor({ state: 'hidden' }));
       assert.equal(await account.evaluate((element) => document.activeElement === element), true, `${width}px Escape returns focus from Account utilities to its launcher`);
@@ -882,10 +893,34 @@ test('mobile header moves language and Settings into Account without overflow or
     await page.setViewportSize({ width: 480, height: 740 });
     await account.click();
     const compactMenu = page.getByRole('menu', { name: 'Account', exact: true });
-    const russian = compactMenu.getByRole('menuitemradio', { name: 'Russian', exact: true });
+    const language = compactMenu.getByRole('menuitem', { name: /Language.*English/ });
+    await assert.doesNotReject(language.waitFor());
+    await language.click();
+    const back = compactMenu.getByRole('menuitem', { name: 'Back', exact: true });
+    const english = compactMenu.getByRole('menuitemradio', { name: 'English', exact: true });
+    const russian = compactMenu.getByRole('menuitemradio', { name: 'Русский', exact: true });
+    await assert.doesNotReject(back.waitFor());
+    await assert.doesNotReject(english.waitFor());
     await assert.doesNotReject(russian.waitFor());
+    assert.equal(await back.evaluate((element) => document.activeElement === element), true, 'opening the language level focuses Back');
+    assert.equal(await compactMenu.getByRole('menuitemradio', { checked: true }).count(), 1, 'exactly one compact language is selected');
+    await back.press('End');
+    assert.equal(await russian.evaluate((element) => document.activeElement === element), true, 'End reaches the final language choice');
+    await russian.press('Home');
+    assert.equal(await back.evaluate((element) => document.activeElement === element), true, 'Home returns to Back');
+    await back.press('ArrowDown');
+    assert.equal(await english.evaluate((element) => document.activeElement === element), true, 'arrow navigation enters the language choices');
+    await back.press('Enter');
+    await assert.doesNotReject(language.waitFor());
+    assert.equal(await language.evaluate((element) => document.activeElement === element), true, 'Back returns to the root language action');
+    await language.press('Space');
     await russian.click();
     await page.waitForFunction(() => document.documentElement.lang === 'ru');
+    await assert.doesNotReject(compactMenu.waitFor({ state: 'hidden' }));
+    const russianAccount = page.getByRole('button', { name: 'Открыть профиль', exact: true });
+    await assert.doesNotReject(russianAccount.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, await russianAccount.elementHandle()));
+    assert.equal(await russianAccount.evaluate((element) => document.activeElement === element), true, 'choosing a compact language closes the menu and restores its launcher');
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForFunction(() => document.documentElement.lang === 'ru');
     assert.equal(await page.locator('.timetag-header-inner > .timetag-header-actions .timetag-language-picker').isVisible(), false, 'a persisted compact language choice does not restore the direct picker');
@@ -903,10 +938,10 @@ test('mobile header moves language and Settings into Account without overflow or
 
     await compactAccount.click();
     const compactUtilities = page.getByRole('menu', { name: 'Аккаунт', exact: true });
-    const compactRussian = compactUtilities.getByRole('menuitemradio', { name: 'Русский', exact: true });
-    await assert.doesNotReject(compactRussian.waitFor());
-    await compactRussian.focus();
-    assert.equal(await compactRussian.evaluate((element) => document.activeElement === element), true, 'the compact language utility receives real keyboard focus before growing');
+    const compactLanguage = compactUtilities.getByRole('menuitem', { name: /Язык.*Русский/ });
+    await assert.doesNotReject(compactLanguage.waitFor());
+    await compactLanguage.focus();
+    assert.equal(await compactLanguage.evaluate((element) => document.activeElement === element), true, 'the compact language action receives real keyboard focus before growing');
     await page.setViewportSize({ width: 481, height: 740 });
     await assert.doesNotReject(compactUtilities.waitFor({ state: 'hidden' }), 'growing closes the obsolete compact Account menu');
     await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, await compactAccount.elementHandle()));
@@ -973,8 +1008,13 @@ test('General has no blank spacer before its settings workspace at desktop or mo
           contentGap: back && heading ? heading.top - back.bottom : Number.POSITIVE_INFINITY,
         };
       });
-      assert.ok(geometry.layoutGap <= 4, `General layout starts directly below Back at ${viewport.width}px (gap ${geometry.layoutGap}px)`);
-      assert.ok(geometry.contentGap <= 36, `General title remains adjacent to Back at ${viewport.width}px (gap ${geometry.contentGap}px)`);
+      if (viewport.width > 640) {
+        assert.ok(geometry.layoutGap <= 4, `General layout starts directly below Back at ${viewport.width}px (gap ${geometry.layoutGap}px)`);
+        assert.ok(geometry.contentGap <= 36, `General title remains adjacent to Back at ${viewport.width}px (gap ${geometry.contentGap}px)`);
+      } else {
+        assert.equal(await dialog.getByRole('button', { name: 'Back to tasks', exact: true }).count(), 0, `compact ${viewport.width}px detail has no competing Back to tasks action`);
+        assert.equal(await dialog.getByRole('button', { name: 'All sections', exact: true }).count(), 1, `compact ${viewport.width}px detail retains its one-level section return`);
+      }
       await closeSettingsByBack(dialog);
     }
   });
@@ -984,9 +1024,10 @@ test('compact Settings returns one level through all seven sections and preserve
   await withPage(async (page) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const { dialog, trigger } = await openSettings(page, { section: 'Notifications', notificationTab: 'Sounds' });
-    const back = dialog.getByRole('button', { name: 'Back to tasks', exact: true });
     const all = dialog.getByRole('button', { name: 'All sections', exact: true });
-    assert.equal(await back.count(), 1, 'there is exactly one compact return to tasks');
+    const back = dialog.getByRole('button', { name: 'Back to tasks', exact: true });
+    assert.equal(await back.count(), 0, 'the compact detail has no competing return to tasks');
+    assert.equal(await all.count(), 1, 'the compact detail has one return to its section list');
     assert.equal(await dialog.getByRole('button', { name: 'Close settings', exact: true }).count(), 0, 'compact Settings has no second close control');
     const tabTo = async (control) => {
       for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -998,6 +1039,7 @@ test('compact Settings returns one level through all seven sections and preserve
     await tabTo(all);
     await page.keyboard.press('Enter');
     assert.equal(await dialog.isVisible(), true, 'returning one level does not close Settings');
+    assert.equal(await back.count(), 1, 'the compact section list exposes the only return to tasks');
     const names = ['General', 'Appearance', 'Timers', 'Notifications', 'Lists', 'Data & backup', 'Profile'];
     const buttons = [];
     for (const name of names) {
@@ -1024,6 +1066,8 @@ test('compact Settings returns one level through all seven sections and preserve
     assert.equal(await desktop.evaluate((_, elements) => elements.every((element, index) => index === 0 || Boolean(elements[index - 1].compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)), desktopButtons), true, 'desktop retains the same section order');
     await page.setViewportSize({ width: 390, height: 844 });
     await dialog.getByRole('tab', { name: 'Sounds', exact: true, selected: true }).waitFor();
+    await tabTo(all);
+    await page.keyboard.press('Enter');
     await tabTo(back);
     await page.keyboard.press('Enter');
     await dialog.waitFor({ state: 'hidden' });
@@ -1078,8 +1122,14 @@ test('Settings keeps visible keyboard focus when navigation changes at 640 and 6
 
     await tabTo(all);
     await page.setViewportSize({ width: 641, height: 800 });
-    await tabTo(close);
+    const desktopBack = dialog.getByRole('button', { name: 'Back to tasks', exact: true });
+    await tabTo(desktopBack);
     await page.setViewportSize({ width: 640, height: 800 });
+    await assertVisibleSettingsFocus('desktop Back to tasks retains visible focus in Settings when compact navigation appears');
+    await settle();
+    assert.equal(await dialog.getByRole('button', { name: 'Back to tasks', exact: true }).count(), 0, 'compact detail retains only All sections after resize');
+    await tabTo(all);
+    await page.keyboard.press('Enter');
     const back = dialog.getByRole('button', { name: 'Back to tasks', exact: true });
     await tabTo(back);
     await settle();
@@ -2092,7 +2142,7 @@ test('a Settings-created fractional custom duration remains selected and creates
 
     const title = 'Rounded 4.1-minute custom task';
     await composerTaskTitleControl(page).fill(title);
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await composerTaskTitleControl(page).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const row = visibleTaskRow(page, title);
     await assert.doesNotReject(row.waitFor());
     assert.match(await row.innerText(), /\b4:06\b/, 'the visible task clock is 246 seconds, not the truncated 4:05');
@@ -2473,7 +2523,7 @@ test('Timer Presets snapshots a titled composer until submission, then seeds the
     await expectPreset(deadlineTrigger(), 'Deadline', '2 days', true);
 
     await selectMode('Timer');
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await composerTaskTitleControl(page).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
 
     // A successful submit ends the snapshot: the next untouched draft adopts Settings.
     assert.match(await durationTrigger().innerText(), /45 min/);
@@ -2625,7 +2675,7 @@ test('Timer Presets restores an untouched Deadline default after submission', as
     await page.keyboard.press('Escape');
 
     await title.fill('Deadline default survives submission');
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await composerTaskTitleControl(page).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     await assert.doesNotReject(page.getByText('Deadline default survives submission', { exact: true }).waitFor());
     assert.equal(await title.inputValue(), '', 'successful submission resets the composer draft');
 
@@ -2695,13 +2745,13 @@ test('Timer Behavior Auto Start is a per-task default and changing it does not s
     assert.equal(await autoStart.isChecked(), true, 'the first form receives the default On setting');
     await autoStart.uncheck();
     await composerTaskTitleControl(page).fill('One-time Auto Start override');
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+      await composerTaskTitleControl(page).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const overriddenTask = taskRow(page, 'One-time Auto Start override');
     await assert.doesNotReject(overriddenTask.getByRole('button', { name: 'Start timer' }).waitFor());
 
     assert.equal(await autoStart.isChecked(), true, 'the next form restores General rather than reusing the one-task override');
     await composerTaskTitleControl(page).fill('Default Auto Start task');
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await composerTaskTitleControl(page).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const runningTask = taskRow(page, 'Default Auto Start task');
     await assert.doesNotReject(runningTask.getByRole('button', { name: 'Pause timer' }).waitFor());
 
@@ -2796,7 +2846,7 @@ test('One timer blocks mixed selected Start accessibly until only one working ta
     await assert.doesNotReject(autoStart.waitFor());
     await autoStart.uncheck();
     await composerTaskTitleControl(page).fill('One timer working candidate');
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await composerTaskTitleControl(page).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const working = visibleTaskRow(page, 'One timer working candidate');
     await assert.doesNotReject(working.waitFor());
     await createDeadlineTask(page, 'One timer absolute deadline');
@@ -3765,7 +3815,8 @@ test('Data local deletion download delegates once to the portable backup and nev
     const download = page.waitForEvent('download');
     await deletion.download.click();
     const exported = await readDownloadedJson(await download);
-    assert.equal(exported.schemaVersion, 1, 'the destructive dialog uses the shared complete portable-backup provider');
+    assert.equal(exported.schemaVersion, 2, 'the destructive dialog uses the shared complete portable-backup provider');
+    assert.ok(Array.isArray(exported.planner.tasks.todos), 'the destructive-dialog export includes the TODO collection in the v2 task snapshot');
     assert.ok(exported.planner.tasks.tasks.some((task) => task.title === title), 'the shared download includes the current task');
     await assert.doesNotReject(deletion.dialog.waitFor({ state: 'visible' }), 'a successful download leaves the final confirmation pending');
     assert.equal(await deletion.confirm.isVisible(), true, 'download does not substitute for explicit Delete data confirmation');
@@ -3897,7 +3948,8 @@ test('Data downloads a portable JSON and replaces a populated planner only after
     const exportedDownload = await download;
     assert.match(exportedDownload.suggestedFilename(), /^timetag-backup-.*\.json$/, 'download uses a portable JSON filename');
     exported = await readDownloadedJson(exportedDownload);
-    assert.equal(exported.schemaVersion, 1, 'the Data action exports the supported portable format');
+    assert.equal(exported.schemaVersion, 2, 'the Data action exports the supported portable format');
+    assert.ok(Array.isArray(exported.planner.tasks.todos), 'the Data export includes the TODO collection in the v2 task snapshot');
     assert.ok(
       exported.planner.tasks.tasks.some((task) => task.title === sourceTitle),
       'the downloaded backup contains the current planner task',
@@ -4242,7 +4294,8 @@ test('Data backs up only durable lists and refuses a shown timer-runtime change 
     await data.download.click();
     const durableBackup = await readDownloadedJson(await durableDownload);
     const lastExportBeforeRuntimeRefusal = await page.evaluate(() => localStorage.getItem('timetag-data-last-exported-at'));
-    assert.equal(durableBackup.schemaVersion, 1, 'the allowed export remains a complete TimeTag backup');
+    assert.equal(durableBackup.schemaVersion, 2, 'the allowed export remains a complete TimeTag backup');
+    assert.ok(Array.isArray(durableBackup.planner.tasks.todos), 'the allowed export includes the TODO collection in the v2 task snapshot');
     assert.ok(durableBackup.planner.workspaces.some((workspace) => workspace.label === storedWorkspace), 'the allowed export includes the durable predecessor list');
     assert.ok(!durableBackup.planner.workspaces.some((workspace) => workspace.label === visibleWorkspace), 'the allowed export omits the failed list rather than exporting a phantom');
 

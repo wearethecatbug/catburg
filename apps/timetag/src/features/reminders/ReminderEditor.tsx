@@ -13,7 +13,18 @@ import { formatReminderDateInput, futureReminderDefaults, normalizeReminderTime,
 import styles from './Reminders.module.css';
 
 export interface ReminderTaskOption { id: string; title: string; }
-interface ReminderDateDraft { value: string; language: string; }
+export interface ReminderDateDraft { value: string; language: string; }
+export interface ReminderEditorDraft {
+  title: string;
+  taskId: string;
+  date: string;
+  dateDraft: ReminderDateDraft | null;
+  time: string;
+  timeZone: string;
+  zoneChoice: string;
+  cadence: ReminderCadence;
+  missingDatePolicy: MissingDatePolicy;
+}
 
 interface Props {
   reminder?: ReminderRecord;
@@ -27,6 +38,8 @@ interface Props {
   composerModeControl?: ReactNode;
   formId?: string;
   taskLinkLocked?: boolean;
+  initialDraft?: ReminderEditorDraft;
+  onDraftChange?: (draft: ReminderEditorDraft) => void;
 }
 
 const timeZones = ['Asia/Tashkent', 'UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo'] as const;
@@ -41,7 +54,7 @@ function todayInZone(timeZone: string) {
 
 function isKnownTimeZone(value: string) { return timeZones.includes(value as (typeof timeZones)[number]); }
 
-export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onClose, variant = 'inline', composerModeControl, formId, taskLinkLocked = false }: Props) {
+export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onClose, variant = 'inline', composerModeControl, formId, taskLinkLocked = false, initialDraft, onDraftChange }: Props) {
   const { i18n } = useTranslation();
   const { weekStart } = useRegionalPreferences();
   const language = i18n.resolvedLanguage ?? i18n.language;
@@ -50,17 +63,17 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
   const isComposer = variant === 'composer';
   const initialHasFixedCalendarAnchor = initial?.schedule.cadence === 'monthly' || initial?.schedule.cadence === 'yearly';
   const initialAnchorDate = initialHasFixedCalendarAnchor ? initial.schedule.anchorDate ?? initial.schedule.localDate : initial?.schedule.localDate;
-  const defaultZone = initial?.schedule.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
+  const defaultZone = initialDraft?.timeZone ?? initial?.schedule.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
   const [newReminderDefaults] = useState(() => initial ? undefined : futureReminderDefaults(defaultZone));
-  const [title, setTitle] = useState(initial?.title ?? taskTitle ?? '');
-  const [selectedTaskId, setSelectedTaskId] = useState(initial?.taskId ?? taskId ?? '');
-  const [date, setDate] = useState(initialAnchorDate ?? newReminderDefaults?.date ?? todayInZone(defaultZone));
-  const [dateDraft, setDateDraft] = useState<ReminderDateDraft | null>(null);
-  const [time, setTime] = useState(initial?.schedule.localTime ?? newReminderDefaults?.time ?? '');
+  const [title, setTitle] = useState(initialDraft?.title ?? initial?.title ?? taskTitle ?? '');
+  const [selectedTaskId, setSelectedTaskId] = useState(initialDraft?.taskId ?? initial?.taskId ?? taskId ?? '');
+  const [date, setDate] = useState(initialDraft?.date ?? initialAnchorDate ?? newReminderDefaults?.date ?? todayInZone(defaultZone));
+  const [dateDraft, setDateDraft] = useState<ReminderDateDraft | null>(initialDraft?.dateDraft ?? null);
+  const [time, setTime] = useState(initialDraft?.time ?? initial?.schedule.localTime ?? newReminderDefaults?.time ?? '');
   const [timeZone, setTimeZone] = useState(defaultZone);
-  const [zoneChoice, setZoneChoice] = useState(isKnownTimeZone(defaultZone) ? defaultZone : 'custom');
-  const [cadence, setCadence] = useState<ReminderCadence>(initial?.schedule.cadence ?? 'once');
-  const [missingDatePolicy, setMissingDatePolicy] = useState<MissingDatePolicy>(initial?.schedule.missingDatePolicy ?? 'skip');
+  const [zoneChoice, setZoneChoice] = useState(initialDraft?.zoneChoice ?? (isKnownTimeZone(defaultZone) ? defaultZone : 'custom'));
+  const [cadence, setCadence] = useState<ReminderCadence>(initialDraft?.cadence ?? initial?.schedule.cadence ?? 'once');
+  const [missingDatePolicy, setMissingDatePolicy] = useState<MissingDatePolicy>(initialDraft?.missingDatePolicy ?? initial?.schedule.missingDatePolicy ?? 'skip');
   const [formError, setFormError] = useState<string | null>(null);
   const [titleError, setTitleError] = useState<string | null>(null);
   const [dateError, setDateError] = useState<string | null>(null);
@@ -86,6 +99,10 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
     hasAppliedInitialFocus.current = true;
     titleRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    onDraftChange?.({ title, taskId: selectedTaskId, date, dateDraft, time, timeZone, zoneChoice, cadence, missingDatePolicy });
+  }, [cadence, date, dateDraft, missingDatePolicy, onDraftChange, selectedTaskId, time, timeZone, title, zoneChoice]);
   useEffect(() => { if (formError) errorRef.current?.focus(); }, [formError]);
 
   const cadenceOptions = useMemo<readonly ThemedSelectOption[]>(() => [
@@ -190,6 +207,7 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
       </div>
       {dateError && <p id={`${dateId}-error`} className={styles.error} role="alert">{dateError}</p>}
       {timeError && <p id={`${timeId}-error`} className={styles.error} role="alert">{timeError}</p>}
+      <p className={styles.footnote}>{text.reminder.openTabFootnote}</p>
       {previewSummary && <section className={styles.previewSummary} aria-label={text.reminder.nextOccurrences}>
         <p>{previewSummary}</p>
         <details className={styles.preview}>

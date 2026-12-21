@@ -89,7 +89,7 @@ test('a task-originated reminder keeps its optional task link and mobile control
   await withPage(async (page) => {
     const title = page.getByRole('textbox', { name: 'Add task', exact: true });
     await title.fill('Prepare travel documents');
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await title.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const taskRow = page.getByText('Prepare travel documents', { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
     const launcher = taskRow.getByRole('button', { name: 'New reminder', exact: true });
     if (await launcher.count()) {

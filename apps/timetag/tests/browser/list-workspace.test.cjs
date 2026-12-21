@@ -26,7 +26,7 @@ async function withPage(run, viewport = { width: 1280, height: 800 }, initScript
 
 async function addTask(page, title) {
   await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
-  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
   await page.getByText(title, { exact: true }).waitFor();
   return page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
 }
@@ -154,7 +154,7 @@ test('full-row workspace creation selects the new workspace and composer Options
     await page.getByRole('option', { name: 'Studio', exact: true }).click();
     assert.match(await workspace.textContent(), /Studio/, 'the Options panel retains the selected workspace');
     await page.getByRole('textbox', { name: 'Add task', exact: true }).fill('Studio task');
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     await page.getByText('Studio task', { exact: true }).waitFor();
   });
 });
@@ -164,6 +164,7 @@ test('Settings keeps a custom list ID through rename and rolls back durable list
     const lists = await openListsSettings(page);
     await createListFromSettings(lists, 'Client notes');
     await workspaceRow(lists, 'Client notes').waitFor();
+    await lists.getByRole('button', { name: 'All sections', exact: true }).click();
     await lists.getByRole('button', { name: 'Back to tasks', exact: true }).click();
 
     const original = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces'))
@@ -190,6 +191,7 @@ test('Settings keeps a custom list ID through rename and rolls back durable list
     await collisionInput.fill('  CLIENT ARCHIVE  ');
     await renameSettings.getByRole('button', { name: 'Create list', exact: true }).click();
     await renameSettings.getByText('A list with a similar name already exists.', { exact: true }).waitFor();
+    await renameSettings.getByRole('button', { name: 'All sections', exact: true }).click();
     await renameSettings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
 
     const renamed = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-workspaces'))
@@ -318,7 +320,16 @@ test('filter applies immediately, exposes count and close separately, while sear
     const modeMenu = page.getByRole('menu');
     const timerMode = modeMenu.getByRole('menuitemcheckbox', { name: 'Timer', exact: true });
     await timerMode.click();
-    await assert.doesNotReject(filters.getByRole('button', { name: 'Show 1 task', exact: true }).waitFor(), 'filter count reflects the single matching task');
+    const showResults = filters.getByRole('button', { name: 'Show 1 task', exact: true });
+    await assert.doesNotReject(showResults.waitFor(), 'filter count reflects the single matching task');
+    const timeLeftBox = await filters.getByRole('combobox', { name: 'Time left', exact: true }).boundingBox();
+    const showResultsBox = await showResults.boundingBox();
+    const viewport = page.viewportSize();
+    assert.ok(timeLeftBox && showResultsBox && viewport, 'filter fields and the result action remain measurable on a narrow viewport');
+    assert.equal(Math.round(timeLeftBox.height), 44, 'Time left retains the shared 44px compact field height');
+    assert.equal(Math.round(showResultsBox.height), 44, 'Show results retains the shared 44px compact action height');
+    const showResultsBottom = showResultsBox.y + showResultsBox.height;
+    assert.ok(showResultsBottom <= viewport.height && showResultsBottom >= viewport.height - 96, 'Show results stays in the filter footer near the visible viewport edge');
     await timerMode.focus();
     await page.keyboard.press('Tab');
     await modeMenu.waitFor({ state: 'hidden' });
@@ -350,6 +361,23 @@ test('filter applies immediately, exposes count and close separately, while sear
     await pinned.waitFor();
     assert.match(await pinned.textContent(), /Duration list task/);
   }, { width: 390, height: 740 });
+});
+
+test('desktop results announce one concise count only while a search or filter limits the list', async () => {
+  await withPage(async page => {
+    await addTask(page, 'Concise count evidence');
+    assert.equal(await page.getByText(/^Found \d+ of \d+$/, { exact: false }).count(), 0, 'an unrestricted desktop list does not repeat a result count beside status and heading');
+
+    const search = page.getByRole('textbox', { name: 'Search tasks', exact: true });
+    await search.fill('Concise count evidence');
+    const resultCounts = page.getByText('Found 1 of 1', { exact: true });
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="status"]')].some((element) => element.textContent === 'Found 1 of 1' && element.checkVisibility()));
+    assert.equal(await resultCounts.count(), 1, 'a constrained desktop list exposes one concise result count');
+    assert.equal(await page.getByText(/^Matching:/).count(), 0, 'the superseded verbose matching counter is absent');
+
+    await page.getByRole('button', { name: 'Clear search', exact: true }).click();
+    await page.waitForFunction(() => ![...document.querySelectorAll('[role="status"]')].some((element) => element.textContent === 'Found 1 of 1' && element.checkVisibility()));
+  }, { width: 1248, height: 900 });
 });
 
 test('filtering away an inline reminder retains its dirty draft until explicit Cancel permits another task', async () => {
@@ -477,6 +505,7 @@ test('Modes keeps its labelled full-width menu, glyphs, and forward Tab path acr
         await page.keyboard.press('Tab');
         await menu.waitFor({ state: 'hidden' });
         const timeLeft = filters.getByRole('combobox', { name: 'Time left', exact: true });
+        await page.waitForFunction((element) => document.activeElement === element, await timeLeft.elementHandle());
         assert.equal(await timeLeft.evaluate((element) => document.activeElement === element), true, 'forward Tab retains the established Mode-menu to Time-left focus path');
         await mode.click();
         await menu.waitFor({ state: 'visible' });
@@ -523,8 +552,8 @@ test('time and reminder filters expose grouped, icon-backed choices without a se
     await reminderChoices.getByRole('option', { name: 'No reminders', exact: true }).click();
     assert.equal(await filters.getByRole('button', { name: 'Reset filters', exact: true }).isEnabled(), true, 'selecting real time and reminder filters enables Reset');
     await filters.getByRole('button', { name: 'Reset filters', exact: true }).click();
-    await assert.doesNotReject(filters.getByText('Matching: 1 of 1 tasks', { exact: true }).waitFor(), 'Reset restores the unfiltered matching count');
-    assert.match(await timeLeft.innerText(), /Any time left/, 'Reset restores the Time-left choice');
+    assert.equal(await page.getByText(/^Found \d+ of \d+$/, { exact: false }).count(), 0, 'Reset removes the redundant unfiltered result count');
+    assert.match(await timeLeft.innerText(), /^Any$/, 'Reset restores the short Time-left choice beneath its field caption');
     assert.match(await reminders.innerText(), /Any reminders/, 'Reset restores the Reminder choice');
   }, { width: 1136, height: 820 });
 });

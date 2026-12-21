@@ -3,9 +3,9 @@
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CheckIcon, ChevronDownIcon, HeaderSettingsIcon, UserIcon, VolumeIcon } from '@/shared';
+import { CheckIcon, HeaderSettingsIcon, UserIcon, VolumeIcon } from '@/shared';
 import { moveMenuItemFocus, resolvePlannerPortalHost, useMenuPlacement } from '@/shared/ui/useMenuPlacement';
-import type { ProfileAccountState } from '@/features/profile/ProfileSettings';
+import { ProfileAvatarMark, type ProfileAccountState } from '@/features/profile/ProfileSettings';
 import { useLanguagePreference } from '@/features/language/LanguageProvider';
 import type { TimeTagLanguage } from '@/features/language/translations';
 import styles from './AccountMenu.module.css';
@@ -16,10 +16,11 @@ interface AccountMenuProps {
   dismissSignal: number;
   suppressHover: boolean;
   onRequestExplicitOpen: () => void;
-  onRequestRefresh: () => void;
+  onRequestRefresh: () => Promise<unknown>;
   onSignIn: () => void;
   onRegister: () => void;
   onManageProfile: () => void;
+  onSignOut: () => Promise<boolean>;
   compactHeaderControls: boolean;
   compactControlsRef: RefObject<HTMLDivElement | null>;
   onOpenSettings: () => void;
@@ -29,43 +30,63 @@ interface AccountMenuProps {
 const menuActionSelector = "button[role='menuitem'], button[role='menuitemradio'], button[role='menuitemcheckbox']";
 const enabledMenuActionSelector = "button[role='menuitem']:not(:disabled):not([aria-disabled='true']), button[role='menuitemradio']:not(:disabled):not([aria-disabled='true']), button[role='menuitemcheckbox']:not(:disabled):not([aria-disabled='true'])";
 
-function SignInIcon() {
-  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4.5h4.5A1.5 1.5 0 0 1 20 6v12a1.5 1.5 0 0 1-1.5 1.5H14M3.5 12h11m-4-4 4 4-4 4" /></svg>;
-}
-
-function RegisterIcon() {
-  return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7.25" r="3.25" /><path d="M2.5 20v-1.25a6.5 6.5 0 0 1 13 0V20ZM18.5 8.5v6M15.5 11.5h6" /></svg>;
-}
-
 function ChevronIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6.5 5.5 5.5-5.5 5.5" /></svg>;
 }
 
-function MenuRow({ icon, title, description }: { icon: ReactNode; title: string; description: string }) {
-  return <span className={styles.row}><span className={styles.icon}>{icon}</span><span className={styles.copy}><strong>{title}</strong><span>{description}</span></span><span className={styles.chevron}><ChevronIcon /></span></span>;
+function GlobeIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.25 2.3 3.35 5.13 3.35 8.5S14.25 18.2 12 20.5C9.75 18.2 8.65 15.37 8.65 12S9.75 5.8 12 3.5Z" /></svg>;
 }
 
-function CompactMenuRow({ icon, label, selected = false }: { icon: ReactNode; label: string; selected?: boolean }) {
-  return <span className={styles.compactRow}><span className={styles.icon}>{icon}</span><span>{label}</span><span className={styles.compactCheck} aria-hidden="true">{selected && <CheckIcon size="xs" />}</span></span>;
+function MenuRow({ icon, title }: { icon: ReactNode; title: string }) {
+  return <span className={styles.row}><span className={styles.icon}>{icon}</span><strong>{title}</strong></span>;
+}
+
+function CompactMenuRow({ icon, label, selected = false, detail, trailing }: { icon: ReactNode; label: string; selected?: boolean; detail?: string; trailing?: ReactNode }) {
+  return <span className={styles.compactRow}><span className={styles.icon}>{icon}</span><span className={styles.compactCopy}><strong>{label}</strong>{detail && <span>{detail}</span>}</span><span className={styles.compactTrailing} aria-hidden="true">{selected ? <CheckIcon size="xs" /> : trailing}</span></span>;
+}
+
+function AccountAvatar({ account }: { account: Extract<ProfileAccountState, { kind: 'ready' }> }) {
+  const avatar = account.profile?.avatar;
+  if (!avatar) return <UserIcon size="md" aria-hidden />;
+  const label = account.profile?.displayName ?? account.account.name ?? account.account.email;
+  return <ProfileAvatarMark avatar={avatar} label={label} className={styles.avatarMark} />;
 }
 
 function canHover() {
   return typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 }
 
-export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSignal, suppressHover, onRequestExplicitOpen, onRequestRefresh, onSignIn, onRegister, onManageProfile, compactHeaderControls, compactControlsRef, onOpenSettings, onOpenSounds }: AccountMenuProps) {
+export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSignal, suppressHover, onRequestExplicitOpen, onRequestRefresh, onSignIn, onRegister, onManageProfile, onSignOut, compactHeaderControls, compactControlsRef, onOpenSettings, onOpenSounds }: AccountMenuProps) {
   const { t } = useTranslation();
   const { language, selectLanguage, storageError } = useLanguagePreference();
   const [isOpen, setOpen] = useState(false);
+  const [compactView, setCompactView] = useState<'root' | 'language'>('root');
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
+  const [retryPending, setRetryPending] = useState(false);
+  const [signOutPending, setSignOutPending] = useState(false);
+  const [accountError, setAccountError] = useState<'retry' | 'sign-out' | null>(null);
+  const operationRef = useRef(0);
+  const currentAccountRef = useRef(account);
   const closeTimer = useRef<number | null>(null);
   const openedByHover = useRef(false);
   const focusFreshAction = useRef(false);
   const focusedAction = useRef<HTMLButtonElement | null>(null);
+  const languageBackRef = useRef<HTMLButtonElement | null>(null);
+  const languageRootRef = useRef<HTMLButtonElement | null>(null);
   const previousAccountKind = useRef(account.kind);
   const popupId = useId();
   const { triggerRef, menuRef, style } = useMenuPlacement(isOpen && portalRoot !== null, 'right');
   const ready = account.kind === 'ready' ? account.account : null;
+
+  useEffect(() => {
+    const changed = currentAccountRef.current !== account;
+    currentAccountRef.current = account;
+    if (changed && account.kind !== 'loading') {
+      setRetryPending(false);
+      setSignOutPending(false);
+    }
+  }, [account]);
 
   const cancelClose = useCallback(() => {
     if (closeTimer.current === null) return;
@@ -74,10 +95,15 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
   }, []);
 
   const close = useCallback((restoreFocus = false) => {
+    operationRef.current += 1;
     cancelClose();
+    setRetryPending(false);
+    setSignOutPending(false);
+    setAccountError(null);
     openedByHover.current = false;
     focusFreshAction.current = false;
     focusedAction.current = null;
+    setCompactView('root');
     setOpen(false);
     if (restoreFocus) requestAnimationFrame(() => triggerRef.current?.focus());
   }, [cancelClose, triggerRef]);
@@ -93,7 +119,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
     cancelClose();
     if (isOpen) return;
     openedByHover.current = fromHover;
-    onRequestRefresh();
+    void onRequestRefresh();
     setPortalRoot(resolvePlannerPortalHost(triggerRef.current));
     setOpen(true);
   }, [cancelClose, isOpen, onRequestRefresh, triggerRef]);
@@ -109,7 +135,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
   }, [menuRef]);
 
   useEffect(() => {
-    if (!isOpen || style.visibility !== 'visible' || !focusFreshAction.current) return;
+    if (!isOpen || account.kind === 'loading' || style.visibility !== 'visible' || !focusFreshAction.current) return;
     const activeElement = document.activeElement;
     if (activeElement !== triggerRef.current && !menuRef.current?.contains(activeElement)) {
       focusFreshAction.current = false;
@@ -163,12 +189,23 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
 
   useEffect(() => {
     if (!isOpen) return;
-    const refreshOnWindowFocus = () => onRequestRefresh();
+    const refreshOnWindowFocus = () => {
+      if (!retryPending && !signOutPending) void onRequestRefresh();
+    };
     window.addEventListener('focus', refreshOnWindowFocus);
     return () => window.removeEventListener('focus', refreshOnWindowFocus);
-  }, [isOpen, onRequestRefresh]);
+  }, [isOpen, onRequestRefresh, retryPending, signOutPending]);
 
   useEffect(() => () => cancelClose(), [cancelClose]);
+
+  useEffect(() => {
+    if (!compactHeaderControls) setCompactView('root');
+  }, [compactHeaderControls]);
+
+  useEffect(() => {
+    if (!isOpen || !compactHeaderControls || compactView !== 'language') return;
+    requestAnimationFrame(() => languageBackRef.current?.focus());
+  }, [compactHeaderControls, compactView, isOpen]);
 
   // Settings and the theme picker can be opened without a pointer event on the
   // document (for example, from a keyboard shortcut). They are mutually
@@ -183,10 +220,56 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
     action();
   };
 
+  const retryAccount = async () => {
+    if (retryPending) return;
+    const operation = ++operationRef.current;
+    setAccountError(null);
+    setRetryPending(true);
+    const result = await onRequestRefresh().catch(() => 'unavailable');
+    if (operationRef.current !== operation) return;
+    setRetryPending(false);
+    if (result === 'unavailable') {
+      setAccountError('retry');
+      requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>('[data-account-retry]')?.focus());
+      return;
+    }
+    focusFreshAction.current = true;
+  };
+
+  const signOut = async () => {
+    if (signOutPending || account.kind !== 'ready') return;
+    const operation = ++operationRef.current;
+    const currentAccount = account;
+    setAccountError(null);
+    setSignOutPending(true);
+    const signedOut = await onSignOut().catch(() => false);
+    if (operationRef.current !== operation) return;
+    setSignOutPending(false);
+    // The handle only resolves true after its current-session check confirms
+    // that this logout reached signed-out state. React may not have rendered
+    // that state by the time this continuation runs.
+    if (signedOut) {
+      close(true);
+      return;
+    }
+    if (currentAccountRef.current !== currentAccount) return;
+    setAccountError('sign-out');
+    requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>('[data-account-sign-out]')?.focus());
+  };
+
   const selectCompactLanguage = (nextLanguage: TimeTagLanguage) => {
     selectLanguage(nextLanguage);
     close(true);
   };
+
+  const returnToCompactRoot = () => {
+    setCompactView('root');
+    requestAnimationFrame(() => languageRootRef.current?.focus());
+  };
+
+  const currentLanguageName = language === 'en'
+    ? t('language.english', { lng: 'en' })
+    : t('language.russian', { lng: 'ru' });
 
   return (
     <div className={styles.root} onPointerEnter={(event) => {
@@ -195,7 +278,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
       <button
         ref={setTrigger}
         type="button"
-        className={`timetag-menu-trigger ${compactHeaderControls ? styles.compactTrigger : ''}`}
+        className="timetag-menu-trigger"
         aria-label={ready ? t('common.profile') : t('header.accountAccess')}
         aria-busy={account.kind === 'loading' || undefined}
         aria-expanded={isOpen}
@@ -230,8 +313,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
           }
         }}
       >
-        <UserIcon size="md" aria-hidden />
-        {compactHeaderControls && <ChevronDownIcon size="xs" aria-hidden className={styles.triggerChevron} />}
+        {account.kind === 'ready' ? <AccountAvatar account={account} /> : <UserIcon size="md" aria-hidden />}
       </button>
       {compactHeaderControls && storageError && <span className="sr-only" role="status">{t('language.saveFailed')}</span>}
       {isOpen && portalRoot && createPortal(
@@ -261,34 +343,41 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
             moveMenuItemFocus(event, menuRef.current);
           }}
         >
-          <div className={styles.summary}>
-            <strong>{ready?.name || t('header.accountMenu.title')}</strong>
-            {account.kind === 'loading' && <span role="status">{t('profile.loadingStatus')}</span>}
-            {account.kind === 'signed-out' && <span>{t('header.accountMenu.signedOut')}</span>}
-            {account.kind === 'unavailable' && <span>{t('header.accountMenu.unavailable')}</span>}
-            {ready && <><span>{ready.email}</span><span className={styles.accountStatus}>{ready.emailVerified ? t('profile.verified') : t('profile.verificationPending')}</span></>}
-          </div>
-          {account.kind === 'signed-out' && <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onSignIn)}><MenuRow icon={<SignInIcon />} title={t('profile.signIn')} description={t('header.accountMenu.signInDescription')} /></button>}
-          {account.kind === 'signed-out' && <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onRegister)}><MenuRow icon={<RegisterIcon />} title={t('profile.createAccount')} description={t('header.accountMenu.createAccountDescription')} /></button>}
-          {account.kind === 'ready' && <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onManageProfile)}><MenuRow icon={<UserIcon size="md" aria-hidden />} title={t('header.accountMenu.manageProfile')} description={t('header.accountMenu.manageProfileDescription')} /></button>}
-          {account.kind === 'unavailable' && <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onManageProfile)}><MenuRow icon={<UserIcon size="md" aria-hidden />} title={t('header.accountMenu.manageProfile')} description={t('header.accountMenu.unavailableDescription')} /></button>}
-          {compactHeaderControls && <div ref={compactControlsRef} className={styles.compactControls}>
-            <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onOpenSettings)}>
-              <CompactMenuRow icon={<HeaderSettingsIcon size="sm" aria-hidden />} label={t('common.settings')} />
+          {compactHeaderControls && compactView === 'language' ? <div ref={compactControlsRef} className={styles.compactControls}>
+            <button ref={languageBackRef} type="button" role="menuitem" className="timetag-menu-item" onClick={returnToCompactRoot}>
+              <CompactMenuRow icon={<span className={styles.backIcon} aria-hidden="true"><ChevronIcon /></span>} label={t('common.back')} />
             </button>
-            <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onOpenSounds)}>
-              <CompactMenuRow icon={<VolumeIcon size="sm" aria-hidden />} label={t('settings.notificationTabs.sounds')} />
+            <button type="button" role="menuitemradio" aria-checked={language === 'en'} className="timetag-menu-item" onClick={() => selectCompactLanguage('en')}>
+              <CompactMenuRow icon={<GlobeIcon />} label={t('language.english', { lng: 'en' })} selected={language === 'en'} />
             </button>
-            <div className={styles.languageGroup} role="group" aria-label={t('language.interface')}>
-              <span className={styles.languageLabel}>{t('language.interface')}</span>
-              <button type="button" role="menuitemradio" aria-checked={language === 'en'} className="timetag-menu-item" onClick={() => selectCompactLanguage('en')}>
-                <CompactMenuRow icon={<span className={styles.languageCode} aria-hidden="true">EN</span>} label={t('language.english')} selected={language === 'en'} />
-              </button>
-              <button type="button" role="menuitemradio" aria-checked={language === 'ru'} className="timetag-menu-item" onClick={() => selectCompactLanguage('ru')}>
-                <CompactMenuRow icon={<span className={styles.languageCode} aria-hidden="true">RU</span>} label={t('language.russian')} selected={language === 'ru'} />
-              </button>
-            </div>
-          </div>}
+            <button type="button" role="menuitemradio" aria-checked={language === 'ru'} className="timetag-menu-item" onClick={() => selectCompactLanguage('ru')}>
+              <CompactMenuRow icon={<GlobeIcon />} label={t('language.russian', { lng: 'ru' })} selected={language === 'ru'} />
+            </button>
+          </div> : <>
+            {account.kind === 'loading' && <p className={styles.status} role="status">{t('profile.loadingStatus')}</p>}
+            {account.kind === 'signed-out' && <div className={styles.authActions}>
+              <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onSignIn)}>{t('profile.signIn')}</button>
+              <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onRegister)}>{t('profile.signUp')}</button>
+            </div>}
+            {(account.kind === 'unavailable' || retryPending) && <div className={styles.accountError} role="alert">
+              <span>{t('header.accountMenu.unavailable')}</span>
+              <button data-account-retry type="button" role="menuitem" className="timetag-menu-item" disabled={retryPending} aria-busy={retryPending || undefined} onClick={() => void retryAccount()}>{t('profile.tryAgain')}</button>
+            </div>}
+            {account.kind === 'ready' && <>
+              <div className={styles.identity}>
+                <span className={styles.avatar}><AccountAvatar account={account} /></span>
+                <span><strong>{account.profile?.displayName ?? account.account.name ?? account.account.email}</strong><small>{account.account.email}</small></span>
+              </div>
+              <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onManageProfile)}><MenuRow icon={<UserIcon size="md" aria-hidden />} title={t('profile.editProfile')} /></button>
+            </>}
+            {compactHeaderControls && <div ref={compactControlsRef} className={styles.compactControls}>
+              <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onOpenSettings)}><CompactMenuRow icon={<HeaderSettingsIcon size="sm" aria-hidden />} label={t('common.settings')} /></button>
+              <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onOpenSounds)}><CompactMenuRow icon={<VolumeIcon size="sm" aria-hidden />} label={t('settings.notificationTabs.sounds')} /></button>
+              <button ref={languageRootRef} type="button" role="menuitem" className="timetag-menu-item" onClick={() => setCompactView('language')}><CompactMenuRow icon={<GlobeIcon />} label={t('language.label')} detail={currentLanguageName} trailing={<span className={styles.chevron}><ChevronIcon /></span>} /></button>
+            </div>}
+            {accountError === 'sign-out' && <p className={styles.accountError} role="alert">{t('profile.signOutFailed')}</p>}
+            {(account.kind === 'ready' || signOutPending) && <button data-account-sign-out type="button" role="menuitem" className={styles.signOut} disabled={signOutPending} aria-busy={signOutPending || undefined} onClick={() => void signOut()}>{signOutPending ? t('profile.working') : t('profile.signOut')}</button>}
+          </>}
         </div>,
         portalRoot,
       )}

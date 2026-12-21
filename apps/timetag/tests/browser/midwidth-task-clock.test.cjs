@@ -55,7 +55,7 @@ async function addFiveDayDuration(page, title) {
   await picker.getByRole('button', { name: /^(5 days|5 дн\.)$/ }).click();
   const titleInput = page.getByRole('textbox', { name: /Add task|Добавить задачу/ });
   await titleInput.fill(title);
-  await page.getByRole('button', { name: /^(Add task|Добавить задачу)$/ }).click();
+  await titleInput.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
   const row = page.locator('div[data-timer-mode]').filter({ hasText: title }).first();
   await row.waitFor();
   return row;
