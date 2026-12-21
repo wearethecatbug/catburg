@@ -126,12 +126,35 @@ function isOwnedCleanupKey(key: string): boolean {
   );
 }
 
+/**
+ * Version-one deletion journals must stay readable by releases that predate
+ * the v2 reference marker. References are metadata for a task payload, not
+ * payload themselves, so cleanup derives retired ones after the successor is
+ * authenticated instead of recording them in the portable manifest.
+ */
+function isDerivedV2ReferenceKey(key: string): boolean {
+  return key === TASK_V2_REFERENCE_KEY ||
+    new RegExp(`^timetag-planner:[^:]+:${TASK_V2_REFERENCE_KEY}$`).test(key);
+}
+
 function ownedCleanupKeys(storage: Storage): string[] {
   const keys: string[] = [];
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
     if (!key || key === PLANNER_DELETION_JOURNAL_KEY || key === PLANNER_ACTIVE_GENERATION_KEY) continue;
-    if (isOwnedCleanupKey(key)) keys.push(key);
+    // Keep data-bearing recovery copies explicit in the journal. Only v2
+    // reference metadata is discovered later, after the new pointer commits.
+    if (isOwnedCleanupKey(key) && !isDerivedV2ReferenceKey(key)) keys.push(key);
+  }
+  return keys;
+}
+
+function retiredV2ReferenceKeys(storage: Storage, activeGeneration: string): string[] {
+  const activePrefix = `timetag-planner:${activeGeneration}:`;
+  const keys: string[] = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (key && isDerivedV2ReferenceKey(key) && !key.startsWith(activePrefix)) keys.push(key);
   }
   return keys;
 }
@@ -165,7 +188,11 @@ async function finishDeletionCleanupUnderLock(): Promise<'deleted' | 'cleanup-pe
   }
   try {
     const storage = window.localStorage;
-    journal.cleanupKeys.filter(isOwnedCleanupKey).forEach((key) => storage.removeItem(key));
+    const cleanupKeys = new Set([
+      ...journal.cleanupKeys,
+      ...retiredV2ReferenceKeys(storage, journal.nextGeneration),
+    ]);
+    cleanupKeys.forEach((key) => storage.removeItem(key));
     completePlannerGenerationCleanupUnderLock(journal.previousGeneration);
     clearLocalDeletionJournalUnderLock(journal.nextGeneration);
     return 'deleted';

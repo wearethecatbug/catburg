@@ -162,24 +162,10 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   const accountBackdropPointerIdRef = useRef<number | null>(null);
   const modalOutcomeActionRef = useRef<HTMLButtonElement>(null);
   const modalInitialFocusDoneRef = useRef(false);
-  const credentialModeRef = useRef(mode);
-  const assignModalEmailRef = useCallback((node: HTMLInputElement | null) => {
-    modalEmailRef.current = node;
-    if (!node || !accountModalOpen || (mode !== 'sign-in' && mode !== 'password-reset') || modalInitialFocusDoneRef.current) return;
-    requestAnimationFrame(() => {
-      if ((credentialModeRef.current !== 'sign-in' && credentialModeRef.current !== 'password-reset') || modalInitialFocusDoneRef.current || !accountModalRef.current?.open) return;
-      node.focus();
-      modalInitialFocusDoneRef.current = true;
-    });
-  }, [accountModalOpen, mode]);
 
   useEffect(() => {
     setMounted(true);
   }, []);
-
-  useEffect(() => {
-    credentialModeRef.current = mode;
-  }, [mode]);
 
   useEffect(() => {
     isOpenRef.current = isOpen;
@@ -302,15 +288,22 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     setCredentialFocusTarget(null);
   }, [isOpen]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = accountModalRef.current;
     if (!dialog) return;
     if (accountModalOpen) {
       if (!dialog.open) dialog.showModal();
+      if (!modalInitialFocusDoneRef.current && (mode === 'sign-in' || mode === 'password-reset')) {
+        const initialFocusTarget = modalEmailRef.current;
+        if (initialFocusTarget) {
+          initialFocusTarget.focus();
+          modalInitialFocusDoneRef.current = true;
+        }
+      }
       return;
     }
     if (dialog.open) dialog.close();
-  }, [accountModalOpen, accountState.kind]);
+  }, [accountModalOpen, accountState.kind, mode]);
 
   useEffect(() => {
     if (accountState.kind === 'ready') {
@@ -731,7 +724,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         <>
           <form className={modal ? 'timetag-account-form' : styles.credentialForm} onSubmit={requestPasswordReset} aria-busy={pendingAction === 'reset'}>
             <p className={modal ? 'timetag-account-notice' : styles.note}>{t('profile.passwordResetHint')}</p>
-            <label className={fieldClass}><span>{t('profile.email')}</span><input className={inputClass} ref={modal ? assignModalEmailRef : settingsEmailRef} name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} aria-describedby={errorId} disabled={formBusy} required /></label>
+            <label className={fieldClass}><span>{t('profile.email')}</span><input className={inputClass} ref={modal ? modalEmailRef : settingsEmailRef} name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} aria-describedby={errorId} disabled={formBusy} required /></label>
             <button type="submit" className={modal ? 'timetag-account-submit' : `timetag-settings-inline-button ${styles.authControl} ${styles.primaryAction}`} disabled={pendingAction === 'reset'}>{pendingAction === 'reset' ? t('profile.working') : t('profile.sendPasswordReset')}</button>
           </form>
           <button type="button" className={secondaryActionClass} disabled={formBusy} onClick={() => selectCredentialMode('sign-in')}>{t('profile.backToSignIn')}</button>
@@ -747,7 +740,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         </div>
         <form className={modal ? 'timetag-account-form' : styles.credentialForm} role="tabpanel" id="timetag-account-credentials" aria-labelledby={selectedMode === 'sign-in' ? 'timetag-account-sign-in-tab' : 'timetag-account-sign-up-tab'} onSubmit={submitCredentials} aria-busy={isCredentialPending}>
           {mode === 'register' && <label className={fieldClass}><span>{t('profile.name')}</span><input className={inputClass} ref={nameRef} name="name" type="text" autoComplete="name" maxLength={80} value={name} onChange={(event) => setName(event.target.value)} aria-describedby={errorId} disabled={formBusy} required /></label>}
-          <label className={fieldClass}><span>{t('profile.email')}</span><input className={inputClass} ref={modal ? assignModalEmailRef : settingsEmailRef} name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} aria-describedby={errorId} disabled={formBusy} required /></label>
+          <label className={fieldClass}><span>{t('profile.email')}</span><input className={inputClass} ref={modal ? modalEmailRef : settingsEmailRef} name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} aria-describedby={errorId} disabled={formBusy} required /></label>
           <label className={fieldClass}><span>{t('profile.password')}</span><span className={modal ? 'timetag-account-password' : undefined}><input className={inputClass} ref={passwordRef} name="password" type={passwordVisible ? 'text' : 'password'} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} aria-describedby={mode === 'register' ? `timetag-profile-password-hint${errorId ? ` ${errorId}` : ''}` : errorId} disabled={formBusy} minLength={mode === 'register' ? 12 : undefined} maxLength={mode === 'register' ? 256 : undefined} required />{modal && <button type="button" className="timetag-account-password-toggle" aria-label={passwordVisible ? t('profile.hidePassword') : t('profile.showPassword')} aria-pressed={passwordVisible} disabled={formBusy} onClick={() => setPasswordVisible((visible) => !visible)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.3-5.5 9.5-5.5S21.5 12 21.5 12 18.2 17.5 12 17.5 2.5 12 2.5 12Z" />{passwordVisible ? <path d="M4 4l16 16" /> : <circle cx="12" cy="12" r="2.5" />}</svg></button>}</span></label>
           {mode === 'register' && <p id="timetag-profile-password-hint" className={modal ? 'timetag-account-hint' : 'timetag-settings-hint'}>{t('profile.passwordHint')}</p>}
           <button type="submit" className={modal ? 'timetag-account-submit' : `timetag-settings-inline-button ${styles.authControl} ${styles.primaryAction}`} disabled={isCredentialPending}>{isCredentialPending ? t('profile.working') : mode === 'register' ? t('profile.createAccount') : t('profile.signIn')}</button>

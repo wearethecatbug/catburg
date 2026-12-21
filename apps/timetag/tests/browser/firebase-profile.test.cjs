@@ -170,16 +170,19 @@ test('Firebase recovery is keyboard reachable in the header account dialog and r
       body: JSON.stringify(accountResponse(null, null)),
     }));
     const settings = await openSettingsProfile(page);
+    await assert.doesNotReject(settings.getByRole('tab', { name: 'Sign in', exact: true }).waitFor());
     assert.equal(await recoveryButton(settings).count(), 0, 'local account mode keeps Firebase recovery hidden in Settings');
 
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await waitForHeader(page);
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await assert.doesNotReject(settings.waitFor({ state: 'hidden' }));
     const localLauncher = page.getByRole('button', { name: 'Open profile', exact: true });
+    await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await localLauncher.elementHandle());
     await localLauncher.click();
     const localMenu = page.getByRole('menu', { name: 'Account', exact: true });
     await localMenu.getByRole('menuitem', { name: /Sign in/ }).click();
     const localDialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
     await assert.doesNotReject(localDialog.waitFor());
+    await assert.doesNotReject(localDialog.getByRole('tab', { name: 'Sign in', exact: true }).waitFor());
     assert.equal(await recoveryButton(localDialog).count(), 0, 'local account mode keeps Firebase recovery hidden in the account dialog');
   });
 
@@ -189,9 +192,31 @@ test('Firebase recovery is keyboard reachable in the header account dialog and r
       contentType: 'application/json',
       body: JSON.stringify(accountResponse(null)),
     }));
+    await page.addInitScript(() => {
+      window.addEventListener('DOMContentLoaded', () => {
+        // Observe immediately so the opening dialog's own focus work cannot hide a race.
+        const observer = new MutationObserver(() => {
+          const dialog = document.querySelector('dialog[open]');
+          const recovery = [...(dialog?.querySelectorAll('button') ?? [])]
+            .find((button) => button.textContent?.trim() === 'Forgot password?');
+          if (!recovery) return;
+
+          observer.disconnect();
+          recovery.focus();
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            window.__timetagRecoveryFocus = document.activeElement === recovery;
+          }));
+        });
+        observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+      }, { once: true });
+    });
+
     const dialog = await openHeaderSignIn(page);
     const recovery = recoveryButton(dialog);
-    await recovery.focus();
+    await assert.doesNotReject(recovery.waitFor({ state: 'visible' }));
+    await page.waitForFunction(() => typeof window.__timetagRecoveryFocus === 'boolean');
+    assert.equal(await page.evaluate(() => window.__timetagRecoveryFocus), true,
+      'Forgot password keeps focus through two frames after the header dialog opens');
     await page.keyboard.press('Enter');
     await assert.doesNotReject(dialog.getByRole('button', { name: 'Send reset instructions', exact: true }).waitFor());
     const email = dialog.getByLabel('Email', { exact: true });

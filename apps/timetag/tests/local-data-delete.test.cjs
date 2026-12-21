@@ -301,6 +301,66 @@ test('post-commit audio failure is pending, then recovery preserves new active d
   } finally { platform.restore(); }
 });
 
+test('the published interrupted-cleanup manifest remains within the legacy closed key contract', async () => {
+  const entries = fixtureEntries();
+  for (const key of [...entries.keys()]) {
+    if (/^timetag-tasks-recovery-(?:default|restore|delete)-/u.test(key)) entries.delete(key);
+  }
+  const platform = installPlatform(entries, { failAudioClear: true });
+  try {
+    const previous = 'old-generation';
+    const unscopedReference = TASK_V2_REFERENCE;
+    const scopedReference = scoped(previous, TASK_V2_REFERENCE);
+    platform.storage.setItem(unscopedReference, 'timetag-tasks-recovery-default-321-def');
+    platform.storage.setItem(scopedReference, 'timetag-tasks-recovery-delete-1700000000001-cafebabe-321-def');
+
+    const confirmation = await captureLocalDeletionConfirmation();
+    assert.equal((await deleteLocalPlannerData(confirmation)).status, 'cleanup-pending');
+    const successor = platform.storage.getItem(ACTIVE);
+    assert.ok(successor?.startsWith('delete-'), 'the successor is published before the interrupted cleanup is retried');
+    const journal = JSON.parse(platform.storage.getItem(DELETION_JOURNAL));
+    const expectedLegacyKeys = [
+      scoped(previous, TASKS),
+      scoped(previous, WORKSPACES),
+      scoped(previous, 'timetag-theme'),
+      scoped(previous, WEEK_START_STORAGE_KEY),
+      scoped(previous, NEW_TASK_DEFAULT_MODE_STORAGE_KEY),
+      scoped(previous, 'timetag-audio-preferences'),
+      scoped('retired-generation', TASKS),
+      'timetag-tasks-recovery-123-abc',
+    ];
+    assert.equal(new Set(journal.cleanupKeys).size, journal.cleanupKeys.length, 'the durable manifest has no duplicate cleanup claims');
+    assert.deepEqual([...journal.cleanupKeys].sort(), [...expectedLegacyKeys].sort(), 'the durable published manifest contains only the legacy reader’s closed set, not current derived references');
+  } finally { platform.restore(); }
+});
+
+test('current retry removes retired derived references while preserving successor and lookalike values', async () => {
+  const platform = installPlatform(fixtureEntries(), { failAudioClear: true });
+  try {
+    const previous = 'old-generation';
+    const unscopedReference = TASK_V2_REFERENCE;
+    const scopedReference = scoped(previous, TASK_V2_REFERENCE);
+    const lookalike = `${TASK_V2_REFERENCE}-foreign`;
+    platform.storage.setItem(unscopedReference, 'timetag-tasks-recovery-default-321-def');
+    platform.storage.setItem(scopedReference, 'timetag-tasks-recovery-delete-1700000000001-cafebabe-321-def');
+    platform.storage.setItem(lookalike, 'must-survive');
+
+    const confirmation = await captureLocalDeletionConfirmation();
+    assert.equal((await deleteLocalPlannerData(confirmation)).status, 'cleanup-pending');
+    const successor = platform.storage.getItem(ACTIVE);
+    const successorReference = scoped(successor, TASK_V2_REFERENCE);
+    platform.storage.setItem(successorReference, 'new-successor-reference');
+    platform.allowAudioClear();
+
+    assert.deepEqual(await recoverPendingLocalDeletion(), { status: 'deleted' }, 'the current reader validates and completes its journal on retry');
+    assert.equal(platform.storage.getItem(unscopedReference), null, 'retry removes the retired unscoped derived reference');
+    assert.equal(platform.storage.getItem(scopedReference), null, 'retry removes the retired scoped derived reference');
+    assert.equal(platform.storage.getItem(successorReference), 'new-successor-reference', 'retry never removes a derived reference created by the published successor');
+    assert.equal(platform.storage.getItem(lookalike), 'must-survive', 'retry never sweeps a similarly named foreign value');
+    assert.equal(platform.storage.getItem(DELETION_JOURNAL), null, 'a validated manifest is retired only after successful cleanup');
+  } finally { platform.restore(); }
+});
+
 for (const candidate of [
   { label: 'foreign value', key: () => 'foreign-origin-control', value: 'must-survive' },
   { label: 'foreign recovery lookalike', key: () => 'timetag-tasks-recovery-default-321-not-a-hex', value: 'foreign lookalike' },

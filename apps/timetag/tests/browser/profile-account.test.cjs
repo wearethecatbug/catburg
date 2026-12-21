@@ -162,6 +162,35 @@ async function waitForHeaderHydration(page) {
   await page.waitForFunction(() => Boolean(document.querySelector('time.timetag-header-date')?.getAttribute('datetime')));
 }
 
+async function installStaleProfileRenderSignal(page, profile, expectedResponses) {
+  const signalKey = '__timetagStaleProfileSignal';
+  await page.evaluate(({ signalKey: key, displayName, revision, expected }) => {
+    const signal = { consumed: 0, renderSettled: 0, staleTextRendered: false, expected };
+    window[key] = signal;
+    const responseJson = Response.prototype.json;
+    Response.prototype.json = async function (...args) {
+      const body = await responseJson.apply(this, args);
+      if (body?.profile?.displayName === displayName && body.profile.revision === revision) {
+        signal.consumed += 1;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          signal.staleTextRendered = document.body?.textContent?.includes(displayName) ?? false;
+          signal.renderSettled += 1;
+        }));
+      }
+      return body;
+    };
+  }, { signalKey, displayName: profile.displayName, revision: profile.revision, expected: expectedResponses });
+  return signalKey;
+}
+
+async function waitForStaleProfileRenderSettlement(page, signalKey) {
+  await page.waitForFunction((key) => {
+    const signal = window[key];
+    return signal?.expected > 0 && signal.consumed === signal.expected && signal.renderSettled === signal.expected;
+  }, signalKey);
+  return page.evaluate((key) => window[key], signalKey);
+}
+
 async function openProfileInSettings(page) {
   await waitForHeaderHydration(page);
   const settings = page.getByRole('button', { name: 'Settings', exact: true });
@@ -1347,6 +1376,7 @@ async function runStaleSameOwnerProfileRevisionTest(refreshScenario) {
     let currentCalls = 0;
     let saveSucceeded = false;
     let staleRefreshCalls = 0;
+    let staleRefreshCallsStartedWhileSavePending = 0;
     let confirmedRevisionRead = false;
     await page.route('**/api/account/current', async (route) => {
       currentCalls += 1;
@@ -1358,6 +1388,7 @@ async function runStaleSameOwnerProfileRevisionTest(refreshScenario) {
       staleRefreshCalls += 1;
       const beganWhileSavePending = !saveSucceeded;
       if (beganWhileSavePending) {
+        staleRefreshCallsStartedWhileSavePending += 1;
         notifyStaleRefreshRequest();
         await staleRefreshHeld;
       }
@@ -1401,10 +1432,15 @@ async function runStaleSameOwnerProfileRevisionTest(refreshScenario) {
 
     releaseSave();
     await assert.doesNotReject(accountPanel.getByText('Profile saved.', { exact: true }).waitFor());
+    const staleSignalKey = await installStaleProfileRenderSignal(page, staleProfile, staleRefreshCallsStartedWhileSavePending);
     releaseStaleRefresh();
     await staleRefreshFinished;
+    const staleSignal = await waitForStaleProfileRenderSettlement(page, staleSignalKey);
 
     assert.ok(staleRefreshCalls >= 1, `${refreshScenario} starts at least one stale current-profile read`);
+    assert.equal(staleSignal.consumed, staleRefreshCallsStartedWhileSavePending, `${refreshScenario} consumes every delayed stale response body before judging the rendered account state`);
+    assert.equal(staleSignal.renderSettled, staleRefreshCallsStartedWhileSavePending, `${refreshScenario} waits through two render frames for every delayed stale response body`);
+    assert.equal(staleSignal.staleTextRendered, false, `${refreshScenario} never renders the stale profile while React settles the consumed response`);
     assert.equal(await accountPanel.getByLabel('Display name', { exact: true }).inputValue(), confirmedProfile.displayName, `the confirmed server profile, rather than the submitted draft, remains after the stale ${refreshScenario} read`);
     assert.equal(await accountPanel.getByText(staleProfile.displayName, { exact: true }).count(), 0, `the delayed ${refreshScenario} read cannot render the prior same-owner profile`);
     if (refreshScenario === 'focus') {
