@@ -15,7 +15,7 @@ type Props = {
   session: SessionState;
   onSessionChange: (value: Partial<SessionState>) => void;
   addTodo: (title: string) => TodoItem | null;
-  renameTodo: (id: string, title: string) => boolean;
+  renameTodo: (id: string, title: string, expectedUpdatedAt: string) => boolean;
   setTodoCompleted: (id: string, completed: boolean) => TodoUndoHandle | null;
   deleteTodo: (id: string) => TodoUndoHandle | null;
   onToast: (message: string, action?: { label: string; emphasis?: 'primary' | 'quiet'; onClick: () => void; isAvailable: () => boolean }) => void;
@@ -29,6 +29,7 @@ export function TodoScreen({ todos, language, session, onSessionChange, addTodo,
   const moreRefs = useRef(new Map<string, HTMLButtonElement>());
   const pendingFocusRef = useRef<{ id: string; control: 'title' | 'more' } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [editing, setEditing] = useState<TodoItem | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -89,13 +90,16 @@ export function TodoScreen({ todos, language, session, onSessionChange, addTodo,
     if (completing) focusAfterRowChange(item);
     else requestAnimationFrame(() => checkboxRefs.current.get(item.id)?.focus({ preventScroll: true }));
   };
-  const beginEdit = (item: TodoItem, origin: 'title' | 'more') => { setMenuId(null); pendingFocusRef.current = { id: item.id, control: origin }; setEditing(item); setEditDraft(item.title); };
+  const beginEdit = (item: TodoItem, origin: 'title' | 'more') => { setMenuId(null); pendingFocusRef.current = { id: item.id, control: origin }; setEditing(item); setEditDraft(item.title); setEditError(null); };
   const saveEdit = () => {
     if (!editing) return;
     const title = editDraft.trim();
     if (!title) return;
-    if (title !== editing.title && !renameTodo(editing.id, title)) return;
-    setEditing(null); announce(copy.renamedToast);
+    if (title !== editing.title && !renameTodo(editing.id, title, editing.updatedAt)) {
+      setEditError(copy.conflict);
+      return;
+    }
+    setEditing(null); setEditError(null); announce(copy.renamedToast);
     if (pendingFocusRef.current) restoreRowFocus(pendingFocusRef.current.id, pendingFocusRef.current.control);
   };
   const remove = (item: TodoItem) => {
@@ -111,10 +115,11 @@ export function TodoScreen({ todos, language, session, onSessionChange, addTodo,
     return <li key={item.id} className={styles.row} data-completed={item.completedAt !== null || undefined}>
       <button ref={(node) => { if (node) checkboxRefs.current.set(item.id, node); else checkboxRefs.current.delete(item.id); }} type="button" role="checkbox" aria-checked={item.completedAt !== null} className={styles.check} data-checked={item.completedAt !== null || undefined} aria-label={toggleLabel} onClick={() => toggle(item)}><CheckIcon size="sm" aria-hidden /></button>
       {editing?.id === item.id ? (
-        <form className={styles.rename} onSubmit={(event) => { event.preventDefault(); saveEdit(); }} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); const focus = pendingFocusRef.current; setEditing(null); if (focus) restoreRowFocus(focus.id, focus.control); } }}>
+        <form className={styles.rename} onSubmit={(event) => { event.preventDefault(); saveEdit(); }} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); const focus = pendingFocusRef.current; setEditing(null); setEditError(null); if (focus) restoreRowFocus(focus.id, focus.control); } }}>
           <label className={styles.live} htmlFor={editId}>{copy.editLabel.replace('{{title}}', item.title)}</label>
-          <input id={editId} autoFocus value={editDraft} onChange={(event) => setEditDraft(event.target.value)} />
-          <button type="submit">{copy.save}</button><button type="button" onClick={() => { const focus = pendingFocusRef.current; setEditing(null); if (focus) restoreRowFocus(focus.id, focus.control); }}>{copy.cancel}</button>
+          <input id={editId} autoFocus value={editDraft} aria-invalid={editError ? 'true' : undefined} aria-describedby={editError ? `${editId}-error` : undefined} onChange={(event) => { setEditDraft(event.target.value); if (editError) setEditError(null); }} />
+          {editError && <p id={`${editId}-error`} className={styles.error} role="alert">{editError}</p>}
+          <button type="submit">{copy.save}</button><button type="button" onClick={() => { const focus = pendingFocusRef.current; setEditing(null); setEditError(null); if (focus) restoreRowFocus(focus.id, focus.control); }}>{copy.cancel}</button>
         </form>
       ) : <button ref={(node) => { if (node) titleRefs.current.set(item.id, node); else titleRefs.current.delete(item.id); }} type="button" className={styles.title} onClick={() => beginEdit(item, 'title')}>{item.title}</button>}
       {editing?.id !== item.id && (

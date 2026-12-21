@@ -68,6 +68,7 @@
 .authActions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; padding: .5rem; }
 .authActions :global(.timetag-menu-item) { display: flex; align-items: center; justify-content: center; min-height: 2.75rem; border: 1px solid var(--tt-line); border-radius: .5rem; text-align: center; }
 .identity { display: flex; align-items: center; gap: .625rem; padding: .75rem; }
+.identity > span:last-child { min-width: 0; flex: 1; }
 .identity strong, .identity small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .identity small { color: var(--tt-muted); font-size: .75rem; margin-top: .125rem; }
 .avatar { display: grid; width: 2.25rem; height: 2.25rem; flex: 0 0 auto; place-items: center; border-radius: 50%; background: var(--tt-soft); color: var(--tt-text); font-weight: 700; }

@@ -11,8 +11,8 @@ export const supportedLanguages = ['en', 'ru'] as const;
 export type TimeTagLanguage = (typeof supportedLanguages)[number];
 
 export const persistenceMessages = {
-  en: { legacyTabReplacement: 'A legacy tab replaced newer local data. Your TODOs remain in this tab; use Recover to restore your local checklist.' },
-  ru: { legacyTabReplacement: 'Устаревшая вкладка заменила новые локальные данные. Ваши дела остаются в этой вкладке; используйте «Восстановить», чтобы вернуть локальный список.' },
+  en: { legacyTabReplacement: 'A legacy tab replaced newer local data. Your TODOs remain in this tab; use Recover to restore your local checklist.', displacedV2Recovery: 'A legacy tab replaced a verified newer local snapshot. Use Recover to restore it, or Reload to keep the legacy version.' },
+  ru: { legacyTabReplacement: 'Устаревшая вкладка заменила новые локальные данные. Ваши дела остаются в этой вкладке; используйте «Восстановить», чтобы вернуть локальный список.', displacedV2Recovery: 'Устаревшая вкладка заменила проверенный новый локальный снимок. Используйте «Восстановить», чтобы вернуть его, или «Перезагрузить», чтобы оставить старую версию.' },
 } as const;
 
 export const profileEditorMessages = {

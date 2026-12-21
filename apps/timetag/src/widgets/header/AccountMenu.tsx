@@ -80,11 +80,15 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
   const ready = account.kind === 'ready' ? account.account : null;
 
   useEffect(() => {
-    const changed = currentAccountRef.current !== account;
+    const previousAccount = currentAccountRef.current;
+    const changed = previousAccount !== account;
     currentAccountRef.current = account;
     if (changed && account.kind !== 'loading') {
       setRetryPending(false);
-      setSignOutPending(false);
+      const sameReadyAccount = previousAccount.kind === 'ready'
+        && account.kind === 'ready'
+        && previousAccount.account.id === account.account.id;
+      if (!sameReadyAccount) setSignOutPending(false);
     }
   }, [account]);
 
@@ -252,9 +256,13 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
       close(true);
       return;
     }
-    if (currentAccountRef.current !== currentAccount) return;
-    setAccountError('sign-out');
-    requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>('[data-account-sign-out]')?.focus());
+    requestAnimationFrame(() => {
+      if (operationRef.current !== operation) return;
+      const latestAccount = currentAccountRef.current;
+      if (latestAccount.kind !== 'ready' || latestAccount.account.id !== currentAccount.account.id) return;
+      setAccountError('sign-out');
+      requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>('[data-account-sign-out]')?.focus());
+    });
   };
 
   const selectCompactLanguage = (nextLanguage: TimeTagLanguage) => {

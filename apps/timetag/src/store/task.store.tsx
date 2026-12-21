@@ -1379,7 +1379,7 @@ interface TaskContextValue {
   applyReminderResult: (reminderId: string, idempotencyKey: string, result: ReminderCommandResult) => void;
   saveReminder: (reminder: ReminderRecord, expected?: ReminderRecord | null) => boolean;
   addTodo: (title: string) => TodoItem | null;
-  renameTodo: (id: string, title: string) => boolean;
+  renameTodo: (id: string, title: string, expectedUpdatedAt: string) => boolean;
   setTodoCompleted: (id: string, completed: boolean) => TodoUndoHandle | null;
   deleteTodo: (id: string) => TodoUndoHandle | null;
   filteredTasks: Task[];
@@ -1706,11 +1706,11 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     const next = dispatchWithIntent({ type: 'ADD_TODO', payload: { id, title, nowIso } });
     return next.todos.find((todo) => todo.id === id) ?? null;
   }, [dispatchWithIntent]);
-  const renameTodo = useCallback((id: string, input: string): boolean => {
+  const renameTodo = useCallback((id: string, input: string, expectedUpdatedAt: string): boolean => {
     const before = stateRef.current.todos.find((todo) => todo.id === id);
     const title = input.trim();
     if (!before || !title || before.title === title) return false;
-    dispatchWithIntent({ type: 'UPDATE_TODO', payload: { id, title, expectedUpdatedAt: before.updatedAt, nowIso: new Date().toISOString() } });
+    dispatchWithIntent({ type: 'UPDATE_TODO', payload: { id, title, expectedUpdatedAt, nowIso: new Date().toISOString() } });
     const after = stateRef.current.todos.find((todo) => todo.id === id);
     return after !== undefined && JSON.stringify(after) !== JSON.stringify(before);
   }, [dispatchWithIntent]);

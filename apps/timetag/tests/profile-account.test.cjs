@@ -379,6 +379,25 @@ async function runProfileContractScenario() {
     assert.equal(noSession.json.account, null);
     assert.equal(Object.hasOwn(noSession.json, 'profile'), false, 'guests never receive a profile record');
 
+    const longEmail = `local-${'a'.repeat(81)}@example.test`;
+    assert.ok(longEmail.length > 80, 'the local fallback fixture has a valid email longer than a display name');
+    assert.equal((await request('/api/account/register', { email: longEmail, password })).status, 202, 'a local account may omit an explicit display name');
+    const longEmailService = createAuthService({ origin, dataDir: root });
+    const longEmailMessage = longEmailService.readLocalOutbox().find((entry) => entry.recipientEmail === longEmail);
+    longEmailService.close();
+    const longEmailVerification = Object.fromEntries(new URLSearchParams(new URL(longEmailMessage.verificationUrl).hash.slice(1)));
+    assert.equal((await request('/api/account/verify', longEmailVerification)).status, 200);
+    const longEmailLogin = await request('/api/account/login', { email: longEmail, password });
+    const longEmailCurrent = await request('/api/account/current', undefined, longEmailLogin.cookie);
+    assert.equal(longEmailCurrent.status, 200);
+    assert.ok(longEmailCurrent.json.profile.displayName.length > 0 && longEmailCurrent.json.profile.displayName.length <= 80, 'the local profile returns a bounded default display name instead of the overlong email');
+    const longEmailAvatar = await request('/api/account/profile', {
+      expectedAccountId: longEmailCurrent.json.account.id,
+      profile: { displayName: longEmailCurrent.json.profile.displayName, avatar: { kind: 'preset', id: 'moon' } },
+    }, longEmailLogin.cookie, { ifMatch: longEmailCurrent.json.profile.revision });
+    assert.equal(longEmailAvatar.status, 200, 'the returned local default display name permits an avatar-only save');
+    assert.deepEqual(longEmailAvatar.json.profile.avatar, { kind: 'preset', id: 'moon' });
+
     const revision = first.json.profile.revision;
     const missingPrecondition = await request('/api/account/profile', { expectedAccountId: first.json.account.id, profile: { displayName: 'Ada', avatar: { kind: 'initials' } } }, firstLogin.cookie);
     assert.equal(missingPrecondition.status, 428, 'profile writes require the exact received revision');

@@ -105,7 +105,10 @@ function profilePayload(value) {
   return { displayName, ...(nickname === undefined ? {} : { nickname }), ...(firstName === undefined ? {} : { firstName }), ...(lastName === undefined ? {} : { lastName }), avatar };
 }
 
-function validAccountId(value) { return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value); }
+// Firebase custom UIDs are opaque provider identifiers (for example
+// `customer:42`), so this is only a bounded transport precondition. The
+// service must still compare it exactly with the authenticated account.
+function validAccountId(value) { return typeof value === 'string' && value.length > 0 && value.length <= 128; }
 function validRevision(value) { return typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value); }
 
 /**

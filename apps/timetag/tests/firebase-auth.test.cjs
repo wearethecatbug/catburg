@@ -540,9 +540,12 @@ test('Firebase Dev profile storage is opt-in, project-scoped, and uses only the 
     const authOrigin = 'http://127.0.0.1:43199';
     const firebaseProject = 'timetag-profile-dev';
     const secondProject = 'timetag-profile-alt';
-    const accountId = 'stubbed-profile-local-id';
+    const accountId = 'customer:42';
+    const longEmail = `firebase-${'b'.repeat(81)}@example.test`;
+    const longEmailAccountId = 'long-email-subject';
     const idToken = firebaseIdToken({ projectId: firebaseProject, accountId, nowMilliseconds: Date.now() });
     const secondIdToken = firebaseIdToken({ projectId: secondProject, accountId, nowMilliseconds: Date.now() });
+    const longEmailToken = firebaseIdToken({ projectId: firebaseProject, accountId: longEmailAccountId, nowMilliseconds: Date.now() });
     const environmentKeys = ['TIMETAG_AUTH_PROVIDER', 'TIMETAG_AUTH_ORIGIN', 'TIMETAG_FIREBASE_PROJECT_ID', 'TIMETAG_FIREBASE_WEB_API_KEY', 'TIMETAG_PROFILE_DATA_DIR', 'TIMETAG_AUTH_DATA_DIR', 'FIREBASE_AUTH_EMULATOR_HOST'];
     const previous = Object.fromEntries(environmentKeys.map((key) => [key, process.env[key]]));
     const nativeFetch = globalThis.fetch;
@@ -556,8 +559,8 @@ test('Firebase Dev profile storage is opt-in, project-scoped, and uses only the 
       const payload = JSON.parse(init.body);
       if (operation === 'accounts:signInWithPassword') {
         assert.equal(payload.password, 'provider-valid'); assert.equal(payload.returnSecureToken, true);
-        assert.ok(['profile@example.test', 'second-profile@example.test'].includes(payload.email));
-        return new Response(JSON.stringify({ idToken: payload.email === 'profile@example.test' ? idToken : secondIdToken }), { status: 200, headers: { 'content-type': 'application/json' } });
+        assert.ok(['profile@example.test', 'second-profile@example.test', longEmail].includes(payload.email));
+        return new Response(JSON.stringify({ idToken: payload.email === 'profile@example.test' ? idToken : payload.email === longEmail ? longEmailToken : secondIdToken }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       if (operation === 'accounts:lookup') {
         if (blockNextLookup) {
@@ -565,9 +568,10 @@ test('Firebase Dev profile storage is opt-in, project-scoped, and uses only the 
           lookupStarted();
           await new Promise((resolve) => { releaseLookup = resolve; });
         }
-        assert.ok([idToken, secondIdToken].includes(payload.idToken));
+        assert.ok([idToken, secondIdToken, longEmailToken].includes(payload.idToken));
         const second = payload.idToken === secondIdToken;
-        return new Response(JSON.stringify({ users: [{ localId: accountId, email: second ? 'second-profile@example.test' : 'profile@example.test', emailVerified: true, displayName: second ? 'Second provider' : ' Provider name ', createdAt: '1', passwordUpdatedAt: '1' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        const longEmailIdentity = payload.idToken === longEmailToken;
+        return new Response(JSON.stringify({ users: [{ localId: longEmailIdentity ? longEmailAccountId : accountId, email: longEmailIdentity ? longEmail : second ? 'second-profile@example.test' : 'profile@example.test', emailVerified: true, ...(longEmailIdentity ? {} : { displayName: second ? 'Second provider' : ' Provider name ' }), createdAt: '1', passwordUpdatedAt: '1' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       assert.fail(`unexpected Firebase stub operation: ${operation}`);
     };
@@ -595,6 +599,7 @@ test('Firebase Dev profile storage is opt-in, project-scoped, and uses only the 
       const current = await request('/api/account/current', undefined, login.cookie);
       assert.equal(current.status, 200);
       assert.equal(current.headers.get('cache-control'), 'no-store');
+      assert.equal(current.json.account.id, accountId, 'current preserves a custom Firebase subject without rewriting it');
       assert.deepEqual(current.json.profile, { displayName: 'Provider name', avatar: { kind: 'initials' }, revision: current.json.profile.revision }, 'the Firebase identity receives an opt-in profile owned by project and localId');
       const saved = await request('/api/account/profile', { expectedAccountId: accountId, profile: { displayName: 'Cloud Ada', avatar: { kind: 'initials' } } }, login.cookie, current.json.profile.revision);
       assert.equal(saved.status, 200);
@@ -606,6 +611,18 @@ test('Firebase Dev profile storage is opt-in, project-scoped, and uses only the 
       assert.deepEqual(persisted.json.profile, saved.json.profile, 'a new Firebase service reads the same project/localId profile');
       assert.equal(fs.existsSync(path.join(root, 'timetag-profile.sqlite')), true, 'Firebase profile data has an explicit separate SQLite database');
       assert.equal(fs.existsSync(path.join(root, 'timetag-auth.sqlite')), false, 'Firebase Dev never creates the local-auth database');
+
+      assert.ok(longEmail.length > 80, 'the Firebase fixture has a valid email longer than a display name');
+      const longEmailLogin = await request('/api/account/login', { email: longEmail, password: 'provider-valid' });
+      const longEmailCurrent = await request('/api/account/current', undefined, longEmailLogin.cookie);
+      assert.equal(longEmailCurrent.json.account.id, longEmailAccountId);
+      assert.ok(longEmailCurrent.json.profile.displayName.length > 0 && longEmailCurrent.json.profile.displayName.length <= 80, 'Firebase returns a bounded default profile display name when the provider has none');
+      const longEmailAvatar = await request('/api/account/profile', {
+        expectedAccountId: longEmailAccountId,
+        profile: { displayName: longEmailCurrent.json.profile.displayName, avatar: { kind: 'preset', id: 'moon' } },
+      }, longEmailLogin.cookie, longEmailCurrent.json.profile.revision);
+      assert.equal(longEmailAvatar.status, 200, 'the returned Firebase default display name permits an avatar-only save');
+      assert.deepEqual(longEmailAvatar.json.profile.avatar, { kind: 'preset', id: 'moon' });
 
       Object.assign(process.env, { TIMETAG_FIREBASE_PROJECT_ID: secondProject });
       closeCachedAuthService();

@@ -42,6 +42,20 @@ function normalizeDisplayName(value) {
   return name.length > 0 && name.length <= MAX_DISPLAY_NAME_LENGTH ? name : undefined;
 }
 
+function fallbackDisplayName(value) {
+  if (typeof value !== 'string') return undefined;
+  let length = 0;
+  let result = '';
+  for (const character of value.trim()) {
+    // `maxLength` counts UTF-16 code units. Iterating by code point prevents
+    // a generated default from ending in half of a surrogate pair.
+    if (length + character.length > MAX_DISPLAY_NAME_LENGTH) break;
+    result += character;
+    length += character.length;
+  }
+  return result || undefined;
+}
+
 function digest(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
@@ -171,7 +185,7 @@ function createAuthService({ origin, dataDir, now = () => Date.now(), random = r
   const ensureProfile = (connection, account) => {
     let profile = connection.prepare('SELECT display_name, nickname, first_name, last_name, avatar_kind, avatar_id, revision FROM profiles WHERE account_id = ?').get(account.id);
     if (!profile) {
-      connection.prepare('INSERT INTO profiles (account_id, display_name, nickname, first_name, last_name, avatar_kind, avatar_id, revision) VALUES (?, ?, NULL, NULL, NULL, ?, NULL, ?)').run(account.id, account.displayName || account.email, 'initials', randomToken());
+      connection.prepare('INSERT INTO profiles (account_id, display_name, nickname, first_name, last_name, avatar_kind, avatar_id, revision) VALUES (?, ?, NULL, NULL, NULL, ?, NULL, ?)').run(account.id, fallbackDisplayName(account.displayName) ?? fallbackDisplayName(account.email), 'initials', randomToken());
       profile = connection.prepare('SELECT display_name, nickname, first_name, last_name, avatar_kind, avatar_id, revision FROM profiles WHERE account_id = ?').get(account.id);
     }
     return publicProfile(profile);
@@ -318,6 +332,7 @@ module.exports = {
   createAuthServiceFromEnvironment,
   normalizeEmail,
   normalizeDisplayName,
+  fallbackDisplayName,
   validPassword,
   parseOrigin,
   constants: { TOKEN_TTL_MS, SESSION_TTL_MS, RESEND_COOLDOWN_MS, RESEND_WINDOW_MS, RESEND_LIMIT, MAX_DISPLAY_NAME_LENGTH },

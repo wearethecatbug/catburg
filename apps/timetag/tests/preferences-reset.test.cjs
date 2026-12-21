@@ -549,3 +549,21 @@ test('a successful visibility-only preset update does not clear an earlier faile
     platform.restore();
   }
 });
+
+test('a preference reset succeeds without interpreting, replacing, or erasing corrupt task bytes', async () => {
+  const generation = 'corrupt-task-generation';
+  const fixture = resetFixture(generation);
+  const corruptRaw = '{"formatVersion":2,"tasks":"corrupt"}';
+  fixture.values.set(storageKey(generation, 'timetag-tasks'), corruptRaw);
+  const platform = installPlatform(fixture.values);
+  try {
+    const expected = capturePreferenceResetExpectation();
+    assert.deepEqual(await resetPlannerPreferences(expected), { ok: true }, 'preference-only recovery remains available when task decoding is unsafe');
+    assert.equal(platform.storage.getItem(storageKey(generation, 'timetag-tasks')), corruptRaw, 'the reset preserves the original corrupt bytes exactly for explicit data recovery');
+    assert.equal(platform.storage.getItem(ACTIVE_GENERATION_KEY), generation, 'reset does not evade corrupt task data by activating a replacement generation');
+    for (const key of PLANNER_PREFERENCE_KEYS)
+      assert.equal(platform.storage.getItem(storageKey(generation, key)), null, `${key} still resets to its default`);
+  } finally {
+    platform.restore();
+  }
+});

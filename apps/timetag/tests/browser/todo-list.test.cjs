@@ -285,3 +285,52 @@ test('TODO keeps the last open and completed action menus fully reachable on a s
     await assertMenu('Completed tail', [text.rename, text.restore, text.remove]);
   }, { width: 320, todos: seed });
 });
+
+test('a stale TODO rename retains the draft, reports a conflict, and cannot overwrite a newer peer value', async () => {
+  const text = copy.en;
+  const originalTitle = 'Original checklist item';
+  const peerTitle = 'Peer rename wins';
+  const retainedDraft = 'My still-unsaved rename';
+  await withTodoPage(async (page) => {
+    await openTodo(page, text);
+    await addTodo(page, text, originalTitle);
+    await page.getByRole('button', { name: `Actions for ${originalTitle}`, exact: true }).click();
+    await page.getByRole('menuitem', { name: text.rename, exact: true }).click();
+    const rename = page.getByRole('textbox', { name: `Rename ${originalTitle}`, exact: true });
+    await rename.fill(retainedDraft);
+
+    await page.evaluate(({ originalTitle, peerTitle }) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const key = generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks';
+      const previous = localStorage.getItem(key);
+      const snapshot = JSON.parse(previous);
+      const next = JSON.stringify({
+        ...snapshot,
+        todos: snapshot.todos.map((todo) => todo.title === originalTitle
+          ? { ...todo, title: peerTitle, updatedAt: '2035-01-01T09:01:00.000Z' }
+          : todo),
+      });
+      localStorage.setItem(key, next);
+      window.dispatchEvent(new StorageEvent('storage', { key, oldValue: previous, newValue: next, storageArea: localStorage }));
+    }, { originalTitle, peerTitle });
+    await page.waitForFunction((title) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      return JSON.parse(raw).todos.some((todo) => todo.title === title);
+    }, peerTitle);
+
+    const liveRename = page.getByRole('textbox', { name: `Rename ${peerTitle}`, exact: true });
+    await liveRename.waitFor();
+    const editor = liveRename.locator('xpath=ancestor::form');
+    await editor.getByRole('button', { name: text.save, exact: true }).click();
+    const conflict = editor.getByRole('alert');
+    await conflict.waitFor();
+    assert.equal(await conflict.textContent(), 'This to-do changed elsewhere. Keep your draft and try again.', 'the stale rename explains that the newer peer value was retained');
+    assert.equal(await liveRename.inputValue(), retainedDraft, 'the rejected rename preserves the user draft for resolution');
+    const persisted = await page.evaluate(() => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      return JSON.parse(localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks'));
+    });
+    assert.equal(persisted.todos.find((todo) => todo.title === peerTitle)?.title, peerTitle, 'the stale submission cannot overwrite the newer peer rename');
+  });
+});

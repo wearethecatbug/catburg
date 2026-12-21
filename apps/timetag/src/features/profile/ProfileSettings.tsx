@@ -37,7 +37,7 @@ const ACCOUNT_CURRENT_URL = '/api/account/current';
 
 export type ProfileAccountState =
   | { kind: 'loading' | 'unavailable' | 'signed-out' }
-  | { kind: 'ready'; account: Pick<Account, 'name' | 'email' | 'emailVerified'>; profile?: Pick<AccountProfile, 'displayName' | 'avatar'> };
+  | { kind: 'ready'; account: Pick<Account, 'id' | 'name' | 'email' | 'emailVerified'>; profile?: Pick<AccountProfile, 'displayName' | 'avatar'> };
 
 export interface ProfileSettingsHandle {
   refreshAccount: () => Promise<CurrentAccountRefresh>;
@@ -151,7 +151,10 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   const requestVersionRef = useRef(0);
   const accountRequestVersionRef = useRef(0);
   const profileOperationVersionRef = useRef(0);
+  const profileStateVersionRef = useRef(0);
   const logoutOperationVersionRef = useRef(0);
+  const profilePendingRef = useRef(false);
+  const logoutPendingRef = useRef(false);
   const accountOwnerRef = useRef<string | null>(null);
   const isOpenRef = useRef(isOpen);
   const actionAbortRef = useRef<AbortController | null>(null);
@@ -195,9 +198,10 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     if (!accountModalOpen) modalInitialFocusDoneRef.current = false;
   }, [accountModalOpen]);
 
-  const loadCurrentAccount = useCallback(async (signal?: AbortSignal, preserveSignedOut = false): Promise<CurrentAccountRefresh> => {
+  const loadCurrentAccount = useCallback(async (signal?: AbortSignal, preserveSignedOut = false, preserveReady = false): Promise<CurrentAccountRefresh> => {
     const requestVersion = ++accountRequestVersionRef.current;
-    setAccountState((current) => current.kind === 'signed-out' && preserveSignedOut ? current : { kind: 'loading' });
+    const profileStateVersion = profileStateVersionRef.current;
+    setAccountState((current) => (preserveReady && current.kind === 'ready') || (current.kind === 'signed-out' && preserveSignedOut) ? current : { kind: 'loading' });
     try {
       const response = await fetch(ACCOUNT_CURRENT_URL, { signal, cache: 'no-store' });
       const body = await readJson(response);
@@ -212,6 +216,8 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         accountOwnerRef.current = null;
         profileOperationVersionRef.current += 1;
         logoutOperationVersionRef.current += 1;
+        profilePendingRef.current = false;
+        logoutPendingRef.current = false;
         setProfilePending(false);
         setLogoutPending(false);
         setDraft(null);
@@ -222,10 +228,16 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       if (isAccount(current)) {
         const responseProfile = (body as { profile?: unknown }).profile;
         const profile = isProfile(responseProfile) ? responseProfile : undefined;
+        // A current-account read that began before a successful profile write
+        // may carry the prior profile revision. Do not let it overwrite the
+        // profile response we have already installed for this same account.
+        if (accountOwnerRef.current === current.id && profileStateVersion !== profileStateVersionRef.current) return 'superseded';
         if (accountOwnerRef.current !== current.id) {
           const changedOwner = accountOwnerRef.current !== null;
           profileOperationVersionRef.current += 1;
           logoutOperationVersionRef.current += 1;
+          profilePendingRef.current = false;
+          logoutPendingRef.current = false;
           setProfilePending(false);
           setLogoutPending(false);
           setDraft(null);
@@ -268,7 +280,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     // opening read alive after close so its shared Header state settles; the
     // request generation makes any older reply stale.
     void loadCurrentAccount(undefined, true);
-    const refreshOnFocus = () => void loadCurrentAccount(undefined, true);
+    const refreshOnFocus = () => void loadCurrentAccount(undefined, true, profilePendingRef.current || logoutPendingRef.current);
     window.addEventListener('focus', refreshOnFocus);
     return () => {
       window.removeEventListener('focus', refreshOnFocus);
@@ -303,6 +315,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   useEffect(() => {
     if (accountState.kind === 'ready') {
       onAccountStateChange?.({ kind: 'ready', account: {
+        id: accountState.account.id,
         name: accountState.account.name,
         email: accountState.account.email,
         emailVerified: accountState.account.emailVerified,
@@ -533,6 +546,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       ...(profileToSave.lastName?.trim() ? { lastName: profileToSave.lastName.trim() } : {}),
       avatar: profileToSave.avatar,
     };
+    profilePendingRef.current = true;
     setProfilePending(true);
     setNotice(null);
     try {
@@ -553,6 +567,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       } else if (response.status === 200 && responseBody && isAccount(responseBody.account) && isProfile(responseBody.profile) && responseBody.account.id === owner) {
         const nextAccount = responseBody.account;
         const nextProfile = responseBody.profile;
+        profileStateVersionRef.current += 1;
         setAccountState((current) => current.kind === 'ready' && current.account.id === owner
           ? { ...current, account: nextAccount, profile: nextProfile }
           : current);
@@ -576,7 +591,10 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         setNotice({ kind: 'error', message: t('profile.profileUnavailable') });
       }
     } finally {
-      if (operationVersion === profileOperationVersionRef.current) setProfilePending(false);
+      if (operationVersion === profileOperationVersionRef.current) {
+        profilePendingRef.current = false;
+        setProfilePending(false);
+      }
     }
   }, [accountState, draft, loadCurrentAccount, profilePending, t]);
 
@@ -584,6 +602,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     if (logoutPending || accountState.kind !== 'ready') return false;
     const owner = accountState.account.id;
     const operationVersion = ++logoutOperationVersionRef.current;
+    logoutPendingRef.current = true;
     setLogoutPending(true);
     setNotice(null);
     try {
@@ -612,7 +631,10 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       }
       return false;
     } finally {
-      if (operationVersion === logoutOperationVersionRef.current) setLogoutPending(false);
+      if (operationVersion === logoutOperationVersionRef.current) {
+        logoutPendingRef.current = false;
+        setLogoutPending(false);
+      }
     }
   }, [accountState, loadCurrentAccount, logoutPending, t]);
 

@@ -575,7 +575,9 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
           <h4 ref={reviewHeadingRef} id="timetag-backup-review" tabIndex={-1}>{text('reviewTitle')}</h4>
           <p>{text('reviewDescription', { version: candidate.sourceSchemaVersion })}</p>
           <BackupSummaryView summary={candidate.summary} />
-          {(candidate.sourceSchemaVersion === 1 || candidate.expectation.todos.open + candidate.expectation.todos.completed > 0) && <p className={styles.warning}>{candidate.sourceSchemaVersion === 1
+          {(candidate.expectation.todos === null || candidate.sourceSchemaVersion === 1 || candidate.expectation.todos.open + candidate.expectation.todos.completed > 0) && <p className={styles.warning}>{candidate.expectation.todos === null
+            ? feedbackCopy.unknownChecklistWarning
+            : candidate.sourceSchemaVersion === 1
             ? feedbackCopy.legacyChecklistWarning.replace('{{open}}', String(candidate.expectation.todos.open)).replace('{{completed}}', String(candidate.expectation.todos.completed))
             : feedbackCopy.replaceChecklistWarning.replace('{{open}}', String(candidate.expectation.todos.open)).replace('{{completed}}', String(candidate.expectation.todos.completed))}</p>}
           <p className={styles.warning}>{text('restoreWarning')}</p>

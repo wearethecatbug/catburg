@@ -78,18 +78,33 @@ async function focusWithTab(page, target) {
 async function focusAppearance(locator) {
   return locator.evaluate((element) => {
     const style = getComputedStyle(element);
-    const background = getComputedStyle(element.closest('header') || element.parentElement).backgroundColor;
-    const parse = (color) => color.match(/\d+(?:\.\d+)?/g)?.slice(0, 3).map(Number) || [];
+    // A positive offset paints outside the control. At compact widths the
+    // navigation paints that area; at desktop widths its transparent surface
+    // exposes the header pseudo-element behind it. A non-positive offset is
+    // painted over the control itself.
+    const navigation = element.closest('.timetag-navigation-shell') || element.parentElement;
+    const header = element.closest('header');
+    const parse = (color) => color.match(/\d+(?:\.\d+)?/g)?.map(Number) || [];
+    const paintedColor = (candidate) => {
+      const color = parse(candidate);
+      return color.length >= 3 && (color.length < 4 || color[3] > 0) ? color.slice(0, 3) : null;
+    };
+    const offset = Number.parseFloat(style.outlineOffset);
+    const surroundingSurface = paintedColor(getComputedStyle(navigation).backgroundColor)
+      || (header && paintedColor(getComputedStyle(header, '::before').backgroundColor))
+      || (header && paintedColor(getComputedStyle(header).backgroundColor));
+    const surface = offset <= 0
+      ? paintedColor(style.backgroundColor) || surroundingSurface
+      : surroundingSurface || paintedColor(style.backgroundColor);
     const luminance = (rgb) => rgb.map((value) => {
       const channel = value / 255;
       return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
     }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
-    const outline = parse(style.outlineColor);
-    const surface = parse(background);
+    const outline = parse(style.outlineColor).slice(0, 3);
     return {
       focused: document.activeElement === element,
       visible: style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0,
-      contrast: outline.length === 3 && surface.length === 3
+      contrast: outline.length === 3 && surface?.length === 3
         ? (Math.max(luminance(outline), luminance(surface)) + 0.05) / (Math.min(luminance(outline), luminance(surface)) + 0.05)
         : 0,
     };

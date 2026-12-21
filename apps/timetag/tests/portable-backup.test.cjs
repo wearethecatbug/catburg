@@ -19,6 +19,7 @@ const {
   getActivePlannerGenerationStrict,
   onPlannerStorageChange,
   PLANNER_RESTORE_JOURNAL_KEY,
+  readPlannerValueStrict,
   writePlannerValues,
 } = loadTypeScriptModule(plannerStoragePath);
 const persistencePath = path.join(appRoot, 'src', 'store', 'task.persistence.ts');
@@ -181,10 +182,10 @@ function backupWithoutLocalAudio() {
   return candidate;
 }
 
-function installIsolatedRestorePlatform({ failSetItem } = {}) {
+function installIsolatedRestorePlatform({ failSetItem, initialValues = {} } = {}) {
   const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const priorNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  const values = new Map();
+  const values = new Map(Object.entries(initialValues));
   const storage = {
     getItem: (key) => values.has(key) ? values.get(key) : null,
     setItem: (key, value) => {
@@ -232,6 +233,7 @@ function installIsolatedRestorePlatform({ failSetItem } = {}) {
   });
   return {
     storage,
+    values,
     restore() {
       if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow);
       else delete globalThis.window;
@@ -768,6 +770,32 @@ test('planner storage subscribers surface a real replacement once without treati
     }, 'an ordinary storage clear remains a peer event after the replacement is already observed');
   } finally {
     unsubscribe();
+    platform.restore();
+  }
+});
+
+test('a valid explicit restore replaces malformed current task bytes only with an unchanged-byte CAS and preserves those bytes for recovery', async () => {
+  const corruptRaw = '{"formatVersion":2,"tasks":"not-an-array"}';
+  const platform = installIsolatedRestorePlatform({ initialValues: { 'timetag-tasks': corruptRaw } });
+  try {
+    const expected = captureRestoreExpectation();
+    platform.storage.setItem('timetag-tasks', '{"formatVersion":2,"tasks":"changed-by-peer"}');
+    assert.deepEqual(
+      await replacePortableBackup(backupWithoutLocalAudio(), expected),
+      { ok: false, reason: 'conflict' },
+      'a restore confirmation captured against corrupt bytes must not replace different bytes written by a peer',
+    );
+    assert.equal(platform.storage.getItem('timetag-tasks'), '{"formatVersion":2,"tasks":"changed-by-peer"}', 'the peer bytes remain authoritative after the failed CAS');
+
+    const freshExpected = captureRestoreExpectation();
+    const restored = await replacePortableBackup(backupWithoutLocalAudio(), freshExpected);
+    assert.equal(restored.ok, true, 'a user-confirmed valid backup can recover a stable malformed active snapshot');
+    assert.equal(JSON.parse(readPlannerValueStrict('timetag-tasks')).formatVersion, 2, 'the restored active pointer-scoped payload is current and valid');
+    assert.ok(
+      [...platform.values.entries()].some(([key, value]) => key.startsWith('timetag-tasks-recovery-') && value === '{"formatVersion":2,"tasks":"changed-by-peer"}'),
+      'the exact malformed predecessor bytes are retained for an explicit recovery path before replacement',
+    );
+  } finally {
     platform.restore();
   }
 });

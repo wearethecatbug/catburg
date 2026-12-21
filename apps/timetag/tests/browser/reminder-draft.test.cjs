@@ -177,3 +177,27 @@ test('AC4: reloading an unsaved draft creates no reminder and leaves existing re
     assert.equal(await page.getByRole('form', { name: 'New reminder', exact: true }).count(), 0, 'reload does not reopen an unsaved editor as a saved reminder');
   });
 });
+
+test('deleting an edited reminder clears its hidden session so a fresh editor can open after navigation', async () => {
+  await withPage(async (page) => {
+    const editor = await openReminderEditor(page);
+    await editor.getByLabel('What would you like to remember?', { exact: true }).fill('Disposable reminder');
+    await editor.getByLabel('Date', { exact: true }).fill('2035-01-02');
+    await editor.getByLabel('Time', { exact: true }).fill('09:30');
+    await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+    const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Disposable reminder', exact: true }) });
+    await card.waitFor();
+    await card.getByRole('button', { name: 'Edit reminder: Disposable reminder', exact: true }).click();
+    await page.getByRole('form', { name: 'Edit reminder', exact: true }).waitFor();
+    await leaveAndReturnToReminders(page);
+    await card.getByRole('button', { name: 'Delete reminder: Disposable reminder', exact: true }).click();
+    await card.waitFor({ state: 'detached' });
+    const create = page.getByRole('button', { name: 'New reminder', exact: true });
+    await create.click();
+    const freshEditor = page.getByRole('form', { name: 'New reminder', exact: true });
+    await freshEditor.waitFor();
+    const title = freshEditor.getByLabel('What would you like to remember?', { exact: true });
+    assert.equal(await title.inputValue(), '', 'a deleted edit cannot leave an invisible stale session that blocks a clean new editor');
+    assert.equal(await title.evaluate((element) => document.activeElement === element), true, 'navigation retains the approved new-editor focus target after deletion');
+  });
+});

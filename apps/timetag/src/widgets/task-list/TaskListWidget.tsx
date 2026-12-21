@@ -130,14 +130,7 @@ export function TaskListWidget() {
   const showMobileDock = compactList && screen === 'tasks' && !isSettingsOpen;
   const filterCount = useActiveFilterCount();
   const hasRestrictions = state.searchQuery.trim() !== '' || filterCount > 0;
-  const [reminderSession, setReminderSession] = useState<{
-    id: number;
-    reminder?: ReminderRecord;
-    taskId?: string;
-    draftTitle?: string;
-    source: 'composer' | 'tasks' | 'reminders';
-    trigger: HTMLElement | null;
-  } | null>(null);
+  const [reminderSession, setReminderSession] = useState<ReminderSession | null>(null);
   const [retainedReminderDraft, setRetainedReminderDraft] = useState<{
     session: NonNullable<typeof reminderSession>;
     draft: ReminderEditorDraft;
@@ -833,6 +826,7 @@ export function TaskListWidget() {
     else {
       setReminderActionError(null);
       setReminderSession((session) => session?.source === 'reminders' && session.reminder?.id === record.id ? null : session);
+      setRetainedReminderDraft((retained) => retained?.session.reminder?.id === record.id ? null : retained);
     }
     requestAnimationFrame(() => { if (saved) newReminderRef.current?.focus({ preventScroll: true }); else if (trigger.isConnected) trigger.focus({ preventScroll: true }); });
   }, [persistence.kind, reminderCopy.cancellationSaveFailed, reminders, saveReminder]);
@@ -899,10 +893,17 @@ export function TaskListWidget() {
   };
 
   useEffect(() => {
-    if (!reminderSession && retainedReminderDraft?.session.source === screen) {
-      setReminderSession(retainedReminderDraft.session);
+    const retained = retainedReminderDraft;
+    if (reminderSession && isDeletedReminderSession(reminderSession, reminders)) {
+      setReminderSession(null);
+      return;
     }
-  }, [reminderSession, retainedReminderDraft, screen]);
+    if (retained && isDeletedReminderSession(retained.session, reminders)) {
+      setRetainedReminderDraft(null);
+      return;
+    }
+    if (!reminderSession && retained?.session.source === screen) setReminderSession(retained.session);
+  }, [reminderSession, retainedReminderDraft, reminders, screen]);
 
   const selectScreen = useCallback((nextScreen: 'tasks' | 'reminders' | 'todo') => {
     settingsScrollTopRef.current = null;
@@ -1206,5 +1207,19 @@ export function TaskListWidget() {
       )}
     </div>
   );
+}
+
+type ReminderSession = {
+  id: number;
+  reminder?: ReminderRecord;
+  taskId?: string;
+  draftTitle?: string;
+  source: 'composer' | 'tasks' | 'reminders';
+  trigger: HTMLElement | null;
+};
+
+function isDeletedReminderSession(session: ReminderSession, reminders: readonly ReminderRecord[]) {
+  const id = session.reminder?.kind === 'scheduled' ? session.reminder.id : undefined;
+  return id !== undefined && !reminders.some((record) => record.kind === 'scheduled' && record.id === id && !record.deleted);
 }
 

@@ -132,7 +132,7 @@
 
 .sectionControl svg { display: block; }
 
-.sectionControl:focus-visible {
+.scope .sectionControl:focus-visible {
   outline: 3px solid var(--tt-header-text);
   outline-offset: 2px;
 }

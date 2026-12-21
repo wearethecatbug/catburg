@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { AuthUnavailableError } = require('../auth/service.cjs');
+const { AuthUnavailableError, fallbackDisplayName } = require('../auth/service.cjs');
 
 function openProfileStore(dataDir) {
   if (!path.isAbsolute(dataDir)) throw new AuthUnavailableError('TIMETAG_PROFILE_DATA_DIR must be an absolute private directory');
@@ -56,7 +56,7 @@ function createProfileStore({ dataDir, provider, projectId, random = () => crypt
     return transaction(() => {
       let row = select.get(provider, projectId, account.id);
       if (!row) {
-        create.run(provider, projectId, account.id, account.name || account.email, 'initials', random());
+        create.run(provider, projectId, account.id, fallbackDisplayName(account.name) ?? fallbackDisplayName(account.email), 'initials', random());
         row = select.get(provider, projectId, account.id);
       }
       return toProfile(row);

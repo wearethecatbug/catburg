@@ -31,8 +31,11 @@ import {
   createPortableTaskSnapshot,
   canonicalTaskSnapshot,
   decodeTaskStorage,
+  preserveTaskRecoveryRawUnderLock,
   restorePortableTaskSnapshot,
   TASK_STORAGE_KEY,
+  TASK_V2_REFERENCE_KEY,
+  legacyRecoveryKey,
   type PortableTaskSnapshot,
 } from '@/store/task.persistence';
 import {
@@ -55,6 +58,10 @@ const TIMER_PRESET_SETTINGS_STORAGE_KEY = 'timetag-timer-preset-settings';
 
 export const PLANNER_BACKUP_STORAGE_KEYS = [
   TASK_STORAGE_KEY,
+  // This is recovery metadata for the active task payload, not backup data.
+  // Keeping it in a generation makes a restored pointer self-contained and
+  // lets the replacement journal roll it back with the rest of the snapshot.
+  TASK_V2_REFERENCE_KEY,
   WORKSPACE_STORAGE_KEY,
   TIMER_RUNTIME_STORAGE_KEY,
   ...PREFERENCE_KEYS,
@@ -104,7 +111,7 @@ export interface RestoreExpectation {
   generation: string | null;
   semanticToken: string;
   /** Counts captured with the token so the confirmation can describe loss. */
-  todos: { open: number; completed: number };
+  todos: { open: number; completed: number } | null;
 }
 
 export type RestoreResult =
@@ -153,11 +160,11 @@ function todoCounts(todos: PortableTaskSnapshot['todos']): BackupSummary['todos'
     : { ...counts, completed: counts.completed + 1 }, { open: 0, completed: 0 });
 }
 
-function currentTodoCounts(raw: string | null): BackupSummary['todos'] {
+function currentTodoCounts(raw: string | null): BackupSummary['todos'] | null {
   if (raw === null) return { open: 0, completed: 0 };
   const decoded = decodeTaskStorage(raw);
   if (decoded) return todoCounts(decoded.todos);
-  throw new Error('Current task data cannot be counted safely.');
+  return null;
 }
 
 export function getPortableBackupSummary(backup: PortableBackup): BackupSummary {
@@ -320,8 +327,10 @@ function valuesFor(backup: PortableBackup): PlannerStoredValues {
   const preferences = backup.planner.preferences;
   const taskSnapshot = restorePortableTaskSnapshot(backup.planner.tasks);
   if (!taskSnapshot) throw new Error('Validated task data could not be restored.');
+  const taskRaw = JSON.stringify(canonicalTaskSnapshot(taskSnapshot.tasks, taskSnapshot.reminders, taskSnapshot.todos));
   return {
-    [TASK_STORAGE_KEY]: JSON.stringify(canonicalTaskSnapshot(taskSnapshot.tasks, taskSnapshot.reminders, taskSnapshot.todos)),
+    [TASK_STORAGE_KEY]: taskRaw,
+    [TASK_V2_REFERENCE_KEY]: legacyRecoveryKey(taskRaw),
     [WORKSPACE_STORAGE_KEY]: JSON.stringify(backup.planner.workspaces),
     [TIMER_RUNTIME_STORAGE_KEY]: backup.planner.timerRuntime,
     ...preferences,
@@ -349,6 +358,9 @@ export async function replacePortableBackup(
       await settlePendingPortableReplacementUnderLock();
       if (!isRestoreExpectationCurrent(expected))
         return { ok: false, reason: 'conflict' };
+      const predecessor = readPlannerSnapshotStrict(PLANNER_BACKUP_STORAGE_KEYS)[TASK_STORAGE_KEY];
+      if (predecessor !== null && !decodeTaskStorage(predecessor) && !preserveTaskRecoveryRawUnderLock(predecessor, expected.generation))
+        return { ok: false, reason: 'storage' };
       beginPlannerGenerationUnderLock(generation, PLANNER_BACKUP_STORAGE_KEYS);
       try {
         failure = 'audio';

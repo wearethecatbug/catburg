@@ -417,6 +417,9 @@ test('profile editor sends one revision-bound update, retains its draft on confl
     const menu = page.getByRole('menu', { name: 'Account', exact: true });
     await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
     const menuItems = menu.getByRole('menuitem');
+    const signOut = menu.getByRole('menuitem', { name: 'Sign out', exact: true });
+    await assert.doesNotReject(signOut.waitFor());
+    assert.equal(await signOut.isEnabled(), true, 'the authenticated menu has settled on an actionable Sign out control');
     assert.equal(await menuItems.last().innerText(), 'Sign out', 'Sign out is separated as the last compact menu action');
     await menu.getByRole('menuitem', { name: 'Edit profile', exact: true }).click();
 
@@ -1321,6 +1324,176 @@ test('closing during a delayed Profile refresh leaves the next account opening a
     releaseClosedRefresh();
     await page.waitForTimeout(50);
     assert.equal(await reopened.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('stale-after-close@example.test') ?? false), false, 'the response that resolved after Settings closed cannot overwrite the newer signed-out account state');
+  });
+});
+
+test('a stale focus refresh cannot replace a confirmed same-owner profile revision', async () => {
+  const account = { id: 'same-owner-save', name: 'Same owner', email: 'same-owner@example.test', emailVerified: true };
+  const staleProfile = { displayName: 'Before save', avatar: { kind: 'initials' }, revision: 'same-owner-revision-0001' };
+  const confirmedProfile = { displayName: 'Confirmed after save', avatar: { kind: 'preset', id: 'star' }, revision: 'same-owner-revision-0002' };
+  const draftDisplayName = 'Edited locally';
+  let releaseSave;
+  let notifySave;
+  let releaseFocusRefresh;
+  let notifyFocusRefresh;
+  const saveHeld = new Promise((resolve) => { releaseSave = resolve; });
+  const saveStarted = new Promise((resolve) => { notifySave = resolve; });
+  const focusRefreshHeld = new Promise((resolve) => { releaseFocusRefresh = resolve; });
+  const focusRefreshStarted = new Promise((resolve) => { notifyFocusRefresh = resolve; });
+
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    let focusRequested = false;
+    let confirmedRevisionRead = false;
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      if (focusRequested) {
+        focusRequested = false;
+        await focusRefreshHeld;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: staleProfile }) });
+        notifyFocusRefresh();
+        return;
+      }
+      if (currentCalls <= 2) {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: staleProfile }) });
+        return;
+      }
+      confirmedRevisionRead = true;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: confirmedProfile }) });
+    });
+    await page.route('**/api/account/profile', async (route) => {
+      assert.equal(await route.request().headerValue('if-match'), staleProfile.revision, 'Save starts from the rendered current revision');
+      assert.equal(route.request().postDataJSON().profile.displayName, draftDisplayName, 'Save submits the user draft before the server confirms its canonical profile');
+      notifySave();
+      await saveHeld;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: confirmedProfile }) });
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const profile = await openProfileInSettings(page);
+    const accountPanel = profile.locator('#timetag-profile-account-panel');
+    await accountPanel.getByLabel('Display name', { exact: true }).fill(draftDisplayName);
+    await accountPanel.getByRole('button', { name: 'Save', exact: true }).click();
+    await saveStarted;
+    focusRequested = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+    releaseSave();
+    await assert.doesNotReject(accountPanel.getByText('Profile saved.', { exact: true }).waitFor());
+    releaseFocusRefresh();
+    await focusRefreshStarted;
+
+    assert.equal(await accountPanel.getByLabel('Display name', { exact: true }).inputValue(), confirmedProfile.displayName, 'the confirmed server profile, rather than the submitted draft, remains after the stale focus read');
+    assert.equal(await accountPanel.getByText(staleProfile.displayName, { exact: true }).count(), 0, 'the delayed focus read cannot render the prior same-owner profile');
+    await profile.getByRole('button', { name: 'Close settings', exact: true }).click();
+    const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+    await launcher.click();
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(menu.getByText(confirmedProfile.displayName, { exact: true }).waitFor());
+    assert.equal(confirmedRevisionRead, true, 'a post-save authoritative read carries the confirmed server revision into the header');
+  });
+});
+
+test('a same-owner focus refresh during pending Sign out submits once and settles as guest', async () => {
+  const account = { id: 'same-owner-logout', name: 'Same owner logout', email: 'same-owner-logout@example.test', emailVerified: true };
+  const profile = { displayName: 'Same owner logout', avatar: { kind: 'initials' }, revision: 'same-owner-logout-0001' };
+  let releaseLogout;
+  let notifyLogout;
+  let notifyFocusRefresh;
+  const logoutHeld = new Promise((resolve) => { releaseLogout = resolve; });
+  const logoutStarted = new Promise((resolve) => { notifyLogout = resolve; });
+  const focusRefreshStarted = new Promise((resolve) => { notifyFocusRefresh = resolve; });
+
+  await withPage(async ({ page }) => {
+    let currentCalls = 0;
+    let logoutCalls = 0;
+    let focusRequested = false;
+    let logoutCanConfirm = false;
+    await page.route('**/api/account/current', async (route) => {
+      currentCalls += 1;
+      if (focusRequested) {
+        focusRequested = false;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile }) });
+        notifyFocusRefresh();
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: logoutCanConfirm ? null : account, profile: logoutCanConfirm ? undefined : profile }) });
+    });
+    await page.route('**/api/account/logout', async (route) => {
+      logoutCalls += 1;
+      assert.equal(route.request().postDataJSON().expectedAccountId, account.id, 'Sign out remains bound to the ready owner while focus refreshes');
+      notifyLogout();
+      await logoutHeld;
+      logoutCanConfirm = true;
+      await route.fulfill({ status: 204 });
+    });
+
+    await page.setViewportSize({ width: 420, height: 800 });
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const launcher = page.getByRole('banner').getByRole('button', { name: 'Profile', exact: true });
+    await launcher.click();
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    const editProfile = menu.getByRole('menuitem', { name: 'Edit profile', exact: true });
+    await assert.doesNotReject(editProfile.waitFor());
+    await editProfile.click();
+    const settings = page.locator('#timetag-settings-panel');
+    await assert.doesNotReject(settings.waitFor({ state: 'visible' }));
+    await assert.doesNotReject(settings.locator('#timetag-profile-account-panel').getByLabel('Display name', { exact: true }).waitFor());
+    await launcher.click();
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    const signOut = menu.getByRole('menuitem', { name: 'Sign out', exact: true });
+    await signOut.click();
+    await logoutStarted;
+    focusRequested = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await focusRefreshStarted;
+    assert.equal(logoutCalls, 1, 'a focus refresh does not duplicate the pending Sign out submission');
+    const pendingSignOut = menu.getByRole('menuitem', { name: 'Working…', exact: true });
+    await assert.doesNotReject(pendingSignOut.waitFor());
+    assert.equal(await pendingSignOut.isDisabled(), true, 'the pending Sign out control stays single-flight after the real focus read completes');
+
+    releaseLogout();
+    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
+    await assert.doesNotReject(page.getByRole('button', { name: 'Open profile', exact: true }).waitFor());
+    assert.equal(logoutCalls, 1, 'the settled guest result has exactly one logout mutation');
+    assert.ok(currentCalls >= 4, 'the initial, compact-profile, focus, and logout-confirmation reads each settle');
+  });
+});
+
+test('compact Account contains long ready identity text without horizontal overflow', async () => {
+  const longName = 'N'.repeat(180);
+  const longEmail = `${'address'.repeat(22)}@example.test`;
+  await withPage(async ({ page }) => {
+    await page.route('**/api/account/current', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ account: { id: 'long-identity', name: longName, email: longEmail, emailVerified: true }, profile: { displayName: longName, avatar: { kind: 'initials' }, revision: 'long-identity-0001' } }),
+    }));
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    await page.getByRole('button', { name: 'Profile', exact: true }).click();
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(menu.getByText(longName, { exact: true }).waitFor());
+    const identity = menu.getByText(longName, { exact: true }).locator('..');
+    const identityName = identity.getByText(longName, { exact: true });
+    assert.equal(await identityName.count(), 1, 'the ready account identity has one exact name element');
+    assert.equal(await identity.getByText(longEmail, { exact: true }).count(), 1, 'the ready account identity pairs the exact long email with its exact name');
+    const containment = await identityName.evaluate((name) => {
+      const email = name.parentElement?.querySelector('small');
+      const menuBox = name.closest('[role="menu"]')?.getBoundingClientRect();
+      const nameBox = name.getBoundingClientRect();
+      const emailBox = email?.getBoundingClientRect();
+      return {
+        hasEllipsis: getComputedStyle(name).textOverflow === 'ellipsis' && getComputedStyle(email).textOverflow === 'ellipsis',
+        nameWithinMenu: Boolean(menuBox && nameBox.left >= menuBox.left && nameBox.right <= menuBox.right),
+        emailWithinMenu: Boolean(menuBox && emailBox && emailBox.left >= menuBox.left && emailBox.right <= menuBox.right),
+        pageDoesNotOverflow: document.documentElement.scrollWidth <= window.innerWidth,
+      };
+    });
+    assert.deepEqual(containment, { hasEllipsis: true, nameWithinMenu: true, emailWithinMenu: true, pageDoesNotOverflow: true }, 'the compact identity keeps long name and email within the menu and viewport');
   });
 });
 

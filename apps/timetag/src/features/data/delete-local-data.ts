@@ -2,7 +2,7 @@ import { discardRetiredLocalSounds } from '@/features/audio/audio-storage';
 import { DEFAULT_AUDIO_PREFERENCES, AUDIO_PREFERENCES_STORAGE_KEY } from '@/features/audio/audio-preferences';
 import { DEFAULT_TIMER_RUNTIME, TIMER_RUNTIME_STORAGE_KEY } from '@/domain/timer.runtime';
 import { DEFAULT_WORKSPACES, WORKSPACE_STORAGE_KEY, type WorkspaceEntry } from '@/domain/workspaces';
-import { canonicalTaskSnapshot, decodeTaskStorage, TASK_RECOVERY_KEY, TASK_STORAGE_KEY } from '@/store/task.persistence';
+import { canonicalTaskSnapshot, decodeTaskStorage, TASK_RECOVERY_KEY, TASK_STORAGE_KEY, TASK_V2_REFERENCE_KEY } from '@/store/task.persistence';
 import {
   PLANNER_ACTIVE_GENERATION_KEY,
   PLANNER_DELETION_JOURNAL_KEY,
@@ -115,12 +115,14 @@ function isOwnedCleanupKey(key: string): boolean {
   if (key === TASK_STORAGE_KEY || key === WORKSPACE_STORAGE_KEY ||
     key === PLANNER_RESTORE_JOURNAL_KEY || key === PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY ||
     key === PLANNER_PREFERENCE_REVISION_KEY ||
-    PLANNER_BACKUP_STORAGE_KEYS.includes(key as typeof PLANNER_BACKUP_STORAGE_KEYS[number])) return true;
-  if (new RegExp(`^${TASK_RECOVERY_KEY}-\\d+-[0-9a-f]+$`).test(key)) return true;
+    key === TASK_V2_REFERENCE_KEY || PLANNER_BACKUP_STORAGE_KEYS.includes(key as typeof PLANNER_BACKUP_STORAGE_KEYS[number])) return true;
+  // Legacy values have no generation; current writers use only default,
+  // restore, and delete generations. Math.random() may yield an empty suffix.
+  if (new RegExp(`^${TASK_RECOVERY_KEY}-(?:(?:default|(?:restore|delete)-\\d+-[0-9a-f]*)-)?\\d+-[0-9a-f]+$`).test(key)) return true;
   const match = /^timetag-planner:([^:]+):(.+)$/.exec(key);
   return match !== null && (
     PLANNER_BACKUP_STORAGE_KEYS.includes(match[2] as typeof PLANNER_BACKUP_STORAGE_KEYS[number]) ||
-    match[2] === PLANNER_PREFERENCE_REVISION_KEY
+    match[2] === PLANNER_PREFERENCE_REVISION_KEY || match[2] === TASK_V2_REFERENCE_KEY
   );
 }
 
@@ -152,8 +154,9 @@ async function finishDeletionCleanupUnderLock(): Promise<'deleted' | 'cleanup-pe
   // this deletion. Only the authenticated successor authorizes cleanup.
   if (active !== journal.nextGeneration) return 'storage-error';
   const activePrefix = `timetag-planner:${journal.nextGeneration}:`;
+  const activeRecoveryPrefix = `${TASK_RECOVERY_KEY}-${journal.nextGeneration}-`;
   if (new Set(journal.cleanupKeys).size !== journal.cleanupKeys.length ||
-    !journal.cleanupKeys.every((key) => isOwnedCleanupKey(key) && !key.startsWith(activePrefix)))
+    !journal.cleanupKeys.every((key) => isOwnedCleanupKey(key) && !key.startsWith(activePrefix) && !key.startsWith(activeRecoveryPrefix)))
     return 'storage-error';
   try {
     await discardRetiredLocalSounds(journal.nextGeneration);

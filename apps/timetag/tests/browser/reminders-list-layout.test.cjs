@@ -241,8 +241,9 @@ test('planner keyboard entry renders the focused, flat reminder screen with real
     await tasks.press('Enter');
     const taskResults = page.getByRole('main').getByLabel(copy.taskResults, { exact: true });
     await taskResults.waitFor();
-    await page.waitForFunction((element) => document.activeElement === element, await tasks.elementHandle());
-    assert.equal(await tasks.evaluate((element) => document.activeElement === element), true, 'peer section return keeps focus on the Task navigation control');
+    await page.clock.fastForward(16);
+    await page.waitForFunction((element) => document.activeElement === element, await taskResults.elementHandle());
+    assert.equal(await taskResults.evaluate((element) => document.activeElement === element), true, 'peer section return settles focus on Task-list results');
   });
 });
 
