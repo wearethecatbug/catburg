@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const { AuthUnavailableError, normalizeDisplayName, normalizeEmail, parseOrigin, validPassword } = require('./service.cjs');
+const { createProfileStore } = require('../profile/store.cjs');
 
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8 * 1000;
@@ -41,7 +42,8 @@ function parseConfiguration(environment) {
   const projectId = typeof environment.TIMETAG_FIREBASE_PROJECT_ID === 'string' ? environment.TIMETAG_FIREBASE_PROJECT_ID.trim() : '';
   const webApiKey = typeof environment.TIMETAG_FIREBASE_WEB_API_KEY === 'string' ? environment.TIMETAG_FIREBASE_WEB_API_KEY.trim() : '';
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(projectId) || !webApiKey) throw new AuthUnavailableError('Firebase Dev credentials are not configured');
-  return { origin: origin.origin, projectId, webApiKey, emulatorOrigin: parseEmulatorHost(environment.FIREBASE_AUTH_EMULATOR_HOST, projectId) };
+  const profileDataDir = typeof environment.TIMETAG_PROFILE_DATA_DIR === 'string' && environment.TIMETAG_PROFILE_DATA_DIR.trim() ? environment.TIMETAG_PROFILE_DATA_DIR.trim() : null;
+  return { origin: origin.origin, projectId, webApiKey, emulatorOrigin: parseEmulatorHost(environment.FIREBASE_AUTH_EMULATOR_HOST, projectId), profileDataDir };
 }
 
 function firebaseErrorCode(body) {
@@ -70,14 +72,25 @@ function safePublicDisplayName(value) {
   return name || undefined;
 }
 
-function createFirebaseDevAuthService({ origin, projectId, webApiKey, emulatorOrigin = null, now = () => Date.now(), random = () => crypto.randomBytes(32).toString('base64url'), fetchImpl = fetch } = {}) {
+function createFirebaseDevAuthService({ origin, projectId, webApiKey, emulatorOrigin = null, profileDataDir = null, now = () => Date.now(), random = () => crypto.randomBytes(32).toString('base64url'), fetchImpl = fetch } = {}) {
   const config = parseConfiguration({
     TIMETAG_AUTH_ORIGIN: origin,
     TIMETAG_FIREBASE_PROJECT_ID: projectId,
     TIMETAG_FIREBASE_WEB_API_KEY: webApiKey,
     FIREBASE_AUTH_EMULATOR_HOST: emulatorOrigin ? new URL(emulatorOrigin).host : undefined,
+    TIMETAG_PROFILE_DATA_DIR: profileDataDir || undefined,
   });
   const sessions = new Map();
+  // Firebase identities never touch the local-auth database. This opt-in store
+  // is keyed by the verified provider, project and localId instead.
+  let profileStore;
+  function availableProfileStore() {
+    if (!config.profileDataDir) return null;
+    try { return profileStore ??= createProfileStore({ dataDir: config.profileDataDir, provider: 'firebase-dev', projectId: config.projectId }); }
+    // Profile persistence is optional. A bad or temporarily unavailable profile
+    // directory must not take down authentication, current, or logout.
+    catch { return null; }
+  }
   const apiBase = config.emulatorOrigin
     ? `${config.emulatorOrigin}/identitytoolkit.googleapis.com/v1`
     : 'https://identitytoolkit.googleapis.com/v1';
@@ -151,11 +164,17 @@ function createFirebaseDevAuthService({ origin, projectId, webApiKey, emulatorOr
     }
     try {
       const account = await accountFor(session.idToken);
-      if (session.passwordUpdatedAt !== account.passwordUpdatedAt) {
+      // Re-check object identity after the await: logout may have deleted or
+      // replaced this token while Firebase was validating its ID token.
+      if (sessions.get(token) !== session || session.expiresAt <= now() || session.passwordUpdatedAt !== account.passwordUpdatedAt) {
         sessions.delete(token);
         return { account: null, capabilities: { passwordReset: true }, clearSession: true };
       }
-      return { account: { id: account.id, email: account.email, emailVerified: account.emailVerified, ...(account.name ? { name: account.name } : {}) }, capabilities: { passwordReset: true } };
+      const publicAccount = { id: account.id, email: account.email, emailVerified: account.emailVerified, ...(account.name ? { name: account.name } : {}) };
+      const store = availableProfileStore();
+      let profile;
+      try { profile = store?.ensure(publicAccount); } catch { profile = undefined; }
+      return { account: publicAccount, capabilities: { passwordReset: true }, ...(profile ? { profile } : {}) };
     } catch (error) {
       if (error instanceof FirebaseRequestError && isInvalidCredential(error.code)) {
         sessions.delete(token);
@@ -247,7 +266,58 @@ function createFirebaseDevAuthService({ origin, projectId, webApiKey, emulatorOr
     }
   }
 
-  return { provider: 'firebase-dev', origin: config.origin, sessionCookieName: 'timetag_firebase_dev_session', register, login, current, requestVerification, requestPasswordReset, close: () => sessions.clear() };
+  async function profileAccount(token) {
+    const session = typeof token === 'string' ? sessions.get(token) : null;
+    if (!session || session.expiresAt <= now()) {
+      if (session) sessions.delete(token);
+      return { state: 'unauthenticated' };
+    }
+    try {
+      const account = await accountFor(session.idToken);
+      if (sessions.get(token) !== session || session.expiresAt <= now() || session.passwordUpdatedAt !== account.passwordUpdatedAt) return { state: 'unauthenticated' };
+      return { state: 'authenticated', session, account: { id: account.id, email: account.email, emailVerified: account.emailVerified, ...(account.name ? { name: account.name } : {}) } };
+    } catch (error) {
+      if (error instanceof FirebaseRequestError && isInvalidCredential(error.code)) { sessions.delete(token); return { state: 'unauthenticated' }; }
+      throw error;
+    }
+  }
+
+  async function updateProfile(token, expectedAccountId, expectedRevision, profile) {
+    const result = await profileAccount(token);
+    if (result.state !== 'authenticated') return result;
+    if (result.account.id !== expectedAccountId) return { state: 'precondition-failed' };
+    // profileAccount awaited Firebase. Revalidate the exact session one final
+    // time immediately before synchronous SQLite work so logout cannot race a
+    // successful profile response.
+    if (sessions.get(token) !== result.session || result.session.expiresAt <= now()) return { state: 'unauthenticated' };
+    const store = availableProfileStore();
+    if (!store) return { state: 'unavailable' };
+    let existing;
+    try { existing = store.ensure(result.account); } catch { return { state: 'unavailable' }; }
+    if (existing.revision !== expectedRevision) return { state: 'conflict', profile: existing };
+    let changed;
+    try { changed = store.update(result.account.id, expectedRevision, { ...profile, avatar: profile.avatar ?? existing.avatar }); } catch { return { state: 'unavailable' }; }
+    if (changed.state === 'conflict') return changed;
+    if (changed.state !== 'updated') return { state: 'unavailable' };
+    return { state: 'updated', account: result.account, profile: changed.profile };
+  }
+
+  async function logout(token, expectedAccountId) {
+    const session = typeof token === 'string' ? sessions.get(token) : null;
+    if (!session || session.expiresAt <= now()) { if (session) sessions.delete(token); return { state: 'unauthenticated' }; }
+    try {
+      const account = await accountFor(session.idToken);
+      if (sessions.get(token) !== session || session.expiresAt <= now() || session.passwordUpdatedAt !== account.passwordUpdatedAt) return { state: 'unauthenticated' };
+      if (account.id !== expectedAccountId) return { state: 'unauthenticated' };
+      sessions.delete(token);
+      return { state: 'logged-out' };
+    } catch (error) {
+      if (error instanceof FirebaseRequestError && isInvalidCredential(error.code)) { sessions.delete(token); return { state: 'unauthenticated' }; }
+      throw error;
+    }
+  }
+
+  return { provider: 'firebase-dev', origin: config.origin, sessionCookieName: 'timetag_firebase_dev_session', register, login, current, updateProfile, logout, requestVerification, requestPasswordReset, close: () => { sessions.clear(); profileStore?.close(); } };
 }
 
 function createFirebaseDevAuthServiceFromEnvironment(environment = process.env) {

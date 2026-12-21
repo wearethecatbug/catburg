@@ -135,9 +135,40 @@ function resetFixture(generation = null) {
     { id: 'assigned-mp3', name: 'Focus signal.mp3' },
     { id: 'unassigned-mp3', name: 'Quiet bell.mp3' },
   ];
+  const at = '2026-12-09T08:00:00.000Z';
+  const taskSnapshot = {
+    formatVersion: 2,
+    tasks: [{
+      id: 'duration-running',
+      title: 'Keep running duration',
+      workspace: 'work',
+      status: 'active',
+      timerMode: 'duration',
+      remainingSec: 1_800,
+      originalDurationSec: 1_800,
+      timerStatus: 'running',
+      reminders: [],
+      createdAt: at,
+      updatedAt: at,
+      lastTimerUpdateAt: at,
+    }],
+    reminders: [
+      {
+        id: 'linked', taskId: 'duration-running', enabled: true, kind: 'scheduled',
+        schedule: { cadence: 'once', localDate: '2026-12-09', localTime: '08:30', timeZone: 'UTC', nextOccurrenceAt: '2026-12-09T08:30:00.000Z' },
+        remote: { state: 'active', scheduleId: 'linked-schedule', version: 1 },
+      },
+      {
+        id: 'standalone', enabled: true, kind: 'scheduled',
+        schedule: { cadence: 'once', localDate: '2026-12-09', localTime: '08:45', timeZone: 'UTC', nextOccurrenceAt: '2026-12-09T08:45:00.000Z' },
+        remote: { state: 'active', scheduleId: 'standalone-schedule', version: 1 },
+      },
+    ],
+    todos: [{ id: 'completed-history', title: 'Retain this item', createdAt: at, updatedAt: at, completedAt: '2026-12-09T09:00:00.000Z' }],
+  };
   const values = new Map([
     [ACTIVE_GENERATION_KEY, generation],
-    [storageKey(generation, 'timetag-tasks'), JSON.stringify({ tasks: [{ id: 'duration-running', status: 'active', startedAt: '2026-12-09T08:00:00.000Z' }], reminders: [{ id: 'linked', taskId: 'duration-running' }, { id: 'standalone', taskId: 'standalone' }] })],
+    [storageKey(generation, 'timetag-tasks'), JSON.stringify(taskSnapshot)],
     [storageKey(generation, 'timetag-workspaces'), JSON.stringify([{ id: 'work', name: 'Work' }, { id: 'client', name: 'Client' }])],
     [storageKey(generation, 'timetag-data-last-exported-at'), '2026-12-08T23:59:00.000Z'],
     ['timetag-tasks-recovery-84-a1b2c3d4', '{"version":2,"recovery":true}'],
@@ -514,6 +545,24 @@ test('a successful visibility-only preset update does not clear an earlier faile
 
     await writePlannerValue(DEFAULT_DURATION_STORAGE_KEY, '30');
     assert.equal(arePlannerValuesCurrent([DEFAULT_DURATION_STORAGE_KEY, TIMER_PRESET_SETTINGS_STORAGE_KEY]), true, 'cleanup confirms the guard belongs to the duration intent itself');
+  } finally {
+    platform.restore();
+  }
+});
+
+test('a preference reset succeeds without interpreting, replacing, or erasing corrupt task bytes', async () => {
+  const generation = 'corrupt-task-generation';
+  const fixture = resetFixture(generation);
+  const corruptRaw = '{"formatVersion":2,"tasks":"corrupt"}';
+  fixture.values.set(storageKey(generation, 'timetag-tasks'), corruptRaw);
+  const platform = installPlatform(fixture.values);
+  try {
+    const expected = capturePreferenceResetExpectation();
+    assert.deepEqual(await resetPlannerPreferences(expected), { ok: true }, 'preference-only recovery remains available when task decoding is unsafe');
+    assert.equal(platform.storage.getItem(storageKey(generation, 'timetag-tasks')), corruptRaw, 'the reset preserves the original corrupt bytes exactly for explicit data recovery');
+    assert.equal(platform.storage.getItem(ACTIVE_GENERATION_KEY), generation, 'reset does not evade corrupt task data by activating a replacement generation');
+    for (const key of PLANNER_PREFERENCE_KEYS)
+      assert.equal(platform.storage.getItem(storageKey(generation, key)), null, `${key} still resets to its default`);
   } finally {
     platform.restore();
   }

@@ -115,7 +115,7 @@
   background: var(--card-background);
   border-radius: 4px;
   display: grid;
-  grid-template-columns: 23% 1fr;
+  grid-template-columns: minmax(0, 23%) minmax(0, 1fr);
   grid-column: 1 / -1;
   grid-row: 1;
   height: 84px;
@@ -128,25 +128,39 @@
 }
 
 .thumbnailContent {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   padding: 10px 12px;
 }
 
 .thumbnailTitle {
-  background: var(--card-muted);
-  border-radius: 999px;
-  block-size: 4px;
-  display: block;
-  inline-size: 44%;
+  align-items: flex-start;
+  color: var(--card-muted);
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  font-weight: 700;
+  gap: 2px;
+  line-height: 1.2;
+  min-width: 0;
 }
 
-.thumbnailRow {
-  background: var(--card-surface);
-  border: 1px solid var(--card-line);
-  border-radius: 3px;
-  block-size: 12px;
-  display: block;
-  margin-top: 6px;
+.thumbnailTitle span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: normal;
+}
+
+.thumbnailTitle time {
+  color: var(--card-accent);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 .thumbnailButton {
@@ -156,7 +170,7 @@
   display: block;
   inline-size: 34%;
   justify-self: end;
-  margin: 7px 0 0 auto;
+  margin: auto 0 0 auto;
 }
 
 .themeRadio {
@@ -309,6 +323,10 @@
 .compact > div {
   min-height: 31px;
   padding-block: 4px;
+}
+
+@media (max-width: 520px) {
+  .themeGrid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 389px) {

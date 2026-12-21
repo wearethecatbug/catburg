@@ -89,7 +89,12 @@ test('Settings presents one selected section and reachable Timer subnavigation a
       const box = await dialog.boundingBox();
       assert.ok(box && box.width <= viewport.width && box.height <= viewport.height, 'Settings stays within the active viewport');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'Settings causes no document-level horizontal overflow');
-      await dialog.getByRole('button', { name: viewport.width <= 640 ? 'Back to tasks' : 'Close settings', exact: true }).click();
+      if (viewport.width <= 640) {
+        await dialog.getByRole('button', { name: 'All sections', exact: true }).click();
+        await dialog.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+      } else {
+        await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
+      }
       await dialog.waitFor({ state: 'hidden' });
     }, { viewport });
   }
@@ -272,6 +277,8 @@ test('a later rejected language choice survives a delayed notification from an a
   await withPage(async (page) => {
     const settings = await openSettings(page);
     await openSettingsSection(settings, 'Data & backup');
+    const dangerZone = settings.locator('details').first();
+    if (!await dangerZone.evaluate((element) => element.open)) await dangerZone.locator('summary').click();
     await settings.getByRole('button', { name: 'Reset settings', exact: true }).click();
     const reset = page.getByRole('dialog', { name: 'Restore default settings?', exact: true });
     await reset.getByRole('button', { name: 'Reset settings', exact: true }).click();
@@ -462,7 +469,7 @@ test('mobile navigation/actions and the 760px search toolbar remain reachable wi
       }
       assert.equal(await tools.getByRole('button', { name: 'Filter', exact: true }).isVisible(), true);
       assert.equal(await page.getByRole('button', { name: /^Pinned · 0$/ }).isVisible(), false, 'empty Pinned has no disclosure');
-      assert.equal(await page.getByRole('button', { name: 'Add task', exact: true }).isVisible(), true);
+      assert.equal(await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').isVisible(), true);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'planner layout does not cause page-level horizontal overflow');
     }, { viewport });
   }

@@ -1,0 +1,39 @@
+.screen { box-sizing: border-box; width: min(calc(100% - 3.5rem), 45.5rem); min-height: 100%; margin: 0 auto; padding: clamp(1rem, 3vw, 2.25rem) 0 max(2rem, calc(1.5rem + env(safe-area-inset-bottom))); color: var(--tt-text); background: transparent; }
+:global(.timetag-shell) main.screen { background: var(--tt-bg); }
+.header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin: 0 0 1rem; }
+.header h1 { margin: 0; font-size: clamp(1.25rem, 2vw, 1.65rem); font-weight: 600; letter-spacing: -.02em; }
+.openHeading { margin: 1.5rem 0 .75rem; color: var(--tt-text); font-size: .9375rem; font-weight: 650; }
+.addForm { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: start; padding: .625rem; border: 1px solid var(--tt-line); border-radius: .875rem; background: var(--tt-surface); box-shadow: 0 1px 2px var(--tt-shadow-small); }
+.addForm input, .rename input { min-width: 0; min-height: 2.75rem; border: 1px solid var(--tt-line); border-radius: .625rem; background: var(--tt-bg); color: var(--tt-text); padding: 0 .75rem; font: inherit; }
+.addForm input::placeholder { color: var(--tt-muted); opacity: 1; }
+.addForm input:focus-visible, .rename input:focus-visible, .actions button:focus-visible, .row button:focus-visible, .completed summary:focus-visible { outline: 3px solid var(--tt-focus); outline-offset: 2px; }
+.primary { min-height: 2.75rem; border: 1px solid var(--tt-button-accent); border-radius: .625rem; background: var(--tt-button-accent); color: var(--tt-on-accent); padding: .5rem .9rem; font: inherit; font-weight: 700; }
+.error { grid-column: 1 / -1; margin: 0; color: var(--tt-danger); font-size: .875rem; }
+.list { display: grid; gap: .5rem; margin: 1.25rem 0 0; padding: 0; list-style: none; }
+.row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .625rem; align-items: center; min-height: 3rem; padding: .5rem; border: 1px solid var(--tt-line); border-radius: .75rem; background: var(--tt-surface); }
+.row[data-completed] { color: var(--tt-muted); background: color-mix(in srgb, var(--tt-surface) 86%, var(--tt-soft)); }
+.row[data-completed] .title { text-decoration: line-through; }
+.check, .more { display: grid; width: 2.75rem; height: 2.75rem; place-items: center; border: 0; border-radius: .625rem; background: transparent; color: var(--tt-text); }
+.check::before { width: 1.05rem; height: 1.05rem; border: 1.5px solid currentColor; border-radius: .3rem; content: ''; }
+.check:not([data-checked]) svg { display: none; }
+.check[data-checked] svg { position: absolute; }
+.more { font-size: 1.35rem; letter-spacing: .05em; }
+.more:hover, .more:focus-visible { background: var(--tt-hover); }
+.check[data-checked] { border-color: var(--tt-button-accent); background: var(--tt-button-accent); color: var(--tt-on-accent); }
+.title { min-width: 0; border: 0; background: transparent; color: inherit; overflow-wrap: anywhere; padding: .5rem 0; text-align: start; line-height: 1.35; font: inherit; }
+.actions { position: relative; }
+.menu { position: absolute; z-index: 4; top: calc(100% + .25rem); right: 0; display: grid; min-width: 9.5rem; padding: .25rem; border: 1px solid var(--tt-line); border-radius: .625rem; background: var(--tt-surface); box-shadow: 0 .5rem 1.5rem var(--tt-shadow); scroll-margin-block: .5rem; }
+.menu button { min-height: 2.5rem; border: 0; border-radius: .375rem; background: transparent; color: var(--tt-text); padding: .5rem .625rem; text-align: start; font: inherit; }
+.menu button:hover { background: var(--tt-hover); }
+.menu button:last-child { color: var(--tt-danger); }
+.rename { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: .5rem; align-items: center; }
+.rename button { min-height: 2.5rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); padding: .375rem .625rem; font: inherit; }
+.completed { margin-top: 1.25rem; border: 1px solid var(--tt-line); border-radius: .75rem; background: var(--tt-soft); }
+.completed summary { display: flex; min-height: 3rem; align-items: center; cursor: pointer; padding: 0 .75rem; color: var(--tt-text); font-weight: 700; }
+.completed summary::marker { content: ''; }
+.completed summary::before { width: 1.25rem; content: '›'; font-size: 1.25rem; transition: transform 140ms ease; }
+.completed[open] summary::before { transform: rotate(90deg); }
+.empty { display: grid; min-height: 12rem; place-content: center; gap: .35rem; margin-top: 1.25rem; border: 1px dashed var(--tt-line); border-radius: .875rem; background: var(--tt-surface); color: var(--tt-muted); text-align: center; }
+.empty strong { color: var(--tt-text); }
+.live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (max-width: 640px) { .screen { width: calc(100% - 2rem); padding-top: 1rem; } .rename { grid-template-columns: minmax(0, 1fr) auto; } .rename input { grid-column: 1 / -1; } }

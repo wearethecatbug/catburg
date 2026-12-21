@@ -43,7 +43,7 @@ async function withPage(run, viewport, { clockTime, language = 'en', initScript,
 
 async function addTask(page, title) {
   await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
-  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
   const row = page.locator('div[data-timer-mode]').filter({ hasText: title }).first();
   await row.waitFor();
   return row;
@@ -53,7 +53,7 @@ async function addDeadlineTask(page, title) {
   await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Deadline', exact: true }).click();
   await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
-  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
   const row = page.locator('div[data-timer-mode]').filter({ hasText: title }).first();
   await row.waitFor();
   return row;
@@ -168,7 +168,7 @@ const selectionCopy = {
 async function addLocalizedTask(page, language, title) {
   const copy = selectionCopy[language];
   await page.getByRole('textbox', { name: copy.add, exact: true }).fill(title);
-  await page.getByRole('button', { name: copy.add, exact: true }).click();
+  await page.getByRole('textbox', { name: copy.add, exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
   const row = page.locator('div[data-timer-mode]').filter({ hasText: title }).first();
   await row.waitFor();
   return row;
@@ -772,7 +772,7 @@ test('Sort has an explicit compact trigger, selected choice paint and checkmark,
 test('in-page resizing preserves the compact composer grouping', async () => {
   await withPage(async (page) => {
     const title = page.getByRole('textbox', { name: 'Add task', exact: true });
-    const add = page.getByRole('button', { name: 'Add task', exact: true });
+    const add = title.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add');
     const timer = page.locator('#task-mode-btn');
     const duration = page.getByRole('button', { name: /^Change timer duration/ });
     const options = page.getByRole('button', { name: 'Show options', exact: true });
@@ -782,10 +782,15 @@ test('in-page resizing preserves the compact composer grouping', async () => {
       const [titleBox, addBox, timerBox, durationBox, optionsBox, optionsIconBox] = await Promise.all([
         box(title), box(add), box(timer), box(duration), box(options), box(options.locator('svg[aria-hidden="true"]').first()),
       ]);
-      assert.ok(Math.abs(titleBox.y - addBox.y) <= 8 && titleBox.x < addBox.x, `title and Add remain horizontally aligned at ${width}px`);
-      assert.ok(Math.max(timerBox.y, durationBox.y, optionsBox.y) - Math.min(timerBox.y, durationBox.y, optionsBox.y) <= 8, `Timer, duration, and Options remain on one compact row at ${width}px`);
+      const compactControls = [timerBox, durationBox, optionsBox, addBox];
+      const compactCenters = compactControls.map(({ y, height }) => y + height / 2);
+      assert.ok(titleBox.y + titleBox.height <= Math.min(...compactControls.map(({ y }) => y)) + 8, `title owns the separate row above the compact controls at ${width}px`);
+      assert.ok(Math.max(...compactCenters) - Math.min(...compactCenters) <= 8, `Timer, duration, Options, and Add & start share one compact row at ${width}px`);
       assert.ok(durationBox.x - (timerBox.x + timerBox.width) >= 0 && durationBox.x - (timerBox.x + timerBox.width) <= 16, `Timer and duration keep a modest gap at ${width}px`);
       assert.ok(optionsBox.x - (durationBox.x + durationBox.width) >= 0 && optionsBox.x - (durationBox.x + durationBox.width) <= 16, `duration and Options keep a modest gap at ${width}px`);
+      assert.ok(addBox.x >= optionsBox.x + optionsBox.width, `Add & start follows Options on the compact row at ${width}px`);
+      assert.ok(compactControls.every((control, index) => index === 0 || control.x >= compactControls[index - 1].x + compactControls[index - 1].width), `compact controls do not overlap at ${width}px`);
+      assert.equal((await add.textContent()).trim(), 'Add & start', `the compact action keeps its complete label at ${width}px`);
       assert.ok(optionsIconBox.width >= 12 && optionsIconBox.height >= 12, `Options retains a visible icon at ${width}px`);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `composer has no horizontal overflow at ${width}px`);
     };

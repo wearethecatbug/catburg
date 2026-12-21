@@ -94,6 +94,7 @@ test('approved mode, quick-choice, list, and account language is rendered in Eng
     const accountLauncher = page.getByRole('button', { name: 'Open profile', exact: true });
     await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await accountLauncher.elementHandle());
     await accountLauncher.click();
+    await page.getByRole('menuitem', { name: 'Sign in', exact: true }).click();
     const account = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
     await account.waitFor();
     await assert.doesNotReject(account.getByRole('tab', { name: 'Sign in', exact: true }).waitFor());
@@ -119,6 +120,7 @@ test('approved mode, quick-choice, list, and account language is rendered in Eng
 
     const russianAccountLauncher = page.getByRole('button', { name: 'Открыть профиль', exact: true });
     await russianAccountLauncher.click();
+    await page.getByRole('menuitem', { name: 'Войти', exact: true }).click();
     const russianAccount = page.getByRole('dialog', { name: 'Аккаунт TimeTag', exact: true });
     await russianAccount.waitFor();
     await assert.doesNotReject(russianAccount.getByRole('tab', { name: 'Вход', exact: true }).waitFor());
@@ -132,7 +134,7 @@ test('completion receipts preserve user titles and expose contextual Completed, 
   await withPage(async (page) => {
     const englishTitle = 'Keep this exact English title';
     await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(englishTitle);
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const englishRow = page.getByText(englishTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
     await englishRow.getByRole('button', { name: 'Mark as done', exact: true }).click();
     const englishReceipt = page.locator('.timetag-toast-card').filter({ hasText: `“${englishTitle}” moved to Completed` });
@@ -154,7 +156,7 @@ test('completion receipts preserve user titles and expose contextual Completed, 
     await russianSettings.getByRole('button', { name: 'Закрыть настройки', exact: true }).click();
     const russianTitle = 'Моё название не переводится';
     await page.getByRole('textbox', { name: 'Добавить задачу', exact: true }).fill(russianTitle);
-    await page.getByRole('button', { name: 'Добавить задачу', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Добавить задачу', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     const russianRow = page.getByText(russianTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
     await russianRow.getByRole('button', { name: 'Отметить выполненной', exact: true }).click();
     const russianReceipt = page.locator('.timetag-toast-card').filter({ hasText: `В разделе «Выполненные» — задача «${russianTitle}»` });

@@ -78,18 +78,18 @@ async function withFixture(run, { language = 'en', viewport = { width: 1280, hei
 
 function names(language) {
   return language === 'ru'
-    ? { reminders: 'Напоминания', back: 'К задачам', newReminder: 'Новое напоминание', standalone: 'Продлить паспорт', linked: 'Позвонить по связанной задаче', on: 'Вкл.', off: 'Выкл.', daily: 'Каждый день', weekly: 'Каждую неделю', deliveryHint: /Напоминания доставляются, пока эта вкладка открыта\./i }
-    : { reminders: 'Reminders', back: 'Back to tasks', newReminder: 'New reminder', standalone: 'Renew passport', linked: 'Call about linked task', on: 'On', off: 'Off', daily: 'Daily', weekly: 'Weekly', taskResults: 'Matching tasks', deliveryHint: /tab is open/i };
+    ? { reminders: 'Напоминания', back: 'К задачам', newReminder: 'Новое напоминание', saveReminder: 'Сохранить напоминание', standalone: 'Продлить паспорт', linked: 'Позвонить по связанной задаче', on: 'Вкл.', off: 'Выкл.', daily: 'Каждый день', weekly: 'Каждую неделю', deliveryHint: /Напоминания доставляются, пока эта вкладка открыта\./i }
+    : { reminders: 'Reminders', back: 'Back to tasks', newReminder: 'New reminder', saveReminder: 'Save reminder', standalone: 'Renew passport', linked: 'Call about linked task', on: 'On', off: 'Off', daily: 'Daily', weekly: 'Weekly', taskResults: 'Matching tasks', deliveryHint: /tab is open/i };
 }
 
 async function openFromPlannerKeyboard(page, copy) {
   const opener = page.getByRole('button', { name: copy.reminders, exact: true });
   await opener.focus();
   await opener.press('Enter');
-  const back = page.getByRole('button', { name: copy.back, exact: true });
-  await back.waitFor();
-  assert.equal(await back.evaluate((element) => document.activeElement === element), true, 'keyboard entry gives focus to Back before the reminder content');
-  return back;
+  const heading = page.getByRole('heading', { name: copy.reminders, exact: true });
+  await heading.waitFor();
+  assert.equal(await page.getByRole('button', { name: copy.back, exact: true }).count(), 0, 'header navigation does not duplicate a Back to tasks action on Reminders');
+  return opener;
 }
 
 async function assertRecordZoneLabel(page, title, expectedDayOffset) {
@@ -131,7 +131,7 @@ async function assertCompactReminderRail(page, copy) {
     let scroller = main.parentElement;
     while (scroller && scroller !== document.body) {
       const style = getComputedStyle(scroller);
-      if (/(auto|scroll)/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight) break;
+      if (/(auto|scroll)/.test(style.overflowY)) break;
       scroller = scroller.parentElement;
     }
     const root = scroller ?? document.scrollingElement;
@@ -156,7 +156,7 @@ async function assertCompactReminderRail(page, copy) {
     let scroller = main.parentElement;
     while (scroller && scroller !== document.body) {
       const style = getComputedStyle(scroller);
-      if (/(auto|scroll)/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight) break;
+      if (/(auto|scroll)/.test(style.overflowY)) break;
       scroller = scroller.parentElement;
     }
     (scroller ?? document.scrollingElement)?.scrollTo({ top: Number.MAX_SAFE_INTEGER, behavior: 'auto' });
@@ -185,7 +185,7 @@ async function assertCompactReminderRail(page, copy) {
 test('planner keyboard entry renders the focused, flat reminder screen with real standalone and linked records', async () => {
   await withFixture(async (page) => {
     const copy = names('en');
-    const back = await openFromPlannerKeyboard(page, copy);
+    const opener = await openFromPlannerKeyboard(page, copy);
     const heading = page.getByRole('heading', { name: copy.reminders, exact: true });
     const create = page.getByRole('button', { name: copy.newReminder, exact: true });
     await heading.waitFor();
@@ -195,19 +195,15 @@ test('planner keyboard entry renders the focused, flat reminder screen with real
     assert.equal(await sectionNavigation.getByRole('button', { name: 'Reminders', exact: true }).getAttribute('aria-current'), 'page', 'Reminders identifies the current peer section');
     assert.equal(await page.getByRole('tablist', { name: 'Lists', exact: true }).count(), 0, 'task-only workspace controls are absent on Reminders');
     assert.equal(await create.count(), 1, 'the compact new-reminder action remains beside the heading');
-    const [backBox, headingBox, createBox] = await Promise.all([back.boundingBox(), heading.boundingBox(), create.boundingBox()]);
-    assert.ok(backBox && headingBox && createBox && backBox.y < headingBox.y && createBox.x > headingBox.x, 'Back is above the heading and New reminder stays to its side on desktop');
-    const backLine = await back.evaluate((button) => {
-      const icon = button.querySelector('svg');
-      const text = [...button.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
-      if (!icon || !text) return null;
-      const range = document.createRange();
-      range.selectNode(text);
-      const iconBox = icon.getBoundingClientRect();
-      const textBox = range.getBoundingClientRect();
-      return { iconBottom: iconBox.bottom, iconTop: iconBox.top, textBottom: textBox.bottom, textTop: textBox.top, iconRight: iconBox.right, textLeft: textBox.left };
-    });
-    assert.ok(backLine && Math.abs((backLine.iconTop + backLine.iconBottom) - (backLine.textTop + backLine.textBottom)) <= 2 && backLine.iconRight <= backLine.textLeft, 'the Back arrow and its label share one horizontal line');
+    const [openerBox, headingBox, createBox] = await Promise.all([opener.boundingBox(), heading.boundingBox(), create.boundingBox()]);
+    assert.ok(openerBox && headingBox && createBox && openerBox.y < headingBox.y && createBox.x > headingBox.x, 'peer section navigation remains above the heading and New reminder stays beside it on desktop');
+
+    await create.click();
+    const standaloneEditor = page.getByRole('form', { name: copy.newReminder, exact: true });
+    await standaloneEditor.waitFor();
+    assert.equal(await page.getByRole('button', { name: copy.newReminder, exact: true }).count(), 0, 'an open reminder editor owns creation, so the screen does not expose a duplicate New reminder action');
+    await standaloneEditor.getByRole('button', { name: /Cancel|Отмена/, exact: true }).click();
+    await standaloneEditor.waitFor({ state: 'hidden' });
 
     const standalone = await assertRecordZoneLabel(page, copy.standalone, 1);
     const linked = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: copy.linked, exact: true }) });
@@ -241,12 +237,13 @@ test('planner keyboard entry renders the focused, flat reminder screen with real
     }));
     assert.ok(rowGeometry.every((row) => row.radius === 0 && row.left === 0 && row.right === 0 && row.bottom > 0), 'records are flat divider-separated rows rather than rounded cards');
 
-    await back.press('Enter');
+    const tasks = sectionNavigation.getByRole('button', { name: 'Tasks', exact: true });
+    await tasks.press('Enter');
     const taskResults = page.getByRole('main').getByLabel(copy.taskResults, { exact: true });
     await taskResults.waitFor();
-    await page.clock.runFor(34);
-    await page.waitForFunction((label) => document.activeElement === document.querySelector(`[aria-label="${label}"]`), copy.taskResults);
-    assert.equal(await taskResults.evaluate((element) => document.activeElement === element), true, 'Back returns keyboard focus to task-list results');
+    await page.clock.fastForward(16);
+    await page.waitForFunction((element) => document.activeElement === element, await taskResults.elementHandle());
+    assert.equal(await taskResults.evaluate((element) => document.activeElement === element), true, 'peer section return settles focus on Task-list results');
   });
 });
 
@@ -262,6 +259,16 @@ for (const width of [390, 320]) {
       assert.equal(await linked.getByText(copy.off, { exact: true }).count(), 1, 'Russian disabled state remains visibly short');
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'long localized content does not create horizontal page scrolling');
       await assertCompactReminderRail(page, copy);
+
+      await page.getByRole('button', { name: copy.newReminder, exact: true }).click();
+      const editor = page.getByRole('form', { name: copy.newReminder, exact: true });
+      const save = editor.getByRole('button', { name: copy.saveReminder, exact: true });
+      await save.waitFor();
+      const saveBox = await save.boundingBox();
+      const viewport = page.viewportSize();
+      assert.ok(saveBox && viewport && saveBox.y + saveBox.height <= viewport.height && saveBox.y >= 0, `${width}px editor keeps Save visible above the mobile viewport edge`);
+      assert.equal(await page.getByRole('button', { name: copy.newReminder, exact: true }).count(), 0, `${width}px editor suppresses the duplicate New reminder action`);
+      await editor.getByRole('button', { name: /Cancel|Отмена/, exact: true }).click();
 
       // Advance through Kiritimati midnight while the browser remains in
       // America/Adak. Running the clock fires the product's scheduled refresh.

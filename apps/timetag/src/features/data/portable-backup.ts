@@ -31,8 +31,11 @@ import {
   createPortableTaskSnapshot,
   canonicalTaskSnapshot,
   decodeTaskStorage,
+  preserveTaskRecoveryRawUnderLock,
   restorePortableTaskSnapshot,
   TASK_STORAGE_KEY,
+  TASK_V2_REFERENCE_KEY,
+  legacyRecoveryKey,
   type PortableTaskSnapshot,
 } from '@/store/task.persistence';
 import {
@@ -48,13 +51,17 @@ import {
   type PlannerStoredValues,
 } from './planner-storage';
 
-export const PORTABLE_BACKUP_SCHEMA_VERSION = 1 as const;
+export const PORTABLE_BACKUP_SCHEMA_VERSION = 2 as const;
 
 const PREFERENCE_KEYS = PLANNER_PREFERENCE_KEYS;
 const TIMER_PRESET_SETTINGS_STORAGE_KEY = 'timetag-timer-preset-settings';
 
 export const PLANNER_BACKUP_STORAGE_KEYS = [
   TASK_STORAGE_KEY,
+  // This is recovery metadata for the active task payload, not backup data.
+  // Keeping it in a generation makes a restored pointer self-contained and
+  // lets the replacement journal roll it back with the rest of the snapshot.
+  TASK_V2_REFERENCE_KEY,
   WORKSPACE_STORAGE_KEY,
   TIMER_RUNTIME_STORAGE_KEY,
   ...PREFERENCE_KEYS,
@@ -68,7 +75,7 @@ export interface PortablePlannerBackup {
   preferences: PortablePlannerPreferences;
 }
 
-export interface PortableBackupV1 {
+export interface PortableBackup {
   schemaVersion: typeof PORTABLE_BACKUP_SCHEMA_VERSION;
   createdAt: string;
   planner: PortablePlannerBackup;
@@ -77,6 +84,7 @@ export interface PortableBackupV1 {
 
 export interface BackupSummary {
   tasks: { active: number; done: number; archived: number };
+  todos: { open: number; completed: number };
   workspaces: number;
   reminders: { linked: number; standalone: number };
   presets: number;
@@ -96,12 +104,14 @@ export type BackupValidationError =
   | 'invalid-audio';
 
 export type BackupValidationResult =
-  | { ok: true; backup: PortableBackupV1; summary: BackupSummary }
+  | { ok: true; backup: PortableBackup; summary: BackupSummary; sourceSchemaVersion: 1 | typeof PORTABLE_BACKUP_SCHEMA_VERSION }
   | { ok: false; reason: BackupValidationError };
 
 export interface RestoreExpectation {
   generation: string | null;
   semanticToken: string;
+  /** Counts captured with the token so the confirmation can describe loss. */
+  todos: { open: number; completed: number } | null;
 }
 
 export type RestoreResult =
@@ -144,7 +154,20 @@ function taskCounts(tasks: PortableTaskSnapshot['tasks']): BackupSummary['tasks'
   return tasks.reduce((counts, task) => ({ ...counts, [task.status]: counts[task.status] + 1 }), { active: 0, done: 0, archived: 0 });
 }
 
-export function getPortableBackupSummary(backup: PortableBackupV1): BackupSummary {
+function todoCounts(todos: PortableTaskSnapshot['todos']): BackupSummary['todos'] {
+  return todos.reduce((counts, todo) => todo.completedAt === null
+    ? { ...counts, open: counts.open + 1 }
+    : { ...counts, completed: counts.completed + 1 }, { open: 0, completed: 0 });
+}
+
+function currentTodoCounts(raw: string | null): BackupSummary['todos'] | null {
+  if (raw === null) return { open: 0, completed: 0 };
+  const decoded = decodeTaskStorage(raw);
+  if (decoded) return todoCounts(decoded.todos);
+  return null;
+}
+
+export function getPortableBackupSummary(backup: PortableBackup): BackupSummary {
   const reminderCounts = backup.planner.tasks.reminders.reduce(
     (counts, reminder) => reminder.taskId === undefined
       ? { ...counts, standalone: counts.standalone + 1 }
@@ -153,6 +176,7 @@ export function getPortableBackupSummary(backup: PortableBackupV1): BackupSummar
   );
   return {
     tasks: taskCounts(backup.planner.tasks.tasks),
+    todos: todoCounts(backup.planner.tasks.todos),
     workspaces: backup.planner.workspaces.length,
     reminders: reminderCounts,
     presets: backup.planner.preferences[TIMER_PRESET_SETTINGS_STORAGE_KEY] === null ? 0 : 1,
@@ -168,13 +192,20 @@ export function getPortableBackupSummary(backup: PortableBackupV1): BackupSummar
 export async function validatePortableBackup(value: unknown): Promise<BackupValidationResult> {
   if (!isRecord(value) || !hasOnlyKeys(value, ['schemaVersion', 'createdAt', 'planner', 'audio']))
     return { ok: false, reason: 'invalid-root' };
-  if (value.schemaVersion !== PORTABLE_BACKUP_SCHEMA_VERSION)
+  if (value.schemaVersion !== 1 && value.schemaVersion !== PORTABLE_BACKUP_SCHEMA_VERSION)
     return { ok: false, reason: 'unsupported-version' };
   if (typeof value.createdAt !== 'string' || Number.isNaN(Date.parse(value.createdAt)))
     return { ok: false, reason: 'invalid-created-at' };
   if (!isRecord(value.planner) || !hasOnlyKeys(value.planner, ['tasks', 'workspaces', 'timerRuntime', 'preferences']))
     return { ok: false, reason: 'invalid-planner' };
-  const tasks = restorePortableTaskSnapshot(value.planner.tasks);
+  if (value.schemaVersion === PORTABLE_BACKUP_SCHEMA_VERSION &&
+    (!isRecord(value.planner.tasks) || !Object.prototype.hasOwnProperty.call(value.planner.tasks, 'todos') || !Array.isArray(value.planner.tasks.todos)))
+    return { ok: false, reason: 'invalid-tasks' };
+  const legacyTasks = value.schemaVersion === 1 && isRecord(value.planner.tasks) &&
+    hasOnlyKeys(value.planner.tasks, ['tasks', 'reminders'])
+    ? { ...value.planner.tasks, todos: [] }
+    : value.planner.tasks;
+  const tasks = restorePortableTaskSnapshot(legacyTasks);
   if (!tasks) return { ok: false, reason: 'invalid-tasks' };
   if (!Array.isArray(value.planner.workspaces) || value.planner.workspaces.some((entry) => !isRecord(entry) || !hasOnlyKeys(entry, ['id', 'label']) || typeof entry.id !== 'string' || entry.id === 'all' || typeof entry.label !== 'string') || new Set(value.planner.workspaces.map((entry) => (entry as WorkspaceEntry).id)).size !== value.planner.workspaces.length)
     return { ok: false, reason: 'invalid-workspaces' };
@@ -183,21 +214,21 @@ export async function validatePortableBackup(value: unknown): Promise<BackupVali
   if (!preferences) return { ok: false, reason: 'invalid-preferences' };
   const audio = await validateAudioBackup(value.audio);
   if (!audio) return { ok: false, reason: 'invalid-audio' };
-  const backup: PortableBackupV1 = {
+  const backup: PortableBackup = {
     schemaVersion: PORTABLE_BACKUP_SCHEMA_VERSION,
     createdAt: value.createdAt,
     planner: {
-      tasks: createPortableTaskSnapshot(tasks.tasks, tasks.reminders),
+      tasks: createPortableTaskSnapshot(tasks.tasks, tasks.reminders, tasks.todos),
       workspaces: value.planner.workspaces as WorkspaceEntry[],
       timerRuntime: value.planner.timerRuntime,
       preferences,
     },
     audio,
   };
-  return { ok: true, backup, summary: getPortableBackupSummary(backup) };
+  return { ok: true, backup, summary: getPortableBackupSummary(backup), sourceSchemaVersion: value.schemaVersion };
 }
 
-export async function createPortableBackup(): Promise<{ backup: PortableBackupV1; summary: BackupSummary }> {
+export async function createPortableBackup(): Promise<{ backup: PortableBackup; summary: BackupSummary }> {
   return withPlannerWrite(async () => {
     if (readLocalDeletionJournalStrict())
       throw new Error('Local data deletion cleanup is pending.');
@@ -205,7 +236,7 @@ export async function createPortableBackup(): Promise<{ backup: PortableBackupV1
     const generation = getActivePlannerGenerationStrict();
     const values = readPlannerSnapshotStrict(PLANNER_BACKUP_STORAGE_KEYS);
     const decoded = values[TASK_STORAGE_KEY] === null
-      ? { tasks: [], reminders: [] }
+      ? { tasks: [], reminders: [], todos: [] }
       : decodeTaskStorage(values[TASK_STORAGE_KEY]);
     const workspaces = parseWorkspaces(values[WORKSPACE_STORAGE_KEY]);
     if (!decoded || !workspaces) throw new Error('Current planner data cannot be exported safely.');
@@ -226,11 +257,11 @@ export async function createPortableBackup(): Promise<{ backup: PortableBackupV1
     if (rawTimerRuntime !== null && !isTimerRuntime(rawTimerRuntime))
       throw new Error('Current timer runtime cannot be exported safely.');
     const audio = await readAudioBackup(audioPreferences, generation);
-    const backup: PortableBackupV1 = {
+    const backup: PortableBackup = {
       schemaVersion: PORTABLE_BACKUP_SCHEMA_VERSION,
       createdAt: new Date().toISOString(),
       planner: {
-        tasks: createPortableTaskSnapshot(decoded.tasks, decoded.reminders),
+        tasks: createPortableTaskSnapshot(decoded.tasks, decoded.reminders, decoded.todos),
         workspaces,
         timerRuntime: rawTimerRuntime === null ? DEFAULT_TIMER_RUNTIME : rawTimerRuntime,
         preferences,
@@ -263,13 +294,17 @@ async function settlePendingPortableReplacementUnderLock(): Promise<void> {
 }
 
 function semanticToken(values: PlannerStoredValues): string {
+  // The reference follows the task payload and may rotate during timer
+  // maintenance; it is generation metadata, not a user-visible edit.
+  const semanticValues = { ...values };
+  delete semanticValues[TASK_V2_REFERENCE_KEY];
   const raw = values[TASK_STORAGE_KEY];
   const decoded = raw === null ? null : decodeTaskStorage(raw);
-  if (!decoded) return JSON.stringify(values);
+  if (!decoded) return JSON.stringify(semanticValues);
   // A running timer's clock fields are deterministic maintenance. They are
   // not a user edit and must not starve a confirmation dialog indefinitely.
   const tasks = decoded.tasks.map(({ remainingSec: _remainingSec, lastTimerUpdateAt: _lastTimerUpdateAt, ...task }) => task);
-  return JSON.stringify({ ...values, [TASK_STORAGE_KEY]: { tasks, reminders: decoded.reminders } });
+  return JSON.stringify({ ...semanticValues, [TASK_STORAGE_KEY]: { tasks, reminders: decoded.reminders, todos: decoded.todos } });
 }
 
 export function captureRestoreExpectation(): RestoreExpectation {
@@ -282,7 +317,7 @@ export function captureRestoreExpectationFromValues(
   values: PlannerStoredValues,
   generation: string | null,
 ): RestoreExpectation {
-  return { generation, semanticToken: semanticToken(values) };
+  return { generation, semanticToken: semanticToken(values), todos: currentTodoCounts(values[TASK_STORAGE_KEY]) };
 }
 
 /** Reuses the restore token for confirmation flows that must ignore timer ticks. */
@@ -292,12 +327,14 @@ export function isRestoreExpectationCurrent(expected: RestoreExpectation): boole
     semanticToken(values) === expected.semanticToken;
 }
 
-function valuesFor(backup: PortableBackupV1): PlannerStoredValues {
+function valuesFor(backup: PortableBackup): PlannerStoredValues {
   const preferences = backup.planner.preferences;
   const taskSnapshot = restorePortableTaskSnapshot(backup.planner.tasks);
   if (!taskSnapshot) throw new Error('Validated task data could not be restored.');
+  const taskRaw = JSON.stringify(canonicalTaskSnapshot(taskSnapshot.tasks, taskSnapshot.reminders, taskSnapshot.todos));
   return {
-    [TASK_STORAGE_KEY]: JSON.stringify(canonicalTaskSnapshot(taskSnapshot.tasks, taskSnapshot.reminders)),
+    [TASK_STORAGE_KEY]: taskRaw,
+    [TASK_V2_REFERENCE_KEY]: legacyRecoveryKey(taskRaw),
     [WORKSPACE_STORAGE_KEY]: JSON.stringify(backup.planner.workspaces),
     [TIMER_RUNTIME_STORAGE_KEY]: backup.planner.timerRuntime,
     ...preferences,
@@ -310,7 +347,7 @@ function replacementGeneration(): string {
 }
 
 export async function replacePortableBackup(
-  backup: PortableBackupV1,
+  backup: PortableBackup,
   expected: RestoreExpectation,
 ): Promise<RestoreResult> {
   const validated = await validatePortableBackup(backup);
@@ -325,6 +362,9 @@ export async function replacePortableBackup(
       await settlePendingPortableReplacementUnderLock();
       if (!isRestoreExpectationCurrent(expected))
         return { ok: false, reason: 'conflict' };
+      const predecessor = readPlannerSnapshotStrict(PLANNER_BACKUP_STORAGE_KEYS)[TASK_STORAGE_KEY];
+      if (predecessor !== null && !decodeTaskStorage(predecessor) && !preserveTaskRecoveryRawUnderLock(predecessor, expected.generation))
+        return { ok: false, reason: 'storage' };
       beginPlannerGenerationUnderLock(generation, PLANNER_BACKUP_STORAGE_KEYS);
       try {
         failure = 'audio';

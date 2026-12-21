@@ -12,7 +12,7 @@ import {
   replacePortableBackup,
   validatePortableBackup,
   type BackupSummary,
-  type PortableBackupV1,
+  type PortableBackup,
   type RestoreExpectation,
 } from './portable-backup';
 import { arePlannerValuesCurrent } from './planner-storage';
@@ -30,9 +30,10 @@ import styles from './DataSettings.module.css';
 import { dataFeedbackFor, type DataFeedbackKey } from './dataFeedbackResources';
 
 type Candidate = {
-  backup: PortableBackupV1;
+  backup: PortableBackup;
   expectation: RestoreExpectation;
   summary: BackupSummary;
+  sourceSchemaVersion: 1 | 2;
 };
 
 type LocalDeletionConfirmation = Awaited<ReturnType<typeof captureLocalDeletionConfirmation>>;
@@ -60,11 +61,13 @@ function summaryLabel(summary: BackupSummary, t: TFunction) {
 }
 
 function BackupSummaryView({ summary }: { summary: BackupSummary }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const text = (key: string, options?: Record<string, unknown>) => t(`settingsText.data.${key}`, options);
+  const feedbackCopy = dataFeedbackFor(i18n.resolvedLanguage ?? i18n.language);
   return (
     <dl className={styles.summary} aria-label={text('backupContents')}>
       <div><dt>{text('tasks')}</dt><dd>{summaryLabel(summary, t)}</dd></div>
+      <div><dt>{feedbackCopy.checklistItems}</dt><dd>{feedbackCopy.openCompleted.replace('{{open}}', String(summary.todos.open)).replace('{{completed}}', String(summary.todos.completed))}</dd></div>
       <div><dt>{text('workspaces')}</dt><dd>{summary.workspaces}</dd></div>
       <div><dt>{text('reminders')}</dt><dd>{text('linkedStandalone', summary.reminders)}</dd></div>
       <div><dt>{text('timerPresets')}</dt><dd>{summary.presets === 1 ? text('savedConfiguration', { count: summary.presets }) : text('savedConfigurations', { count: summary.presets })}{summary.presets === 0 ? ` · ${text('defaultsApply')}` : ''}</dd></div>
@@ -77,7 +80,7 @@ function BackupSummaryView({ summary }: { summary: BackupSummary }) {
 /** Settings-only file handoff and confirmation around the atomic portable-backup core. */
 export function DataSettings({ isOpen }: { isOpen: boolean }) {
   const { t, i18n } = useTranslation();
-  const text = (key: string) => t(`settingsText.data.${key}`);
+  const text = (key: string, options?: Record<string, unknown>) => t(`settingsText.data.${key}`, options);
   const feedbackCopy = dataFeedbackFor(i18n.resolvedLanguage ?? i18n.language);
   const copyMessage = (key: DataFeedbackKey): DisplayMessage => ({ key });
   const renderMessage = (message: DisplayMessage | null) => message
@@ -298,7 +301,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
         setError(copyMessage('restoreCurrentReadFailed'));
         return;
       }
-      setCandidate({ backup: validation.backup, expectation, summary: validation.summary });
+      setCandidate({ backup: validation.backup, expectation, summary: validation.summary, sourceSchemaVersion: validation.sourceSchemaVersion });
       setFeedback(copyMessage('backupValidated'));
     } catch {
       if (sequence === selectionSequenceRef.current) setError(copyMessage('backupReadFailed'));
@@ -553,7 +556,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       {formattedLastExport && <p className={styles.note}>{t('dataStatus.lastExported', { date: formattedLastExport })}</p>}
       {candidate && !isReviewing && (
         <div className={styles.ready}>
-          <p>{text('compatibleBackup')}</p>
+          <p>{text('compatibleBackup', { version: candidate.sourceSchemaVersion })}</p>
           <button type="button" className={styles.secondaryButton} onClick={() => {
             const interactionGeneration = interactionGenerationRef.current;
             const focusedSource = document.activeElement;
@@ -570,8 +573,13 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       {candidate && isReviewing && (
         <section className={styles.review} aria-labelledby="timetag-backup-review">
           <h4 ref={reviewHeadingRef} id="timetag-backup-review" tabIndex={-1}>{text('reviewTitle')}</h4>
-          <p>{text('reviewDescription')}</p>
+          <p>{text('reviewDescription', { version: candidate.sourceSchemaVersion })}</p>
           <BackupSummaryView summary={candidate.summary} />
+          {(candidate.expectation.todos === null || candidate.sourceSchemaVersion === 1 || candidate.expectation.todos.open + candidate.expectation.todos.completed > 0) && <p className={styles.warning}>{candidate.expectation.todos === null
+            ? feedbackCopy.unknownChecklistWarning
+            : candidate.sourceSchemaVersion === 1
+            ? feedbackCopy.legacyChecklistWarning.replace('{{open}}', String(candidate.expectation.todos.open)).replace('{{completed}}', String(candidate.expectation.todos.completed))
+            : feedbackCopy.replaceChecklistWarning.replace('{{open}}', String(candidate.expectation.todos.open)).replace('{{completed}}', String(candidate.expectation.todos.completed))}</p>}
           <p className={styles.warning}>{text('restoreWarning')}</p>
           <div className={styles.reviewActions}>
             <button type="button" className={styles.secondaryButton} onClick={() => void downloadCurrentBackup()} disabled={busy}>{text('downloadCurrent')}</button>
@@ -668,6 +676,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
           <h4 id="timetag-delete-local-data-title">{text('deleteConfirmTitle')}</h4>
           <dl className={styles.summary} aria-label={text('deleteSummary')}>
             <div><dt>{text('localTasks')}</dt><dd>{deletionConfirmation.counts.tasks}</dd></div>
+            <div><dt>{feedbackCopy.checklistItems}</dt><dd>{feedbackCopy.openCompleted.replace('{{open}}', String(deletionConfirmation.counts.todos.open)).replace('{{completed}}', String(deletionConfirmation.counts.todos.completed))}</dd></div>
             <div><dt>{text('workspaces')}</dt><dd>{deletionConfirmation.counts.workspaces}</dd></div>
           </dl>
           <p>{text('deleteAlso')}</p>

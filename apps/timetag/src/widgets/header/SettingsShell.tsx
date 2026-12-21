@@ -26,6 +26,7 @@ export function SettingsShell({ isOpen, openSequence, panelRef, activeSection, o
   const sidebarRef = useRef<HTMLElement>(null);
   const compactNavigationRef = useRef<HTMLDivElement>(null);
   const allSectionsRef = useRef<HTMLButtonElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const disappearingFocusRef = useRef<HTMLElement | null>(null);
@@ -53,7 +54,7 @@ export function SettingsShell({ isOpen, openSequence, panelRef, activeSection, o
         const focused = document.activeElement;
         const lastFocused = disappearingFocusRef.current;
         const focusWillHide = nextCompact
-          ? sidebarRef.current?.contains(focused) || focused === closeRef.current
+          ? sidebarRef.current?.contains(focused) || focused === backRef.current || focused === closeRef.current
           : compactNavigationRef.current?.contains(focused) || focused === allSectionsRef.current;
         const focusAlreadyLost = focused === document.body && document.hasFocus() && lastFocused && lastFocused.getClientRects().length === 0;
         if (!nextCompact) setShowSections(false);
@@ -81,7 +82,7 @@ export function SettingsShell({ isOpen, openSequence, panelRef, activeSection, o
     const target = event.target;
     disappearingFocusRef.current = target instanceof HTMLElement && (
       sidebarRef.current?.contains(target) || compactNavigationRef.current?.contains(target) ||
-      target === allSectionsRef.current || target === closeRef.current
+      target === allSectionsRef.current || target === backRef.current || target === closeRef.current
     ) ? target : null;
   };
   const handleBlurCapture = (event: FocusEvent<HTMLElement>) => {
@@ -107,9 +108,9 @@ export function SettingsShell({ isOpen, openSequence, panelRef, activeSection, o
   };
 
   return (
-    <section ref={panelRef} id="timetag-settings-panel" hidden={!isOpen} className={`timetag-settings-page ${styles.page}`} aria-label={t('common.settings')} onKeyDown={handleKeyDown} onFocusCapture={handleFocusCapture} onBlurCapture={handleBlurCapture}>
+    <section ref={panelRef} id="timetag-settings-panel" hidden={!isOpen} className={`timetag-settings-page ${styles.page}${!showSections ? ` ${styles.compactDetail}` : ''}`} aria-label={t('common.settings')} onKeyDown={handleKeyDown} onFocusCapture={handleFocusCapture} onBlurCapture={handleBlurCapture}>
       <div className={styles.backRow}>
-        <button type="button" className={styles.backButton} onClick={onClose}>
+        <button ref={backRef} type="button" className={styles.backButton} onClick={onClose}>
           <span aria-hidden>←</span>{t('settingsShell.backToPlanner')}
         </button>
       </div>

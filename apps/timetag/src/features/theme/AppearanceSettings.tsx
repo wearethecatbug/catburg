@@ -52,9 +52,7 @@ export function AppearanceSettings({
                     <span className={styles.thumbnail} aria-hidden="true">
                       <span className={styles.thumbnailRail} />
                       <span className={styles.thumbnailContent}>
-                        <span className={styles.thumbnailTitle} />
-                        <span className={styles.thumbnailRow} />
-                        <span className={styles.thumbnailRow} />
+                        <span className={styles.thumbnailTitle}><span>{text('sampleSprintUpdate')}</span><time dateTime="PT15M">{text('previewMinutes', { count: '15' })}</time></span>
                         <span className={styles.thumbnailButton} />
                       </span>
                     </span>

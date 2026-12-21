@@ -115,6 +115,12 @@ const disclosure = (page, count) => page.getByRole('button', { name: `Pinned · 
 const pinned = (page) => page.getByRole('region', { name: 'Pinned', exact: true });
 const accountLauncher = (page) => page.getByRole('button', { name: /^(Open profile|Profile)$/ });
 
+async function leaveCompactSettings(settings) {
+  const allSections = settings.getByRole('button', { name: /^(All sections|Все разделы)$/ });
+  if (await allSections.isVisible()) await allSections.click();
+  await settings.getByRole('button', { name: /^(Back to tasks|К задачам)$/ }).click();
+}
+
 async function assertFocused(locator) {
   await locator.and(locator.page().locator(':focus')).waitFor();
 }
@@ -127,7 +133,7 @@ async function addTask(page, title, { startImmediately } = {}) {
     await page.getByRole('checkbox', { name: 'Start immediately', exact: true }).setChecked(startImmediately);
     await options.click();
   }
-  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
   const row = rows(page).filter({ has: page.getByText(title, { exact: true }) });
   await row.waitFor();
   return row;
@@ -640,7 +646,7 @@ test('AC3: compact sort captions stay contained and retain full names in English
     await settings.getByRole('button', { name: 'General', exact: true }).click();
     await settings.getByRole('combobox', { name: 'Interface language', exact: true }).click();
     await page.getByRole('option', { name: 'Russian', exact: true }).click();
-    await settings.getByRole('button', { name: 'К задачам', exact: true }).click();
+    await leaveCompactSettings(settings);
     await check('Сортировка: По названию (А–Я)', 'А → Я');
     await select('Сортировка: По названию (А–Я)', 'Вручную');
     await check('Сортировка: Вручную', 'Вручную');
@@ -800,26 +806,43 @@ test('AC5: keyboard Clear after resizing keeps Exit focused and restores expande
   }, { width: 641 });
 });
 
-test('AC6: account chevron rotates with app animations off and device motion enabled', async () => {
+test('AC6: account launcher is a single centered 44px profile icon with keyboard-visible state', async () => {
   await withPage(async (page) => {
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
     const avatar = accountLauncher(page);
-    await avatar.click();
-    await page.getByRole('menu', { name: 'Account', exact: true }).getByRole('menuitem', { name: 'Settings', exact: true }).click();
-    const settings = page.locator('#timetag-settings-panel');
-    await settings.getByRole('button', { name: 'All sections', exact: true }).click();
-    await settings.getByRole('button', { name: 'Appearance', exact: true }).click();
-    await settings.getByRole('checkbox', { name: /Subtle animations/ }).uncheck();
-    await settings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
-    await avatar.click();
+    const launcher = await avatar.evaluate((button) => {
+      const buttonBox = button.getBoundingClientRect();
+      const icons = [...button.querySelectorAll('svg[aria-hidden="true"]')];
+      const iconBox = icons[0]?.getBoundingClientRect();
+      const style = getComputedStyle(button);
+      return {
+        width: buttonBox.width,
+        height: buttonBox.height,
+        icons: icons.length,
+        hasChevron: Boolean(button.querySelector('.triggerChevron')),
+        nestedFocusable: [...button.querySelectorAll('a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])')].length,
+        centered: iconBox ? Math.abs((iconBox.x + (iconBox.width / 2)) - (buttonBox.x + (buttonBox.width / 2))) <= 1
+          && Math.abs((iconBox.y + (iconBox.height / 2)) - (buttonBox.y + (buttonBox.height / 2))) <= 1 : false,
+        focusVisible: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 1,
+      };
+    });
+    assert.equal(launcher.width, 44, 'the profile launcher has a stable 44px hit target');
+    assert.equal(launcher.height, 44, 'the profile launcher has a stable 44px hit target');
+    assert.equal(launcher.icons, 1, 'the launcher contains only the profile icon, not a chevron');
+    assert.equal(launcher.hasChevron, false, 'the old trigger chevron is absent');
+    assert.equal(launcher.nestedFocusable, 0, 'the launcher has no nested keyboard stop');
+    assert.equal(launcher.centered, true, 'the sole profile icon is centered in its circular target');
+    await avatar.focus();
+    assert.equal(await avatar.evaluate((button) => {
+      const style = getComputedStyle(button);
+      return style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 1;
+    }), true, 'keyboard focus has a visible outline');
+    assert.equal(await avatar.getAttribute('aria-expanded'), 'false');
+    await avatar.press('Enter');
     await page.getByRole('menu', { name: 'Account', exact: true }).waitFor();
-    const durations = await avatar.locator('svg[aria-hidden="true"]').last().evaluate((node) => getComputedStyle(node).transitionDuration);
-    assert.ok(durations.split(',').every((value) => parseFloat(value) === 0), `chevron transition duration is zero: ${durations}`);
-    await page.waitForFunction((button) => {
-      const chevron = [...button.querySelectorAll('svg[aria-hidden="true"]')].at(-1);
-      const transform = new DOMMatrixReadOnly(getComputedStyle(chevron).transform);
-      return transform.a < -0.99 && transform.d < -0.99;
-    }, await avatar.elementHandle());
+    assert.equal(await avatar.getAttribute('aria-expanded'), 'true');
+    await page.keyboard.press('Escape');
+    await assertFocused(avatar);
+    assert.equal(await avatar.getAttribute('aria-expanded'), 'false');
   }, { width: 320 });
 });
 
@@ -846,7 +869,7 @@ test('AC6: compact Settings preserves search, draft, chosen pin and running time
     const settings = page.locator('#timetag-settings-panel');
     await settings.waitFor();
     await page.clock.fastForward(30_000);
-    await settings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+    await leaveCompactSettings(settings);
     await page.clock.runFor(40);
     await assertFocused(avatar);
     await page.getByRole('button', { name: 'Search: Kept across', exact: true }).waitFor();
@@ -919,7 +942,7 @@ test('AC6: returning from compact Settings preserves the bottom of a filtered ta
     await avatar.click();
     await page.getByRole('menu', { name: 'Account', exact: true }).getByRole('menuitem', { name: 'Settings', exact: true }).click();
     const settings = page.locator('#timetag-settings-panel');
-    await settings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+    await leaveCompactSettings(settings);
     await settings.waitFor({ state: 'hidden' });
     await assertFocused(avatar);
     await retainedQuery.waitFor();
@@ -952,10 +975,9 @@ test('AC6: compact profile opens Settings in two actions for guest, ready, loadi
         const avatarPaint = await avatar.evaluate((button) => {
           const outline = getComputedStyle(button);
           const icons = [...button.querySelectorAll('svg[aria-hidden="true"]')];
-          const chevron = icons.at(-1);
-          return { visibleFocus: outline.outlineStyle !== 'none' && parseFloat(outline.outlineWidth) >= 1, icons: icons.length, angle: chevron && getComputedStyle(chevron).transform };
+          return { visibleFocus: outline.outlineStyle !== 'none' && parseFloat(outline.outlineWidth) >= 1, icons: icons.length };
         });
-        assert.ok(avatarPaint.visibleFocus && avatarPaint.icons === 2, 'one focused button contains decorative avatar and chevron');
+        assert.ok(avatarPaint.visibleFocus && avatarPaint.icons === 1, 'one focused button contains only the decorative profile icon');
         await page.keyboard.press('Tab');
         assert.equal(await avatar.evaluate((button) => !button.contains(document.activeElement)), true, 'no nested focus stop on the avatar or its chevron');
         await avatar.focus();
@@ -963,16 +985,11 @@ test('AC6: compact profile opens Settings in two actions for guest, ready, loadi
         const menu = page.getByRole('menu', { name: 'Account', exact: true });
         await menu.waitFor();
         assert.equal(await avatar.getAttribute('aria-expanded'), 'true');
-        await page.waitForFunction(({ button, angle }) => {
-          const chevron = [...button.querySelectorAll('svg[aria-hidden="true"]')].at(-1);
-          const transform = new DOMMatrixReadOnly(getComputedStyle(chevron).transform === 'none' ? undefined : getComputedStyle(chevron).transform);
-          return getComputedStyle(chevron).transform !== angle && transform.a < -0.99 && transform.d < -0.99;
-        }, { button: await avatar.elementHandle(), angle: avatarPaint.angle });
         if (account === 'guest') {
-          await menu.getByRole('menuitem', { name: /^(Sign in|Create account|Log in)/ }).first().waitFor();
+          await menu.getByRole('menuitem', { name: /^(Sign in|Sign up|Log in)/ }).first().waitFor();
         } else if (account === 'ready') {
           await menu.getByText(readyAccount.email, { exact: true }).waitFor();
-          await menu.getByRole('menuitem', { name: /^(My profile|Manage profile)\b/ }).waitFor();
+          await menu.getByRole('menuitem', { name: /^(My profile|Edit profile)\b/ }).waitFor();
         } else if (account === 'loading') {
           fixture.assertLoading();
         } else if (account === 'unavailable') {
@@ -984,7 +1001,7 @@ test('AC6: compact profile opens Settings in two actions for guest, ready, loadi
         await menu.waitFor({ state: 'hidden' });
         assert.equal(await avatar.getAttribute('aria-expanded'), 'false');
         fixture.releaseLoading();
-        await settings.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+        await leaveCompactSettings(settings);
         await settings.waitFor({ state: 'hidden' });
         await assertFocused(avatar);
       }, { width: account === 'guest' ? 320 : 390, account });

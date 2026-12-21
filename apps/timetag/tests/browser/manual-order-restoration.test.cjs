@@ -45,7 +45,7 @@ function row(page, title) {
 
 async function addTask(page, title) {
   await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
-  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
   const task = row(page, title);
   await task.waitFor();
   return task;

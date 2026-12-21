@@ -20,6 +20,7 @@ const {
 const ACTIVE = 'timetag-planner-active-generation';
 const DELETION_JOURNAL = 'timetag-planner-local-deletion';
 const TASKS = 'timetag-tasks';
+const TASK_V2_REFERENCE = 'timetag-tasks-v2-recovery-reference';
 const WORKSPACES = 'timetag-workspaces';
 const WEEK_START_STORAGE_KEY = 'timetag-week-start';
 const NEW_TASK_DEFAULT_MODE_STORAGE_KEY = 'timetag-new-task-default-mode';
@@ -49,7 +50,10 @@ function scoped(generation, key) {
 function fixtureEntries(generation = 'old-generation') {
   const snapshot = canonicalTaskSnapshot([
     task('running'), task('done', 'done'), task('archived', 'archived'),
-  ], []);
+  ], [], [
+    { id: 'open-todo', title: 'Open local item', createdAt: '2026-12-09T12:00:00.000Z', updatedAt: '2026-12-09T12:00:00.000Z', completedAt: null },
+    { id: 'done-todo', title: 'Completed local item', createdAt: '2026-12-09T12:00:00.000Z', updatedAt: '2026-12-09T12:00:00.000Z', completedAt: '2026-12-10T12:00:00.000Z' },
+  ]);
   return new Map([
     [ACTIVE, generation],
     [scoped(generation, TASKS), JSON.stringify(snapshot)],
@@ -60,7 +64,16 @@ function fixtureEntries(generation = 'old-generation') {
     [scoped(generation, 'timetag-audio-preferences'), JSON.stringify({ version: 1, muted: false, volume: 65, selections: {}, localSounds: [] })],
     [scoped(generation, 'timetag-data-last-exported-at'), '2026-12-09T11:00:00.000Z'],
     [scoped('retired-generation', TASKS), JSON.stringify(snapshot)],
+    // Recovery copies can outlive their source generation. These are owned
+    // snapshots, even when the source was the old default, a restore, or a
+    // prior deletion generation.
     ['timetag-tasks-recovery-123-abc', JSON.stringify(snapshot)],
+    ['timetag-tasks-recovery-default-321-def', JSON.stringify(snapshot)],
+    ['timetag-tasks-recovery-restore-1700000000000-deadbeef-321-def', JSON.stringify(snapshot)],
+    ['timetag-tasks-recovery-delete-1700000000001-cafebabe-321-def', JSON.stringify(snapshot)],
+    // Similar-looking foreign values must never be swept up by a prefix match.
+    ['timetag-tasks-recovery-default-321-not-a-hex', 'foreign lookalike'],
+    ['timetag-tasks-recovery-unrelated-backup', 'foreign lookalike'],
     ['foreign-origin-control', 'must-survive'],
   ]);
 }
@@ -155,7 +168,7 @@ test('deletion counts the whole active snapshot and removes only owned local pay
   const platform = installPlatform(fixtureEntries());
   try {
     const confirmation = await captureLocalDeletionConfirmation();
-    assert.deepEqual(confirmation.counts, { tasks: 3, workspaces: 2 }, 'counts include active, done, archived and only real workspaces');
+    assert.deepEqual(confirmation.counts, { tasks: 3, todos: { open: 1, completed: 1 }, workspaces: 2 }, 'counts include active, done, archived, indefinite checklist history, and only real workspaces');
     assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'deleted' });
 
     const active = platform.storage.getItem(ACTIVE);
@@ -169,6 +182,11 @@ test('deletion counts the whole active snapshot and removes only owned local pay
     assert.equal(platform.storage.getItem(scoped(active, NEW_TASK_DEFAULT_MODE_STORAGE_KEY)), null, 'the empty successor has no composer-mode override and therefore hydrates Timer');
     assert.equal(platform.storage.getItem(scoped('retired-generation', TASKS)), null, 'retired generation is physically removed');
     assert.equal(platform.storage.getItem('timetag-tasks-recovery-123-abc'), null, 'raw recovery cannot resurrect tasks');
+    assert.equal(platform.storage.getItem('timetag-tasks-recovery-default-321-def'), null, 'default-generation recovery cannot resurrect tasks');
+    assert.equal(platform.storage.getItem('timetag-tasks-recovery-restore-1700000000000-deadbeef-321-def'), null, 'restore-generation recovery cannot resurrect tasks');
+    assert.equal(platform.storage.getItem('timetag-tasks-recovery-delete-1700000000001-cafebabe-321-def'), null, 'delete-generation recovery cannot resurrect tasks');
+    assert.equal(platform.storage.getItem('timetag-tasks-recovery-default-321-not-a-hex'), 'foreign lookalike', 'malformed recovery lookalikes are not owned planner snapshots');
+    assert.equal(platform.storage.getItem('timetag-tasks-recovery-unrelated-backup'), 'foreign lookalike', 'unrelated recovery-prefixed data is not owned planner data');
     assert.equal(platform.storage.getItem(DELETION_JOURNAL), null, 'success leaves no pending cleanup marker');
     assert.equal(platform.stores.get('sounds').size, 0, 'assigned and unassigned MP3 records are removed');
     assert.equal(platform.stores.get('backup-sounds').size, 0, 'staged MP3 records are removed');
@@ -177,7 +195,7 @@ test('deletion counts the whole active snapshot and removes only owned local pay
   } finally { platform.restore(); }
 });
 
-test('a timer tick keeps confirmation valid, but same-count peer content changes conflict without deleting', async () => {
+test('a timer tick and its derived recovery reference keep confirmation valid, but same-count peer content changes conflict without deleting', async () => {
   const platform = installPlatform(fixtureEntries());
   try {
     const confirmation = await captureLocalDeletionConfirmation();
@@ -185,7 +203,8 @@ test('a timer tick keeps confirmation valid, but same-count peer content changes
     raw.tasks[0].remainingSec = 599;
     raw.tasks[0].lastTimerUpdateAt = '2026-12-09T12:00:01.000Z';
     platform.storage.setItem(scoped('old-generation', TASKS), JSON.stringify(raw));
-    assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'deleted' }, 'clock-only maintenance does not starve confirmation');
+    platform.storage.setItem(scoped('old-generation', TASK_V2_REFERENCE), 'timetag-tasks-recovery-1700000000001-cafebabe');
+    assert.deepEqual(await deleteLocalPlannerData(confirmation), { status: 'deleted' }, 'timer maintenance and its derived recovery reference do not starve confirmation');
   } finally { platform.restore(); }
 
   const peer = installPlatform(fixtureEntries());
@@ -196,7 +215,7 @@ test('a timer tick keeps confirmation valid, but same-count peer content changes
     peer.storage.setItem(scoped('old-generation', TASKS), JSON.stringify(raw));
     const result = await deleteLocalPlannerData(confirmation);
     assert.equal(result.status, 'conflict');
-    assert.deepEqual(result.confirmation.counts, { tasks: 3, workspaces: 2 }, 'conflict refreshes real counts even when unchanged');
+    assert.deepEqual(result.confirmation.counts, { tasks: 3, todos: { open: 1, completed: 1 }, workspaces: 2 }, 'conflict refreshes task and checklist counts even when unchanged');
     assert.equal(peer.storage.getItem(ACTIVE), 'old-generation', 'conflict never publishes deletion');
     assert.equal(peer.stores.get('sounds').size, 2, 'conflict cannot delete audio');
   } finally { peer.restore(); }
@@ -251,7 +270,7 @@ test('a one-shot pointer failure rolls back uncommitted staging and requires a f
     assert.equal(platform.storage.getItem(DELETION_JOURNAL), null);
     const replacementConfirmation = await captureLocalDeletionConfirmation();
     assert.notStrictEqual(replacementConfirmation, confirmation, 'the caller must reacquire explicit confirmation after abort');
-    assert.deepEqual(replacementConfirmation.counts, { tasks: 3, workspaces: 2 });
+    assert.deepEqual(replacementConfirmation.counts, { tasks: 3, todos: { open: 1, completed: 1 }, workspaces: 2 });
     assert.ok(platform.storage.getItem(scoped('old-generation', TASKS)), 'abort preserves the full old snapshot');
     assert.equal(platform.storage.getItem(ACTIVE), 'old-generation', 'rollback never treats the original confirmation as a second delete request');
   } finally { platform.restore(); }
@@ -282,19 +301,88 @@ test('post-commit audio failure is pending, then recovery preserves new active d
   } finally { platform.restore(); }
 });
 
-test('a tampered cleanup manifest cannot remove active or foreign values during retry', async () => {
-  const platform = installPlatform(fixtureEntries(), { failAudioClear: true });
+test('the published interrupted-cleanup manifest remains within the legacy closed key contract', async () => {
+  const entries = fixtureEntries();
+  for (const key of [...entries.keys()]) {
+    if (/^timetag-tasks-recovery-(?:default|restore|delete)-/u.test(key)) entries.delete(key);
+  }
+  const platform = installPlatform(entries, { failAudioClear: true });
   try {
+    const previous = 'old-generation';
+    const unscopedReference = TASK_V2_REFERENCE;
+    const scopedReference = scoped(previous, TASK_V2_REFERENCE);
+    platform.storage.setItem(unscopedReference, 'timetag-tasks-recovery-default-321-def');
+    platform.storage.setItem(scopedReference, 'timetag-tasks-recovery-delete-1700000000001-cafebabe-321-def');
+
     const confirmation = await captureLocalDeletionConfirmation();
     assert.equal((await deleteLocalPlannerData(confirmation)).status, 'cleanup-pending');
     const successor = platform.storage.getItem(ACTIVE);
+    assert.ok(successor?.startsWith('delete-'), 'the successor is published before the interrupted cleanup is retried');
     const journal = JSON.parse(platform.storage.getItem(DELETION_JOURNAL));
-    journal.cleanupKeys.push('foreign-origin-control', scoped(successor, TASKS));
-    platform.storage.setItem(DELETION_JOURNAL, JSON.stringify(journal));
-    platform.allowAudioClear();
-    assert.deepEqual(await recoverPendingLocalDeletion(), { status: 'cleanup-pending', cause: 'storage' });
-    assert.equal(platform.storage.getItem('foreign-origin-control'), 'must-survive');
-    assert.ok(platform.storage.getItem(scoped(successor, TASKS)), 'tampering cannot clear active successor storage');
-    assert.ok(platform.storage.getItem(DELETION_JOURNAL), 'retry remains pending rather than claiming success');
+    const expectedLegacyKeys = [
+      scoped(previous, TASKS),
+      scoped(previous, WORKSPACES),
+      scoped(previous, 'timetag-theme'),
+      scoped(previous, WEEK_START_STORAGE_KEY),
+      scoped(previous, NEW_TASK_DEFAULT_MODE_STORAGE_KEY),
+      scoped(previous, 'timetag-audio-preferences'),
+      scoped('retired-generation', TASKS),
+      'timetag-tasks-recovery-123-abc',
+    ];
+    assert.equal(new Set(journal.cleanupKeys).size, journal.cleanupKeys.length, 'the durable manifest has no duplicate cleanup claims');
+    assert.deepEqual([...journal.cleanupKeys].sort(), [...expectedLegacyKeys].sort(), 'the durable published manifest contains only the legacy reader’s closed set, not current derived references');
   } finally { platform.restore(); }
 });
+
+test('current retry removes retired derived references while preserving successor and lookalike values', async () => {
+  const platform = installPlatform(fixtureEntries(), { failAudioClear: true });
+  try {
+    const previous = 'old-generation';
+    const unscopedReference = TASK_V2_REFERENCE;
+    const scopedReference = scoped(previous, TASK_V2_REFERENCE);
+    const lookalike = `${TASK_V2_REFERENCE}-foreign`;
+    platform.storage.setItem(unscopedReference, 'timetag-tasks-recovery-default-321-def');
+    platform.storage.setItem(scopedReference, 'timetag-tasks-recovery-delete-1700000000001-cafebabe-321-def');
+    platform.storage.setItem(lookalike, 'must-survive');
+
+    const confirmation = await captureLocalDeletionConfirmation();
+    assert.equal((await deleteLocalPlannerData(confirmation)).status, 'cleanup-pending');
+    const successor = platform.storage.getItem(ACTIVE);
+    const successorReference = scoped(successor, TASK_V2_REFERENCE);
+    platform.storage.setItem(successorReference, 'new-successor-reference');
+    platform.allowAudioClear();
+
+    assert.deepEqual(await recoverPendingLocalDeletion(), { status: 'deleted' }, 'the current reader validates and completes its journal on retry');
+    assert.equal(platform.storage.getItem(unscopedReference), null, 'retry removes the retired unscoped derived reference');
+    assert.equal(platform.storage.getItem(scopedReference), null, 'retry removes the retired scoped derived reference');
+    assert.equal(platform.storage.getItem(successorReference), 'new-successor-reference', 'retry never removes a derived reference created by the published successor');
+    assert.equal(platform.storage.getItem(lookalike), 'must-survive', 'retry never sweeps a similarly named foreign value');
+    assert.equal(platform.storage.getItem(DELETION_JOURNAL), null, 'a validated manifest is retired only after successful cleanup');
+  } finally { platform.restore(); }
+});
+
+for (const candidate of [
+  { label: 'foreign value', key: () => 'foreign-origin-control', value: 'must-survive' },
+  { label: 'foreign recovery lookalike', key: () => 'timetag-tasks-recovery-default-321-not-a-hex', value: 'foreign lookalike' },
+  { label: 'active successor task storage', key: (successor) => scoped(successor, TASKS) },
+  { label: 'active successor recovery', key: (successor) => `timetag-tasks-recovery-${successor}-321-def`, value: 'active successor recovery bytes' },
+]) {
+  test(`a tampered cleanup manifest cannot remove ${candidate.label} during retry`, async () => {
+    const platform = installPlatform(fixtureEntries(), { failAudioClear: true });
+    try {
+      const confirmation = await captureLocalDeletionConfirmation();
+      assert.equal((await deleteLocalPlannerData(confirmation)).status, 'cleanup-pending');
+      const successor = platform.storage.getItem(ACTIVE);
+      const key = candidate.key(successor);
+      const expected = candidate.value ?? platform.storage.getItem(key);
+      if (candidate.value !== undefined) platform.storage.setItem(key, candidate.value);
+      const journal = JSON.parse(platform.storage.getItem(DELETION_JOURNAL));
+      journal.cleanupKeys.push(key);
+      platform.storage.setItem(DELETION_JOURNAL, JSON.stringify(journal));
+      platform.allowAudioClear();
+      assert.deepEqual(await recoverPendingLocalDeletion(), { status: 'cleanup-pending', cause: 'storage' });
+      assert.equal(platform.storage.getItem(key), expected, `tampering cannot claim ${candidate.label}`);
+      assert.ok(platform.storage.getItem(DELETION_JOURNAL), 'retry remains pending rather than claiming success');
+    } finally { platform.restore(); }
+  });
+}

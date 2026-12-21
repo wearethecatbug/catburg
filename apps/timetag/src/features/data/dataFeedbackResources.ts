@@ -1,5 +1,10 @@
 export const dataFeedbackResources = {
   en: {
+    checklistItems: 'Checklist items',
+    openCompleted: 'Open · {{open}}, completed · {{completed}}',
+    legacyChecklistWarning: 'This older backup has no checklist-item history. Restoring it replaces {{open}} open and {{completed}} completed checklist items currently on this device. Download the current backup first if you may need to recover them.',
+    replaceChecklistWarning: 'Restoring replaces {{open}} open and {{completed}} completed checklist items currently on this device. Download the current backup first if you may need to recover them.',
+    unknownChecklistWarning: 'Checklist counts are unavailable because local task data is damaged. TimeTag will save a local copy of the damaged data before replacing it.',
     previousCleanupPending: 'Previous deletion is still finishing. Data has not been reported as deleted. Reload or check again later.',
     previousCleanupCompleted: 'The pending cleanup of local TimeTag data is complete.',
     previousDeletionAborted: 'Previous deletion was safely canceled before it was recorded. Local data is still available. Confirm a new deletion to continue.',
@@ -33,6 +38,11 @@ export const dataFeedbackResources = {
     preferencesResetFailed: 'TimeTag could not reset settings. Nothing was reset.',
   },
   ru: {
+    checklistItems: 'Пункты чек-листа',
+    openCompleted: 'Открытые — {{open}}, выполненные — {{completed}}',
+    legacyChecklistWarning: 'В старой копии нет истории пунктов чек-листа. При восстановлении она заменит {{open}} открытых и {{completed}} выполненных пунктов чек-листа на этом устройстве. Сначала скачайте текущую копию, если эти данные могут понадобиться.',
+    replaceChecklistWarning: 'Восстановление заменит {{open}} открытых и {{completed}} выполненных пунктов чек-листа на этом устройстве. Сначала скачайте текущую копию, если эти данные могут понадобиться.',
+    unknownChecklistWarning: 'Не удалось подсчитать пункты чек-листа из-за повреждения данных. Перед заменой TimeTag сохранит копию повреждённых данных на этом устройстве.',
     previousCleanupPending: 'Предыдущее удаление ещё завершается. Данные не объявлены удалёнными. Перезагрузите страницу или повторите проверку позже.',
     previousCleanupCompleted: 'Незавершённая очистка локальных данных TimeTag завершена.',
     previousDeletionAborted: 'Предыдущее удаление было безопасно отменено до фиксации. Локальные данные сохранены. Для удаления потребуется новое подтверждение.',

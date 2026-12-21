@@ -913,6 +913,10 @@ label.selectCheckbox {
 .doneAction svg {
   width: 11px;
   height: 11px;
+  /* Open work is an empty circle. Completion remains the checked status
+     control in the non-active branch, so these two affordances cannot be
+     confused visually. */
+  opacity: 0;
 }
 
 @media (hover: hover) {
@@ -933,6 +937,12 @@ label.selectCheckbox {
   background: var(--tt-soft);
   outline: 2px solid var(--tt-accent);
   outline-offset: 2px;
+}
+
+.primaryAction .doneAction:hover svg,
+.primaryAction .doneAction:focus-visible svg,
+.doneAction[data-completing='true'] svg {
+  opacity: 1;
 }
 
 /* The completion control needs a card-surface hover when its row is already
@@ -961,6 +971,20 @@ label.selectCheckbox {
   transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease, transform 150ms ease;
 }
 
+/* A running timer remains available, but its Pause control is secondary to
+   the task title. Keep the icon high-contrast without using whole-control
+   opacity, which would weaken it in lower-contrast themes. */
+.row[data-running='true'] .play :global(button[data-timer-action]) {
+  border-color: var(--tt-line);
+  background: var(--tt-soft);
+  color: var(--tt-text);
+}
+
+.row[data-running='true'] .play :global(button[data-timer-action]:focus-visible) {
+  border-color: var(--tt-accent);
+  background: var(--tt-surface);
+}
+
 .play :global(button[data-timer-action]):focus-visible {
   outline: 2px solid var(--tt-focus);
   outline-offset: 2px;
@@ -981,6 +1005,7 @@ label.selectCheckbox {
   .play :global(button[data-timer-action][data-running='true']:not(:disabled):hover) {
     border-color: var(--tt-accent-active);
     background: var(--tt-accent-active);
+    color: var(--tt-on-accent);
   }
 }
 

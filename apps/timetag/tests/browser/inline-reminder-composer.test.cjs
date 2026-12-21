@@ -106,7 +106,7 @@ test('changing into and out of Reminder preserves the ordinary task draft, and C
     await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Timer', exact: true }).click();
     assert.equal(await taskTitle.inputValue(), 'Keep task draft', 'returning to a task mode restores the existing task title rather than losing it');
-    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await taskTitle.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
     await page.getByText('Keep task draft', { exact: true }).waitFor();
   });
 });
@@ -145,7 +145,7 @@ test('global reminder and task bell both expose the same inline editor and retai
     await withPage(async (page) => {
       const taskTitle = page.getByRole('textbox', { name: 'Add task', exact: true });
       await taskTitle.fill('Linked reminder task');
-      await page.getByRole('button', { name: 'Add task', exact: true }).click();
+      await taskTitle.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
       const row = page.getByText('Linked reminder task', { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
       const bell = row.getByRole('button', { name: 'New reminder', exact: true });
       let opener = bell;

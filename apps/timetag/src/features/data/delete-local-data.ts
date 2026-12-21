@@ -2,7 +2,7 @@ import { discardRetiredLocalSounds } from '@/features/audio/audio-storage';
 import { DEFAULT_AUDIO_PREFERENCES, AUDIO_PREFERENCES_STORAGE_KEY } from '@/features/audio/audio-preferences';
 import { DEFAULT_TIMER_RUNTIME, TIMER_RUNTIME_STORAGE_KEY } from '@/domain/timer.runtime';
 import { DEFAULT_WORKSPACES, WORKSPACE_STORAGE_KEY, type WorkspaceEntry } from '@/domain/workspaces';
-import { canonicalTaskSnapshot, decodeTaskStorage, TASK_RECOVERY_KEY, TASK_STORAGE_KEY } from '@/store/task.persistence';
+import { canonicalTaskSnapshot, decodeTaskStorage, TASK_RECOVERY_KEY, TASK_STORAGE_KEY, TASK_V2_REFERENCE_KEY } from '@/store/task.persistence';
 import {
   PLANNER_ACTIVE_GENERATION_KEY,
   PLANNER_DELETION_JOURNAL_KEY,
@@ -31,7 +31,7 @@ import {
 
 export interface LocalDeletionConfirmation {
   expectation: RestoreExpectation;
-  counts: { tasks: number; workspaces: number };
+  counts: { tasks: number; todos: { open: number; completed: number }; workspaces: number };
 }
 
 export type LocalDeletionResult =
@@ -71,12 +71,15 @@ function confirmationFromValues(values: PlannerStoredValues, generation: string 
   const rawTasks = values[TASK_STORAGE_KEY];
   if (rawTasks === null && generation !== null)
     throw new Error('The active task snapshot is missing.');
-  const decoded = rawTasks === null ? { tasks: [] } : decodeTaskStorage(rawTasks);
+  const decoded = rawTasks === null ? { tasks: [], todos: [] } : decodeTaskStorage(rawTasks);
   if (!decoded) throw new Error('The task snapshot is invalid.');
   return {
     expectation: captureRestoreExpectationFromValues(values, generation),
     counts: {
       tasks: decoded.tasks.length,
+      todos: decoded.todos.reduce((counts, todo) => todo.completedAt === null
+        ? { ...counts, open: counts.open + 1 }
+        : { ...counts, completed: counts.completed + 1 }, { open: 0, completed: 0 }),
       workspaces: parseWorkspaceCount(values[WORKSPACE_STORAGE_KEY], generation === null),
     },
   };
@@ -94,7 +97,7 @@ export async function captureLocalDeletionConfirmation(): Promise<LocalDeletionC
 
 function emptyValues(): PlannerStoredValues {
   return {
-    [TASK_STORAGE_KEY]: JSON.stringify(canonicalTaskSnapshot([], [])),
+    [TASK_STORAGE_KEY]: JSON.stringify(canonicalTaskSnapshot([], [], [])),
     [WORKSPACE_STORAGE_KEY]: JSON.stringify([]),
     [TIMER_RUNTIME_STORAGE_KEY]: DEFAULT_TIMER_RUNTIME,
     ...Object.fromEntries(PLANNER_BACKUP_STORAGE_KEYS
@@ -112,13 +115,26 @@ function isOwnedCleanupKey(key: string): boolean {
   if (key === TASK_STORAGE_KEY || key === WORKSPACE_STORAGE_KEY ||
     key === PLANNER_RESTORE_JOURNAL_KEY || key === PLANNER_PREFERENCE_TRANSACTION_JOURNAL_KEY ||
     key === PLANNER_PREFERENCE_REVISION_KEY ||
-    PLANNER_BACKUP_STORAGE_KEYS.includes(key as typeof PLANNER_BACKUP_STORAGE_KEYS[number])) return true;
-  if (new RegExp(`^${TASK_RECOVERY_KEY}-\\d+-[0-9a-f]+$`).test(key)) return true;
+    key === TASK_V2_REFERENCE_KEY || PLANNER_BACKUP_STORAGE_KEYS.includes(key as typeof PLANNER_BACKUP_STORAGE_KEYS[number])) return true;
+  // Legacy values have no generation; current writers use only default,
+  // restore, and delete generations. Math.random() may yield an empty suffix.
+  if (new RegExp(`^${TASK_RECOVERY_KEY}-(?:(?:default|(?:restore|delete)-\\d+-[0-9a-f]*)-)?\\d+-[0-9a-f]+$`).test(key)) return true;
   const match = /^timetag-planner:([^:]+):(.+)$/.exec(key);
   return match !== null && (
     PLANNER_BACKUP_STORAGE_KEYS.includes(match[2] as typeof PLANNER_BACKUP_STORAGE_KEYS[number]) ||
-    match[2] === PLANNER_PREFERENCE_REVISION_KEY
+    match[2] === PLANNER_PREFERENCE_REVISION_KEY || match[2] === TASK_V2_REFERENCE_KEY
   );
+}
+
+/**
+ * Version-one deletion journals must stay readable by releases that predate
+ * the v2 reference marker. References are metadata for a task payload, not
+ * payload themselves, so cleanup derives retired ones after the successor is
+ * authenticated instead of recording them in the portable manifest.
+ */
+function isDerivedV2ReferenceKey(key: string): boolean {
+  return key === TASK_V2_REFERENCE_KEY ||
+    new RegExp(`^timetag-planner:[^:]+:${TASK_V2_REFERENCE_KEY}$`).test(key);
 }
 
 function ownedCleanupKeys(storage: Storage): string[] {
@@ -126,7 +142,19 @@ function ownedCleanupKeys(storage: Storage): string[] {
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
     if (!key || key === PLANNER_DELETION_JOURNAL_KEY || key === PLANNER_ACTIVE_GENERATION_KEY) continue;
-    if (isOwnedCleanupKey(key)) keys.push(key);
+    // Keep data-bearing recovery copies explicit in the journal. Only v2
+    // reference metadata is discovered later, after the new pointer commits.
+    if (isOwnedCleanupKey(key) && !isDerivedV2ReferenceKey(key)) keys.push(key);
+  }
+  return keys;
+}
+
+function retiredV2ReferenceKeys(storage: Storage, activeGeneration: string): string[] {
+  const activePrefix = `timetag-planner:${activeGeneration}:`;
+  const keys: string[] = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (key && isDerivedV2ReferenceKey(key) && !key.startsWith(activePrefix)) keys.push(key);
   }
   return keys;
 }
@@ -149,8 +177,9 @@ async function finishDeletionCleanupUnderLock(): Promise<'deleted' | 'cleanup-pe
   // this deletion. Only the authenticated successor authorizes cleanup.
   if (active !== journal.nextGeneration) return 'storage-error';
   const activePrefix = `timetag-planner:${journal.nextGeneration}:`;
+  const activeRecoveryPrefix = `${TASK_RECOVERY_KEY}-${journal.nextGeneration}-`;
   if (new Set(journal.cleanupKeys).size !== journal.cleanupKeys.length ||
-    !journal.cleanupKeys.every((key) => isOwnedCleanupKey(key) && !key.startsWith(activePrefix)))
+    !journal.cleanupKeys.every((key) => isOwnedCleanupKey(key) && !key.startsWith(activePrefix) && !key.startsWith(activeRecoveryPrefix)))
     return 'storage-error';
   try {
     await discardRetiredLocalSounds(journal.nextGeneration);
@@ -159,7 +188,11 @@ async function finishDeletionCleanupUnderLock(): Promise<'deleted' | 'cleanup-pe
   }
   try {
     const storage = window.localStorage;
-    journal.cleanupKeys.filter(isOwnedCleanupKey).forEach((key) => storage.removeItem(key));
+    const cleanupKeys = new Set([
+      ...journal.cleanupKeys,
+      ...retiredV2ReferenceKeys(storage, journal.nextGeneration),
+    ]);
+    cleanupKeys.forEach((key) => storage.removeItem(key));
     completePlannerGenerationCleanupUnderLock(journal.previousGeneration);
     clearLocalDeletionJournalUnderLock(journal.nextGeneration);
     return 'deleted';
