@@ -1,8 +1,9 @@
 .panel {
   display: grid;
-  gap: 1rem;
+  column-gap: 1rem;
+  row-gap: 0.5rem;
   min-width: 0;
-  padding: 1rem;
+  padding: 1rem 1rem 0.625rem;
   border: 1px solid var(--tt-line, #d1d5db);
   border-radius: 0.75rem;
   background: #f5f8f2;
@@ -148,9 +149,9 @@
 }
 
 .quickControls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
   gap: 0.875rem;
 }
 
@@ -168,11 +169,22 @@
 }
 
 
-.control,
+.control {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 0.4375rem;
+  min-width: 0;
+  color: var(--tt-muted, #6b7280);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
 .windowControl {
   display: grid;
-  gap: 0.4375rem;
-  min-width: min(100%, 10rem);
+  grid-template-rows: auto;
+  gap: 0;
+  min-width: 0;
   color: var(--tt-muted, #6b7280);
   font-size: 0.875rem;
   font-weight: 600;
@@ -180,15 +192,18 @@
 }
 
 .modeControl {
-  width: min(100%, 13.3125rem);
+  width: 100%;
+  min-width: 0;
 }
 
 .timeLeftControl {
-  width: min(100%, 15.9375rem);
+  width: 100%;
+  min-width: 0;
 }
 
 .modeMenu :global(.timetag-menu-trigger) {
   width: 100%;
+  height: 100%;
   min-height: 2.75rem;
   justify-content: space-between;
   border: 1px solid var(--tt-line);
@@ -200,6 +215,10 @@
   text-align: start;
 }
 
+.modeMenu {
+  height: 100%;
+}
+
 .panel .modeMenu :global(.timetag-menu-trigger:not(:disabled)),
 .panel .timeLeftSelect :global(.timetag-value-select-trigger:not(:disabled)) {
   border-color: var(--tt-check-border);
@@ -208,7 +227,8 @@
 }
 
 :global(.timetag-shell[data-theme='classic-light']) .panel .modeMenu :global(.timetag-menu-trigger:not(:disabled):not([aria-expanded='true']):not(:active)),
-:global(.timetag-shell[data-theme='classic-light']) .panel .timeLeftSelect :global(.timetag-value-select-trigger:not(:disabled):not([aria-expanded='true']):not(:active)) {
+:global(.timetag-shell[data-theme='classic-light']) .panel .timeLeftSelect :global(.timetag-value-select-trigger:not(:disabled):not([aria-expanded='true']):not(:active)),
+:global(.timetag-shell[data-theme='classic-light']) .panel .remindersSelect :global(.timetag-value-select-trigger:not(:disabled):not([aria-expanded='true']):not(:active)) {
   border-color: #7d857e;
 }
 
@@ -418,6 +438,11 @@
 .control :global(.timetag-value-select),
 .windowControl :global(.timetag-value-select) {
   width: 100%;
+  height: 100%;
+}
+
+.control :global(.timetag-value-select-trigger) {
+  height: 100%;
 }
 
 .panel :global(.timetag-value-select-trigger) {
@@ -434,7 +459,7 @@
 }
 
 .windowControl :global(.timetag-value-select) {
-  min-width: 10rem;
+  min-width: 0;
 }
 
 .checkControl {
@@ -443,39 +468,23 @@
   min-height: 2.25rem;
 }
 
-.extraDisclosure {
-  display: inline-flex;
-  width: fit-content;
-  min-height: 2.75rem;
+.filterBody {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.375rem;
-  border: 1px solid var(--tt-line);
-  border-radius: 0.5rem;
-  background: var(--tt-surface);
-  color: var(--tt-accent);
-  padding: 0.375rem 0.625rem;
-  font: 550 0.8125rem/1.3 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-
-.extraDisclosure:hover {
-  background: var(--tt-hover);
-}
-
-.extraControls {
-  display: grid;
   gap: 0.75rem;
 }
 
-.extraPrimaryRow,
-.forecastRow {
-  display: flex;
+.forecastControl {
+  display: inline-flex;
   flex-wrap: wrap;
-  align-items: end;
-  gap: 0.875rem;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .remindersControl {
-  width: min(100%, 13.75rem);
+  width: 100%;
+  min-width: 0;
 }
 
 .remindersSelect :global(.timetag-value-select-trigger) {
@@ -530,24 +539,9 @@
   box-shadow: inset 0 0 0 1px var(--tt-check-border);
 }
 
-.extraPrimaryRow .checkControl :global(label) {
-  display: flex;
-  min-height: 2.75rem;
-  align-items: center;
-}
-
-.forecastRow {
-  border-top: 1px solid var(--tt-line);
-  padding-top: 0.75rem;
-}
-
-.forecastRow .checkControl {
-  color: var(--tt-muted);
-  font-size: 0.8125rem;
-}
-
 .forecastWindow {
-  min-width: min(100%, 10rem);
+  width: 6rem;
+  min-width: 0;
 }
 
 .footer {
@@ -618,25 +612,48 @@
 .showTasksButton:hover {
   filter: brightness(0.96);
 }
-.windowControl {
-  width: fit-content;
+.panel:not([data-compact]) .footer {
+  margin: 0;
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+}
+
+.panel:not([data-compact]) .footerActions {
+  align-items: center;
+  justify-content: flex-end;
+}
+.panel:not([data-compact]) .resetButton {
+  min-height: 2.75rem;
+  border-color: transparent;
+  background: transparent;
 }
 @media (max-width: 640px) {
+  .quickControls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quickControls[data-long-time-band] .timeLeftControl {
+    grid-column: 1 / -1;
+  }
+
+  .filterBody {
+    display: contents;
+  }
+
   .headerCopy {
     align-items: flex-start;
   }
   .quickControls {
     align-items: stretch;
   }
-  .control,
-  .windowControl {
+  .control {
     flex: 1 1 9rem;
     min-width: 0;
   }
-  .modeControl,
-  .timeLeftControl,
-  .remindersControl {
-    width: 100%;
+  .windowControl {
+    flex: none;
+    width: 6rem;
+    margin-inline-start: 1.5rem;
   }
   .control select,
   .windowControl select {
@@ -646,12 +663,29 @@
     width: 100%;
     align-items: stretch;
   }
-  .footer {
+  .panel[data-compact] .remindersControl {
+    grid-column: 1 / -1;
+  }
+  .panel[data-compact] .checkRow {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 0;
+    min-width: 0;
+  }
+  .panel[data-compact] .forecastControl {
     align-items: flex-start;
     flex-direction: column;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+  .footer {
+    align-items: flex-start;
+    flex-direction: row;
+    flex-wrap: wrap;
   }
   .footerActions {
-    width: 100%;
+    width: auto;
+    margin-inline-start: auto;
     justify-content: flex-end;
   }
 }
@@ -678,12 +712,13 @@
 
 .panel[data-compact] {
   display: grid;
+  grid-auto-rows: max-content;
   max-height: calc(var(--tt-usable-viewport-height, 100dvh) - env(safe-area-inset-bottom) - 0.75rem);
   overflow-y: auto;
   overscroll-behavior: contain;
   border: 0;
   border-radius: inherit;
-  scroll-padding-block-end: 5.25rem;
+  scroll-padding-block-end: 6.5rem;
 }
 
 .panel[data-compact] .footer {
@@ -691,9 +726,27 @@
   z-index: 1;
   bottom: -1rem;
   background: inherit;
+  box-shadow: 0 -0.5rem 0.5rem var(--tt-surface, #f5f8f2);
 }
 
-.panel[data-compact] .closeButton,
-.panel[data-compact] .extraDisclosure {
+.panel[data-compact] .closeButton {
   min-height: 2.75rem;
+}
+
+.resultStatus {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.panel[data-compact] .resultStatus {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
 }

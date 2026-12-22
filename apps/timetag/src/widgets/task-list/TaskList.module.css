@@ -29,3 +29,31 @@
   border-top: 1px solid var(--tt-line);
   background: var(--tt-soft);
 }
+
+:global(.timetag-shell[data-theme='airy-pink']) .list {
+  border-color: transparent;
+  border-radius: 1rem;
+  background: transparent;
+  box-shadow: none;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .empty > svg {
+  width: 57px;
+  height: 57px;
+  margin-bottom: 4px;
+  padding: 14px;
+  border-radius: 50%;
+  background: #fff0f5;
+  color: var(--tt-accent);
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .empty p {
+  color: var(--tt-text);
+  font-weight: 550;
+  line-height: 1.65;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .empty p span {
+  color: var(--tt-muted);
+  font-weight: 400;
+}

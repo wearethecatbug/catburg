@@ -9,7 +9,7 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.por
   throw new Error('TIMETAG_E2E_URL must name an isolated loopback origin and cannot target :3003.');
 }
 
-async function withPage(run, viewport) {
+async function withPage(run, viewport, beforeLoad) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport, locale: 'en-US', timezoneId: 'Asia/Tashkent' });
   const page = await context.newPage();
@@ -21,6 +21,7 @@ async function withPage(run, viewport) {
     status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }),
   }));
   await page.addInitScript(() => localStorage.setItem('timetag-language', 'en'));
+  if (beforeLoad) await beforeLoad(page);
 
   try {
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
@@ -124,12 +125,18 @@ async function expectInteractivePaint(page, control, name) {
 test('desktop row actions and planner controls expose distinct interaction and selected states', async () => {
   await withPage(async (page) => {
     const row = await addTask(page, 'Interaction restoration task');
-    await expectInteractivePaint(page, row.getByRole('button', { name: 'Mark as done', exact: true }), 'row completion');
+    const completion = row.getByRole('button', { name: 'Mark as done', exact: true });
+    const completionPaint = await completion.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { border: style.borderTopColor, color: style.color, background: style.backgroundColor };
+    });
+    assert.deepEqual({ border: completionPaint.border, color: completionPaint.color }, { border: 'rgb(116, 133, 127)', color: 'rgb(32, 104, 78)' }, 'Classic Light unchecked completion circle keeps the approved visible border and glyph');
+    assert.match(completionPaint.background, /^rgba\(0,\s*0,\s*0,\s*0\)$/, 'Classic Light unchecked completion circle is transparent so the running-row surface shows through');
+    await expectInteractivePaint(page, completion, 'row completion');
     await expectInteractivePaint(page, row.getByRole('button', { name: 'Pause timer', exact: true }), 'row timer');
 
     const statusFilters = page.locator('.timetag-status-filters');
     await statusFilters.waitFor();
-    const statusLine = await resolvedThemeColor(statusFilters, '--tt-line');
     const statusFrame = await statusFilters.evaluate((element) => {
       const style = getComputedStyle(element);
       return {
@@ -145,12 +152,25 @@ test('desktop row actions and planner controls expose distinct interaction and s
     });
     assert.deepEqual(statusFrame, {
       borderTopWidth: '1px', borderRightWidth: '1px', borderBottomWidth: '1px', borderLeftWidth: '1px',
-      borderTopColor: statusLine, borderRightColor: statusLine, borderBottomColor: statusLine, borderLeftColor: statusLine,
-    }, 'the three task-status pills share the actual 1px theme line frame');
+      borderTopColor: 'rgb(225, 233, 228)', borderRightColor: 'rgb(225, 233, 228)', borderBottomColor: 'rgb(225, 233, 228)', borderLeftColor: 'rgb(225, 233, 228)',
+    }, 'Classic Light uses the approved #e1e9e4 status-pill frame instead of the generic theme line');
     assert.equal(await statusFilters.locator(':scope > button.timetag-status-filter').count(), 3, 'the shared status frame encloses every task-status pill');
 
     const pause = row.getByRole('button', { name: 'Pause timer', exact: true });
-    await pause.click();
+    await pause.hover();
+    await settlePaint(page, pause);
+    assert.deepEqual(await pause.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { background: style.backgroundColor, color: style.color };
+    }), { background: 'rgb(24, 88, 63)', color: 'rgb(255, 255, 255)' }, 'Classic Light direct Pause hover uses #18583f with a white glyph');
+    await page.mouse.down();
+    await settlePaint(page, pause);
+    assert.deepEqual(await pause.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { background: style.backgroundColor, color: style.color };
+    }), { background: 'rgb(16, 71, 48)', color: 'rgb(255, 255, 255)' }, 'Classic Light pressed Pause uses #104730 with a white glyph');
+    await page.mouse.up();
+    await row.getByRole('button', { name: 'Start timer', exact: true }).waitFor();
     const reminder = row.getByRole('button', { name: 'New reminder', exact: true });
     await reminder.waitFor();
     const reminderTint = await resolvedThemeMix(row, 'color-mix(in srgb, var(--tt-accent) 16%, var(--tt-surface))');
@@ -220,7 +240,7 @@ test('desktop row actions and planner controls expose distinct interaction and s
     const selectedActions = page.getByRole('group', { name: 'Selected task actions', exact: true });
     await selectedActions.waitFor();
     assert.equal(await select.getAttribute('aria-pressed'), 'true', 'Select reports that multi-select mode is active');
-  }, { width: 1280, height: 800 });
+  }, { width: 1280, height: 800 }, (page) => page.addInitScript(() => localStorage.setItem('timetag-theme', 'classic-light')));
 });
 
 test('a non-running timer keeps neutral, row-hover, and direct-hover circle states distinct', async () => {
@@ -228,14 +248,16 @@ test('a non-running timer keeps neutral, row-hover, and direct-hover circle stat
     const title = 'Timer circle hover restoration task';
     const row = await addTask(page, title);
     const pause = row.getByRole('button', { name: 'Pause timer', exact: true });
+    assert.deepEqual(await pause.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { background: style.backgroundColor, color: style.color };
+    }), { background: 'rgb(205, 235, 220)', color: 'rgb(20, 93, 67)' }, 'Classic Light running Pause uses #145d43 on #cdebdc');
     await pause.click();
     const start = row.getByRole('button', { name: 'Start timer', exact: true });
     await start.waitFor();
 
     const surface = await resolvedThemeColor(row, '--tt-surface');
-    const hover = await resolvedThemeColor(row, '--tt-hover');
     const accent = await resolvedThemeColor(row, '--tt-accent');
-    const directTint = await resolvedThemeMix(row, 'color-mix(in srgb, var(--tt-accent) 16%, var(--tt-surface))');
     const paint = () => start.evaluate((element) => {
       const style = getComputedStyle(element);
       return { background: style.backgroundColor, border: style.borderTopColor };
@@ -244,7 +266,7 @@ test('a non-running timer keeps neutral, row-hover, and direct-hover circle stat
     await page.mouse.move(0, 0);
     await settlePaint(page, start);
     const rest = await paint();
-    assert.equal(rest.background, hover, 'a paused Start control keeps its neutral circular background at rest');
+    assert.equal(rest.background, 'rgb(237, 244, 239)', 'Classic Light paused Start uses #edf4ef at rest');
 
     await row.getByText(title, { exact: true }).hover();
     await settlePaint(page, start);
@@ -258,14 +280,78 @@ test('a non-running timer keeps neutral, row-hover, and direct-hover circle stat
     await start.hover();
     await settlePaint(page, start);
     const directHover = await paint();
-    assert.equal(directHover.background, directTint, 'direct Start hover restores the dedicated green timer tint');
-    assert.equal(directHover.border, accent, 'direct Start hover restores the accent border');
+    assert.equal(directHover.background, 'rgb(213, 237, 223)', 'Classic Light direct Start hover uses #d5eddf');
+    assert.equal(directHover.border, 'rgb(89, 148, 123)', 'Classic Light direct Start hover uses its #59947b border');
+    assert.equal(await start.evaluate((element) => getComputedStyle(element).color), 'rgb(18, 78, 55)', 'Classic Light direct Start hover uses #124e37');
     assert.notEqual(directHover.background, rowHover.background, 'direct Start hover remains distinct from row-hover feedback');
     assert.notEqual(directHover.background, rest.background, 'direct Start hover remains distinct from the neutral timer circle');
 
     await page.mouse.move(0, 0);
     await settlePaint(page, start);
     assert.deepEqual(await paint(), rest, 'leaving the row restores the original neutral non-running timer circle');
+  }, { width: 1280, height: 800 }, (page) => page.addInitScript(() => localStorage.setItem('timetag-theme', 'classic-light')));
+});
+
+test('Airy Pink completion help remains readable over its gradient without changing other theme tooltip surfaces', async () => {
+  await withPage(async (page) => {
+    const row = await addTask(page, 'Airy Pink completion help');
+    const completion = row.getByRole('button', { name: 'Mark as done', exact: true });
+    const tooltipId = await completion.getAttribute('aria-describedby');
+    assert.ok(tooltipId, 'the completion control describes its shared help text');
+    const tooltip = page.locator(`#${tooltipId}`);
+
+    const chooseTheme = async (name) => {
+      await page.getByRole('button', { name: /^Change theme/ }).click();
+      await page.getByRole('menuitemradio', { name, exact: true }).click();
+    };
+    const paint = () => tooltip.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const channels = (value) => value.match(/\d+(?:\.\d+)?/g).slice(0, 3).map(Number);
+      const luminance = (value) => channels(value).map((channel) => {
+        const normalized = channel / 255;
+        return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+      }).reduce((total, channel, index) => total + channel * [0.2126, 0.7152, 0.0722][index], 0);
+      const [first, second] = [luminance(style.backgroundColor), luminance(style.color)].sort((a, b) => b - a);
+      return { background: style.backgroundColor, color: style.color, contrast: (first + 0.05) / (second + 0.05) };
+    });
+    const focusCompletion = async () => {
+      await page.evaluate(() => document.activeElement?.blur());
+      for (let attempt = 0; attempt < 24; attempt += 1) {
+        await page.keyboard.press('Tab');
+        if (await completion.evaluate((element) => document.activeElement === element)) return;
+      }
+      assert.fail('the completion control is keyboard reachable');
+    };
+
+    await chooseTheme('Airy Pink');
+    const shell = page.locator('.timetag-shell[data-theme="airy-pink"]');
+    assert.equal(await shell.evaluate((element) => getComputedStyle(element).backgroundImage.includes('gradient')), true, 'Airy Pink retains its header gradient behind completion help');
+
+    await focusCompletion();
+    await tooltip.waitFor({ state: 'visible' });
+    const keyboardPaint = await paint();
+    assert.match(keyboardPaint.background, /^rgb\(/, 'keyboard completion help has an opaque Airy Pink surface');
+    assert.ok(keyboardPaint.contrast >= 4.5, `keyboard completion help text has at least 4.5:1 contrast (observed ${keyboardPaint.contrast.toFixed(2)}:1)`);
+    await completion.blur();
+    await tooltip.waitFor({ state: 'hidden' });
+    await completion.hover();
+    await tooltip.waitFor({ state: 'visible', timeout: 2_000 });
+    assert.deepEqual(await paint(), keyboardPaint, 'pointer completion help keeps the same readable opaque Airy Pink surface');
+
+    for (const theme of ['Classic Light', 'Classic Dark', 'Night Shift']) {
+      await page.mouse.move(0, 0);
+      await tooltip.waitFor({ state: 'hidden' });
+      await chooseTheme(theme);
+      await focusCompletion();
+      await tooltip.waitFor({ state: 'visible' });
+      const expected = {
+        background: await resolvedThemeColor(completion, '--tt-header-background'),
+        color: await resolvedThemeColor(completion, '--tt-header-text'),
+      };
+      const observed = await paint();
+      assert.deepEqual({ background: observed.background, color: observed.color }, expected, `${theme} keeps the established shared tooltip surface`);
+      await completion.blur();
+    }
   }, { width: 1280, height: 800 });
 });
 

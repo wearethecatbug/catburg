@@ -526,6 +526,7 @@ test('Header theme menu exposes all saved styles, preserves the planner, and is 
     await trigger.focus();
     await trigger.press('ArrowDown');
     await menu.waitFor();
+    await page.waitForFunction((element) => document.activeElement === element, await menu.getByRole('menuitemradio', { name: 'Airy Pink', exact: true }).elementHandle());
     await page.keyboard.press('End');
     assert.equal(await menu.getByRole('menuitemradio', { name: 'Night Shift', exact: true }).evaluate((element) => document.activeElement === element), true, 'End reaches the final palette');
     await page.keyboard.press('Enter');
@@ -738,7 +739,7 @@ test('Audio settings presents its event rows and controls in Russian', async () 
   });
 });
 
-test('Appearance keeps local theme, spacing, and the two Night Shift lamp entry points synchronized', async () => {
+test('Appearance keeps local theme and compact spacing without Night Shift lamp controls', async () => {
   await withPage(async (page) => {
     const { dialog } = await openSettings(page, { section: 'Appearance' });
     const shell = page.locator('.timetag-shell');
@@ -746,22 +747,22 @@ test('Appearance keeps local theme, spacing, and the two Night Shift lamp entry 
     const spacing = taskSpacingControl(dialog, 'Compact');
 
     await chooseSettingsRadio(theme);
-    const settingsLamp = dialog.getByLabel('Night Shift lamp');
-    const headerLamp = page.getByRole('button', { name: /Night Shift lamp/ });
-    await settingsLamp.check();
+    assert.equal(await page.locator('.timetag-header-inner').evaluate((element) => getComputedStyle(element).backgroundColor), 'rgb(9, 11, 12)', 'Night Shift gives the rendered header its neutral near-black background');
+    assert.equal(await page.getByLabel(/Night Shift lamp/i).count(), 0, 'Night Shift does not expose a lamp control in the header');
+    assert.equal(await dialog.getByLabel(/Night Shift lamp/i).count(), 0, 'Appearance does not expose a Night Shift lamp control');
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
-    assert.equal(await headerLamp.getAttribute('aria-pressed'), 'true');
-    await headerLamp.click();
     const afterHeaderDialog = (await openSettings(page, { section: 'Appearance' })).dialog;
-    assert.equal(await afterHeaderDialog.getByLabel('Night Shift lamp').isChecked(), false);
 
     await chooseSettingsRadio(taskSpacingControl(afterHeaderDialog, 'Compact'));
     assert.equal(await shell.getAttribute('data-density'), 'compact');
+    await page.evaluate(() => localStorage.setItem('timetag-night-shift-lamp', 'on'));
     await page.reload({ waitUntil: 'networkidle' });
     const restoredDialog = (await openSettings(page, { section: 'Appearance' })).dialog;
     assert.equal(await appearanceThemeControl(restoredDialog, 'Night Shift').isChecked(), true);
     assert.equal(await taskSpacingControl(restoredDialog, 'Compact').isChecked(), true);
-    assert.equal(await restoredDialog.getByLabel('Night Shift lamp').isChecked(), false);
+    assert.equal(await page.locator('.timetag-header-inner').evaluate((element) => getComputedStyle(element).backgroundColor), 'rgb(9, 11, 12)', 'a legacy lamp preference cannot revive an olive header after reload');
+    assert.equal(await page.getByLabel(/Night Shift lamp/i).count(), 0, 'a legacy lamp preference cannot revive the header lamp after reload');
+    assert.equal(await restoredDialog.getByLabel(/Night Shift lamp/i).count(), 0, 'a legacy lamp preference cannot revive an Appearance lamp after reload');
 
     await page.evaluate(() => {
       localStorage.setItem('timetag-theme', 'unknown-theme');
@@ -847,13 +848,14 @@ test('mobile header moves language and Settings into Account without overflow or
     for (const width of [320, 390, 480]) {
       await page.setViewportSize({ width, height: 740 });
       await assert.doesNotReject(account.waitFor());
+      await page.getByRole('button', { name: 'Settings', exact: true }).waitFor({ state: 'hidden' });
       assert.equal(await page.getByRole('button', { name: 'Settings', exact: true }).isVisible(), false, `${width}px hides the direct Settings action`);
       assert.equal(await page.locator('.timetag-header-inner > .timetag-header-actions .timetag-language-picker').isVisible(), false, `${width}px hides the direct language picker`);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${width}px header does not cause horizontal overflow`);
 
       const tasks = navigation.getByRole('button', { name: 'Tasks', exact: true });
       const reminders = navigation.getByRole('button', { name: 'Reminders', exact: true });
-      const todo = navigation.getByRole('button', { name: 'TODO', exact: true });
+      const todo = navigation.getByRole('button', { name: 'To-do', exact: true });
       const [identityBox, themeBox, accountBox, navigationBox, tasksBox, remindersBox, todoBox] = await Promise.all([
         page.locator('.timetag-header-identity').boundingBox(),
         theme.boundingBox(),
@@ -960,6 +962,7 @@ test('Settings Back and close return focus to their caller and preserve planner 
 
     await dialog.getByRole('button', { name: 'Back to tasks', exact: true }).click();
     await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
+    await page.waitForFunction((element) => document.activeElement === element, await trigger.elementHandle());
     assert.equal(await trigger.evaluate((element) => document.activeElement === element), true);
     assert.equal(await searchInput.inputValue(), 'Search preserved by Settings');
     assert.equal(await taskInput.inputValue(), 'Draft preserved by Settings');
@@ -972,6 +975,7 @@ test('Settings Back and close return focus to their caller and preserve planner 
     const reopened = await openSettings(page);
     await reopened.dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
     await assert.doesNotReject(reopened.dialog.waitFor({ state: 'hidden' }));
+    await page.waitForFunction((element) => document.activeElement === element, await reopened.trigger.elementHandle());
     assert.equal(await reopened.trigger.evaluate((element) => document.activeElement === element), true, 'the close X has the same return-focus contract');
   });
 });
@@ -3013,6 +3017,7 @@ test('Appearance owns one immediate Animations preference with valid-or-On resto
 
     await animations.uncheck();
     assert.equal(await animations.isChecked(), false, 'Off applies without dismissing Settings');
+    await page.waitForFunction(() => localStorage.getItem('timetag-animations') === 'off');
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-animations')), 'off');
 
     await page.reload({ waitUntil: 'networkidle' });
@@ -3020,6 +3025,8 @@ test('Appearance owns one immediate Animations preference with valid-or-On resto
     assert.equal(await animationsControl(dialog).isChecked(), false, 'valid Off restores after reload');
 
     await animationsControl(dialog).check();
+    assert.equal(await animationsControl(dialog).isChecked(), true, 'On applies without dismissing Settings');
+    await page.waitForFunction(() => localStorage.getItem('timetag-animations') === 'on');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     assert.equal(await animationsControl(dialog).isChecked(), true, 'system reduced motion does not overwrite the stored On choice');
 

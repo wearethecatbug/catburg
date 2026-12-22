@@ -192,7 +192,7 @@ label.selectCheckbox {
   --tt-select-checkbox-border: #8d9892;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .selectCheckbox:hover :global(input[type='checkbox']:not(:checked)) {
     border-color: var(--tt-accent);
     background: var(--tt-surface);
@@ -384,9 +384,6 @@ label.selectCheckbox {
     background: var(--tt-row-hover);
   }
 
-  :global(.timetag-shell[data-theme='classic-light']) .row:not([data-running='true']):hover {
-    background: #eeeeee;
-  }
 }
 
 .complete {
@@ -647,6 +644,70 @@ label.selectCheckbox {
 :global(.timetag-shell[data-theme='classic-dark']) .row[data-running='true']::before {
   width: 2px;
   box-shadow: 0 0 8px color-mix(in srgb, var(--tt-accent) 68%, transparent);
+}
+
+:global(.timetag-shell[data-theme='night-shift']) .row[data-running='true'] .clock.normal {
+  color: var(--tt-accent);
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .row {
+  border-color: #eee7ec;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .row[data-running='true'] {
+  background: var(--tt-running-bg);
+  border-radius: 16px;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .row[data-running='true']::before {
+  width: 3px;
+  border-radius: 10px;
+  background: #c9336a;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .row + .row {
+  border-top-color: #eee7ec;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .row[data-running='true'] + .row {
+  border-top-color: transparent;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .row[data-running='true'] .clock.normal {
+  color: #a6295a;
+  font-weight: 570;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .row[data-running='true'] .title {
+  font-weight: 520;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .play :global(button[data-timer-action]:not(:disabled):not([data-running='true']):not(:hover):not(:active):not(:focus-visible)) {
+  border-color: transparent;
+  background: #f8f4f7;
+  color: #675965;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .row[data-running='true'] .play :global(button[data-timer-action][data-running='true']:not(:disabled):not(:hover):not(:active):not(:focus-visible)) {
+  border-color: #b8285f;
+  background: #b8285f;
+  color: #ffffff;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .title {
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+@media (min-width: 641px) {
+  :global(.timetag-shell[data-theme='airy-pink'][data-density='comfortable']) .row {
+    min-height: 75px;
+  }
+
+  :global(.timetag-shell[data-theme='airy-pink']) .clock {
+    font-size: 20px;
+    letter-spacing: -0.04em;
+  }
 }
 
 @media (width < 525px), (width > 640px) {
@@ -1022,6 +1083,124 @@ label.selectCheckbox {
 .play :global(button[data-timer-action][data-running='true']:not(:disabled):active) {
   border-color: var(--tt-button-accent);
   background: var(--tt-button-accent);
+}
+
+/* Classic Light is intentionally scoped here instead of changing the shared
+   timer interaction contract. Each pointer and keyboard state stays visibly
+   separate, including the quieter row-only hover before direct control hover. */
+:global(.timetag-shell[data-theme='classic-light']) .row[data-running='true'] {
+  background: var(--tt-running-bg);
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .row[data-running='true']::before {
+  background: #368161;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .row[data-running='true'] .normal {
+  color: #146246;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction {
+  border-color: var(--tt-check-border);
+  color: var(--tt-accent);
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .completedStatusAction {
+  border-color: var(--tt-accent);
+  background: var(--tt-accent);
+  color: #ffffff;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:not(:disabled):where(:not([data-running]))) {
+  border-color: #d7e6dc;
+  background: #edf4ef;
+  color: #20684e;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) :where(.row[data-time-status='expired']) .play :global(button[data-timer-action]:not(:disabled):where(:not([data-running]))) {
+  border-color: #d6e3db;
+  background: #f0f4f2;
+  color: #345f51;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:where([data-running='true']):not(:disabled)) {
+  border-color: #b0ddc7;
+  background: #cdebdc;
+  color: #145d43;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:disabled) {
+  border-color: #e2e9e4;
+  background: var(--tt-disabled-bg);
+  color: var(--tt-disabled-text);
+  opacity: 1;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:not(:disabled):focus-visible),
+:global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction:focus-visible {
+  border-color: var(--tt-accent);
+  background: #ffffff;
+  color: #145d43;
+  outline-color: #185c47;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction[data-completing='true'] {
+  border-color: #20684e;
+  background: #20684e;
+  color: #ffffff;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :global(.timetag-shell[data-theme='classic-light']) :where(.row:hover) .play :global(button[data-timer-action]:not(:disabled):where(:not([data-running]))) {
+    border-color: #20684e;
+    background: #ffffff;
+    color: #20684e;
+  }
+
+  :global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:not(:disabled):not([data-running]):hover) {
+    border-color: #59947b;
+    background: #d5eddf;
+    color: #124e37;
+  }
+
+  :global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:where([data-running='true']):not(:disabled):hover) {
+    border-color: #18583f;
+    background: #18583f;
+    color: #ffffff;
+  }
+
+  :global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction:not(:disabled):hover {
+    border-color: var(--tt-accent);
+    background: #d5eddf;
+    color: #145d43;
+  }
+
+  :global(.timetag-shell[data-theme='classic-light']) :where(.row[data-running='true']) .primaryAction .doneAction:not(:disabled):hover {
+    border-color: #20684e;
+    background: #ffffff;
+    color: #145d43;
+  }
+
+  :global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction[data-completing='true']:hover {
+    border-color: #20684e;
+    background: #20684e;
+    color: #ffffff;
+  }
+
+  :global(.timetag-shell[data-theme='classic-light']) .completedStatusAction:not(:disabled):hover {
+    border-color: #18583f;
+    background: #18583f;
+    color: #ffffff;
+  }
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:not(:disabled):not([data-running]):active),
+:global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:where([data-running='true']):not(:disabled):active),
+:global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction:not(:disabled):active,
+:global(.timetag-shell[data-theme='classic-light']) .completedStatusAction:not(:disabled):active {
+  border-color: #104730;
+  background: #104730;
+  color: #ffffff;
 }
 
 .desktopMenu { display: contents; }

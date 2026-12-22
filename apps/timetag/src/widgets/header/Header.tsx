@@ -34,7 +34,6 @@ interface HeaderProps {
   timerRuntime: TimerRuntime;
   density: Density;
   animations: Animations;
-  nightShiftLampOn: boolean;
   notificationPreferences: NotificationPreferences;
   audio: TimeTagAudio;
   theme: ThemeId;
@@ -47,7 +46,6 @@ interface HeaderProps {
   onTimerRuntimeChange: (value: TimerRuntime) => void;
   onDensityChange: (density: Density) => void;
   onAnimationsChange: (animations: Animations) => void;
-  onNightShiftLampChange: (enabled: boolean) => void;
   onNotificationPreferencesChange: (value: NotificationPreferences) => void;
   onSettingsVisibilityChange?: (open: boolean) => void;
   primaryNavigation?: React.ReactNode;
@@ -101,7 +99,6 @@ export function Header({
   timerRuntime,
   density,
   animations,
-  nightShiftLampOn,
   notificationPreferences,
   audio,
   theme,
@@ -114,7 +111,6 @@ export function Header({
   onTimerRuntimeChange,
   onDensityChange,
   onAnimationsChange,
-  onNightShiftLampChange,
   onNotificationPreferencesChange,
   onSettingsVisibilityChange,
   primaryNavigation,
@@ -427,9 +423,6 @@ export function Header({
 
         <div className="timetag-header-actions">
           {!compactHeaderControls && <span ref={languageHeaderControlRef} className="timetag-header-language-control"><LanguagePicker variant="header" /></span>}
-          {theme === 'night-shift' && (
-            <button type="button" className={`timetag-night-lamp ${nightShiftLampOn ? 'timetag-night-lamp--on' : ''}`} aria-pressed={nightShiftLampOn} aria-label={nightShiftLampOn ? t('header.nightLampOn') : t('header.nightLampOff')} onClick={() => onNightShiftLampChange(!nightShiftLampOn)} />
-          )}
           <div className="timetag-theme-picker" onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setThemeMenuOpen(false);
           }}>
@@ -510,7 +503,7 @@ export function Header({
       <span className="sr-only" role="status" aria-live="polite">{audioToggleError ? t('settingsText.audio.preferenceFailed') : ''}</span>
       <SettingsShell isOpen={isSettingsOpen} openSequence={settingsOpenSequence} panelRef={settingsPageRef} activeSection={settingsSection} onSectionChange={selectSettingsSection} onClose={closeSettings}>
         <div ref={settingsRef} hidden={!isSettingsOpen}>
-              <div hidden={settingsSection !== 'appearance'}><AppearanceSettings appearance={appearance} density={density} animations={animations} nightShiftLampOn={nightShiftLampOn} theme={theme} onAppearanceChange={onAppearanceChange} onDensityChange={onDensityChange} onAnimationsChange={onAnimationsChange} onNightShiftLampChange={onNightShiftLampChange} /></div>
+              <div hidden={settingsSection !== 'appearance'}><AppearanceSettings appearance={appearance} density={density} animations={animations} theme={theme} onAppearanceChange={onAppearanceChange} onDensityChange={onDensityChange} onAnimationsChange={onAnimationsChange} /></div>
               <div hidden={settingsSection !== 'general'}><GeneralSettings onOpenWorkspaces={openWorkspaceSettings} /></div>
               <section hidden={settingsSection !== 'timer'} className="timetag-settings-section">
                 <TimerSettingsNavigation activeTab={timerSettingsTab} onTabChange={selectTimerSettingsTab} />

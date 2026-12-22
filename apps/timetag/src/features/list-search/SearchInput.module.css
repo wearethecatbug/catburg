@@ -4,8 +4,16 @@
   background: var(--tt-surface);
 }
 
+:global(.timetag-shell[data-theme='night-shift']) .search:not(:focus-within):not(:hover) {
+  border-color: #6c787c;
+}
+
 .search:focus-within {
   border-color: var(--tt-focus);
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .search:not(:focus-within):not(:hover) {
+  border-color: #7d8d86;
 }
 
 .search:focus-within > svg {

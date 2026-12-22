@@ -9,12 +9,10 @@ interface AppearanceSettingsProps {
   appearance: Appearance;
   density: Density;
   animations: Animations;
-  nightShiftLampOn: boolean;
   theme: ThemeId;
   onAppearanceChange: (appearance: Appearance) => void;
   onDensityChange: (density: Density) => void;
   onAnimationsChange: (animations: Animations) => void;
-  onNightShiftLampChange: (enabled: boolean) => void;
 }
 
 /** Appearance keeps visual preferences together while reusing the header's preference owner. */
@@ -22,12 +20,10 @@ export function AppearanceSettings({
   appearance,
   density,
   animations,
-  nightShiftLampOn,
   theme,
   onAppearanceChange,
   onDensityChange,
   onAnimationsChange,
-  onNightShiftLampChange,
 }: AppearanceSettingsProps) {
   const { t } = useTranslation();
   const text = (key: string, options?: Record<string, string>) => t(`settingsText.appearance.${key}`, options);
@@ -88,15 +84,6 @@ export function AppearanceSettings({
             onChange={(event) => onAppearanceChange(event.target.checked ? 'system' : theme)}
           />
         </label>
-        {theme === 'night-shift' && (
-          <label className={styles.switchRow}>
-            <span className={styles.switchCopy}>
-              <strong>{text('deskLamp')}</strong>
-              <span>{text('nightShiftLampHelp')}</span>
-            </span>
-            <input className={styles.switch} type="checkbox" checked={nightShiftLampOn} onChange={(event) => onNightShiftLampChange(event.target.checked)} aria-label={text('nightShiftLamp')} />
-          </label>
-        )}
       </section>
 
       <section className={styles.group} aria-labelledby="timetag-settings-list-view">

@@ -76,7 +76,6 @@ export const APPEARANCE_OPTIONS: ReadonlyArray<{ id: Appearance; label: string }
 
 export const APPEARANCE_STORAGE_KEY = 'timetag-theme';
 export const DENSITY_STORAGE_KEY = 'timetag-density';
-export const NIGHT_SHIFT_LAMP_STORAGE_KEY = 'timetag-night-shift-lamp';
 export const ANIMATIONS_STORAGE_KEY = 'timetag-animations';
 export const DEFAULT_DURATION_STORAGE_KEY = 'timetag-default-duration-minutes';
 export const AUTO_START_NEW_TASKS_STORAGE_KEY = 'timetag-auto-start-new-tasks';
@@ -86,7 +85,6 @@ export const TIMER_PRESET_SETTINGS_STORAGE_KEY = 'timetag-timer-preset-settings'
 const THEME_PREFERENCE_KEYS = [
   APPEARANCE_STORAGE_KEY,
   DENSITY_STORAGE_KEY,
-  NIGHT_SHIFT_LAMP_STORAGE_KEY,
   ANIMATIONS_STORAGE_KEY,
   DEFAULT_DURATION_STORAGE_KEY,
   AUTO_START_NEW_TASKS_STORAGE_KEY,
@@ -127,10 +125,6 @@ function isDensity(value: string | null): value is Density {
 
 function parseAnimations(value: string | null): Animations {
   return value === 'off' ? 'off' : DEFAULT_ANIMATIONS;
-}
-
-function parseLamp(value: string | null): boolean {
-  return value !== 'off';
 }
 
 function parseDefaultDuration(value: string | null): number {
@@ -216,7 +210,6 @@ export function useThemePreference() {
   const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE);
   const [density, setDensity] = useState<Density>(DEFAULT_DENSITY);
   const [animations, setAnimations] = useState<Animations>(DEFAULT_ANIMATIONS);
-  const [nightShiftLampOn, setNightShiftLampOn] = useState(true);
   const [defaultDurationMin, setDefaultDurationMin] = useState(DEFAULT_DURATION_MIN);
   const [autoStartNewTasks, setAutoStartNewTasks] = useState(DEFAULT_AUTO_START_NEW_TASKS);
   const [timerModePreferences, setTimerModePreferences] = useState<TimerModePreferences>(DEFAULT_TIMER_MODE_PREFERENCES);
@@ -233,13 +226,11 @@ export function useThemePreference() {
       const stored = readPlannerSnapshot(THEME_PREFERENCE_KEYS);
       const storedAppearance = stored[APPEARANCE_STORAGE_KEY];
       const storedDensity = stored[DENSITY_STORAGE_KEY];
-      const storedLamp = stored[NIGHT_SHIFT_LAMP_STORAGE_KEY];
       const storedDuration = stored[DEFAULT_DURATION_STORAGE_KEY];
       const storedAutoStartNewTasks = stored[AUTO_START_NEW_TASKS_STORAGE_KEY];
       const storedTimerModePreferences = stored[TIMER_MODE_PREFERENCES_STORAGE_KEY];
       setAppearance(isAppearance(storedAppearance) ? storedAppearance : DEFAULT_APPEARANCE);
       setDensity(isDensity(storedDensity) ? storedDensity : DEFAULT_DENSITY);
-      setNightShiftLampOn(parseLamp(storedLamp));
       const defaultDurationMin = hasHistoricalImplicitDurationPreference(stored) ? 25 : parseDefaultDuration(storedDuration);
       setDefaultDurationMin(defaultDurationMin);
       setAutoStartNewTasks(parseAutoStartNewTasks(storedAutoStartNewTasks));
@@ -280,10 +271,6 @@ export function useThemePreference() {
   const selectDensity = useCallback((nextDensity: Density) => {
     setDensity(nextDensity);
     writePreferences({ [DENSITY_STORAGE_KEY]: nextDensity });
-  }, []);
-  const selectNightShiftLamp = useCallback((enabled: boolean) => {
-    setNightShiftLampOn(enabled);
-    writePreferences({ [NIGHT_SHIFT_LAMP_STORAGE_KEY]: enabled ? 'on' : 'off' });
   }, []);
   const selectAnimations = useCallback((nextAnimations: Animations) => {
     setAnimations(nextAnimations);
@@ -414,7 +401,6 @@ export function useThemePreference() {
     autoStartNewTasks,
     timerModePreferences,
     timerPresetSettings,
-    nightShiftLampOn,
     theme: resolveTheme(appearance, isSystemDark),
     selectAppearance,
     selectDensity,
@@ -424,6 +410,5 @@ export function useThemePreference() {
     captureTimerModePreferenceExpectation,
     selectTimerModePreferences,
     selectTimerPresetSettings,
-    selectNightShiftLamp,
   };
 }

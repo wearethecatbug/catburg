@@ -232,21 +232,14 @@ export function InlineFilterPanel({
     resetModes,
   } = useFilterPresentation();
   const [isModeMenuOpen, setIsModeMenuOpen] = React.useState(false);
-  const [isExtraFiltersOpen, setIsExtraFiltersOpen] = React.useState(false);
   const modeTriggerRef = React.useRef<HTMLButtonElement>(null);
   const timeLeftControlRef = React.useRef<HTMLDivElement>(null);
   const closeButtonRef = React.useRef<HTMLButtonElement>(null);
   const showTasksButtonRef = React.useRef<HTMLButtonElement>(null);
   const modeCount = selectedModes.length;
   const hasRestrictions = state.searchQuery.trim() !== '' || summaries.length > 0;
+  const hasLongTimeBand = state.filter.timeBand === "critical" || state.filter.timeBand === "approachingCritical";
   const modesUnrestricted = modeCount === 0 || modeCount === modeOptions.length;
-  const extraFilterCount = summaries.filter(
-    ({ id }) =>
-      id === "due" ||
-      id === "reminders" ||
-      id === "approaching" ||
-      id === "urgency",
-  ).length;
   const modeTriggerLabel = modesUnrestricted
     ? t("plannerText.allModes")
     : modeCount === 1
@@ -277,7 +270,7 @@ export function InlineFilterPanel({
       setIsModeMenuOpen(false);
       event.preventDefault();
       if (event.shiftKey) {
-        requestAnimationFrame(() => closeButtonRef.current?.focus());
+        requestAnimationFrame(() => (compact ? closeButtonRef : triggerRef).current?.focus());
         return;
       }
       focusTimeLeftControl();
@@ -299,7 +292,6 @@ export function InlineFilterPanel({
   React.useEffect(() => {
     if (!isOpen) {
       setIsModeMenuOpen(false);
-      setIsExtraFiltersOpen(false);
     }
   }, [isOpen]);
   return (
@@ -312,7 +304,7 @@ export function InlineFilterPanel({
         data-compact={compact || undefined}
         onKeyDown={(event) => stopEscape(event, closeAndRestoreFocus)}
       >
-        <header className={styles.header}>
+        {compact && <header className={styles.header}>
           <div className={styles.headerCopy}>
             <h2>{t("toolbar.filter")}</h2>
             <p>{t("filter.appliesInstantly")}</p>
@@ -326,8 +318,8 @@ export function InlineFilterPanel({
           >
             ×
           </button>
-        </header>
-        <div className={styles.quickControls}>
+        </header>}
+        <div className={styles.quickControls} data-long-time-band={hasLongTimeBand || undefined}>
           <div className={`${styles.control} ${styles.modeControl}`}>
             <span>{t("plannerText.modes")}</span>
             <div onKeyDown={(event) => {
@@ -387,6 +379,30 @@ export function InlineFilterPanel({
               options={timeBandOptions}
             />
           </div>
+          <div className={`${styles.control} ${styles.remindersControl}`}>
+            <span>{t("filter.reminders")}</span>
+            <ThemedSelect
+              ariaLabel={t("filter.reminders")}
+              value={state.filter.hasReminders ?? "any"}
+              className={styles.remindersSelect}
+              menuClassName={styles.remindersMenu}
+              leadingIcon={<ReminderGlyph className={styles.reminderIcon} />}
+              showSelectedCheck
+              useSvgChevron
+              viewportPositioned
+              disabled={!isOpen}
+              onValueChange={(value) =>
+                setFilter({ hasReminders: value as "any" | "yes" | "no" })
+              }
+              options={[
+                { value: "any", label: t("filter.anyReminders") },
+                { value: "yes", label: t("filter.hasReminders") },
+                { value: "no", label: t("filter.noReminders") },
+              ]}
+            />
+          </div>
+        </div>
+        <div className={styles.filterBody}>
           <div className={styles.checkRow}>
             <div className={styles.checkControl}>
               <Checkbox
@@ -397,56 +413,16 @@ export function InlineFilterPanel({
                 label={t("plannerText.runningTimers")}
               />
             </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          className={styles.extraDisclosure}
-          aria-expanded={isExtraFiltersOpen}
-          aria-controls="timetag-extra-filters"
-          onClick={() => setIsExtraFiltersOpen((open) => !open)}
-        >
-          <span>{t(isExtraFiltersOpen ? "filter.hideExtraFilters" : "filter.showExtraFilters")}</span>
-          {!isExtraFiltersOpen && extraFilterCount > 0 && <span className={styles.count}>{extraFilterCount}</span>}
-          <ChevronDownIcon className={isExtraFiltersOpen ? styles.modeChevronOpen : undefined} size="sm" aria-hidden />
-        </button>
-        {isExtraFiltersOpen && (
-          <div id="timetag-extra-filters" className={styles.extraControls}>
-            <div className={styles.extraPrimaryRow}>
-              <div className={`${styles.control} ${styles.remindersControl}`}>
-                <span>{t("filter.reminders")}</span>
-                <ThemedSelect
-                  ariaLabel={t("filter.reminders")}
-                  value={state.filter.hasReminders ?? "any"}
-                  className={styles.remindersSelect}
-                  menuClassName={styles.remindersMenu}
-                  leadingIcon={<ReminderGlyph className={styles.reminderIcon} />}
-                  showSelectedCheck
-                  useSvgChevron
-                  viewportPositioned
-                  disabled={!isExtraFiltersOpen}
-                  onValueChange={(value) =>
-                    setFilter({ hasReminders: value as "any" | "yes" | "no" })
-                  }
-                  options={[
-                    { value: "any", label: t("filter.anyReminders") },
-                    { value: "yes", label: t("filter.hasReminders") },
-                    { value: "no", label: t("filter.noReminders") },
-                  ]}
-                />
-              </div>
-              <div className={styles.checkControl}>
-                <Checkbox
-                  checked={Boolean(state.filter.hasDueDate)}
-                  onChange={() =>
-                    setFilter({ hasDueDate: !state.filter.hasDueDate })
-                  }
-                  label={t("plannerText.hasDueDate")}
-                />
-              </div>
+            <div className={styles.checkControl}>
+              <Checkbox
+                checked={Boolean(state.filter.hasDueDate)}
+                onChange={() =>
+                  setFilter({ hasDueDate: !state.filter.hasDueDate })
+                }
+                label={t("plannerText.hasDueDate")}
+              />
             </div>
-            <div className={styles.forecastRow}>
+            <div className={styles.forecastControl}>
               <div className={styles.checkControl}>
                 <Checkbox
                   checked={state.filter.approachingRed.enabled}
@@ -463,10 +439,11 @@ export function InlineFilterPanel({
               </div>
               {state.filter.approachingRed.enabled && (
                 <div className={`${styles.windowControl} ${styles.forecastWindow}`}>
-                  <span>{t("plannerText.forecastWindow")}</span>
                   <ThemedSelect
                     ariaLabel={t("plannerText.forecastWindow")}
                     value={String(state.filter.approachingRed.windowMinutes)}
+                    useSvgChevron
+                    viewportPositioned
                     onValueChange={(value) =>
                       setFilter({
                         approachingRed: {
@@ -484,31 +461,31 @@ export function InlineFilterPanel({
               )}
             </div>
           </div>
-        )}
-        <footer className={styles.footer}>
-          {isOpen && (compact || hasRestrictions) && <span role="status">{t(compact ? "mobileDock.results" : "filter.matchingTasks", { matching: filteredTasks.length, total: resultTotal })}</span>}
-          <div className={styles.footerActions}>
-            <button
-              type="button"
-              onClick={() => {
-                clearFilters();
-                requestAnimationFrame(() => showTasksButtonRef.current?.focus({ preventScroll: true }));
-              }}
-              className={styles.resetButton}
-              disabled={summaries.length === 0}
-            >
-              {t("filter.reset")}
-            </button>
-            <button
-              ref={showTasksButtonRef}
-              type="button"
-              onClick={onShowTasks}
-              className={styles.showTasksButton}
-            >
-              {t(compact ? "mobileDock.showTasks" : "filter.showTasks", { count: filteredTasks.length })}
-            </button>
-          </div>
-        </footer>
+          <footer className={styles.footer}>
+            {isOpen && (compact || hasRestrictions) && <span className={styles.resultStatus} role="status">{t(compact ? "mobileDock.results" : "filter.matchingTasks", { matching: filteredTasks.length, total: resultTotal })}</span>}
+            <div className={styles.footerActions}>
+              <button
+                type="button"
+                onClick={() => {
+                  clearFilters();
+                  requestAnimationFrame(() => showTasksButtonRef.current?.focus({ preventScroll: true }));
+                }}
+                className={styles.resetButton}
+                disabled={summaries.length === 0}
+              >
+                {t("filter.reset")}
+              </button>
+              <button
+                ref={showTasksButtonRef}
+                type="button"
+                onClick={onShowTasks}
+                className={styles.showTasksButton}
+              >
+                {t(compact ? "mobileDock.showTasks" : "filter.showTasks", { count: filteredTasks.length })}
+              </button>
+            </div>
+          </footer>
+        </div>
       </section>
       {!isOpen && summaries.length > 0 && (
         <div

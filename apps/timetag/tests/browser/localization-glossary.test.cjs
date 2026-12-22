@@ -94,7 +94,6 @@ test('approved mode, quick-choice, list, and account language is rendered in Eng
     const accountLauncher = page.getByRole('button', { name: 'Open profile', exact: true });
     await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await accountLauncher.elementHandle());
     await accountLauncher.click();
-    await page.getByRole('menuitem', { name: 'Sign in', exact: true }).click();
     const account = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
     await account.waitFor();
     await assert.doesNotReject(account.getByRole('tab', { name: 'Sign in', exact: true }).waitFor());
@@ -120,7 +119,6 @@ test('approved mode, quick-choice, list, and account language is rendered in Eng
 
     const russianAccountLauncher = page.getByRole('button', { name: 'Открыть профиль', exact: true });
     await russianAccountLauncher.click();
-    await page.getByRole('menuitem', { name: 'Войти', exact: true }).click();
     const russianAccount = page.getByRole('dialog', { name: 'Аккаунт TimeTag', exact: true });
     await russianAccount.waitFor();
     await assert.doesNotReject(russianAccount.getByRole('tab', { name: 'Вход', exact: true }).waitFor());
