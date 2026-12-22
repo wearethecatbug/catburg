@@ -174,7 +174,6 @@ export function TaskListWidget() {
     timerPresetSettings,
     density,
     animations,
-    nightShiftLampOn,
     theme,
     selectAppearance,
     selectDefaultDuration,
@@ -184,7 +183,6 @@ export function TaskListWidget() {
     selectTimerPresetSettings,
     selectDensity,
     selectAnimations,
-    selectNightShiftLamp,
   } = useThemePreference();
   const flushPendingReminderFiringReceipts = useCallback(() => {
     if (persistence.kind !== 'ready') return;
@@ -933,7 +931,6 @@ export function TaskListWidget() {
         timerRuntime={state.timerRuntime}
         density={density}
         animations={animations}
-        nightShiftLampOn={nightShiftLampOn}
         notificationPreferences={notificationPreferences}
         theme={theme}
         onAppearanceChange={selectAppearance}
@@ -945,7 +942,6 @@ export function TaskListWidget() {
         onTimerRuntimeChange={setTimerRuntime}
         onDensityChange={selectDensity}
         onAnimationsChange={selectAnimations}
-        onNightShiftLampChange={selectNightShiftLamp}
         onNotificationPreferencesChange={updateNotificationPreferences}
         onSettingsVisibilityChange={handleSettingsVisibilityChange}
         primaryNavigation={<nav className={`${styles.sectionNavigation} timetag-navigation-shell`} aria-label={sectionCopy.navigationLabel}>

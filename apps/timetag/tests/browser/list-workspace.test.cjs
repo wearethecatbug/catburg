@@ -144,6 +144,7 @@ test('full-row workspace creation selects the new workspace and composer Options
     await page.getByRole('button', { name: 'Create', exact: true }).click();
     const tab = page.getByRole('tab', { name: 'Studio', exact: true });
     assert.equal(await tab.getAttribute('aria-selected'), 'true', 'new workspace is selected through its complete row');
+    await page.waitForFunction((element) => document.activeElement === element, await tab.elementHandle());
     assert.equal(await tab.evaluate((element) => document.activeElement === element), true, 'Create moves focus to the new workspace tab');
     assert.deepEqual(await tablist.getByRole('tab').allTextContents(), ['All', 'Work', 'Home', 'Studio'], 'creating a workspace retains the default workspace tabs');
 
@@ -316,13 +317,26 @@ test('filter applies immediately, exposes count and close separately, while sear
     const filters = page.getByRole('dialog', { name: 'Filter', exact: true });
     await filters.waitFor();
     const mode = filters.getByRole('button', { name: /^Modes:/ });
+    const timeLeft = filters.getByRole('combobox', { name: 'Time left', exact: true });
+    const reminders = filters.getByRole('combobox', { name: 'Reminders', exact: true });
+    const [modeBox, timeLeftBox, remindersBox] = await Promise.all([mode.boundingBox(), timeLeft.boundingBox(), reminders.boundingBox()]);
+    assert.ok(modeBox && timeLeftBox && remindersBox, 'the compact filter fields are measurable');
+    assert.ok(Math.abs(modeBox.y - timeLeftBox.y) <= 2 && remindersBox.y >= modeBox.y + modeBox.height,
+      'compact filters keep Modes and Time left in their first row and place Reminders beneath them');
+    assert.ok(modeBox.x < timeLeftBox.x && remindersBox.width >= modeBox.width + timeLeftBox.width - 4,
+      'compact Reminders spans the filter width below the two first-row fields');
+    const compactChecks = filters.getByRole('checkbox');
+    assert.equal(await compactChecks.count(), 3, 'compact filters retain their three stacked checks');
+    const compactCheckBoxes = await Promise.all((await compactChecks.all()).map((check) => check.boundingBox()));
+    assert.ok(compactCheckBoxes.every(Boolean) && compactCheckBoxes[0].y >= remindersBox.y + remindersBox.height
+      && compactCheckBoxes.slice(1).every((box, index) => box.y > compactCheckBoxes[index].y),
+    'compact filters stack their checks below the full-width Reminders field');
     await mode.click();
     const modeMenu = page.getByRole('menu');
     const timerMode = modeMenu.getByRole('menuitemcheckbox', { name: 'Timer', exact: true });
     await timerMode.click();
     const showResults = filters.getByRole('button', { name: 'Show 1 task', exact: true });
     await assert.doesNotReject(showResults.waitFor(), 'filter count reflects the single matching task');
-    const timeLeftBox = await filters.getByRole('combobox', { name: 'Time left', exact: true }).boundingBox();
     const showResultsBox = await showResults.boundingBox();
     const viewport = page.viewportSize();
     assert.ok(timeLeftBox && showResultsBox && viewport, 'filter fields and the result action remain measurable on a narrow viewport');
@@ -333,7 +347,6 @@ test('filter applies immediately, exposes count and close separately, while sear
     await timerMode.focus();
     await page.keyboard.press('Tab');
     await modeMenu.waitFor({ state: 'hidden' });
-    const timeLeft = filters.getByRole('combobox', { name: 'Time left', exact: true });
     await page.waitForFunction((element) => document.activeElement === element, await timeLeft.elementHandle());
     assert.equal(await timeLeft.evaluate((element) => document.activeElement === element), true, 'forward Tab from a Modes menu item closes the portal menu and reaches Time left');
 
@@ -477,7 +490,9 @@ test('Modes keeps its labelled full-width menu, glyphs, and forward Tab path acr
   for (const width of [1136, 672, 390, 320]) {
     await withPage(async page => {
       await page.getByRole('button', { name: 'Filter', exact: true }).click();
-      const filters = page.getByRole('region', { name: 'Task filters', exact: true });
+      const filters = width <= 640
+        ? page.getByRole('dialog', { name: 'Filter', exact: true })
+        : page.getByRole('region', { name: 'Task filters', exact: true });
       const mode = filters.getByRole('button', { name: /^Modes:/ });
       await assertVisibleSvg(mode, `Modes chevron at ${width}px`);
       await mode.click();
@@ -512,6 +527,23 @@ test('Modes keeps its labelled full-width menu, glyphs, and forward Tab path acr
         await page.keyboard.press('Escape');
         await menu.waitFor({ state: 'hidden' });
         assert.equal(await mode.evaluate((element) => document.activeElement === element), true, 'Escape retains the established Mode-menu focus restoration');
+        await mode.click();
+        await menu.waitFor({ state: 'visible' });
+        await timer.focus();
+        await page.keyboard.press('Shift+Tab');
+        await menu.waitFor({ state: 'hidden' });
+        const closeFilters = filters.getByRole('button', { name: 'Close filters', exact: true });
+        await page.waitForFunction((element) => document.activeElement === element, await closeFilters.elementHandle());
+        assert.equal(await closeFilters.evaluate((element) => document.activeElement === element), true, 'reverse Tab from a compact Modes item restores the Close filters control');
+      }
+
+      if (width === 1136) {
+        await timer.focus();
+        await page.keyboard.press('Shift+Tab');
+        await menu.waitFor({ state: 'hidden' });
+        const filterTrigger = page.getByRole('button', { name: 'Filter', exact: true });
+        await page.waitForFunction((element) => document.activeElement === element, await filterTrigger.elementHandle());
+        assert.equal(await filterTrigger.evaluate((element) => document.activeElement === element), true, 'reverse Tab from a desktop Modes item restores the Filter trigger');
       }
 
       if (width === 672) {
@@ -523,12 +555,43 @@ test('Modes keeps its labelled full-width menu, glyphs, and forward Tab path acr
   }
 });
 
-test('time and reminder filters expose grouped, icon-backed choices without a separate urgency row and Reset clears real selections', async () => {
+test('desktop filters keep all fields, conditional low-time intervals, and a concise footer visible', async () => {
   await withPage(async page => {
     await addTask(page, 'Filter restoration task');
     await page.getByRole('button', { name: 'Filter', exact: true }).click();
     const filters = page.getByRole('region', { name: 'Task filters', exact: true });
+    const modes = filters.getByRole('button', { name: /^Modes:/ });
     const timeLeft = filters.getByRole('combobox', { name: 'Time left', exact: true });
+    const reminders = filters.getByRole('combobox', { name: 'Reminders', exact: true });
+    const [modesBox, timeLeftBox, remindersBox] = await Promise.all([modes.boundingBox(), timeLeft.boundingBox(), reminders.boundingBox()]);
+    assert.ok(modesBox && timeLeftBox && remindersBox, 'all three desktop filter fields are measurable');
+    assert.ok(Math.abs(modesBox.y - timeLeftBox.y) <= 2 && Math.abs(timeLeftBox.y - remindersBox.y) <= 2,
+      'desktop filters keep Modes, Time left, and Reminders in one row');
+    assert.ok(Math.abs(modesBox.width - timeLeftBox.width) <= 2 && Math.abs(timeLeftBox.width - remindersBox.width) <= 2,
+      'desktop filters give their three fields equal widths');
+    const checks = filters.getByRole('checkbox');
+    assert.equal(await checks.count(), 3, 'desktop filters render exactly three checks immediately below their fields');
+    const checkBoxes = await Promise.all((await checks.all()).map((check) => check.boundingBox()));
+    assert.ok(checkBoxes.every(Boolean) && checkBoxes.every((box) => box.y >= modesBox.y + modesBox.height),
+      'the desktop checks remain below the field row');
+    assert.equal(await filters.getByRole('button', { name: 'Show extra filters', exact: true }).count(), 0, 'desktop filters have no extra-filter disclosure');
+    assert.equal(await filters.getByRole('heading').count(), 0, 'desktop filters do not repeat a filter title');
+    assert.equal(await filters.getByRole('button', { name: 'Close filters', exact: true }).count(), 0, 'desktop filters do not repeat the compact close control');
+
+    const lowTime = filters.getByRole('checkbox', { name: 'Running low on time or expired', exact: true });
+    assert.equal(await filters.getByRole('combobox', { name: 'How far ahead to look', exact: true }).count(), 0, 'the low-time interval is absent until its check is selected');
+    await lowTime.check();
+    const ahead = filters.getByRole('combobox', { name: 'How far ahead to look', exact: true });
+    await ahead.click();
+    const intervalChoices = page.getByRole('listbox', { name: 'How far ahead to look', exact: true });
+    await intervalChoices.waitFor({ state: 'visible' });
+    const intervalDigits = (await intervalChoices.getByRole('option').allTextContents()).map((text) => text.replace(/\D/g, ''));
+    assert.deepEqual(intervalDigits, ['5', '10', '30'], 'only 5, 10, and 30 minute low-time intervals are available');
+    await page.keyboard.press('Escape');
+    await intervalChoices.waitFor({ state: 'hidden' });
+    await lowTime.uncheck();
+    assert.equal(await ahead.count(), 0, 'clearing the low-time check removes its interval control');
+
     await assertVisibleSvg(timeLeft, 'Time-left clock trigger');
     await timeLeft.click();
     const timeChoices = page.getByRole('listbox', { name: 'Time left', exact: true });
@@ -543,17 +606,28 @@ test('time and reminder filters expose grouped, icon-backed choices without a se
     await assertVisibleSvg(selectedTime, 'Selected time-left check');
     await page.keyboard.press('Escape');
 
-    await filters.getByRole('button', { name: 'Show extra filters', exact: true }).click();
-    const reminders = filters.getByRole('combobox', { name: 'Reminders', exact: true });
     await assertVisibleSvg(reminders, 'Reminders bell trigger');
     assert.equal(await filters.getByText('Urgency levels', { exact: true }).count(), 0, 'extra filters no longer render a duplicate standalone Urgency levels row');
     await reminders.click();
     const reminderChoices = page.getByRole('listbox', { name: 'Reminders', exact: true });
     await reminderChoices.getByRole('option', { name: 'No reminders', exact: true }).click();
     assert.equal(await filters.getByRole('button', { name: 'Reset filters', exact: true }).isEnabled(), true, 'selecting real time and reminder filters enables Reset');
+    const reset = filters.getByRole('button', { name: 'Reset filters', exact: true });
+    const showTasks = filters.getByRole('button', { name: /^Show tasks · \d+$/, exact: true });
+    const [resetBox, showTasksBox] = await Promise.all([reset.boundingBox(), showTasks.boundingBox()]);
+    assert.ok(resetBox && showTasksBox && resetBox.x < showTasksBox.x, 'the desktop footer orders Reset filters before Show tasks and its count');
+    assert.ok(Math.abs((showTasksBox.y + showTasksBox.height / 2) - (checkBoxes[0].y + checkBoxes[0].height / 2)) <= 3,
+      'the desktop footer action stays aligned to the filter checks');
     await filters.getByRole('button', { name: 'Reset filters', exact: true }).click();
     assert.equal(await page.getByText(/^Found \d+ of \d+$/, { exact: false }).count(), 0, 'Reset removes the redundant unfiltered result count');
     assert.match(await timeLeft.innerText(), /^Any$/, 'Reset restores the short Time-left choice beneath its field caption');
     assert.match(await reminders.innerText(), /Any reminders/, 'Reset restores the Reminder choice');
+    await showTasks.click();
+    await filters.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await filters.waitFor({ state: 'hidden' });
+    await page.waitForFunction((element) => document.activeElement === element, await page.getByRole('button', { name: 'Filter', exact: true }).elementHandle());
+    assert.equal(await page.getByRole('button', { name: 'Filter', exact: true }).evaluate((element) => document.activeElement === element), true, 'Escape restores the desktop Filter trigger after closing filters');
   }, { width: 1136, height: 820 });
 });

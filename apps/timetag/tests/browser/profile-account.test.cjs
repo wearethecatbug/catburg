@@ -225,11 +225,9 @@ async function openAccountModal(page) {
   await assert.doesNotReject(launcher.waitFor());
   await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
   await launcher.click();
-  const menu = page.getByRole('menu', { name: 'Account', exact: true });
-  await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
-  await menu.getByRole('menuitem', { name: /Sign in/ }).click();
   const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+  assert.equal(await page.getByRole('menu', { name: 'Account', exact: true }).count(), 0, 'desktop guest activation opens the account dialog without a guest menu');
   return { dialog, launcher };
 }
 
@@ -254,7 +252,7 @@ async function openReadyProfileFromHeader(page) {
   return dialog;
 }
 
-test('header account card keeps its hover bridge, keyboard escape, and signed-out dialog handoff', async () => {
+test('desktop guest profile activation opens the account dialog directly with focus return and keyboard registration', async () => {
   await withPage(async ({ page }) => {
     await page.route('**/api/account/current', (route) => route.fulfill({
       status: 200,
@@ -265,39 +263,124 @@ test('header account card keeps its hover bridge, keyboard escape, and signed-ou
     await waitForHeaderHydration(page);
 
     const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
-    const menu = page.getByRole('menu', { name: 'Account', exact: true });
     await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
     await launcher.hover();
-    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
-    assert.equal(await menu.getByText('Your account', { exact: true }).count(), 0, 'the compact menu omits its redundant account heading');
-    assert.equal(await menu.getByText('Not signed in', { exact: true }).count(), 0, 'the compact menu omits the redundant signed-out description');
-    await assert.doesNotReject(menu.getByRole('menuitem', { name: /Sign in/ }).waitFor());
-    await assert.doesNotReject(menu.getByRole('menuitem', { name: /Sign up/ }).waitFor());
-
-    const menuBox = await menu.boundingBox();
-    assert.ok(menuBox, 'the portalled account card has a measurable hover target');
-    await page.mouse.move(menuBox.x + (menuBox.width / 2), menuBox.y + Math.min(12, menuBox.height / 2));
-    await page.waitForTimeout(220);
-    assert.equal(await menu.isVisible(), true, 'crossing from avatar to its portalled card keeps the hover menu open');
-
-    await page.mouse.click(2, 300);
-    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
-    await launcher.hover();
-    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
-    await page.keyboard.press('Escape');
-    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
-    assert.equal(await launcher.evaluate((element) => document.activeElement === element), true, 'Escape returns focus to the account launcher');
-
-    await launcher.press('ArrowDown');
-    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
-    assert.equal(await menu.getByRole('menuitem', { name: /Sign in/ }).evaluate((element) => document.activeElement === element), true, 'ArrowDown moves keyboard focus to the first account action');
-
-    await menu.getByRole('menuitem', { name: /Sign up/ }).click();
+    assert.equal(await page.getByRole('menu', { name: 'Account', exact: true }).count(), 0, 'passive desktop hover never opens a guest menu or dialog');
+    await launcher.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
     await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
-    assert.equal(await dialog.getByRole('tab', { name: 'Sign up', exact: true }).getAttribute('aria-selected'), 'true', 'Sign up opens the existing account dialog in registration mode');
+    const email = dialog.getByLabel('Email', { exact: true });
+    assert.equal(await email.evaluate((element) => document.activeElement === element), true, 'explicit keyboard activation focuses the email field');
+    assert.equal(await dialog.getByRole('tab', { name: 'Sign in', exact: true }).getAttribute('aria-selected'), 'true', 'direct desktop activation starts in sign in');
+    await dialog.getByRole('tab', { name: 'Sign in', exact: true }).focus();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await dialog.getByRole('tab', { name: 'Sign up', exact: true }).getAttribute('aria-selected'), 'true', 'the selected sign-in tab reaches registration by keyboard arrow');
+    await assert.doesNotReject(dialog.getByLabel('Name', { exact: true }).waitFor());
+    await page.keyboard.press('Escape');
+    await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
+    const launcherHandle = await launcher.elementHandle();
+    assert.ok(launcherHandle, 'the direct guest launcher has a stable focus target after Escape');
+    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, launcherHandle, { timeout: 1_000 }), 'Escape returns focus to the direct guest launcher');
+    await launcher.press('Space');
+    await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
     await dialog.getByRole('button', { name: 'Close account dialog', exact: true }).click();
-    assert.equal(await launcher.evaluate((element) => document.activeElement === element), true, 'closing the account dialog returns focus to the compact-card launcher');
+    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, launcherHandle, { timeout: 1_000 }), 'closing the account dialog returns focus to the direct guest launcher');
+  });
+});
+
+test('compact guest Account retains full-width signed-out and preferences rows through the language Back path', async () => {
+  await withPage(async ({ page }) => {
+    await page.route('**/api/account/current', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ account: null }),
+    }));
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
+    for (const width of [320, 420, 480]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
+      await launcher.click();
+      const menu = page.getByRole('menu', { name: 'Account', exact: true });
+      await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+      const contentWidth = await menu.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return element.clientWidth - Number.parseFloat(style.paddingInlineStart) - Number.parseFloat(style.paddingInlineEnd);
+      });
+      const rows = ['Sign in', 'Sign up', 'Settings', 'Sounds'].map((name) => menu.getByRole('menuitem', { name, exact: true }));
+      const language = menu.getByRole('menuitem', { name: /Language.*English/, exact: true });
+      const boxes = [];
+      for (const row of [...rows, language]) {
+        await assert.doesNotReject(row.waitFor({ state: 'visible' }));
+        boxes.push(await row.boundingBox());
+      }
+      assert.equal(boxes.every((box) => box && box.height >= 44 && Math.abs(box.width - contentWidth) <= 2), true, `guest rows fill the available compact content width at ${width}px`);
+      assert.equal(boxes.every((box, index) => index === 0 || box.y > boxes[index - 1].y), true, `guest rows remain visually ordered at ${width}px`);
+      const icons = await Promise.all([...rows, language].map((row) => row.locator('svg').first().evaluate((icon) => icon.outerHTML)));
+      assert.equal(new Set(icons).size, 5, `guest rows retain distinct visible icons at ${width}px`);
+      assert.equal(boxes[2].y > boxes[1].y + boxes[1].height, true, `a positive visual gap separates compact guest actions at ${width}px`);
+      assert.equal(await menu.evaluate((element, boundary) => {
+        const hasVisibleColor = (color) => color !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(color);
+        return [...element.querySelectorAll('*')].some((child) => {
+          const rect = child.getBoundingClientRect();
+          const style = getComputedStyle(child);
+          const topBorder = Number.parseFloat(style.borderTopWidth) > 0 && hasVisibleColor(style.borderTopColor) && rect.top >= boundary.signUpBottom && rect.top <= boundary.settingsTop;
+          const bottomBorder = Number.parseFloat(style.borderBottomWidth) > 0 && hasVisibleColor(style.borderBottomColor) && rect.bottom >= boundary.signUpBottom && rect.bottom <= boundary.settingsTop;
+          return topBorder || bottomBorder;
+        });
+      }, { signUpBottom: boxes[1].y + boxes[1].height, settingsTop: boxes[2].y }), true, `a rendered horizontal border separates compact guest actions at ${width}px`);
+      await language.click();
+      await assert.doesNotReject(menu.getByRole('menuitemradio', { name: 'English', exact: true }).waitFor());
+      await assert.doesNotReject(menu.getByRole('menuitemradio', { name: 'Русский', exact: true }).waitFor());
+      const back = menu.getByRole('menuitem', { name: 'Back', exact: true });
+      await back.click();
+      const returnedLanguage = menu.getByRole('menuitem', { name: /Language.*English/, exact: true });
+      await assert.doesNotReject(returnedLanguage.waitFor({ state: 'visible' }));
+      const returnedLanguageHandle = await returnedLanguage.elementHandle();
+      assert.ok(returnedLanguageHandle, 'Language has a fresh focus target after returning from its submenu');
+      await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, returnedLanguageHandle, { timeout: 1_000 }), 'Back returns focus to Language');
+      await page.keyboard.press('Escape');
+    }
+    await launcher.click();
+    const signUp = page.getByRole('menu', { name: 'Account', exact: true }).getByRole('menuitem', { name: 'Sign up', exact: true });
+    await signUp.focus();
+    const launcherHandle = await launcher.elementHandle();
+    assert.ok(launcherHandle, 'the guest launcher has a stable focus target before the desktop breakpoint');
+    await page.setViewportSize({ width: 481, height: 800 });
+    await assert.doesNotReject(page.getByRole('menu', { name: 'Account', exact: true }).waitFor({ state: 'hidden' }));
+    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, launcherHandle, { timeout: 1_000 }), 'crossing to desktop returns focus to the guest launcher');
+    assert.equal(await page.getByRole('dialog', { name: 'TimeTag account', exact: true }).count(), 0, 'resizing a compact guest menu never opens the dialog');
+  });
+});
+
+test('session transitions clear stale Account surfaces without passive guest dialog reopening', async () => {
+  const ready = { id: 'transition-ready', name: 'Fresh ready account', email: 'ready@example.test', emailVerified: true };
+  await withPage(async ({ page }) => {
+    let response = { account: ready };
+    await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(response) }));
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const readyLauncher = page.getByRole('button', { name: 'Profile', exact: true });
+    await readyLauncher.click();
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    response = { account: null };
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const guestLauncher = page.getByRole('button', { name: 'Open profile', exact: true });
+    await assert.doesNotReject(guestLauncher.waitFor());
+    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
+    await guestLauncher.hover();
+    assert.equal(await page.getByRole('dialog', { name: 'TimeTag account', exact: true }).count(), 0, 'a passive guest hover after ready-to-guest never opens the credential dialog');
+
+    await guestLauncher.click();
+    const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
+    await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+    await dialog.getByLabel('Email', { exact: true }).fill('stale@example.test');
+    response = { account: ready };
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
+    await assert.doesNotReject(page.getByRole('button', { name: 'Profile', exact: true }).waitFor());
+    assert.equal(await page.getByLabel('Email', { exact: true }).count(), 0, 'guest credentials do not survive a fresh ready session');
   });
 });
 
@@ -312,8 +395,11 @@ test('compact unavailable Account retries one current read at a time and returns
         : { status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'auth-unavailable' }) });
     });
 
+    await page.setViewportSize({ width: 420, height: 800 });
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
+    await waitForHeaderHydration(page);
+    await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
     await launcher.press('ArrowDown');
     const menu = page.getByRole('menu', { name: 'Account', exact: true });
     const retry = menu.getByRole('menuitem', { name: 'Try again', exact: true });
@@ -376,6 +462,33 @@ test('ready account card exposes profile details and opens Settings only through
     await assert.doesNotReject(settings.locator('#timetag-settings-page-title').filter({ hasText: 'Profile' }).waitFor());
     await assert.doesNotReject(settings.getByText('Email verified', { exact: true }).waitFor());
   }, { accountFixture: fixture });
+});
+
+test('ready desktop Account retains its hover bridge, outside dismissal, and Escape focus return', async () => {
+  const account = { id: 'ready-hover', name: 'Hover person', email: 'hover@example.test', emailVerified: true };
+  await withPage(async ({ page }) => {
+    await page.route('**/api/account/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account }) }));
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForHeaderHydration(page);
+    const launcher = page.getByRole('button', { name: 'Profile', exact: true });
+    const menu = page.getByRole('menu', { name: 'Account', exact: true });
+    await launcher.hover();
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    const box = await menu.boundingBox();
+    assert.ok(box, 'the ready Account menu has a hover bridge target');
+    await page.mouse.move(box.x + (box.width / 2), box.y + Math.min(12, box.height / 2));
+    await page.waitForTimeout(220);
+    assert.equal(await menu.isVisible(), true, 'crossing from the ready launcher to its menu keeps it open');
+    await page.mouse.click(2, 300);
+    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
+    await launcher.hover();
+    await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+    await page.keyboard.press('Escape');
+    await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
+    const launcherHandle = await launcher.elementHandle();
+    assert.ok(launcherHandle, 'the ready launcher has a stable focus target after Escape');
+    await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, launcherHandle, { timeout: 1_000 }), 'Escape restores focus to the ready launcher');
+  });
 });
 
 test('compact account menu keeps localized account actions reachable from 320px through the language breakpoint', async () => {
@@ -847,6 +960,7 @@ test('keyboard Account opening refreshes a ready header session without exposing
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
     });
 
+    await page.setViewportSize({ width: 420, height: 800 });
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await waitForHeaderHydration(page);
     const launcher = page.getByRole('button', { name: 'Profile', exact: true });
@@ -915,6 +1029,7 @@ test('keyboard Account keeps the signed-out action usable while a fresh ready se
       });
     });
 
+    await page.setViewportSize({ width: 420, height: 800 });
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await waitForHeaderHydration(page);
     const launcher = page.getByRole('button', { name: 'Open profile', exact: true });

@@ -17,6 +17,24 @@
 .root :global(.timetag-menu-trigger:focus-visible),
 .root :global(.timetag-menu-trigger[aria-expanded='true']) { background: var(--tt-header-active); color: var(--tt-header-text); }
 .root :global(.timetag-menu-trigger:focus-visible) { outline: 2px solid currentColor; outline-offset: 2px; }
+
+:global(.timetag-shell[data-theme='classic-light']) .root :global(.timetag-menu-trigger) {
+  background: #edf5f0;
+  color: #15563e;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .root :global(.timetag-menu-trigger:focus-visible),
+:global(.timetag-shell[data-theme='classic-light']) .root :global(.timetag-menu-trigger[aria-expanded='true']) {
+  background: #d3eadd;
+  color: #124e37;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :global(.timetag-shell[data-theme='classic-light']) .root :global(.timetag-menu-trigger:hover) {
+    background: #d3eadd;
+    color: #124e37;
+  }
+}
 .root :global(.timetag-menu-trigger[aria-busy='true']) { opacity: .68; }
 .root :global(.timetag-menu-trigger > svg) { width: 1.0625rem; height: 1.0625rem; }
 .root :global(.timetag-menu-trigger > svg),
@@ -65,8 +83,12 @@
   .root :global(.timetag-menu-trigger) { margin-inline-start: 0; }
 }
 
-.authActions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; padding: .5rem; }
-.authActions :global(.timetag-menu-item) { display: flex; align-items: center; justify-content: center; min-height: 2.75rem; border: 1px solid var(--tt-line); border-radius: .5rem; text-align: center; }
+.guestCompactMenu { width: min(15.625rem, calc(100vw - 1rem)); min-width: min(15.625rem, calc(100vw - 1rem)); }
+.guestCompactMenu :global(.timetag-menu-item) { min-height: 2.75rem; }
+.guestCompactMenu .compactControls { gap: 0; padding-top: .3125rem; }
+.authActions { display: grid; gap: 0; padding: 0 0 .375rem; border-bottom: 1px solid var(--tt-line); }
+.guestCompactMenu .compactCopy span { margin-inline-start: auto; }
+.guestCompactMenu .compactCopy span::before { display: none; }
 .identity { display: flex; align-items: center; gap: .625rem; padding: .75rem; }
 .identity > span:last-child { min-width: 0; flex: 1; }
 .identity strong, .identity small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -102,11 +102,9 @@ async function openHeaderSignIn(page) {
   const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
   await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await launcher.elementHandle());
   await launcher.click();
-  const menu = page.getByRole('menu', { name: 'Account', exact: true });
-  await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
-  await menu.getByRole('menuitem', { name: /Sign in/ }).click();
   const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
   await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+  assert.equal(await page.getByRole('menu', { name: 'Account', exact: true }).count(), 0, 'desktop guest sign in opens the existing dialog directly');
   return dialog;
 }
 
@@ -178,10 +176,9 @@ test('Firebase recovery is keyboard reachable in the header account dialog and r
     const localLauncher = page.getByRole('button', { name: 'Open profile', exact: true });
     await page.waitForFunction((element) => element.getAttribute('aria-busy') !== 'true', await localLauncher.elementHandle());
     await localLauncher.click();
-    const localMenu = page.getByRole('menu', { name: 'Account', exact: true });
-    await localMenu.getByRole('menuitem', { name: /Sign in/ }).click();
     const localDialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
     await assert.doesNotReject(localDialog.waitFor());
+    assert.equal(await page.getByRole('menu', { name: 'Account', exact: true }).count(), 0, 'local desktop guest sign in does not retain the superseded Account menu');
     await assert.doesNotReject(localDialog.getByRole('tab', { name: 'Sign in', exact: true }).waitFor());
     assert.equal(await recoveryButton(localDialog).count(), 0, 'local account mode keeps Firebase recovery hidden in the account dialog');
   });

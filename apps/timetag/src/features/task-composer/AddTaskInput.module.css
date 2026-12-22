@@ -23,9 +23,9 @@
 .main :global(input),
 .main :global(button) { min-height: 35px; }
 
-.title { display: flex; flex: 1 1 12rem; min-width: 0; align-items: center; padding-inline-start: 0.625rem; }
+.title { display: flex; flex: 999 0 max-content; min-width: 0; max-width: 100%; width: auto; align-items: center; padding-inline-start: 0.625rem; }
 .titleIcon { display: grid; flex: 0 0 auto; color: var(--tt-muted); }
-.title input { min-width: 0; min-height: 2.75rem; font-size: 1rem; }
+.title input { flex: 1 1 14rem; width: 14rem; min-width: 0; min-height: 2.75rem; font-size: 1rem; }
 .workspaceDestination { flex: 0 0 auto; max-width: min(12rem, 45%); overflow: hidden; color: var(--tt-muted); font-size: 0.75rem; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The title belongs to the composer field; its visible focus ring stays on
@@ -33,18 +33,6 @@
 .composer .title input:focus {
   outline: 0;
   box-shadow: none;
-}
-
-@container timetag-composer (width > 600px) {
-  .main {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: 'title actions';
-  }
-
-  .title { grid-area: title; }
-  .titleHint { grid-column: 1; grid-row: 2; width: fit-content; }
-  .actions { grid-area: actions; justify-self: end; }
 }
 
 .titleHint {
@@ -63,6 +51,11 @@
   font-size: 0.75rem;
   line-height: 1.35;
   overflow-wrap: anywhere;
+}
+
+.hasTitleHint .titleHint {
+  flex-basis: 100%;
+  order: 2;
 }
 
 .titleHint::before,
@@ -99,14 +92,37 @@
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 0.5rem;
 }
 
-.actions { flex: 0 1 auto; flex-wrap: wrap; }
-.settings { flex-wrap: wrap; }
+.actions { flex: 1 1 max-content; flex-wrap: wrap; gap: 8px; }
+.compactActions {
+  flex: 2 1 max-content;
+  min-width: 0;
+  gap: 0;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--tt-soft) 56%, var(--tt-surface));
+}
+.settings { flex: 1 1 max-content; flex-wrap: nowrap; min-width: 0; gap: 0; }
 .reminderMode .actions { flex: 1 1 100%; }
 .reminderMode .main { display: none; }
 .duration, .modeControl, .modeValue { min-width: 0; }
+.modeControl { flex: 1 0 max-content; }
+.modeValue, .options { position: relative; }
+.modeValue { flex: 1 1 auto; }
+.options { flex: 0 0 auto; margin-left: 0; }
+.modeValue::before,
+.options::before {
+  position: absolute;
+  z-index: 1;
+  top: 12px;
+  left: 0;
+  width: 1px;
+  height: 20px;
+  transform: none;
+  background: color-mix(in srgb, var(--tt-muted) 24%, transparent);
+  content: '';
+  pointer-events: none;
+}
 .modeGlyph { width: 18px; height: 18px; flex: 0 0 auto; }
 .controlLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -114,7 +130,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  min-height: 35px;
+  min-height: 44px;
   padding: 0.375rem 0.75rem;
   border: 1px solid var(--tt-button-accent);
   border-radius: 0.5rem;
@@ -127,24 +143,62 @@
 
 .addButton:hover { background: var(--tt-button-accent-hover); }
 
+:global(.timetag-shell[data-theme='classic-light']) .addButton {
+  border-color: #20684e;
+  background: #20684e;
+  color: #ffffff;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :global(.timetag-shell[data-theme='classic-light']) .addButton:hover { background: #18583f; }
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .addButton:not(:disabled):active { background: #104730; }
+
 .options :global(.timetag-composer-options-trigger) {
-  border-color: var(--tt-line);
+  display: inline-flex;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  padding-inline: 0.75rem;
+  border-color: transparent;
   color: var(--tt-text) !important;
-  background: var(--tt-surface) !important;
+  background: transparent !important;
   box-shadow: none;
 }
 
-.options :global(.timetag-composer-options-trigger:hover) {
-  background: color-mix(in srgb, var(--tt-text) 6%, var(--tt-surface)) !important;
+.compactActions :global(button) {
+  min-height: 2.75rem;
+  border-radius: 8px;
+}
+.compactActions :global(.timetag-menu-trigger),
+.compactActions .duration > :global(button) {
+  border-color: transparent;
+  background: transparent !important;
 }
 
-.options :global(.timetag-composer-options-trigger[aria-expanded='true']) {
+:global(.timetag-shell[data-theme='classic-light']) .compactActions {
+  background: #f1f5f2;
+}
+.options :global(.timetag-composer-options-trigger:hover),
+.compactActions :global(.timetag-menu-trigger:hover),
+.compactActions .duration > :global(button:hover) {
+  background: color-mix(in srgb, var(--tt-text) 6%, transparent) !important;
+}
+.options :global(.timetag-composer-options-trigger[aria-expanded='true']),
+.compactActions :global(.timetag-menu-trigger[aria-expanded='true']),
+.compactActions .duration > :global(button[aria-expanded='true']) {
   border-color: var(--tt-accent);
   color: var(--tt-accent) !important;
-  background: color-mix(in srgb, var(--tt-accent) 8%, var(--tt-surface)) !important;
+  background: color-mix(in srgb, var(--tt-accent) 8%, transparent) !important;
 }
-
-.options :global(.timetag-composer-options-trigger:focus-visible) { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
+.options :global(.timetag-composer-options-trigger:focus-visible),
+.compactActions :global(.timetag-menu-trigger:focus-visible),
+.compactActions .duration > :global(button:focus-visible) {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: 2px;
+}
 .presetCompactLabel { display: none; }
 
 .pomodoroConfig {
@@ -167,19 +221,6 @@
 .pomodoroConfig input { width: 100%; min-width: 0; min-height: 35px; padding: 0.5rem; border: 1px solid var(--tt-line); border-radius: 0.5rem; color: var(--tt-text); background: var(--tt-surface); font: inherit; font-size: 0.75rem; }
 .pomodoroConfig p { grid-column: 1 / -1; margin: 0; color: var(--tt-muted); font-size: 0.75rem; line-height: 1.4; }
 
-/* Keep the title on its own row before the controls could reduce its useful
-   editing width below the 200px composer contract. */
-@container timetag-composer (max-width: 960px) {
-  .main { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
-  .title { grid-column: 1 / -1; grid-row: 1; width: 100%; min-width: 12.5rem; }
-  .actions { display: flex; grid-column: 1 / -1; grid-row: 2; align-self: center; flex-wrap: wrap; }
-  .settings { display: flex; flex-wrap: wrap; }
-  .modeControl, .modeValue, .options, .add { grid-column: auto; grid-row: auto; }
-  .titleHint { grid-column: 1 / -1; grid-row: 2; }
-  .hasTitleHint .actions { grid-row: 3; }
-  .hasTitleHint::after { display: none; }
-}
-
 @container timetag-composer (max-width: 360px) {
   .title { padding-inline-start: 0; }
   .titleIcon { width: 0; flex-basis: 0; }
@@ -192,36 +233,8 @@
   .presetCompactLabel { display: inline; }
 }
 
-/* The title has its own row on compact composers.  Keep the mode, duration
-   and options control together; only the full submit action may wrap. */
-@container timetag-composer (max-width: 500px) {
-  .composer { padding: 0; }
-  .main { padding-inline: 0.25rem; }
-  .actions {
-    display: flex;
-    grid-column: 1 / -1;
-    grid-row: 2;
-    flex-wrap: wrap;
-    gap: 0.125rem;
-    width: 100%;
-    align-items: center;
-  }
-  .compactActions { display: flex; flex: 1 1 auto; min-width: 0; gap: 0.125rem; }
-  .settings { display: flex; flex: 1 1 auto; min-width: 0; gap: 0.125rem; }
-  .modeControl { flex: 0 0 auto; min-width: 0; }
-  .modeValue { flex: 1 1 0; min-width: 0; }
-  .options { flex: 0 0 2.75rem; }
-  .add { flex: 1 0 auto; }
-  .options :global(.timetag-composer-options-trigger) {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 2.75rem;
-    min-width: 2.75rem;
-    min-height: 2.75rem;
-    padding-inline: 0;
-  }
-  .options :global(.timetag-composer-options-trigger) span {
+@container timetag-composer (max-width: 850px) {
+  .options :global(.timetag-composer-options-trigger) > :global(span) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -229,8 +242,64 @@
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
   }
+
+  .options :global(.timetag-composer-options-trigger) {
+    width: 2.75rem;
+    padding-inline: 0;
+  }
+}
+
+.modeControl :global(#task-mode-btn),
+.main .modeValue :global(button),
+.addButton {
+  width: 100%;
+  max-width: none;
+  justify-content: center;
+}
+
+.add { flex: 1 0 max-content; }
+.main .addButton { min-width: 2.75rem; min-height: 2.75rem; }
+
+.main .modeValue :global(button) { min-height: 2.75rem; }
+
+@container timetag-composer (max-width: 360px) {
+  .add { max-width: none; }
+}
+
+@container timetag-composer (min-width: 438px) and (max-width: 850px) {
+  .options { container: row-option / inline-size; flex: 1 0 44px; max-width: 155px; }
+  .settings { flex-grow: 2; }
+  .compactActions { flex-grow: 3; }
+  .options :global(.timetag-composer-options-trigger) { width: 100%; padding-inline: 0; }
+}
+
+@container row-option (min-width: 80px) {
+  :global(html:lang(en)) .options :global(.timetag-composer-options-trigger) > :global(span) {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip: auto;
+  }
+}
+
+@container row-option (min-width: 108px) {
+  :global(html:lang(ru)) .options :global(.timetag-composer-options-trigger) > :global(span) {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip: auto;
+  }
+}
+
+@container timetag-composer (min-width: 501px) and (max-width: 850px) {
+  .addButton { font-size: 14px; }
+  .modeControl :global(#task-mode-btn), .main .modeValue :global(button) { gap: 5px; padding-inline: 8px; font-size: 13px; }
+}
+
+@container timetag-composer (max-width: 500px) {
   .main .addButton {
-    width: 100%;
     min-width: 2.75rem;
     min-height: 2.75rem;
     padding-inline: 0.375rem;
@@ -238,7 +307,7 @@
     justify-content: center;
     white-space: nowrap;
   }
-  .modeControl :global(#task-mode-btn), .duration > :global(button), .modeValue > :global(button) {
+  .modeControl :global(#task-mode-btn), .duration > :global(button), .main .modeValue :global(button) {
     width: 100%;
     min-width: 0;
     min-height: 2.75rem;
@@ -246,12 +315,8 @@
     align-items: center;
     justify-content: center;
   }
-  .modeControl :global(#task-mode-btn) {
-    width: auto;
-    gap: 0.125rem;
-    padding-inline: 0.375rem 0.1875rem;
-    font-size: 0.75rem;
-  }
+  .modeControl :global(#task-mode-btn) { gap: 2px; padding-inline: 4px; font-size: 12px; }
+  .main .modeValue :global(button) { padding-inline: 4px; gap: 3px; font-size: 12px; }
   .modeControl :global(#task-mode-btn) > :global(svg:last-child) { width: 0.875rem; height: 0.875rem; }
   .modeValue :global(.timetag-menu-trigger), .modeValue .duration :global(.timetag-menu-trigger) {
     width: 100%;
@@ -261,11 +326,65 @@
     overflow: hidden;
   }
   .modeControl :global(#task-mode-btn) > :global(svg:first-child),
-  .duration > :global(button) > :global(svg:first-child),
-  .modeValue > :global(button) > :global(svg:first-child) { display: none; }
+  .duration :global(button) > :global(svg:first-child),
+  .main .modeValue :global(button) > :global(svg:first-child) { display: none; }
+}
+
+@container timetag-composer (min-width: 364px) and (max-width: 500px) {
+  .modeControl :global(#task-mode-btn), .main .modeValue :global(button), .duration > :global(button) { font-size: 13px; }
+}
+
+@container timetag-composer (min-width: 455px) and (max-width: 500px) {
+  .modeControl :global(#task-mode-btn), .main .modeValue :global(button) { gap: 5px; }
+  .main .modeValue :global(button) > :global(svg:first-child), .modeControl :global(#task-mode-btn) > :global(svg:first-child) { display: block; }
+  .main .addButton { padding-inline: 12px; font-size: 14px; }
 }
 
 @media (pointer: coarse) {
   .main :global(input), .main :global(button) { min-height: 44px; }
   .pomodoroConfig input, .pomodoroSummary { min-height: 44px; font-size: 1rem; }
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .composer {
+  padding: 10px;
+  border-color: #ffffffcc;
+  border-radius: 20px;
+  background: #ffffff;
+  box-shadow: 0 10px 30px -12px #9b39572b, 0 1px 6px #76445809, 0 0 0 1px #db8cb524;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .compactActions {
+  border-radius: 12px;
+  background: #faf6f9;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .title input {
+  font-size: 16px;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .addButton {
+  border-color: transparent;
+  border-radius: 12px;
+  background: linear-gradient(112deg, #bd3168, #af3167);
+  box-shadow: 0 4px 9px -3px #a1094b29;
+  font-weight: 600;
+}
+
+:global(.timetag-shell[data-theme='airy-pink']) .addButton:hover {
+  background: #9d2455;
+}
+
+@media (max-width: 640px) {
+  :global(.timetag-shell[data-theme='airy-pink']) .composer {
+    padding: 7px;
+    border-radius: 17px;
+  }
+
+  :global(.timetag-shell[data-theme='airy-pink']) .workspaceDestination {
+    font-size: 11px;
+  }
+
+  :global(.timetag-shell[data-theme='airy-pink']) .addButton {
+    font-size: 13px;
+  }
 }

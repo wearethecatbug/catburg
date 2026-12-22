@@ -271,3 +271,207 @@ test('420px composer keeps the full 30-minute Timer controls in one ordered acce
     }, { width: 420, height: 1107 }, copy);
   }
 });
+
+test('responsive Timer control group keeps its shared surface, separators, Options copy, and submit spacing', async () => {
+  async function timerControls(page) {
+    const { title, form } = await composer(page);
+    const submit = await submitButton(form);
+    await chooseMode(page, 'Timer');
+    const duration = page.getByRole('button', { name: /^(Change timer duration|Изменить время таймера)/ });
+    const options = page.locator('button[aria-controls="task-composer-details"]');
+    const mode = page.locator('#task-mode-btn');
+    return { title, form, submit, mode, duration, options };
+  }
+
+  async function assertGroupGeometry(page, viewportWidth, labelVisible) {
+    const observed = await page.evaluate(() => {
+      const mode = document.querySelector('#task-mode-btn');
+      const duration = document.querySelector('[aria-describedby="task-duration-tooltip"]');
+      const options = document.querySelector('button[aria-controls="task-composer-details"]');
+      const box = (element) => element.getBoundingClientRect();
+      const controls = [mode, duration, options];
+      const surface = options.closest('[class*="_compactActions__"]');
+      const submit = surface.parentElement.querySelector('button.timetag-composer-add');
+      const wrappers = [...surface.querySelectorAll('[class*="_modeControl__"], [class*="_modeValue__"], [class*="_options__"]')];
+      const label = options?.querySelector('span');
+      const labelStyle = label && getComputedStyle(label);
+      const labelBox = label && box(label);
+      const dividers = wrappers.flatMap((wrapper) => ['::before', '::after'].flatMap((pseudo) => {
+        const style = getComputedStyle(wrapper, pseudo);
+        const painted = style.content !== 'none' && style.display !== 'none' && Number(style.opacity) > 0 && Number.parseFloat(style.width) > 0 && Number.parseFloat(style.height) > 0 && style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundColor !== 'transparent';
+        if (!painted) return [];
+        const wrapperBox = box(wrapper);
+        const transform = style.transform === 'none' ? { m41: 0, m42: 0 } : new DOMMatrixReadOnly(style.transform);
+        return [{
+          color: style.backgroundColor,
+          height: Number.parseFloat(style.height),
+          width: Number.parseFloat(style.width),
+          x: wrapperBox.left + Number.parseFloat(style.left) + transform.m41,
+          centerY: wrapperBox.top + Number.parseFloat(style.top) + transform.m42 + Number.parseFloat(style.height) / 2,
+        }];
+      }));
+      return {
+        controls: controls.map(box),
+        dividers,
+        labelVisible: Boolean(label?.textContent?.trim()) && labelStyle.visibility !== 'hidden' && labelStyle.opacity !== '0' && labelBox.width > 1 && labelBox.height > 1 && labelStyle.clip === 'auto' && labelStyle.clipPath === 'none',
+        labelUncut: label.scrollWidth <= label.clientWidth + 1 || (labelBox.left >= box(options).left - 1 && labelBox.right <= box(options).right + 1),
+        overflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+        submit: box(submit),
+        surface: { box: box(surface), color: getComputedStyle(surface).backgroundColor },
+      };
+    });
+    assert.ok(observed.controls.every((box) => box.width >= 44 && box.height >= 44), `${viewportWidth}px grouped controls retain 44px targets`);
+    assert.ok(observed.surface.color !== 'rgba(0, 0, 0, 0)' && observed.surface.box.left <= observed.controls[0].left && observed.surface.box.right >= observed.controls[2].right, `${viewportWidth}px soft shared panel is painted behind the control group`);
+    assert.equal(observed.dividers.length, 2, `${viewportWidth}px has exactly two separators`);
+    for (const [index, divider] of observed.dividers.entries()) {
+      const previous = observed.controls[index];
+      const current = observed.controls[index + 1];
+      assert.ok(Math.abs(divider.width - 1) <= 1 && Math.abs(divider.height - 20) <= 1 && divider.color !== 'rgba(0, 0, 0, 0)', `${viewportWidth}px separator is visibly 1×20`);
+      assert.ok(Math.abs(divider.x - previous.right) <= 1 && Math.abs(divider.x - current.left) <= 1 && Math.abs(divider.centerY - (current.top + current.height / 2)) <= 1, `${viewportWidth}px separator is centered on adjoining trigger boundaries`);
+    }
+    assert.ok(Math.abs(observed.submit.left - (observed.surface.box.right + 8)) <= 1, `${viewportWidth}px leaves an 8px group-to-submit gap`);
+    assert.ok(observed.submit.width >= 44 && observed.submit.height >= 44, `${viewportWidth}px submit retains a 44px target`);
+    assert.equal(observed.labelVisible, labelVisible, `${viewportWidth}px Options label visibility matches its responsive contract`);
+    if (labelVisible) assert.equal(observed.labelUncut, true, `${viewportWidth}px visible Options label is not clipped`);
+    assert.equal(observed.overflow, true, `${viewportWidth}px has no horizontal overflow`);
+  }
+
+  for (const copy of [
+    { language: 'en', locale: 'en-US', options: 'Show options', duration: '30 min' },
+    { language: 'ru', locale: 'ru-RU', options: 'Показать параметры', duration: '30 мин' },
+  ]) {
+    await withPage(async (page) => {
+      const controls = await timerControls(page);
+      await controls.duration.click();
+      await page.getByRole('button', { name: copy.language === 'en' ? /^30 min/ : /^30 мин/ }).click();
+
+      assert.equal(await controls.options.getByRole('img').count(), 0, 'Options icon stays decorative');
+      assert.equal(await controls.options.locator('svg').isVisible(), true, '420px Options keeps its painted icon');
+      assert.equal(await page.getByRole('button', { name: copy.options, exact: true }).count(), 1, '420px icon-only Options retains its localized accessible name');
+      assert.equal(await controls.form.locator('button[type="submit"]').count(), 1, '420px composer has exactly one submit action');
+      await assertGroupGeometry(page, 420, false);
+      await assertTitleHasUsefulWidthOrOwnRow(controls.title, controls.mode, controls.submit, { width: 420 });
+    }, { width: 420, height: 1107 }, copy);
+  }
+
+  await withPage(async (page) => {
+    const controls = await timerControls(page);
+    assert.match((await controls.options.innerText()).trim(), /Options/, '547px English Options exposes its full visible label');
+    assert.equal(await controls.options.locator('svg').isVisible(), true, '547px English Options keeps its visible icon with the label');
+    assert.equal(await page.getByRole('button', { name: 'Show options', exact: true }).count(), 1, '547px Options retains its accessible name');
+    assert.equal(await controls.form.locator('button[type="submit"]').count(), 1, '547px composer has exactly one submit action');
+    await assertGroupGeometry(page, 547, true);
+    await assertTitleHasUsefulWidthOrOwnRow(controls.title, controls.mode, controls.submit, { width: 547 });
+  }, { width: 547, height: 1107 });
+
+  await withPage(async (page) => {
+    const controls = await timerControls(page);
+    const boxes = await Promise.all([controls.title, controls.mode, controls.duration, controls.options, controls.submit].map((control) => control.boundingBox()));
+    const centers = boxes.map((box) => box.y + box.height / 2);
+    assert.ok(Math.max(...centers) - Math.min(...centers) <= 1, '983px default Timer stays on one visual row');
+    assert.equal(await controls.form.locator('button[type="submit"]').count(), 1, '983px composer has exactly one submit action');
+    await assertGroupGeometry(page, 983, true);
+    await assertTitleHasUsefulWidthOrOwnRow(controls.title, controls.mode, controls.submit, { width: 983 });
+  }, { width: 983, height: 900 });
+});
+
+test('fine-pointer Timer controls keep separate hover, open, and keyboard states', async () => {
+  const viewports = [{ width: 420, height: 1107 }, { width: 1356, height: 1107 }];
+
+  for (const viewport of viewports) {
+    await withPage(async (page) => {
+      assert.equal(await page.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches), true, `${viewport.width}px run uses a fine-pointer environment`);
+      const { title } = await composer(page);
+      const mode = page.locator('#task-mode-btn');
+      const duration = page.getByRole('button', { name: /^Change timer duration/ });
+      const options = page.locator('button[aria-controls="task-composer-details"]');
+      const durationDialog = page.locator('[role="dialog"], dialog[open]').filter({ has: page.getByRole('heading', { name: 'Set timer duration', exact: true }) });
+      const controls = [
+        { name: 'Timer mode', trigger: mode, close: async () => { await page.keyboard.press('Escape'); } },
+        { name: 'timer duration', trigger: duration, close: async () => { await page.keyboard.press('Escape'); } },
+        { name: 'Options', trigger: options, close: async () => { await options.click(); } },
+      ];
+
+      const background = async (trigger) => trigger.evaluate((element) => getComputedStyle(element).backgroundColor);
+      const neighborBackgrounds = async (trigger) => Promise.all(controls.filter((control) => control.trigger !== trigger).map(({ trigger: neighbor }) => background(neighbor)));
+      const visibleFocus = async (trigger) => trigger.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0 || style.boxShadow !== 'none';
+      });
+
+      for (const { name, trigger, close } of controls) {
+        const rest = await background(trigger);
+        const neighbors = await neighborBackgrounds(trigger);
+        await trigger.hover();
+        const hover = await background(trigger);
+        assert.notEqual(hover, rest, `${viewport.width}px ${name} hover changes its own computed background`);
+        assert.deepEqual(await neighborBackgrounds(trigger), neighbors, `${viewport.width}px ${name} hover leaves neighboring triggers unchanged`);
+        await page.mouse.move(0, 0);
+        assert.equal(await background(trigger), rest, `${viewport.width}px ${name} returns to its rest background on pointer leave`);
+
+        await trigger.click();
+        assert.equal(await trigger.getAttribute('aria-expanded'), 'true', `${viewport.width}px ${name} reports its open state`);
+        await page.mouse.move(0, 0);
+        const expanded = await background(trigger);
+        assert.notEqual(expanded, rest, `${viewport.width}px ${name} open background is distinct from idle`);
+        assert.notEqual(expanded, hover, `${viewport.width}px ${name} open background is distinct from its hover background`);
+        await close();
+        await page.mouse.move(0, 0);
+        assert.equal(await trigger.getAttribute('aria-expanded'), 'false', `${viewport.width}px ${name} reports its closed state`);
+        assert.equal(await background(trigger), rest, `${viewport.width}px ${name} close restores its rest background`);
+      }
+
+      await title.focus();
+      for (const [index, trigger] of [mode, duration, options].entries()) {
+        await page.keyboard.press('Tab');
+        assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, `${viewport.width}px Tab reaches trigger ${index + 1}`);
+        assert.equal(await visibleFocus(trigger), true, `${viewport.width}px trigger ${index + 1} has visible keyboard focus`);
+      }
+
+      await title.focus();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Enter');
+      await page.getByRole('menuitem', { name: 'Timer', exact: true }).click();
+      await title.focus();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Space');
+      await durationDialog.waitFor();
+      await page.keyboard.press('Escape');
+      await durationDialog.waitFor({ state: 'hidden' });
+
+      await mode.click();
+      const pomodoro = page.getByRole('menuitem', { name: 'Pomodoro', exact: true });
+      assert.equal(await pomodoro.evaluate((element) => !element.closest('form')), true, `${viewport.width}px mode menu item is rendered outside the composer form`);
+      const itemRest = await background(pomodoro);
+      await pomodoro.hover();
+      assert.notEqual(await background(pomodoro), itemRest, `${viewport.width}px portal mode item has its own hover background`);
+      await page.mouse.move(0, 0);
+      assert.equal(await background(pomodoro), itemRest, `${viewport.width}px portal mode item restores on pointer leave`);
+      await pomodoro.click();
+      await chooseMode(page, 'Timer');
+
+      await duration.click();
+      const fifteen = durationDialog.getByRole('button', { name: '15 min', exact: true });
+      const presetRest = await background(fifteen);
+      await fifteen.hover();
+      assert.notEqual(await background(fifteen), presetRest, `${viewport.width}px portal 15 min preset has its own hover background`);
+      await page.mouse.move(0, 0);
+      assert.equal(await background(fifteen), presetRest, `${viewport.width}px portal 15 min preset restores on pointer leave`);
+      await fifteen.click();
+      await durationDialog.waitFor({ state: 'hidden' });
+      const visibleDuration = (await duration.innerText()).trim();
+      assert.equal(visibleDuration.endsWith('15 min'), true, `${viewport.width}px selecting 15 min updates the visible duration value`);
+      await duration.click();
+      await durationDialog.waitFor();
+      assert.equal(await durationDialog.getByRole('button', { name: '15 min', exact: true }).getAttribute('aria-pressed'), 'true', `${viewport.width}px 15 min remains selected after reopening`);
+      await page.keyboard.press('Escape');
+
+      await options.focus();
+      await page.keyboard.press('Enter');
+      await page.locator('#task-composer-details').waitFor({ state: 'visible' });
+      await page.keyboard.press('Enter');
+      await page.locator('#task-composer-details').waitFor({ state: 'hidden' });
+    }, viewport);
+  }
+});

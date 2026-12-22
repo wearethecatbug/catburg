@@ -66,12 +66,12 @@
 }
 
 .themeCard[data-theme-card='airy-pink'] {
-  --card-background: #fbf4f3;
-  --card-surface: #fffafb;
-  --card-rail: #f5e9ed;
-  --card-line: #e5d5dc;
-  --card-accent: #8a4d64;
-  --card-muted: #725661;
+  --card-background: #ffffff;
+  --card-surface: #ffffff;
+  --card-rail: #fff3f7;
+  --card-line: #eee7ec;
+  --card-accent: #a8647b;
+  --card-muted: #786b76;
 }
 
 .themeCard[data-theme-card='night-shift'] {

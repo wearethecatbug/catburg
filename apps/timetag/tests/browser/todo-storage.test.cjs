@@ -127,10 +127,10 @@ async function expectRecoveryMessage(page) {
 
 async function openTodo(page) {
   const navigation = page.getByRole('navigation', { name: 'Planner sections', exact: true });
-  const todo = navigation.getByRole('button', { name: 'TODO', exact: true });
+  const todo = navigation.getByRole('button', { name: 'To-do', exact: true });
   await todo.click();
   await todo.waitFor();
-  assert.equal(await todo.getAttribute('aria-current'), 'page', 'TODO is the active section before checking checklist content');
+  assert.equal(await todo.getAttribute('aria-current'), 'page', 'To-do is the active section before checking checklist content');
 }
 
 test('a valid v1 snapshot is copied byte-for-byte to an old-client-owned recovery key before the first v2 commit', async () => {
@@ -391,11 +391,20 @@ test('an old tab interrupted after a real v2 active write recovers that exact la
 
 test('an old tab interrupted before a real v2 active write preserves the prior v2 and never selects the uncommitted update', async () => {
   const legacyRaw = JSON.stringify(v1());
+  const initialV2Raw = JSON.stringify(v2());
   await withPlanner(async ({ first, newPage }) => {
     await openTodo(first);
     await first.getByRole('textbox', { name: 'Add to-do', exact: true }).fill('Earlier v2 target');
     await first.getByRole('textbox', { name: 'Add to-do', exact: true }).press('Enter');
     await first.getByRole('button', { name: 'Earlier v2 target', exact: true }).waitFor({ state: 'visible' });
+    await first.waitForFunction(({ key, expectedTitle }) => {
+      try {
+        const snapshot = JSON.parse(localStorage.getItem(key));
+        return snapshot.formatVersion === 2 && snapshot.todos.some((todo) => todo.title === expectedTitle);
+      } catch {
+        return false;
+      }
+    }, { key: STORAGE_KEY, expectedTitle: 'Earlier v2 target' });
     await first.evaluate((key) => {
       const original = Storage.prototype.setItem;
       let armed = true;
@@ -433,7 +442,7 @@ test('an old tab interrupted before a real v2 active write preserves the prior v
     await restarted.getByRole('button', { name: 'Earlier v2 target', exact: true }).waitFor({ state: 'visible' });
     assert.equal(await restarted.evaluate((key) => localStorage.getItem(key), STORAGE_KEY), priorV2Raw, 'before the real active write commits, recovery retains the prior v2 bytes');
     assert.equal(await restarted.getByRole('button', { name: 'Uncommitted latest target', exact: true }).count(), 0, 'the uncommitted active-write target is never selected');
-  });
+  }, { [STORAGE_KEY]: initialV2Raw });
 });
 
 test('a quota failure keeps the task in memory, exposes retry, and persists it after retry succeeds', async () => {

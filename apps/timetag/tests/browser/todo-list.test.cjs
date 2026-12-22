@@ -11,12 +11,12 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || origin.pat
 
 const copy = {
   en: {
-    nav: 'Planner sections', tasks: 'Tasks', reminders: 'Reminders', todo: 'TODO', add: 'Add to-do', submit: 'Add', blank: 'Enter a to-do before adding it.',
+    nav: 'Planner sections', tasks: 'Tasks', reminders: 'Reminders', todo: 'To-do', add: 'Add to-do', submit: 'Add', blank: 'Enter a to-do before adding it.',
     completed: /^Completed · \d+$/, empty: 'No to-dos yet', allDone: 'Everything is completed', undo: 'Undo', save: 'Save', cancel: 'Cancel', rename: 'Rename', remove: 'Delete', restore: 'Restore',
     completedList: 'Completed to-dos', openList: 'Open to-dos',
   },
   ru: {
-    nav: 'Разделы планировщика', tasks: 'Задачи', reminders: 'Напоминания', todo: 'TODO', add: 'Добавить дело', submit: 'Добавить', blank: 'Введите дело перед добавлением.',
+    nav: 'Разделы планировщика', tasks: 'Задачи', reminders: 'Напоминания', todo: 'Дела', add: 'Добавить дело', submit: 'Добавить', blank: 'Введите дело перед добавлением.',
     completed: /^Готово · \d+$/, empty: 'Дел пока нет', allDone: 'Всё выполнено', undo: 'Отменить', save: 'Сохранить', cancel: 'Отмена', rename: 'Переименовать', remove: 'Удалить', restore: 'Вернуть',
     completedList: 'Выполненные дела', openList: 'Открытые дела',
   },
@@ -66,7 +66,10 @@ async function openTodo(page, text) {
   const todo = navigation.getByRole('button', { name: text.todo, exact: true });
   await todo.click();
   await todo.waitFor();
-  assert.equal(await todo.getAttribute('aria-current'), 'page', 'TODO navigation is the active screen');
+  assert.equal(await todo.getAttribute('aria-current'), 'page', 'To-do navigation is the active screen');
+  const main = page.getByRole('main', { name: text.todo, exact: true });
+  assert.equal(await main.count(), 1, 'To-do renders one named accessible main region');
+  assert.equal(await main.getByRole('heading', { name: text.todo, exact: true, level: 1 }).count(), 1, 'To-do main region exposes its level-one accessible heading');
   return todo;
 }
 

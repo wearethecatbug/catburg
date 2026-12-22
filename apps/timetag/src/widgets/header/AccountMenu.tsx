@@ -38,6 +38,14 @@ function GlobeIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.25 2.3 3.35 5.13 3.35 8.5S14.25 18.2 12 20.5C9.75 18.2 8.65 15.37 8.65 12S9.75 5.8 12 3.5Z" /></svg>;
 }
 
+function SignInIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5h8v14h-8M4 12h10M10 8l4 4-4 4" /></svg>;
+}
+
+function SignUpIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3" /><path d="M3 19c0-3.1 2.7-5 6-5s6 1.9 6 5M19 8v6M16 11h6" /></svg>;
+}
+
 function MenuRow({ icon, title }: { icon: ReactNode; title: string }) {
   return <span className={styles.row}><span className={styles.icon}>{icon}</span><strong>{title}</strong></span>;
 }
@@ -65,6 +73,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
   const [retryPending, setRetryPending] = useState(false);
   const [signOutPending, setSignOutPending] = useState(false);
+  const directGuestSignIn = account.kind === 'signed-out' && !compactHeaderControls;
   const [accountError, setAccountError] = useState<'retry' | 'sign-out' | null>(null);
   const operationRef = useRef(0);
   const currentAccountRef = useRef(account);
@@ -72,6 +81,8 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
   const openedByHover = useRef(false);
   const focusFreshAction = useRef(false);
   const focusedAction = useRef<HTMLButtonElement | null>(null);
+  const menuHadFocus = useRef(false);
+  const explicitGuestIntent = useRef(false);
   const languageBackRef = useRef<HTMLButtonElement | null>(null);
   const languageRootRef = useRef<HTMLButtonElement | null>(null);
   const previousAccountKind = useRef(account.kind);
@@ -107,10 +118,27 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
     openedByHover.current = false;
     focusFreshAction.current = false;
     focusedAction.current = null;
+    menuHadFocus.current = false;
+    explicitGuestIntent.current = false;
     setCompactView('root');
     setOpen(false);
     if (restoreFocus) requestAnimationFrame(() => triggerRef.current?.focus());
   }, [cancelClose, triggerRef]);
+
+  useEffect(() => {
+    if (account.kind === 'loading') return;
+    const shouldOpenSignIn = explicitGuestIntent.current
+      && account.kind === 'signed-out'
+      && !compactHeaderControls
+      && isOpen;
+    explicitGuestIntent.current = false;
+    if (shouldOpenSignIn) {
+      close(false);
+      onSignIn();
+      return;
+    }
+    if (directGuestSignIn && isOpen) close(menuHadFocus.current);
+  }, [account.kind, close, compactHeaderControls, directGuestSignIn, isOpen, onSignIn]);
 
   const scheduleHoverClose = useCallback(() => {
     if (!openedByHover.current || !canHover()) return;
@@ -123,10 +151,10 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
     cancelClose();
     if (isOpen) return;
     openedByHover.current = fromHover;
-    void onRequestRefresh();
+    if (!fromHover || compactHeaderControls || account.kind !== 'loading') void onRequestRefresh();
     setPortalRoot(resolvePlannerPortalHost(triggerRef.current));
     setOpen(true);
-  }, [cancelClose, isOpen, onRequestRefresh, triggerRef]);
+  }, [account.kind, cancelClose, compactHeaderControls, isOpen, onRequestRefresh, triggerRef]);
 
   const setTrigger = useCallback((node: HTMLButtonElement | null) => {
     triggerRef.current = node;
@@ -203,6 +231,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
   useEffect(() => () => cancelClose(), [cancelClose]);
 
   useEffect(() => {
+    explicitGuestIntent.current = false;
     if (!compactHeaderControls) setCompactView('root');
   }, [compactHeaderControls]);
 
@@ -281,7 +310,7 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
 
   return (
     <div className={styles.root} onPointerEnter={(event) => {
-      if (event.pointerType === 'mouse' && !suppressHover && canHover()) open(true);
+      if (!directGuestSignIn && event.pointerType === 'mouse' && !suppressHover && canHover()) open(true);
     }} onPointerLeave={scheduleHoverClose}>
       <button
         ref={setTrigger}
@@ -289,10 +318,26 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
         className="timetag-menu-trigger"
         aria-label={ready ? t('common.profile') : t('header.accountAccess')}
         aria-busy={account.kind === 'loading' || undefined}
-        aria-expanded={isOpen}
-        aria-haspopup="menu"
-        aria-controls={isOpen ? popupId : undefined}
+        aria-expanded={directGuestSignIn ? undefined : isOpen}
+        aria-haspopup={directGuestSignIn ? 'dialog' : 'menu'}
+        aria-controls={!directGuestSignIn && isOpen ? popupId : undefined}
         onClick={() => {
+          if (!compactHeaderControls && account.kind === 'loading') {
+            explicitGuestIntent.current = true;
+            openedByHover.current = false;
+            cancelClose();
+            onRequestExplicitOpen();
+            if (!isOpen) {
+              setPortalRoot(resolvePlannerPortalHost(triggerRef.current));
+              setOpen(true);
+            }
+            return;
+          }
+          if (directGuestSignIn) {
+            onRequestExplicitOpen();
+            onSignIn();
+            return;
+          }
           if (!isOpen) {
             onRequestExplicitOpen();
             open(false);
@@ -306,6 +351,8 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
           close(false);
         }}
         onKeyDown={(event) => {
+          if (directGuestSignIn) return;
+          if (!compactHeaderControls && account.kind === 'loading' && ['Enter', ' '].includes(event.key)) return;
           if (!['ArrowDown', 'Enter', ' '].includes(event.key)) return;
           event.preventDefault();
           openedByHover.current = false;
@@ -324,24 +371,30 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
         {account.kind === 'ready' ? <AccountAvatar account={account} /> : <UserIcon size="md" aria-hidden />}
       </button>
       {compactHeaderControls && storageError && <span className="sr-only" role="status">{t('language.saveFailed')}</span>}
-      {isOpen && portalRoot && createPortal(
+      {isOpen && !directGuestSignIn && portalRoot && createPortal(
         <div
           ref={menuRef}
           id={popupId}
           role="menu"
           aria-label={t('header.accountMenu.menu')}
-          className={`timetag-menu timetag-action-menu ${styles.menu}`}
+          className={`timetag-menu timetag-action-menu ${styles.menu}${compactHeaderControls && account.kind === 'signed-out' ? ` ${styles.guestCompactMenu}` : ''}`}
           style={style}
           onPointerEnter={cancelClose}
           onPointerLeave={scheduleHoverClose}
           onFocusCapture={(event) => {
             const action = (event.target as HTMLElement).closest<HTMLButtonElement>(menuActionSelector);
-            if (action && menuRef.current?.contains(action)) focusedAction.current = action;
+            if (action && menuRef.current?.contains(action)) {
+              focusedAction.current = action;
+              menuHadFocus.current = true;
+            }
           }}
           onBlurCapture={(event) => {
             const action = (event.target as HTMLElement).closest<HTMLButtonElement>(menuActionSelector);
             const nextTarget = event.relatedTarget;
-            if (action && nextTarget instanceof Node && nextTarget !== triggerRef.current && !menuRef.current?.contains(nextTarget)) focusedAction.current = null;
+            if (action && nextTarget instanceof Node && nextTarget !== triggerRef.current && !menuRef.current?.contains(nextTarget)) {
+              focusedAction.current = null;
+              menuHadFocus.current = false;
+            }
           }}
           onKeyDown={(event) => {
             if (event.key === 'Tab') {
@@ -364,8 +417,8 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
           </div> : <>
             {account.kind === 'loading' && <p className={styles.status} role="status">{t('profile.loadingStatus')}</p>}
             {account.kind === 'signed-out' && <div className={styles.authActions}>
-              <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onSignIn)}>{t('profile.signIn')}</button>
-              <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onRegister)}>{t('profile.signUp')}</button>
+              <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onSignIn)}><MenuRow icon={<SignInIcon />} title={t('profile.signIn')} /></button>
+              <button type="button" role="menuitem" className="timetag-menu-item" onClick={() => runAction(onRegister)}><MenuRow icon={<SignUpIcon />} title={t('profile.signUp')} /></button>
             </div>}
             {(account.kind === 'unavailable' || retryPending) && <div className={styles.accountError} role="alert">
               <span>{t('header.accountMenu.unavailable')}</span>
