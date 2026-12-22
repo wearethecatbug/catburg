@@ -292,6 +292,69 @@ test('a non-running timer keeps neutral, row-hover, and direct-hover circle stat
   }, { width: 1280, height: 800 }, (page) => page.addInitScript(() => localStorage.setItem('timetag-theme', 'classic-light')));
 });
 
+test('Airy Pink completion help remains readable over its gradient without changing other theme tooltip surfaces', async () => {
+  await withPage(async (page) => {
+    const row = await addTask(page, 'Airy Pink completion help');
+    const completion = row.getByRole('button', { name: 'Mark as done', exact: true });
+    const tooltipId = await completion.getAttribute('aria-describedby');
+    assert.ok(tooltipId, 'the completion control describes its shared help text');
+    const tooltip = page.locator(`#${tooltipId}`);
+
+    const chooseTheme = async (name) => {
+      await page.getByRole('button', { name: /^Change theme/ }).click();
+      await page.getByRole('menuitemradio', { name, exact: true }).click();
+    };
+    const paint = () => tooltip.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const channels = (value) => value.match(/\d+(?:\.\d+)?/g).slice(0, 3).map(Number);
+      const luminance = (value) => channels(value).map((channel) => {
+        const normalized = channel / 255;
+        return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+      }).reduce((total, channel, index) => total + channel * [0.2126, 0.7152, 0.0722][index], 0);
+      const [first, second] = [luminance(style.backgroundColor), luminance(style.color)].sort((a, b) => b - a);
+      return { background: style.backgroundColor, color: style.color, contrast: (first + 0.05) / (second + 0.05) };
+    });
+    const focusCompletion = async () => {
+      await page.evaluate(() => document.activeElement?.blur());
+      for (let attempt = 0; attempt < 24; attempt += 1) {
+        await page.keyboard.press('Tab');
+        if (await completion.evaluate((element) => document.activeElement === element)) return;
+      }
+      assert.fail('the completion control is keyboard reachable');
+    };
+
+    await chooseTheme('Airy Pink');
+    const shell = page.locator('.timetag-shell[data-theme="airy-pink"]');
+    assert.equal(await shell.evaluate((element) => getComputedStyle(element).backgroundImage.includes('gradient')), true, 'Airy Pink retains its header gradient behind completion help');
+
+    await focusCompletion();
+    await tooltip.waitFor({ state: 'visible' });
+    const keyboardPaint = await paint();
+    assert.match(keyboardPaint.background, /^rgb\(/, 'keyboard completion help has an opaque Airy Pink surface');
+    assert.ok(keyboardPaint.contrast >= 4.5, `keyboard completion help text has at least 4.5:1 contrast (observed ${keyboardPaint.contrast.toFixed(2)}:1)`);
+    await completion.blur();
+    await tooltip.waitFor({ state: 'hidden' });
+    await completion.hover();
+    await tooltip.waitFor({ state: 'visible', timeout: 2_000 });
+    assert.deepEqual(await paint(), keyboardPaint, 'pointer completion help keeps the same readable opaque Airy Pink surface');
+
+    for (const theme of ['Classic Light', 'Classic Dark', 'Night Shift']) {
+      await page.mouse.move(0, 0);
+      await tooltip.waitFor({ state: 'hidden' });
+      await chooseTheme(theme);
+      await focusCompletion();
+      await tooltip.waitFor({ state: 'visible' });
+      const expected = {
+        background: await resolvedThemeColor(completion, '--tt-header-background'),
+        color: await resolvedThemeColor(completion, '--tt-header-text'),
+      };
+      const observed = await paint();
+      assert.deepEqual({ background: observed.background, color: observed.color }, expected, `${theme} keeps the established shared tooltip surface`);
+      await completion.blur();
+    }
+  }, { width: 1280, height: 800 });
+});
+
 test('task reminder creation uses the compact action sheet only when its direct bell is unavailable, and leaves one live scroll surface', async () => {
   for (const scenario of [
     { viewport: { width: 611, height: 945 }, directBell: true },

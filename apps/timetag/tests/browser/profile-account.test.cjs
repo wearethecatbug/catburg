@@ -433,6 +433,62 @@ test('compact unavailable Account retries one current read at a time and returns
   });
 });
 
+test('desktop loading Account keyboard intent focuses the fresh action and keeps delayed guest sign-in deliberate', async () => {
+  const ready = { id: 'loading-ready', name: 'Loaded account', email: 'loaded@example.test', emailVerified: true };
+  for (const scenario of [
+    { key: 'Enter', response: { account: ready }, action: 'Edit profile' },
+    { key: 'Space', response: { error: 'auth-unavailable' }, status: 503, action: 'Try again' },
+    { key: 'Enter', response: { account: null }, action: null },
+  ]) {
+    await withPage(async ({ page }) => {
+      let releaseCurrent;
+      const current = new Promise((resolve) => { releaseCurrent = resolve; });
+      await page.route('**/api/account/current', async (route) => {
+        await current;
+        await route.fulfill({ status: scenario.status ?? 200, contentType: 'application/json', body: JSON.stringify(scenario.response) });
+      });
+      await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+      await waitForHeaderHydration(page);
+
+      const launcher = page.getByRole('button', { name: 'Open profile', exact: true });
+      await launcher.press(scenario.key);
+      const menu = page.getByRole('menu', { name: 'Account', exact: true });
+      await assert.doesNotReject(menu.waitFor({ state: 'visible' }));
+      releaseCurrent();
+
+      if (scenario.action) {
+        const action = menu.getByRole('menuitem', { name: scenario.action, exact: true });
+        await assert.doesNotReject(action.waitFor());
+        const actionHandle = await action.elementHandle();
+        assert.ok(actionHandle, `${scenario.key} has a stable ${scenario.action} focus target`);
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        await assert.doesNotReject(page.waitForFunction((element) => document.activeElement === element, actionHandle, { timeout: 1_000 }), `${scenario.key} focuses ${scenario.action} after the delayed Account response`);
+        await page.keyboard.press('Escape');
+        await assert.doesNotReject(menu.waitFor({ state: 'hidden' }));
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        await page.mouse.move(2, 300);
+        const resolvedLauncher = page.getByRole('button', { name: scenario.response.account ? 'Profile' : 'Open profile', exact: true });
+        assert.equal(await resolvedLauncher.evaluate((element) => document.activeElement === element), true, 'dismissing the resolved menu prevents later pointer movement from stealing focus');
+        return;
+      }
+
+      const dialog = page.getByRole('dialog', { name: 'TimeTag account', exact: true });
+      await assert.doesNotReject(dialog.waitFor({ state: 'visible' }));
+      const email = dialog.getByLabel('Email', { exact: true });
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      assert.equal(await email.evaluate((element) => document.activeElement === element), true, 'an explicit delayed guest activation still opens the sign-in dialog with its first field focused');
+      await page.keyboard.press('Escape');
+      await assert.doesNotReject(dialog.waitFor({ state: 'hidden' }));
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      await page.mouse.move(2, 300);
+      assert.equal(await launcher.evaluate((element) => document.activeElement === element), true, 'dismissing delayed guest sign-in prevents pointer movement from stealing focus');
+    }, scenario.status ? {
+      expectedResponses: [['GET /api/account/current 503', 1]],
+      expectedConsoleErrors: [['/api/account/current 503', 1]],
+    } : {});
+  }
+});
+
 test('ready account card exposes profile details and opens Settings only through Edit profile', async () => {
   const fixture = {
     id: 'ready-account',

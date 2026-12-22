@@ -321,8 +321,9 @@ export function AccountMenu({ account, triggerRef: externalTriggerRef, dismissSi
         aria-expanded={directGuestSignIn ? undefined : isOpen}
         aria-haspopup={directGuestSignIn ? 'dialog' : 'menu'}
         aria-controls={!directGuestSignIn && isOpen ? popupId : undefined}
-        onClick={() => {
+        onClick={(event) => {
           if (!compactHeaderControls && account.kind === 'loading') {
+            focusFreshAction.current = event.detail === 0;
             explicitGuestIntent.current = true;
             openedByHover.current = false;
             cancelClose();
