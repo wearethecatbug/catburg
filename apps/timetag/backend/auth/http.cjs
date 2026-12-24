@@ -6,6 +6,7 @@ let cachedService;
 let cachedEnvironmentKey;
 
 class RequestRejectedError extends Error {}
+class UnauthenticatedError extends Error {}
 
 function json(status, value, headers = {}) {
   return new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
@@ -46,6 +47,20 @@ function requireLocalSameOrigin(request, service, needsOrigin) {
   // authoritative direct client header here; do not consult forwarded headers.
   if (!host || host.toLowerCase() !== configured.host.toLowerCase()) throw new RequestRejectedError();
   if (needsOrigin && request.headers.get('origin') !== configured.origin) throw new RequestRejectedError();
+}
+
+/**
+ * Shared account boundary for sibling account-scoped handlers.  This remains
+ * deliberately narrower than the account HTTP dispatcher: it never exposes a
+ * provider, token, profile, or cookie value.
+ */
+async function requireCurrentAccount(request, { mutation = false } = {}) {
+  const service = defaultService();
+  requireLocalSameOrigin(request, service, mutation);
+  const sessionName = service.sessionCookieName ?? 'timetag_auth_session';
+  const result = await service.current(readCookie(request, sessionName));
+  if (!result?.account?.id) throw new UnauthenticatedError('No current account');
+  return { accountId: result.account.id };
 }
 
 async function body(request) {
@@ -211,4 +226,4 @@ async function handleAccountRequest(request) {
   }
 }
 
-module.exports = { handleAccountRequest, closeCachedAuthService };
+module.exports = { handleAccountRequest, closeCachedAuthService, requireCurrentAccount, RequestRejectedError, UnauthenticatedError };

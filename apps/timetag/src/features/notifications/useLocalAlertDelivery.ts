@@ -156,7 +156,7 @@ function occursLater(candidate: LocalAlertEvent, current: LocalAlertEvent): bool
   return Number.isFinite(candidateAt) && Number.isFinite(currentAt) && candidateAt > currentAt;
 }
 
-export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, audio, showToast, onReminderFired }: {
+export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, audio, showToast, onReminderFired, remotelyScheduledReminderIds = new Set<string>() }: {
   tasks: readonly Task[];
   reminders: readonly ReminderRecord[];
   timerTickRevision?: number;
@@ -166,6 +166,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   audio: Pick<TimeTagAudio, 'canPlayAlert' | 'prepareAlert'>;
   showToast: (message: string) => void;
   onReminderFired?: (reminderId: string, occurrenceId: string, occurredAt: string, snoozeConsumed: boolean) => void;
+  remotelyScheduledReminderIds?: ReadonlySet<string>;
 }) {
   const { i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
@@ -281,6 +282,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     }
     const systemRequested = setting.system
       && channelAllowed('system')
+      && !(event.reminderId && remotelyScheduledReminderIds.has(event.reminderId))
       && 'Notification' in window
       && Notification.permission === 'granted';
     if (!preparedAlert && !systemRequested) return;
@@ -387,7 +389,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       }
       if (outcome === 'delivered' || outcome === 'duplicate') storageFailureNotifiedRef.current = false;
     });
-  }, [canPlayAlert, deliverVisual, isCurrentDelivery, notificationText.storageUnavailable, prepareAlert, preferences, showToast]);
+  }, [canPlayAlert, deliverVisual, isCurrentDelivery, notificationText.storageUnavailable, prepareAlert, preferences, remotelyScheduledReminderIds, showToast]);
 
   useEffect(() => {
     const previous = previousTasksRef.current;

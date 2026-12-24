@@ -13,7 +13,7 @@ import type { TimerPresetSettings } from '@/domain/timer.presets';
 import type { TimerRuntime } from '@/domain/timer.runtime';
 import type { Animations, TimerModePreferenceEdit, TimerModePreferenceExpectation, TimerModePreferences, TimerModePreferencesPatch, TimerPresetSettingsUpdate } from '@/features/theme/useThemePreference';
 import { WorkspaceSettings } from '@/features/workspace-switch/WorkspaceSettings';
-import { NotificationSettings, type AlertEventKind, type NotificationPreferences } from '@/features/notifications';
+import { NotificationSettings, useWebPushSubscription, type AlertEventKind, type NotificationPreferences } from '@/features/notifications';
 import { AudioSettings } from '@/features/audio/AudioSettings';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { DataSettings } from '@/features/data/DataSettings';
@@ -47,6 +47,7 @@ interface HeaderProps {
   onDensityChange: (density: Density) => void;
   onAnimationsChange: (animations: Animations) => void;
   onNotificationPreferencesChange: (value: NotificationPreferences) => void;
+  onWebPushInstallationChange?: (installationId: string | null) => void;
   onSettingsVisibilityChange?: (open: boolean) => void;
   primaryNavigation?: React.ReactNode;
   children?: React.ReactNode;
@@ -112,6 +113,7 @@ export function Header({
   onDensityChange,
   onAnimationsChange,
   onNotificationPreferencesChange,
+  onWebPushInstallationChange,
   onSettingsVisibilityChange,
   primaryNavigation,
   children,
@@ -131,6 +133,8 @@ export function Header({
   const [timerSettingsTab, setTimerSettingsTab] = useState<TimerSettingsTab>('behavior');
   const [notificationSettingsTab, setNotificationSettingsTab] = useState<NotificationSettingsTab>('delivery');
   const [accountState, setAccountState] = useState<ProfileAccountState>({ kind: 'loading' });
+  const webPush = useWebPushSubscription(accountState);
+  useEffect(() => onWebPushInstallationChange?.(webPush.installationId), [onWebPushInstallationChange, webPush.installationId]);
   const [profileFocusRequest, setProfileFocusRequest] = useState<'sign-in' | 'register' | 'profile' | null>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
   const audioToggleInFlightRef = useRef(false);
@@ -347,6 +351,13 @@ export function Header({
     return profileSettingsRef.current?.refreshAccount() ?? 'unavailable';
   }, []);
 
+  const signOut = useCallback(async () => {
+    // Revoke while this account's cookie is still available. Local opt-out is
+    // still completed if the server is unavailable.
+    await webPush.disable();
+    return profileSettingsRef.current?.logout() ?? false;
+  }, [webPush]);
+
   const closeAccountDialog = () => {
     setAccountModalOpen(false);
     requestAnimationFrame(() => {
@@ -487,7 +498,7 @@ export function Header({
             onSignIn={() => openAccountDialog('sign-in')}
             onRegister={() => openAccountDialog('register')}
             onManageProfile={() => openProfile('profile', accountTriggerRef.current)}
-            onSignOut={() => profileSettingsRef.current?.logout() ?? Promise.resolve(false)}
+            onSignOut={signOut}
             compactHeaderControls={compactHeaderControls === true}
             compactControlsRef={compactAccountControlsRef}
             onOpenSettings={() => openSettings(undefined, accountTriggerRef.current)}
@@ -517,7 +528,7 @@ export function Header({
                   <button id="timetag-notification-delivery-tab" type="button" role="tab" aria-selected={notificationSettingsTab === 'delivery'} aria-controls="timetag-notification-delivery-panel" tabIndex={notificationSettingsTab === 'delivery' ? 0 : -1} onClick={() => selectNotificationSettingsTab('delivery')}>{t('settings.notificationTabs.delivery')}</button>
                   <button id="timetag-notification-sounds-tab" type="button" role="tab" aria-selected={notificationSettingsTab === 'sounds'} aria-controls="timetag-notification-sounds-panel" tabIndex={notificationSettingsTab === 'sounds' ? 0 : -1} onClick={() => selectNotificationSettingsTab('sounds')}>{t('settings.notificationTabs.sounds')}</button>
                 </div>
-                <div role="tabpanel" id="timetag-notification-delivery-panel" aria-labelledby="timetag-notification-delivery-tab" hidden={notificationSettingsTab !== 'delivery'}><NotificationSettings preferences={notificationPreferences} onChange={onNotificationPreferencesChange} onConfigureSounds={configureSounds} /></div>
+                <div role="tabpanel" id="timetag-notification-delivery-panel" aria-labelledby="timetag-notification-delivery-tab" hidden={notificationSettingsTab !== 'delivery'}><NotificationSettings preferences={notificationPreferences} onChange={onNotificationPreferencesChange} onConfigureSounds={configureSounds} account={accountState} webPush={webPush} /></div>
                 <div role="tabpanel" id="timetag-notification-sounds-panel" aria-labelledby="timetag-notification-sounds-tab" hidden={notificationSettingsTab !== 'sounds'}>{isSettingsOpen && settingsSection === 'notifications' && notificationSettingsTab === 'sounds' && <AudioSettings audio={audio} arrivedFromAlerts={arrivedFromAlerts} onReturnToAlerts={returnToAlerts} />}</div>
               </section>
               <div hidden={settingsSection !== 'data'}><DataSettings isOpen={isSettingsOpen} /></div>
