@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ProfileAccountState } from '@/features/profile/ProfileSettings';
 
 const KEY = 'timetag-web-push-installation';
+const CLEANUP_KEY = 'timetag-web-push-cleanup';
 const WORKER = '/timetag-push-sw.js';
 type Stored = {
   accountId: string;
@@ -23,8 +24,10 @@ type SubscriptionState =
   | 'unavailable';
 export interface WebPushSubscriptionControl {
   installationId: string | null;
+  accountId: string | null;
   state: SubscriptionState;
   canDisable: boolean;
+  requiresDisableRetry: boolean;
   enable: () => Promise<void>;
   disable: () => Promise<void>;
   retry: () => Promise<void>;
@@ -48,6 +51,42 @@ function read(): Stored | null {
 function remove() {
   try {
     localStorage.removeItem(KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function readCleanup(): Stored | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(CLEANUP_KEY) ?? 'null') as Partial<Stored> | null;
+    return typeof v?.accountId === 'string' &&
+      typeof v.installationId === 'string' &&
+      typeof v.fingerprint === 'string' &&
+      v.fingerprint.length > 0 &&
+      (v.expiresAt === null || typeof v.expiresAt === 'string')
+      ? { accountId: v.accountId, installationId: v.installationId, consent: true, fingerprint: v.fingerprint, expiresAt: v.expiresAt ?? null }
+      : null;
+  } catch {
+    return null;
+  }
+}
+function sameStored(left: Stored | null, right: Stored) {
+  return left?.accountId === right.accountId &&
+    left.installationId === right.installationId &&
+    left.fingerprint === right.fingerprint;
+}
+function writeCleanup(value: Stored) {
+  try {
+    localStorage.setItem(CLEANUP_KEY, JSON.stringify(value));
+    return localStorage.getItem(CLEANUP_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+function removeCleanup(value?: Stored) {
+  try {
+    if (value && !sameStored(readCleanup(), value)) return false;
+    localStorage.removeItem(CLEANUP_KEY);
     return true;
   } catch {
     return false;
@@ -96,6 +135,13 @@ function active(value: Record<string, unknown> | null) {
     future(value.expiresAt)
   );
 }
+function mutationHeaders(owner: string, jsonBody = false) {
+  return {
+    ...(jsonBody ? { 'content-type': 'application/json' } : {}),
+    'Idempotency-Key': crypto.randomUUID(),
+    'X-TimeTag-Account': encodeURIComponent(owner),
+  };
+}
 async function json(response: Response) {
   try {
     const value = await response.json();
@@ -124,7 +170,7 @@ async function registration() {
 /** Owns browser permission and one opted-in account-installation subscription; never syncs reminder data. */
 export function useWebPushSubscription(account: ProfileAccountState): WebPushSubscriptionControl {
   const [state, setState] = useState<SubscriptionState>('inactive');
-  const [installationId, setInstallationId] = useState<string | null>(null);
+  const [verified, setVerified] = useState<{ installationId: string; accountId: string } | null>(null);
   const [revision, setRevision] = useState(0);
   const accountId = account.kind === 'ready' ? account.account.id : null;
   const operation = useRef(0);
@@ -160,33 +206,58 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     }
   }, []);
 
+  const deleteRemote = useCallback(async (stored: Stored, owner: string | null) => {
+    if (!owner || stored.accountId !== owner) return false;
+    try {
+      return (await fetch(`/api/account/push/subscriptions/${stored.installationId}`, {
+        method: 'DELETE',
+        cache: 'no-store',
+        headers: mutationHeaders(owner),
+      })).ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const finishCleanup = useCallback((stored: Stored, remote: boolean, local: boolean) => {
+    if (remote || local) {
+      removeCleanup(stored);
+      if (sameStored(read(), stored)) remove();
+      return true;
+    }
+    writeCleanup(stored);
+    if (sameStored(read(), stored)) remove();
+    return false;
+  }, []);
+
+  const revokeKnown = useCallback(async (stored: Stored, owner: string | null, guard: () => boolean = () => true) => {
+    // Start both channels at once. Their outcome is durable separately so a
+    // browser or service outage cannot turn an opted-out device into consent.
+    if (!writeCleanup(stored)) return false;
+    if (sameStored(read(), stored)) remove();
+    const [remote, local] = await Promise.all([
+      deleteRemote(stored, owner),
+      clearOwned(stored.fingerprint, guard),
+    ]);
+    if (!guard()) return false;
+    return finishCleanup(stored, remote, local);
+  }, [clearOwned, deleteRemote, finishCleanup]);
+
   const disable = useCallback(async () => {
     const owner = currentAccount.current;
     const id = ++operation.current;
-    const stored = read();
+    const stored = read() ?? readCleanup();
     if (mounted.current) {
       setState('pending');
-      setInstallationId(null);
+      setVerified(null);
     }
-    remove();
-    let remote = !stored || stored.accountId !== owner;
-    if (owner && stored?.accountId === owner && current(id, owner))
-      try {
-        remote = (
-          await fetch(`/api/account/push/subscriptions/${stored.installationId}`, {
-            method: 'DELETE',
-            cache: 'no-store',
-            headers: { 'Idempotency-Key': crypto.randomUUID() },
-          })
-        ).ok;
-      } catch {
-        /* Local revocation remains required. */
-      }
-    const local = await clearOwned(stored?.accountId === owner ? stored.fingerprint : null, () =>
-      current(id, owner),
-    );
-    if (current(id, owner)) setState(remote || local ? 'inactive' : 'failed');
-  }, [clearOwned, current]);
+    if (!stored) {
+      if (current(id, owner)) setState('inactive');
+      return;
+    }
+    const revoked = await revokeKnown(stored, owner, () => current(id, owner));
+    if (current(id, owner)) setState(revoked ? 'inactive' : 'failed');
+  }, [current, revokeKnown]);
 
   const enable = useCallback(async () => {
     if (!accountId) {
@@ -204,6 +275,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     const owner = accountId;
     const id = ++operation.current;
     setState('pending');
+    setVerified(null);
     try {
       const permission =
         Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
@@ -263,94 +335,106 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
           setState('failed');
           return;
         }
-        // The old account's record remains available until its browser endpoint is effectively released.
-        if (previous && !reusing) remove();
+        // Do not carry a prior account's consent into a new subscription.
+        if (previous && !reusing) {
+          if (sameStored(read(), previous)) remove();
+        }
       }
       if (!current(id, owner)) return;
       sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
       const hash = await fingerprint(sub);
       if (!current(id, owner)) return;
       const nextId = reusing && previous ? previous.installationId : crypto.randomUUID();
+      const next: Stored = {
+        accountId: owner,
+        installationId: nextId,
+        consent: true,
+        fingerprint: hash,
+        expiresAt: null,
+      };
       const response = await fetch(`/api/account/push/subscriptions/${nextId}`, {
         method: 'PUT',
         cache: 'no-store',
-        headers: { 'content-type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+        headers: mutationHeaders(owner, true),
         body: JSON.stringify({ consent: true, subscription: sub.toJSON() }),
       });
       const result = await json(response);
-      if (!current(id, owner)) return;
+      if (!current(id, owner)) {
+        // A late successful enable must not survive a withdrawn consent. If
+        // the session changed, retain an isolated cleanup record for the next
+        // authoritative reconciliation instead of touching another account.
+        if (response.ok && active(result)) {
+          next.expiresAt = typeof result?.expiresAt === 'string' ? result.expiresAt : null;
+          if (writeCleanup(next)) {
+            if (currentAccount.current === owner) void revokeKnown(next, owner);
+            else void clearOwned(next.fingerprint);
+          }
+        }
+        return;
+      }
       if (!response.ok || !active(result)) {
         setState(response.status === 503 ? 'unavailable' : 'failed');
         return;
       }
-      if (
-        !write({
-          accountId: owner,
-          installationId: nextId,
-          consent: true,
-          fingerprint: hash,
-          expiresAt: typeof result?.expiresAt === 'string' ? result.expiresAt : null,
-        })
-      ) {
-        try {
-          await fetch(`/api/account/push/subscriptions/${nextId}`, {
-            method: 'DELETE',
-            cache: 'no-store',
-            headers: { 'Idempotency-Key': crypto.randomUUID() },
-          });
-        } catch {}
-        await clearOwned(hash, () => current(id, owner));
+      next.expiresAt = typeof result?.expiresAt === 'string' ? result.expiresAt : null;
+      if (!write(next)) {
+        await revokeKnown(next, owner, () => current(id, owner));
         if (current(id, owner)) setState('failed');
         return;
       }
-      setInstallationId(nextId);
+      removeCleanup(next);
+      setVerified({ installationId: nextId, accountId: owner });
       setState('active');
     } catch {
       if (current(id, owner)) setState('failed');
     }
-  }, [accountId, clearOwned, current]);
+  }, [accountId, clearOwned, current, revokeKnown]);
 
   useEffect(() => {
     const previous = bound.current;
     // Loading and unavailable are transient refresh states, not authoritative account transitions.
     if (account.kind === 'loading' || account.kind === 'unavailable') return;
     bound.current = accountId;
+    const stored = read();
+    const cleanup = readCleanup();
+    const clean = (entry: Stored, remoteOwner: string | null) => {
+      void revokeKnown(entry, remoteOwner, () => mounted.current).then((released) => {
+        if (released && mounted.current) setRevision((value) => value + 1);
+      });
+    };
+    // The first authoritative account result has the same responsibility as a
+    // later account transition. A persisted endpoint never becomes usable by
+    // a different account merely because this component just mounted.
+    if (cleanup?.accountId === accountId && !stored) {
+      setVerified(null);
+      setState('failed');
+      return;
+    }
+    if (cleanup) clean(cleanup, cleanup.accountId === accountId ? accountId : null);
+    if (stored && stored.accountId !== accountId) {
+      cancel();
+      setVerified(null);
+      setState('inactive');
+      clean(stored, null);
+      return;
+    }
     if (previous && previous !== accountId) {
       cancel();
-      const cleanupOperation = operation.current;
-      setInstallationId(null);
+      setVerified(null);
       setState('inactive');
-      const stored = read();
-      if (stored?.accountId === previous) {
-        const stillOwnsCleanup = () => {
-          const latest = read();
-          return (
-            mounted.current &&
-            operation.current === cleanupOperation &&
-            currentAccount.current !== previous &&
-            latest?.accountId === stored.accountId &&
-            latest.installationId === stored.installationId &&
-            latest.fingerprint === stored.fingerprint
-          );
-        };
-        void clearOwned(stored.fingerprint, stillOwnsCleanup).then((released) => {
-          if (released && stillOwnsCleanup()) remove();
-        });
-      }
       return;
     }
     if (!accountId || !supported()) {
-      setInstallationId(null);
+      setVerified(null);
       setState(!accountId ? 'inactive' : 'unsupported');
       return;
     }
-    const stored = read();
-    if (!stored || stored.accountId !== accountId) {
+    if (!stored) {
       setState(Notification.permission === 'denied' ? 'denied' : 'inactive');
       return;
     }
     if (Notification.permission !== 'granted' || !future(stored.expiresAt)) {
-      setInstallationId(null);
+      setVerified(null);
       setState(Notification.permission === 'denied' ? 'denied' : 'expired');
       return;
     }
@@ -370,7 +454,10 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
           return;
         }
         if (!reg || !isOurWorker(reg) || !active(result)) {
-          setState('expired');
+          if (current(id, owner)) {
+            setVerified(null);
+            setState('expired');
+          }
           return;
         }
         const sub = await reg.pushManager.getSubscription();
@@ -378,30 +465,33 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         if (
           !sub ||
           !same(sub.options.applicationServerKey, key) ||
-          (await fingerprint(sub)) !== stored.fingerprint ||
-          !current(id, owner)
+          (await fingerprint(sub)) !== stored.fingerprint
         ) {
-          setState('expired');
+          if (current(id, owner)) {
+            setVerified(null);
+            setState('expired');
+          }
           return;
         }
-        setInstallationId(stored.installationId);
+        if (!current(id, owner)) return;
+        setVerified({ installationId: stored.installationId, accountId: owner });
         setState('active');
       })
       .catch(() => {
         if (current(id, owner)) setState('failed');
       });
-  }, [account, accountId, cancel, clearOwned, current, revision]);
+  }, [account, accountId, cancel, current, revision, revokeKnown]);
 
   useEffect(() => {
     const reconcile = () => {
       if (document.visibilityState === 'visible' && navigator.onLine) setRevision((v) => v + 1);
     };
     const storage = (event: StorageEvent) => {
-      if (event.key !== KEY) return;
+      if (event.key !== KEY && event.key !== CLEANUP_KEY) return;
       const stored = read();
       if (!stored || stored.accountId !== currentAccount.current) {
         cancel();
-        setInstallationId(null);
+        setVerified(null);
         setState('inactive');
         return;
       }
@@ -416,11 +506,17 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       removeEventListener('storage', storage);
     };
   }, [cancel]);
-  const canDisable = state === 'active' || read()?.accountId === accountId;
+  const cleanupOnly = state === 'failed' && !read() && readCleanup()?.accountId === accountId;
+  const activePair = state === 'active' && account.kind === 'ready' && verified?.accountId === account.account.id
+    ? verified
+    : null;
+  const canDisable = Boolean(activePair) || read()?.accountId === accountId || readCleanup()?.accountId === accountId;
   return {
-    installationId: state === 'active' ? installationId : null,
+    installationId: activePair?.installationId ?? null,
+    accountId: activePair?.accountId ?? null,
     state,
     canDisable,
+    requiresDisableRetry: cleanupOnly,
     enable,
     disable,
     retry: enable,

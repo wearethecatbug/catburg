@@ -87,6 +87,15 @@ function hasOutstandingSnooze(record: ScheduledReminderRecord): boolean {
     && record.snoozeConsumedOccurrenceId !== eventId;
 }
 
+/**
+ * A snooze is deliberately local-only. Remote scheduling still owns the
+ * canonical occurrence, while this one-off event must keep its local system
+ * channel even when the reminder itself has an active remote schedule.
+ */
+export function isOutstandingReminderSnoozeOccurrence(record: ScheduledReminderRecord, occurrenceAt: string | undefined): boolean {
+  return hasOutstandingSnooze(record) && record.snoozedUntil === occurrenceAt;
+}
+
 function locallyDeliverable(record: ReminderRecord, tasks: ReadonlyMap<string, Task>): record is ScheduledReminderRecord {
   if (record.kind !== 'scheduled' || !record.enabled || record.deleted) return false;
   if (record.taskId !== undefined && tasks.get(record.taskId)?.status !== 'active') return false;

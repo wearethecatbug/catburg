@@ -8,9 +8,17 @@ function createPushWorker({ service, clock = () => Date.now(), intervalMs = 15_0
     running = true;
     try {
       service.heartbeat();
-      const rows = service.claimDueDeliveries();
-      for (const row of rows) await service.recordDeliveryResult(row);
-      return { claimed: rows.length, now: new Date(clock()).toISOString() };
+      let claimed = 0;
+      // Lease one row immediately before dispatch. A sequential sender cannot
+      // let a batch of later rows expire while earlier provider calls run.
+      while (true) {
+        const [row] = service.claimDueDeliveries(1);
+        if (!row) break;
+        claimed += 1;
+        await service.recordDeliveryResult(row);
+        service.heartbeat();
+      }
+      return { claimed, now: new Date(clock()).toISOString() };
     } finally { running = false; }
   }
   function start() { if (!timer) { runOnce().catch(() => {}); timer = setInterval(() => { runOnce().catch(() => {}); }, intervalMs); } }

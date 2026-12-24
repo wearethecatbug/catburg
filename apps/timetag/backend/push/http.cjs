@@ -68,6 +68,10 @@ function validCommandShape(value) {
   return only(value, allowed) && UUID.test(value.installationId ?? '');
 }
 
+function requestIsBoundToAccount(request, accountId) {
+  return request.headers.get('x-timetag-account') === encodeURIComponent(accountId);
+}
+
 function createPushHttpHandler({ service, requireCurrentAccount: account = requireCurrentAccount }) {
   return async function handleRequest(request) {
     try {
@@ -87,6 +91,7 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
         if (area === 'subscriptions') {
           if (request.method === 'GET') return json(200, service.getSubscription(current.accountId, target));
           if (request.method !== 'PUT' && request.method !== 'DELETE') return methodNotAllowed('GET, PUT, DELETE');
+          if (!requestIsBoundToAccount(request, current.accountId)) return json(403, { error: 'account-mismatch' });
           const key = idempotencyKey(request);
           if (!key) return json(400, { error: 'invalid-idempotency-key' });
           if (request.method === 'DELETE') { const result = service.deleteSubscription(current.accountId, target, key); return json(result.status, result.body); }
@@ -97,6 +102,7 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
           return json(result.status, result.body);
         }
         if (request.method !== 'PUT') return methodNotAllowed('PUT');
+        if (!requestIsBoundToAccount(request, current.accountId)) return json(403, { error: 'account-mismatch' });
         const key = idempotencyKey(request);
         if (!key) return json(400, { error: 'invalid-idempotency-key' });
         const body = await readJson(request);
@@ -107,6 +113,7 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
 
       if (area === 'reminders' && target === 'commands' && !trailing) {
         if (request.method !== 'POST') return methodNotAllowed('POST');
+        if (!requestIsBoundToAccount(request, current.accountId)) return json(403, { error: 'account-mismatch' });
         const key = idempotencyKey(request);
         if (!key) return json(400, { error: 'invalid-idempotency-key' });
         const body = await readJson(request);

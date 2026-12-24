@@ -47,7 +47,7 @@ interface HeaderProps {
   onDensityChange: (density: Density) => void;
   onAnimationsChange: (animations: Animations) => void;
   onNotificationPreferencesChange: (value: NotificationPreferences) => void;
-  onWebPushInstallationChange?: (installationId: string | null) => void;
+  onWebPushInstallationChange?: (installationId: string | null, accountId: string | null) => void;
   onSettingsVisibilityChange?: (open: boolean) => void;
   primaryNavigation?: React.ReactNode;
   children?: React.ReactNode;
@@ -134,7 +134,7 @@ export function Header({
   const [notificationSettingsTab, setNotificationSettingsTab] = useState<NotificationSettingsTab>('delivery');
   const [accountState, setAccountState] = useState<ProfileAccountState>({ kind: 'loading' });
   const webPush = useWebPushSubscription(accountState);
-  useEffect(() => onWebPushInstallationChange?.(webPush.installationId), [onWebPushInstallationChange, webPush.installationId]);
+  useEffect(() => onWebPushInstallationChange?.(webPush.installationId, webPush.accountId), [onWebPushInstallationChange, webPush.accountId, webPush.installationId]);
   const [profileFocusRequest, setProfileFocusRequest] = useState<'sign-in' | 'register' | 'profile' | null>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
   const audioToggleInFlightRef = useRef(false);
@@ -352,9 +352,13 @@ export function Header({
   }, []);
 
   const signOut = useCallback(async () => {
-    // Revoke while this account's cookie is still available. Local opt-out is
-    // still completed if the server is unavailable.
-    await webPush.disable();
+    // Let revocation start while the authenticated session still exists, but
+    // never make account logout depend on a stalled push service.
+    const revocation = webPush.disable().catch(() => undefined);
+    await Promise.race([
+      revocation,
+      new Promise<void>((resolve) => window.setTimeout(resolve, 1_200)),
+    ]);
     return profileSettingsRef.current?.logout() ?? false;
   }, [webPush]);
 

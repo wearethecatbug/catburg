@@ -182,9 +182,9 @@ export function NotificationSettings({
             <>
               <p className="timetag-settings-hint">{text.webPushPrivacy}</p>
               <p role="status" aria-live="polite" className={styles.permissionStatus}>
-                {webPushStatus}
+                {webPush.requiresDisableRetry ? text.webPushDisableFailed : webPushStatus}
               </p>
-              {webPush.state === 'active' ? (
+              {webPush.requiresDisableRetry || webPush.state === 'active' ? (
                 <button
                   type="button"
                   className={`${styles.webPushAction} timetag-settings-inline-button`}

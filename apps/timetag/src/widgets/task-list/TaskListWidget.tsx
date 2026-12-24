@@ -166,8 +166,11 @@ export function TaskListWidget() {
   }, []);
   const { toasts, showToast, removeToast } = useToast();
   const { preferences: notificationPreferences, update: updateNotificationPreferences } = useNotificationPreferences();
-  const [webPushInstallationId, setWebPushInstallationId] = useState<string | null>(null);
-  const remotelyScheduledReminderIds = useRemoteReminderSync(webPushInstallationId, notificationPreferences.focusMode);
+  const [webPushInstallation, setWebPushInstallation] = useState<{ installationId: string; accountId: string } | null>(null);
+  const handleWebPushInstallationChange = useCallback((installationId: string | null, accountId: string | null) => {
+    setWebPushInstallation(installationId !== null && accountId !== null ? { installationId, accountId } : null);
+  }, []);
+  const remotelyScheduledReminderIds = useRemoteReminderSync(webPushInstallation?.installationId ?? null, webPushInstallation?.accountId ?? null, notificationPreferences.focusMode);
   const audio = useTimeTagAudio();
   const {
     appearance,
@@ -946,7 +949,7 @@ export function TaskListWidget() {
         onDensityChange={selectDensity}
         onAnimationsChange={selectAnimations}
         onNotificationPreferencesChange={updateNotificationPreferences}
-        onWebPushInstallationChange={setWebPushInstallationId}
+        onWebPushInstallationChange={handleWebPushInstallationChange}
         onSettingsVisibilityChange={handleSettingsVisibilityChange}
         primaryNavigation={<nav className={`${styles.sectionNavigation} timetag-navigation-shell`} aria-label={sectionCopy.navigationLabel}>
           <div className={styles.sectionControls}>

@@ -6,7 +6,7 @@ import { type ReminderRecord, type ReminderSchedule } from '@/domain/reminder.co
 import type { Task } from '@/domain/task.types';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { getActivePlannerGenerationStrict, onPlannerStorageChange } from '@/features/data/planner-storage';
-import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation, type LocalAlertEvent } from './notification-events';
+import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation, isOutstandingReminderSnoozeOccurrence, type LocalAlertEvent } from './notification-events';
 import type { NotificationPreferences } from './useNotificationPreferences';
 import { reminderText } from '@/features/language/reminderResources';
 
@@ -260,7 +260,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       // delivery or its independent sound and system channels.
     });
   }, [isCurrentDelivery, preferences.alerts, queueTimerVisual, showToast]);
-  const deliver = useCallback(async (event: LocalAlertEvent, deferVisual = false) => {
+  const deliver = useCallback(async (event: LocalAlertEvent, deferVisual = false, keepLocalSystemForSnooze = false) => {
     const deliveryGeneration = deliveryGenerationRef.current;
     const plannerGeneration = observedPlannerGenerationRef.current;
     const setting = preferences.alerts[event.kind];
@@ -282,7 +282,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     }
     const systemRequested = setting.system
       && channelAllowed('system')
-      && !(event.reminderId && remotelyScheduledReminderIds.has(event.reminderId))
+      && !(event.reminderId && remotelyScheduledReminderIds.has(event.reminderId) && !keepLocalSystemForSnooze)
       && 'Notification' in window
       && Notification.permission === 'granted';
     if (!preparedAlert && !systemRequested) return;
@@ -539,13 +539,17 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         return followUp && Number.isFinite(followUpAt) && now - followUpAt <= TIMELY_REMINDER_WINDOW_MS ? followUp : null;
       };
       const deliverFresh = (event: LocalAlertEvent, deferVisual = false) => {
+        const canonical = event.reminderId === undefined
+          ? undefined
+          : reminders.find((candidate): candidate is import('@/domain/reminder.contract').ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
+        const keepLocalSystemForSnooze = canonical !== undefined
+          && isOutstandingReminderSnoozeOccurrence(canonical, event.occurredAt);
         advance(event);
         if (event.reminderId && event.occurredAt) {
-          const canonical = reminders.find((candidate): candidate is import('@/domain/reminder.contract').ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
           onReminderFired?.(event.reminderId, event.id, event.occurredAt, canonical?.snoozedUntil === event.occurredAt);
         }
         if (reminderVisual && document.visibilityState !== 'visible') hiddenReminderEventsRef.current.set(event.id, { event, claimed: false });
-        void deliver(event, deferVisual);
+        void deliver(event, deferVisual, keepLocalSystemForSnooze);
       };
       freshEvents.forEach((event) => deliverFresh(event));
       const recoveredFreshEvents = staleEvents.flatMap((event) => {

@@ -380,7 +380,7 @@ function stableValue(value: unknown): string {
 
 function commandFingerprint(command: ReminderCommand): string { return stableValue(command); }
 
-function hasCoherentSchedule(schedule: ReminderSchedule): boolean {
+export function hasCoherentSchedule(schedule: ReminderSchedule): boolean {
   try {
     if (!schedule || !['once', 'daily', 'weekly', 'monthly', 'monthly-last-day', 'yearly'].includes(schedule.cadence) || typeof schedule.localDate !== 'string' || typeof schedule.localTime !== 'string' || typeof schedule.timeZone !== 'string' || typeof schedule.nextOccurrenceAt !== 'string') return false;
     if (schedule.anchorDate !== undefined && !parseCalendarDate(schedule.anchorDate)) return false;

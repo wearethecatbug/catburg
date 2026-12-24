@@ -31,7 +31,7 @@ const priorSubscription = {
 const applicationServerKey = `BA${'A'.repeat(85)}`;
 const priorSubscriptionFingerprint = createHash('sha256').update(priorSubscription.endpoint, 'utf8').digest('hex');
 
-function installPushBrowserFixture({ permission = 'default', requestResult = 'granted', supported = true, priorAccountSubscription = false, priorFingerprint = null } = {}) {
+function installPushBrowserFixture({ permission = 'default', requestResult = 'granted', supported = true, priorAccountSubscription = false, priorFingerprint = null, unsubscribeSucceeds = true } = {}) {
   // This is the same decoded 65-byte VAPID key returned by the config route,
   // rather than a string stand-in. A real PushSubscription exposes a
   // BufferSource here, so equal-key detection must see the prior subscription.
@@ -49,7 +49,12 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
   let registrations = 0;
   let subscriptions = 0;
   let unsubscriptions = 0;
+  let unsubscribeAllowed = unsubscribeSucceeds;
+  const systemNotifications = [];
   let currentSubscription = null;
+  function NotificationFixture(title, options) {
+    systemNotifications.push({ title, ...options });
+  }
   const makeSubscription = (value, unsubscribe = () => true) => ({
     ...value,
     options: { applicationServerKey: fixtureApplicationServerKey },
@@ -81,6 +86,7 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
           expirationTime: null,
           keys: { p256dh: 'test-p256dh', auth: 'test-auth' },
         }, () => {
+          if (!unsubscribeAllowed) return false;
           currentSubscription = null;
           return true;
         });
@@ -90,7 +96,6 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
     active: { state: 'activated', scriptURL: `${location.origin}/timetag-push-sw.js` },
   };
   if (supported) {
-    function NotificationFixture() {}
     Object.defineProperties(NotificationFixture, {
       permission: { get() { return currentPermission; } },
       requestPermission: { value: async () => {
@@ -120,12 +125,18 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
     registrations: () => registrations,
     subscriptions: () => subscriptions,
     unsubscriptions: () => unsubscriptions,
+    systemNotifications: () => systemNotifications.slice(),
+    setUnsubscribeAllowed: (value) => { unsubscribeAllowed = Boolean(value); },
   };
 }
 
 async function withPage(run, options = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US' });
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    locale: 'en-US',
+    ...(options.timezoneId === undefined ? {} : { timezoneId: options.timezoneId }),
+  });
   const page = await context.newPage();
   page.setDefaultTimeout(5_000);
   const requests = [];
@@ -136,7 +147,7 @@ async function withPage(run, options = {}) {
   const unexpectedResponses = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   page.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(message.text());
+    if (message.type() === 'error' && !options.allowConsoleError?.(message.text())) consoleErrors.push(message.text());
   });
   page.on('requestfailed', (request) => {
     const failure = request.failure();
@@ -150,6 +161,7 @@ async function withPage(run, options = {}) {
     const url = new URL(response.url());
     const responseLabel = `${response.request().method()} ${url.pathname} ${response.status()}`;
     if (response.status() >= 400 && url.pathname !== '/favicon.ico') {
+      if (options.allowHttpError?.({ responseLabel, url: url.href })) return;
       if (options.expectedErrors?.includes(responseLabel)) expectedHttpErrors.push({ responseLabel, url: url.href });
       else unexpectedResponses.push(responseLabel);
     }
@@ -157,6 +169,7 @@ async function withPage(run, options = {}) {
   try {
     await page.addInitScript(installPushBrowserFixture, options.browser ?? {});
     await installAccountAndPushRoutes(page, options);
+    if (options.clockTime !== undefined) await page.clock.install({ time: new Date(options.clockTime) });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await run(page, requests);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('\n')}`);
@@ -172,7 +185,7 @@ async function withPage(run, options = {}) {
   }
 }
 
-async function installAccountAndPushRoutes(page, { signedIn = true, configStatus = 200, initialState = 'missing', captures = [] } = {}) {
+async function installAccountAndPushRoutes(page, { signedIn = true, configStatus = 200, initialState = 'missing', captures = [], reminderCommandResponse, focusStatus = 200, subscriptionStatus = 200 } = {}) {
   await page.route('**/api/account/current', (route) => route.fulfill({
     status: 200,
     contentType: 'application/json',
@@ -189,13 +202,14 @@ async function installAccountAndPushRoutes(page, { signedIn = true, configStatus
   await page.route('**/api/account/push/subscriptions/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    captures.push({ method: request.method(), path, body: request.postDataJSON?.() ?? null, idempotencyKey: await request.headerValue('Idempotency-Key') });
+    captures.push({ method: request.method(), path, body: request.postDataJSON?.() ?? null, idempotencyKey: await request.headerValue('Idempotency-Key'), accountHeader: await request.headerValue('X-TimeTag-Account') });
+    const status = typeof subscriptionStatus === 'function' ? subscriptionStatus(request) : subscriptionStatus;
     if (request.method() === 'GET') {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: initialState, subscriptionVersion: 7, expiresAt: '2035-02-01T00:00:00.000Z', quietUntil: null }) });
     } else if (request.method() === 'PUT') {
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: 'active', subscriptionVersion: 8, expiresAt: '2035-02-01T00:00:00.000Z', quietUntil: null }) });
+      await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(status === 200 ? { state: 'active', subscriptionVersion: 8, expiresAt: '2035-02-01T00:00:00.000Z', quietUntil: null } : { error: 'push-unavailable' }) });
     } else if (request.method() === 'DELETE') {
-      await route.fulfill({ status: 204 });
+      await route.fulfill(status === 204 ? { status: 204 } : { status, contentType: 'application/json', body: JSON.stringify({ error: 'push-unavailable' }) });
     } else {
       await route.fulfill({ status: 405, contentType: 'application/json', body: JSON.stringify({ error: 'method-not-allowed' }) });
     }
@@ -203,12 +217,50 @@ async function installAccountAndPushRoutes(page, { signedIn = true, configStatus
   await page.route('**/api/account/push/focus/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    captures.push({ method: request.method(), path, body: request.postDataJSON?.() ?? null, idempotencyKey: await request.headerValue('Idempotency-Key') });
+    captures.push({ method: request.method(), path, body: request.postDataJSON?.() ?? null, idempotencyKey: await request.headerValue('Idempotency-Key'), accountHeader: await request.headerValue('X-TimeTag-Account') });
     if (request.method() !== 'PUT') {
       await route.fulfill({ status: 405, contentType: 'application/json', body: JSON.stringify({ error: 'method-not-allowed' }) });
       return;
     }
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ quietUntil: null }) });
+    const status = typeof focusStatus === 'function' ? focusStatus(request.postDataJSON?.() ?? null) : focusStatus;
+    await route.fulfill({
+      status,
+      contentType: 'application/json',
+      body: JSON.stringify(status === 200 ? { quietUntil: request.postDataJSON?.()?.quietUntil ?? null } : { error: 'push-unavailable' }),
+    });
+  });
+  await page.route('**/api/account/push/reminders/commands', async (route) => {
+    const request = route.request();
+    const command = request.postDataJSON?.() ?? null;
+    captures.push({ method: request.method(), path: new URL(request.url()).pathname, body: command, idempotencyKey: await request.headerValue('Idempotency-Key'), accountHeader: await request.headerValue('X-TimeTag-Account') });
+    if (request.method() !== 'POST' || !command?.installationId || !command?.reminderId || !command?.schedule) {
+      await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'invalid-command' }) });
+      return;
+    }
+    const response = reminderCommandResponse?.(command) ?? {
+      kind: 'success',
+      reminder: {
+        id: command.reminderId,
+        ...(command.taskId === undefined ? {} : { taskId: command.taskId }),
+        kind: 'scheduled',
+        enabled: true,
+        deleted: false,
+        schedule: command.schedule,
+        remote: {
+          state: 'active',
+          scheduleId: 'browser-test-schedule',
+          version: 1,
+          occurrenceId: `browser-test-schedule:${command.schedule.nextOccurrenceAt}`,
+          ...(command.intentSequence === undefined ? {} : { intentSequence: command.intentSequence }),
+          issuedAt: new Date().toISOString(),
+        },
+      },
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(response),
+    });
   });
 }
 
@@ -219,6 +271,16 @@ async function openNotificationSettings(page) {
   await settings.getByRole('navigation', { name: 'Settings sections', exact: true })
     .getByRole('button', { name: 'Notifications', exact: true }).click();
   return settings;
+}
+
+function assertMutationsBoundTo(accountId, captures, message) {
+  const mutations = captures.filter((entry) => ['PUT', 'POST', 'DELETE'].includes(entry.method));
+  assert.ok(mutations.length > 0, `${message}: expected at least one push mutation`);
+  assert.deepEqual(
+    mutations.map((entry) => entry.accountHeader),
+    mutations.map(() => encodeURIComponent(accountId)),
+    `${message}: every push mutation is bound to the account that started it`,
+  );
 }
 
 test('Web Push is user-only: a signed-out Settings page does not register or request permission', async () => {
@@ -263,7 +325,9 @@ test('Enable Web Push asks permission only on its explicit click, registers once
     assert.match(put.path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
     assert.notEqual(put.path.split('/').at(-1), account.id, 'the installation identity is browser-generated, not the account id');
     assert.ok(put.idempotencyKey, 'each server mutation carries an idempotency key');
+    assert.equal(put.accountHeader, encodeURIComponent(account.id), 'the opt-in is bound to the authenticated initiating account');
     assert.deepEqual(put.body, { consent: true, subscription }, 'the confirmation contains consent and exactly the browser subscription JSON');
+    assertMutationsBoundTo(account.id, captures, 'opt-in');
   }, { captures });
 });
 
@@ -321,6 +385,7 @@ test('Web Push keeps denial, unsupported browsers, unavailable configuration, an
     assert.match(deletion.path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
     assert.notEqual(deletion.path.split('/').at(-1), account.id, 'revocation retains the browser installation identity');
     assert.ok(deletion.idempotencyKey, 'revocation is also idempotent');
+    assert.equal(deletion.accountHeader, encodeURIComponent(account.id), 'revocation remains bound to its initiating account');
   }, { captures });
 });
 
@@ -328,12 +393,21 @@ test('Web Push never adopts a previous account subscription when its failed unsu
   const captures = [];
   await withPage(async (page) => {
     const settings = await openNotificationSettings(page);
+    await page.waitForFunction(() =>
+      window.__timetagPushBrowserFixture.unsubscriptions() === 1 &&
+      localStorage.getItem('timetag-web-push-installation') === null &&
+      localStorage.getItem('timetag-web-push-cleanup') !== null,
+    );
+    const cleanupAttemptsBeforeClick = await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions());
+    assert.equal(cleanupAttemptsBeforeClick, 1, 'the first authoritative account result starts foreign browser cleanup before any enable action');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null, 'the mismatched persisted consent is removed before the user can enable push');
+    assert.ok(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), 'failed foreign cleanup remains available for an explicit retry without becoming active consent');
     const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true });
     await enable.waitFor();
     const enableBounds = await enable.boundingBox();
     assert.ok(enableBounds && enableBounds.height >= 44, 'Enable Web Push remains a 44px minimum touch target');
     await enable.click();
-    await page.waitForFunction(() => window.__timetagPushBrowserFixture.unsubscriptions() === 1);
+    await page.waitForFunction((before) => window.__timetagPushBrowserFixture.unsubscriptions() === before + 1, cleanupAttemptsBeforeClick);
     const failedStatus = settings.getByRole('status').filter({ hasText: 'Web Push could not be enabled. Try again.' });
     await failedStatus.waitFor();
     assert.equal(await failedStatus.innerText(), 'Web Push could not be enabled. Try again.', 'a failed old-subscription release is visible');
@@ -342,6 +416,7 @@ test('Web Push never adopts a previous account subscription when its failed unsu
     assert.equal(await retry.isDisabled(), false, 'failed cleanup leaves an enabled retry action');
     assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.subscriptions()), 0, 'a prior account subscription is never reused for the current account');
     assert.equal(await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).count(), 0, 'a failed old-subscription unsubscribe never reports this account as active');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), cleanupAttemptsBeforeClick + 1, 'the explicit enable action retries browser cleanup before it can adopt or replace the foreign endpoint');
     assert.equal(captures.filter((entry) => ['PUT', 'POST', 'DELETE'].includes(entry.method)).length, 0, 'failed old-subscription cleanup makes no server mutation for the current account');
     assert.equal(captures.filter((entry) => entry.method === 'DELETE').length, 0, 'the current account never deletes a previous account installation');
     assert.equal(captures.filter((entry) => ['PUT', 'POST'].includes(entry.method) && entry.body?.subscription?.endpoint === priorSubscription.endpoint).length, 0, 'the current account never confirms a previous account endpoint');
@@ -397,4 +472,166 @@ test('Web Push preserves effective opt-out during an outage after this account e
     expectedErrorUrls: [`${target.origin}/api/account/push/config`],
     expectedConsoleErrors: ['Failed to load resource: the server responded with a status of 503 (Service Unavailable)'],
   });
+});
+
+test('a failed remote and browser revocation remains retryable without retaining active consent', async () => {
+  const captures = [];
+  let deleteStatus = 204;
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await page.evaluate(() => window.__timetagPushBrowserFixture.setUnsubscribeAllowed(false));
+    deleteStatus = 503;
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).click();
+    await settings.getByText('Web Push could not be disabled. Try again.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null, 'failed revocation removes active consent immediately');
+    assert.ok(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), 'failed revocation retains only a private cleanup record for retry');
+    const retryDisable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+    await retryDisable.waitFor();
+    assert.equal(await retryDisable.isDisabled(), false, 'the user can retry a failed revocation');
+    assert.equal(await settings.getByRole('button', { name: 'Retry Web Push', exact: true }).count(), 0, 'a failed opt-out never exposes the action that could re-enable consent');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), 1, 'the browser endpoint release was attempted even while the remote DELETE failed');
+
+    deleteStatus = 204;
+    await page.evaluate(() => window.__timetagPushBrowserFixture.setUnsubscribeAllowed(true));
+    await retryDisable.click();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null, 'a successful retry clears the cleanup record');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), 2, 'the retry releases the original browser subscription');
+    assertMutationsBoundTo(account.id, captures, 'failed revocation retry');
+  }, {
+    captures,
+    subscriptionStatus(request) {
+      return request.method() === 'DELETE' ? deleteStatus : 200;
+    },
+    browser: { unsubscribeSucceeds: true },
+    allowHttpError: ({ responseLabel }) => responseLabel.startsWith('DELETE /api/account/push/subscriptions/') && responseLabel.endsWith(' 503'),
+    allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
+  });
+});
+
+test('Focus delivery retries its first unavailable update and keeps the initiating account binding', async () => {
+  const captures = [];
+  let focusedAttempts = 0;
+  await withPage(async (page) => {
+    const title = page.getByRole('textbox', { name: 'Add task', exact: true });
+    await title.fill('Focus retry task');
+    await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Pomodoro', exact: true }).click();
+    await page.getByRole('button', { name: 'Add & start', exact: true }).click();
+    await page.getByText('Focus retry task', { exact: true }).waitFor();
+
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    const firstFailure = page.waitForResponse((response) =>
+      response.url().includes('/api/account/push/focus/') && response.status() === 503,
+    );
+    await settings.getByRole('checkbox', { name: 'Mute ordinary reminder sound and system notifications during Pomodoro focus sessions', exact: true }).check();
+    await firstFailure;
+    const recovered = page.waitForResponse((response) =>
+      response.url().includes('/api/account/push/focus/') && response.status() === 200,
+    );
+    await recovered;
+
+    const focused = captures.filter((entry) => entry.path.startsWith('/api/account/push/focus/') && entry.body?.quietUntil !== null);
+    assert.equal(focused.length, 2, 'one failed focus update is retried exactly once after the bounded retry delay');
+    assertMutationsBoundTo(account.id, captures, 'focus retry');
+  }, {
+    captures,
+    focusStatus(body) {
+      if (body?.quietUntil === null) return 200;
+      focusedAttempts += 1;
+      return focusedAttempts === 1 ? 503 : 200;
+    },
+    allowHttpError: ({ responseLabel }) => responseLabel.startsWith('PUT /api/account/push/focus/') && responseLabel.endsWith(' 503'),
+    allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
+  });
+});
+
+async function assertRemoteSnoozeStaysLocal({ cadence, title }) {
+  const captures = [];
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('checkbox', { name: 'Reminder due: System notification', exact: true }).check();
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: 'Reminders', exact: true }).click();
+    await page.getByRole('heading', { name: 'Reminders', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'New reminder', exact: true }).click();
+    const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+    await editor.getByLabel('What would you like to remember?', { exact: true }).fill(title);
+    await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+    await editor.getByLabel('Time', { exact: true }).fill('09:01');
+    await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+    await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+    if (cadence === 'daily') {
+      await editor.getByRole('combobox', { name: 'Repeat', exact: true }).click();
+      await editor.getByRole('option', { name: 'Daily', exact: true }).click();
+    }
+    await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+
+    const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+    await card.waitFor();
+    await page.waitForFunction((expectedTitle) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      return Boolean(raw && JSON.parse(raw)?.reminders?.some((reminder) => reminder.title === expectedTitle && reminder.remote?.state === 'active'));
+    }, title);
+    const command = captures.find((entry) => entry.path === '/api/account/push/reminders/commands');
+    assert.ok(command, 'the active installation receives a title-free reminder schedule command');
+    assert.equal(command.body.title, undefined, 'remote scheduling never uploads the reminder title');
+    assertMutationsBoundTo(account.id, captures, `${cadence} reminder scheduling`);
+
+    await page.clock.fastForward(60_000);
+    const toast = page.locator('.timetag-toast-card').filter({ hasText: `Reminder: ${title}` });
+    await toast.waitFor({ state: 'visible' });
+    assert.deepEqual(
+      await page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications()),
+      [],
+      'the confirmed remote occurrence does not duplicate a local system alert',
+    );
+
+    const startedAt = await page.evaluate(() => Date.now());
+    await card.getByRole('button', { name: `Snooze for 10 minutes: ${title}`, exact: true }).click();
+    const reminder = await page.waitForFunction(([expectedTitle, lowerBound]) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      const value = raw && JSON.parse(raw)?.reminders?.find((candidate) => candidate.title === expectedTitle);
+      const snoozedAt = Date.parse(value?.snoozedUntil ?? '');
+      return value?.remote?.state === 'active'
+        && value.remote.pendingOperation === undefined
+        && value.remote.version === 1
+        && Number.isFinite(snoozedAt)
+        && snoozedAt >= lowerBound + 10 * 60_000
+        && snoozedAt <= Date.now() + 10 * 60_000
+        && value.snoozeConsumedOccurrenceId === undefined
+        ? value
+        : false;
+    }, [title, startedAt]);
+    const stored = await reminder.jsonValue();
+    assert.equal(stored.remote.version, 1, 'a device-only snooze does not increment the remote schedule version');
+    assert.equal(
+      captures.filter((entry) => entry.path === '/api/account/push/reminders/commands' && entry.body?.operation === 'update').length,
+      0,
+      'a device-only snooze never writes an unchanged or past schedule to the push service',
+    );
+
+    await page.clock.fastForward(10 * 60_000);
+    await page.waitForFunction(() => window.__timetagPushBrowserFixture.systemNotifications().length === 1);
+    const delivered = await page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications());
+    assert.equal(delivered.length, 1, 'the device-only snooze keeps exactly one local system alert');
+    assert.equal(delivered[0].title, 'TimeTag', 'the snooze uses the regular local system-notification title');
+    assert.equal(delivered[0].body, `Reminder: ${title}`, 'the snooze uses the regular local system-notification content');
+    assert.match(delivered[0].tag, /^reminder:/, 'the local snooze retains its own occurrence receipt identity');
+  }, { captures, clockTime: '2035-01-01T09:00:00.000Z', timezoneId: 'UTC' });
+}
+
+test('a confirmed remote schedule suppresses only regular local alerts and keeps daily and once snoozes device-local', async () => {
+  await assertRemoteSnoozeStaysLocal({ cadence: 'daily', title: 'Remote daily reminder with local snooze' });
+  await assertRemoteSnoozeStaysLocal({ cadence: 'once', title: 'Remote one-time reminder with local snooze' });
 });

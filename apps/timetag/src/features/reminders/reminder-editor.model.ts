@@ -186,7 +186,7 @@ export function buildReminderDeletion(record: ScheduledReminderRecord, nowIso: s
 }
 
 /** Snooze changes only the next locally observed occurrence, never the recurrence anchor. */
-export function buildReminderSnooze(record: ScheduledReminderRecord, nowIso: string, idempotencyKey: string): ScheduledReminderRecord {
+export function buildReminderSnooze(record: ScheduledReminderRecord, nowIso: string, _idempotencyKey: string): ScheduledReminderRecord {
   const now = Date.parse(nowIso);
   const snoozedUntil = new Date((Number.isFinite(now) ? now : Date.now()) + 10 * 60_000).toISOString();
   return {
@@ -195,14 +195,10 @@ export function buildReminderSnooze(record: ScheduledReminderRecord, nowIso: str
     deleted: false,
     snoozedUntil,
     snoozedForOccurrenceId: record.lastFiredOccurrenceId ?? record.remote.occurrenceId ?? `server:${record.id}:${record.schedule.nextOccurrenceAt}`,
-    remote: {
-      ...record.remote,
-      state: 'pending',
-      pendingOperation: record.remote.scheduleId === undefined ? 'create' : 'update',
-      idempotencyKey,
-      intentSequence: (record.remote.intentSequence ?? 0) + 1,
-      issuedAt: nowIso,
-    },
+    // Snooze is a device-only occurrence. It intentionally preserves an
+    // already-active remote schedule and never turns an unchanged schedule
+    // into an update carrying a past once occurrence.
+    remote: record.remote,
   };
 }
 

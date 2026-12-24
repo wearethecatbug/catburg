@@ -31,7 +31,7 @@ function subscription(endpoint = FCM_A, expirationTime = null) {
   return { endpoint, expirationTime, keys: { p256dh: TEST_P256DH, auth: TEST_AUTH } };
 }
 
-function fixture(t, initialNow = Date.parse('2026-11-01T05:50:00.000Z'), { startWorker = true } = {}) {
+function fixture(t, initialNow = Date.parse('2026-11-01T05:50:00.000Z'), { startWorker = true, sendPush } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'timetag-push-oracle-'));
   let now = initialNow;
   const deliveries = [];
@@ -40,6 +40,7 @@ function fixture(t, initialNow = Date.parse('2026-11-01T05:50:00.000Z'), { start
     clock: () => now,
     sendPush: async (request) => {
       deliveries.push(structuredClone(request));
+      if (sendPush) return sendPush(request, { advance(ms) { now += ms; }, now: () => now });
       return { statusCode: 201 };
     },
   });
@@ -76,11 +77,18 @@ function fixture(t, initialNow = Date.parse('2026-11-01T05:50:00.000Z'), { start
   };
 }
 
-async function request(f, method, route, { account = 'account-a', origin = ORIGIN, body, key: idempotencyKey } = {}) {
+async function request(f, method, route, options = {}) {
+  const {
+    account = 'account-a', origin = ORIGIN, body, key: idempotencyKey,
+  } = options;
+  // `undefined` is a meaningful negative case for this security boundary.
+  // Default only when callers did not supply the option at all.
+  const initiatingAccount = Object.hasOwn(options, 'initiatingAccount') ? options.initiatingAccount : account;
   const headers = { origin, host: new URL(ORIGIN).host };
   if (account) headers['x-test-account'] = account;
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
+  if (method !== 'GET' && initiatingAccount !== undefined) headers['x-timetag-account'] = encodeURIComponent(initiatingAccount);
   const response = await f.handler(new Request(`${ORIGIN}${route}`, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
   }));
@@ -129,16 +137,40 @@ test('the shared local session verifier rejects missing and cross-origin subscri
   const token = new URLSearchParams(link.hash.substring(1)).get('token');
   assert.equal(account.verify({ email, token }).state, 'verified');
   const login = await account.login({ email, password: 'push-session-password' });
+  const currentAccount = account.current(login.token).account;
+  assert.ok(currentAccount, 'the authenticated session exposes the initiating account id');
   const body = { consent: true, subscription: subscription() };
-  async function authenticated({ cookie, requestOrigin = origin } = {}) {
+  async function authenticated({ cookie, requestOrigin = origin, initiatingAccount } = {}) {
     const response = await handler(new Request(`${origin}/api/account/push/subscriptions/${INSTALL_A}`, {
-      method: 'PUT', headers: { host: new URL(origin).host, origin: requestOrigin, 'content-type': 'application/json', 'idempotency-key': 'real-auth-key', ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body),
+      method: 'PUT', headers: { host: new URL(origin).host, origin: requestOrigin, 'content-type': 'application/json', 'idempotency-key': 'real-auth-key', ...(initiatingAccount === undefined ? {} : { 'x-timetag-account': encodeURIComponent(initiatingAccount) }), ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body),
     }));
     return { status: response.status, body: await response.json() };
   }
   assert.deepEqual(await authenticated(), { status: 401, body: { error: 'unauthenticated' } });
   assert.deepEqual(await authenticated({ cookie: `timetag_auth_session=${encodeURIComponent(login.token)}`, requestOrigin: 'https://evil.example.test' }), { status: 403, body: { error: 'forbidden' } });
-  assert.equal((await authenticated({ cookie: `timetag_auth_session=${encodeURIComponent(login.token)}` })).status, 200);
+  assert.deepEqual(await authenticated({ cookie: `timetag_auth_session=${encodeURIComponent(login.token)}` }), { status: 403, body: { error: 'account-mismatch' } });
+  assert.equal((await authenticated({ cookie: `timetag_auth_session=${encodeURIComponent(login.token)}`, initiatingAccount: currentAccount.id })).status, 200);
+});
+
+test('every push mutation binds the initiating account before accepting the session', async (t) => {
+  const f = fixture(t);
+  const operations = [
+    ['PUT', `/api/account/push/subscriptions/${INSTALL_A}`, { consent: true, subscription: subscription() }, 'bound-put'],
+    ['DELETE', `/api/account/push/subscriptions/${INSTALL_A}`, undefined, 'bound-delete'],
+    ['PUT', `/api/account/push/focus/${INSTALL_A}`, { quietUntil: null }, 'bound-focus'],
+    ['POST', '/api/account/push/reminders/commands', {
+      installationId: INSTALL_A, operation: 'create', reminderId: 'bound-reminder', taskId: 'bound-task',
+      schedule: { cadence: 'once', localDate: '2026-11-02', localTime: '09:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-02T09:00:00.000Z' },
+    }, 'bound-command'],
+  ];
+  for (const [method, route, body, key] of operations) {
+    const missing = await request(f, method, route, { body, key, initiatingAccount: undefined });
+    assert.deepEqual([missing.status, missing.body], [403, { error: 'account-mismatch' }], `${method} ${route} rejects a missing initiating account`);
+    const wrong = await request(f, method, route, { body, key: `${key}-wrong`, initiatingAccount: 'account-b' });
+    assert.deepEqual([wrong.status, wrong.body], [403, { error: 'account-mismatch' }], `${method} ${route} rejects a session switched to another account`);
+  }
+  assert.deepEqual((await request(f, 'GET', `/api/account/push/subscriptions/${INSTALL_A}`)).body,
+    { state: 'missing', subscriptionVersion: null, expiresAt: null }, 'rejected mutations have no owner-visible side effect');
 });
 
 test('subscription reads are owner-scoped and never return subscription credentials', async (t) => {
@@ -244,6 +276,161 @@ test('a New York fall-back schedule uses the domain-selected first 01:30 occurre
   });
   assert.equal(created.status, 200);
   assert.equal(created.body.nextOccurrenceAt, schedule.nextOccurrenceAt, 'the domain-selected DST-fold instant remains tied to its New York wall date');
+});
+
+test('a valid later New York fall-back instant remains selected when the schedule is saved', async (t) => {
+  const f = fixture(t, Date.parse('2026-11-01T05:00:00.000Z'));
+  await putSubscription(f, INSTALL_A, { key: 'later-fold-subscription' });
+  const schedule = { cadence: 'weekly', localDate: '2026-11-01', localTime: '01:30', timeZone: 'America/New_York', nextOccurrenceAt: '2026-11-01T06:30:00.000Z' };
+  const created = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'later-fold-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'later-fold-reminder', taskId: 'task-fold', schedule },
+  });
+  assert.equal(created.status, 200);
+  assert.equal(created.body.nextOccurrenceAt, schedule.nextOccurrenceAt,
+    'the server validates the selected later fold instead of rebuilding the earlier same-wall-clock instant');
+});
+
+test('the push API rejects a once schedule whose instant disagrees with its selected wall time', async (t) => {
+  const f = fixture(t, Date.parse('2026-11-01T05:00:00.000Z'));
+  await putSubscription(f, INSTALL_A, { key: 'incoherent-once-subscription' });
+  const result = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'incoherent-once-create', body: {
+      installationId: INSTALL_A, operation: 'create', reminderId: 'incoherent-once-reminder', taskId: 'task-coherence',
+      schedule: { cadence: 'once', localDate: '2026-11-02', localTime: '09:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-02T10:00:00.000Z' },
+    },
+  });
+  assert.equal(result.status, 422);
+  assert.deepEqual(result.body, { kind: 'rejected', code: 'invalid-schedule' },
+    'a syntactically future instant cannot replace the user-selected wall-clock occurrence');
+});
+
+test('an elapsed coherent daily schedule advances to its next selected local day', async (t) => {
+  const f = fixture(t, Date.parse('2026-11-02T07:00:00.000Z'));
+  await putSubscription(f, INSTALL_A, { key: 'elapsed-daily-subscription' });
+  const result = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'elapsed-daily-create', body: {
+      installationId: INSTALL_A, operation: 'create', reminderId: 'elapsed-daily-reminder', taskId: 'task-daily',
+      schedule: { cadence: 'daily', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' },
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.nextOccurrenceAt, '2026-11-03T06:00:00.000Z',
+    'the service retains the schedule meaning and advances only the already elapsed recurrence');
+});
+
+test('a cancellation fence blocks a delayed older create before it can schedule delivery', async (t) => {
+  const f = fixture(t);
+  await putSubscription(f, INSTALL_A, { key: 'fence-subscription' });
+  const cancellation = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'fence-cancel', body: { installationId: INSTALL_A, operation: 'cancel', reminderId: 'fenced-reminder', taskId: 'task-fence', intentSequence: 2 },
+  });
+  assert.equal(cancellation.status, 422, 'the local record may be absent while a durable cancellation fence is recorded');
+  assert.deepEqual(cancellation.body, { kind: 'rejected', code: 'reminder_not_found' });
+  const delayedCreate = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'fence-delayed-create', body: {
+      installationId: INSTALL_A, operation: 'create', reminderId: 'fenced-reminder', taskId: 'task-fence', intentSequence: 1,
+      schedule: { cadence: 'once', localDate: '2026-11-02', localTime: '09:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-02T09:00:00.000Z' },
+    },
+  });
+  assert.equal(delayedCreate.status, 422, 'an older create cannot arrive after a cancellation and revive delivery');
+  assert.deepEqual(delayedCreate.body, { kind: 'rejected', code: 'stale_intent' });
+  f.advance(2 * 24 * 60 * 60 * 1000);
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  assert.equal(f.deliveries.length, 0, 'the rejected delayed create has no durable delivery row');
+});
+
+test('a reschedule invalidates an already leased previous occurrence before dispatch', async (t) => {
+  const f = fixture(t);
+  await putSubscription(f, INSTALL_A, { key: 'lease-update-subscription' });
+  const first = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'lease-update-create', body: {
+      installationId: INSTALL_A, operation: 'create', reminderId: 'lease-update-reminder', taskId: 'task-lease',
+      schedule: { cadence: 'once', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' },
+    },
+  });
+  assert.equal(first.status, 200);
+  advanceTo(f, first.body.nextOccurrenceAt);
+  const [leased] = f.service.claimDueDeliveries();
+  assert.ok(leased, 'the first occurrence is claimed before a concurrent explicit edit');
+  const update = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'lease-update-reschedule', body: {
+      installationId: INSTALL_A, operation: 'update', reminderId: 'lease-update-reminder', taskId: 'task-lease', expectedVersion: first.body.reminder.remote.version,
+      schedule: { cadence: 'once', localDate: '2026-11-01', localTime: '06:05', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:05:00.000Z' },
+    },
+  });
+  assert.equal(update.status, 200);
+  await f.service.recordDeliveryResult(leased);
+  assert.equal(f.deliveries.length, 0, 'the invalidated lease cannot send the superseded occurrence');
+  advanceTo(f, update.body.nextOccurrenceAt);
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  assert.equal(f.deliveries.length, 1, 'only the updated occurrence remains deliverable');
+});
+
+test('dispatch claims work as capacity becomes available instead of letting later rows lose their lease', async (t) => {
+  const f = fixture(t, Date.parse('2026-11-01T05:50:00.000Z'), {
+    sendPush: async (_request, clock) => { clock.advance(61_000); return { statusCode: 201 }; },
+  });
+  await putSubscription(f, INSTALL_A, { key: 'capacity-subscription' });
+  for (const reminderId of ['capacity-one', 'capacity-two']) {
+    const created = await request(f, 'POST', '/api/account/push/reminders/commands', {
+      key: `capacity-${reminderId}`, body: {
+        installationId: INSTALL_A, operation: 'create', reminderId, taskId: reminderId,
+        schedule: { cadence: 'once', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' },
+      },
+    });
+    assert.equal(created.status, 200);
+  }
+  f.advance(10 * 60 * 1000);
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  assert.equal(f.deliveries.length, 2, 'a slow first provider call cannot expire an unstarted due delivery');
+});
+
+test('a transient retry delay starts when the provider attempt finishes', async (t) => {
+  const f = fixture(t, Date.parse('2026-11-01T05:50:00.000Z'), {
+    sendPush: async (_request, clock) => { clock.advance(15_000); return { statusCode: 503 }; },
+  });
+  await putSubscription(f, INSTALL_A, { key: 'retry-finish-subscription' });
+  const created = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'retry-finish-create', body: {
+      installationId: INSTALL_A, operation: 'create', reminderId: 'retry-finish-reminder', taskId: 'task-retry-finish',
+      schedule: { cadence: 'once', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' },
+    },
+  });
+  assert.equal(created.status, 200);
+  advanceTo(f, created.body.nextOccurrenceAt);
+  const worker = createPushWorker({ service: f.service, clock: f.now });
+  t.after(() => worker.stop());
+  await worker.runOnce();
+  assert.equal(f.deliveries.length, 1);
+  f.advance(9_999);
+  await worker.runOnce();
+  assert.equal(f.deliveries.length, 1, 'retry remains delayed for ten seconds after the slow provider result');
+  f.advance(1);
+  await worker.runOnce();
+  assert.equal(f.deliveries.length, 2, 'retry begins only after the documented post-failure delay');
+});
+
+test('a renewed installation resumes future daily work after a 410 without replaying the expired occurrence', async (t) => {
+  const f = fixture(t);
+  await putSubscription(f, INSTALL_A, { key: 'renewal-initial-subscription' });
+  const expired = f.addPeer(createPushServiceForTest({ dataDir: f.root, clock: f.now, sendPush: async () => ({ statusCode: 410 }) }));
+  const expiredWorker = createPushWorker({ service: expired, clock: f.now });
+  t.after(() => expiredWorker.stop());
+  const created = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'renewal-create', body: {
+      installationId: INSTALL_A, operation: 'create', reminderId: 'renewal-reminder', taskId: 'task-renewal',
+      schedule: { cadence: 'daily', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' },
+    },
+  });
+  assert.equal(created.status, 200);
+  advanceTo(f, created.body.nextOccurrenceAt);
+  await expiredWorker.runOnce();
+  assert.equal((await request(f, 'GET', `/api/account/push/subscriptions/${INSTALL_A}`)).body.state, 'inactive');
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'renewal-reenable-subscription' })).status, 200);
+  advanceTo(f, '2026-11-02T06:00:00.000Z');
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  assert.equal(f.deliveries.length, 1, 'renewal keeps future recurrence deliverable on the same installation');
+  assert.equal(f.deliveries[0].payload.reminderId, 'renewal-reminder');
 });
 
 test('task lifecycle restores only its matching automated tombstones', async (t) => {
@@ -384,13 +571,17 @@ test('cancelling before due produces no delivery; quiet focus discards its occur
   assert.ok(f.deliveries[0].payload, 'only the injected fake sender observes the encrypted provider payload');
 });
 
-test('a transient provider failure retries the identical occurrence on the documented schedule', async (t) => {
+test('transient retries consume only their occurrence and retain the installation for a later reminder', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'timetag-push-retry-oracle-'));
   let now = Date.parse('2026-11-01T05:50:00.000Z');
   const attempts = [];
   const service = createPushServiceForTest({
     dataDir: root, clock: () => now,
-    sendPush: async (input) => { attempts.push(structuredClone(input)); return { statusCode: 503 }; },
+    sendPush: async (input) => {
+      attempts.push(structuredClone(input));
+      const retryAttempts = attempts.filter((attempt) => attempt.payload.reminderId === 'retry-reminder').length;
+      return input.payload.reminderId === 'retry-reminder' && retryAttempts <= 3 ? { statusCode: 503 } : { statusCode: 201 };
+    },
   });
   const handler = createPushHttpHandler({ service, requireCurrentAccount: () => ({ accountId: 'account-a' }) });
   const worker = createPushWorker({ service, clock: () => now });
@@ -399,7 +590,7 @@ test('a transient provider failure retries the identical occurrence on the docum
   await putSubscription(f, INSTALL_A, { key: 'retry-subscription' });
   const created = await request(f, 'POST', '/api/account/push/reminders/commands', {
     key: 'retry-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'retry-reminder', taskId: 'task-r',
-      schedule: { cadence: 'once', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' } },
+      schedule: { cadence: 'daily', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' } },
   });
   assert.equal(created.status, 200);
   now = Date.parse(created.body.nextOccurrenceAt);
@@ -421,6 +612,69 @@ test('a transient provider failure retries the identical occurrence on the docum
   now += 5 * 60 * 1000;
   await worker.runOnce();
   assert.equal(attempts.length, 3, 'a terminal transient failure is not replayed indefinitely');
+  assert.equal((await request(f, 'GET', `/api/account/push/subscriptions/${INSTALL_A}`)).body.state, 'active',
+    'exhausting one transient occurrence must not revoke the device subscription');
+  const later = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'retry-later-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'retry-later', taskId: 'task-r-later',
+      schedule: { cadence: 'once', localDate: '2026-11-01', localTime: '06:06', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:06:00.000Z' } },
+  });
+  assert.equal(later.status, 200, 'the retained installation accepts another reminder');
+  now = Date.parse(later.body.nextOccurrenceAt);
+  await worker.runOnce();
+  assert.equal(attempts.length, 4, 'a later reminder still reaches the injected provider after the transient failure');
+  assert.equal(attempts[3].payload.reminderId, 'retry-later');
+  now = Date.parse('2026-11-02T06:00:00.000Z');
+  await worker.runOnce();
+  assert.equal(attempts.length, 5, 'the next daily occurrence remains deliverable after the exhausted transient occurrence');
+  assert.equal(attempts[4].payload.reminderId, 'retry-reminder');
+});
+
+test('an explicit update can reassign and unlink a reminder without widening task lifecycle authority', async (t) => {
+  const f = fixture(t);
+  await putSubscription(f, INSTALL_A, { key: 'task-reassign-subscription' });
+  const created = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'task-reassign-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'task-reassign-reminder', taskId: 'task-a',
+      schedule: { cadence: 'once', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' } },
+  });
+  assert.equal(created.status, 200);
+  const linked = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'task-reassign-link', body: { installationId: INSTALL_A, operation: 'update', reminderId: 'task-reassign-reminder', taskId: 'task-b',
+      expectedVersion: created.body.reminder.remote.version,
+      schedule: { cadence: 'once', localDate: '2026-11-01', localTime: '06:05', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:05:00.000Z' } },
+  });
+  assert.equal(linked.status, 200, 'the editor may explicitly move a reminder to another task');
+  assert.equal(linked.body.reminder.taskId, 'task-b');
+  for (const operation of ['task-done', 'task-delete', 'task-undo-delete', 'task-reopen']) {
+    const missingOwner = await request(f, 'POST', '/api/account/push/reminders/commands', {
+      key: `task-reassign-linked-missing-owner-${operation}`,
+      body: { installationId: INSTALL_A, operation, reminderId: 'task-reassign-reminder', expectedVersion: linked.body.reminder.remote.version },
+    });
+    assert.equal(missingOwner.status, 422, `a linked reminder rejects ${operation} without its owning task id`);
+    assert.deepEqual(missingOwner.body, { kind: 'rejected', code: 'task_owner_mismatch' });
+  }
+  const staleTask = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'task-reassign-stale-lifecycle', body: { installationId: INSTALL_A, operation: 'task-done', reminderId: 'task-reassign-reminder', taskId: 'task-a', expectedVersion: linked.body.reminder.remote.version },
+  });
+  assert.equal(staleTask.status, 422, 'the former task cannot cancel a reassigned reminder');
+  const unlinked = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'task-reassign-unlink', body: { installationId: INSTALL_A, operation: 'update', reminderId: 'task-reassign-reminder',
+      expectedVersion: linked.body.reminder.remote.version,
+      schedule: { cadence: 'once', localDate: '2026-11-01', localTime: '06:10', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:10:00.000Z' } },
+  });
+  assert.equal(unlinked.status, 200, 'an explicit update may make the reminder standalone');
+  assert.equal(unlinked.body.reminder.taskId, undefined);
+  for (const operation of ['task-done', 'task-delete', 'task-undo-delete', 'task-reopen']) {
+    const missingOwner = await request(f, 'POST', '/api/account/push/reminders/commands', {
+      key: `task-reassign-unlinked-missing-owner-${operation}`,
+      body: { installationId: INSTALL_A, operation, reminderId: 'task-reassign-reminder', expectedVersion: unlinked.body.reminder.remote.version },
+    });
+    assert.equal(missingOwner.status, 422, `a standalone reminder rejects ${operation} without a task id`);
+    assert.deepEqual(missingOwner.body, { kind: 'rejected', code: 'task_owner_mismatch' });
+  }
+  const formerLinkedTask = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'task-reassign-unlinked-lifecycle', body: { installationId: INSTALL_A, operation: 'task-done', reminderId: 'task-reassign-reminder', taskId: 'task-b', expectedVersion: unlinked.body.reminder.remote.version },
+  });
+  assert.equal(formerLinkedTask.status, 422, 'a standalone reminder is not mutable through its former task lifecycle');
 });
 
 test('worker health distinguishes missing, stopped, and misconfigured service without leaking configuration', async (t) => {
