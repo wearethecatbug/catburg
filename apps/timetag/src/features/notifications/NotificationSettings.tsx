@@ -163,16 +163,6 @@ export function NotificationSettings({
             {text.enableSystem}
           </button>
         )}
-        <a
-          href="#timetag-settings-audio"
-          className="timetag-settings-inline-button"
-          onClick={(event) => {
-            event.preventDefault();
-            onConfigureSounds(event.currentTarget);
-          }}
-        >
-          {text.configureSounds}
-        </a>
         <p className="timetag-settings-hint">{text.channelReasons}</p>
         <section className="timetag-settings-group" aria-labelledby="timetag-settings-web-push">
           <h4 id="timetag-settings-web-push">{text.webPushTitle}</h4>

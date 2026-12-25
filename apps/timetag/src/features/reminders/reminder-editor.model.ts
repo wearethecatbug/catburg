@@ -218,16 +218,29 @@ export function buildReminderCancellation(record: ScheduledReminderRecord, nowIs
 }
 
 type ReminderStatusCopy = Pick<ReturnType<typeof reminderText>['reminder'],
-  'statusLegacy' | 'statusCancellationPending' | 'statusRestorationPending' | 'statusSavedLocally' | 'statusConfirmed' | 'statusCancelled' | 'statusFailed' | 'alreadyDelivered'>;
+  'statusLegacy' | 'statusCancellationPending' | 'statusRestorationPending' | 'statusSavedLocally' | 'statusSyncPending' | 'statusConfirmed' | 'statusCancelled' | 'statusFailed' | 'alreadyDelivered'>;
 
-export function reminderStatusText(record: ReminderRecord, copy: ReminderStatusCopy = reminderText('en').reminder): string {
+/**
+ * Create and update become server-facing only while their confirmed
+ * installation has an actual request in flight. This keeps local retries and
+ * unsynced reminders truthful while preserving lifecycle status wording.
+ */
+export function reminderStatusText(
+  record: ReminderRecord,
+  copy: ReminderStatusCopy = reminderText('en').reminder,
+  pendingRemoteReminderKeys?: ReadonlyMap<string, string>,
+): string {
   if (record.kind === 'legacy-marker') return copy.statusLegacy;
   if (record.remote.state === 'pending') {
     return record.remote.pendingOperation === 'cancel' || record.remote.pendingOperation === 'task-done' || record.remote.pendingOperation === 'task-delete'
       ? copy.statusCancellationPending
       : record.remote.pendingOperation === 'task-reopen' || record.remote.pendingOperation === 'task-undo-delete'
         ? copy.statusRestorationPending
-        : copy.statusSavedLocally;
+        : record.remote.pendingOperation === 'create' || record.remote.pendingOperation === 'update'
+          ? record.remote.idempotencyKey !== undefined && pendingRemoteReminderKeys?.get(record.id) === record.remote.idempotencyKey
+            ? copy.statusSyncPending
+            : copy.statusSavedLocally
+          : copy.statusSavedLocally;
   }
   if (record.remote.state === 'active') return copy.statusConfirmed;
   if (record.remote.state === 'cancelled') return copy.statusCancelled;

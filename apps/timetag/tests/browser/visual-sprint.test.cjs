@@ -181,11 +181,12 @@ test('Settings closes an active planner popup and owns keyboard focus through th
     assert.match(await listsHeading.textContent(), /^Lists$/, 'managing lists announces the destination before its controls');
 
     await openSettingsSection(reopened, 'Notifications');
-    const configureSounds = reopened.getByRole('link', { name: 'Configure sounds', exact: true });
-    await configureSounds.click();
-    const audioHeading = reopened.locator('#timetag-audio-controls');
-    await page.waitForFunction((element) => document.activeElement === element, await audioHeading.elementHandle());
-    assert.match(await audioHeading.textContent(), /^TimeTag sounds$/, 'Configure sounds moves focus to the audio settings heading');
+    assert.equal(await reopened.getByRole('link', { name: 'Configure sounds', exact: true }).count(), 0, 'Notifications no longer duplicates its event-specific sound routes with a generic bottom link');
+    const timerRoute = reopened.getByRole('button', { name: 'Configure sounds for Timer ends', exact: true });
+    await timerRoute.click();
+    const timerSound = reopened.getByLabel('Timer ends sound', { exact: true });
+    await page.waitForFunction((element) => document.activeElement === element, await timerSound.elementHandle());
+    assert.equal(await timerSound.evaluate((element) => document.activeElement === element), true, 'the Timer event route focuses its matching Sounds control');
   });
 });
 

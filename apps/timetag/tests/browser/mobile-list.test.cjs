@@ -12,10 +12,10 @@ if (baseUrl.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].include
 const readyAccount = { id: 'mobile-browser-fixture', name: 'Mobile Fixture', email: 'mobile@example.test', emailVerified: true };
 const unavailableKey = 'GET /api/account/current 503';
 
-async function withPage(run, { width = 390, height = 844, clock = false, account = 'guest', storedTasks = [] } = {}) {
+async function withPage(run, { width = 390, height = 844, clock = false, account = 'guest', storedTasks = [], language = 'en', theme = 'classic-light' } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   try {
-    const context = await browser.newContext({ viewport: { width, height }, locale: 'en-US', hasTouch: true, serviceWorkers: 'block' });
+      const context = await browser.newContext({ viewport: { width, height }, locale: language === 'ru' ? 'ru-RU' : 'en-US', hasTouch: true, serviceWorkers: 'block' });
     try {
       const diagnostics = [];
       let loadingRequested = false;
@@ -73,17 +73,18 @@ async function withPage(run, { width = 390, height = 844, clock = false, account
           diagnostics.push(`Console error: ${message.text()}`);
         }
       });
-      await page.addInitScript((tasks) => {
-        localStorage.setItem('timetag-language', 'en');
+      await page.addInitScript(({ tasks, language: initialLanguage, theme: initialTheme }) => {
+        localStorage.setItem('timetag-language', initialLanguage);
+        localStorage.setItem('timetag-theme', initialTheme);
         if (tasks.length) localStorage.setItem('timetag-tasks', JSON.stringify({ formatVersion: 1, tasks, reminders: [] }));
-      }, storedTasks);
+      }, { tasks: storedTasks, language, theme });
       if (clock) {
         await page.clock.install({ time: new Date('2035-01-01T00:00:00Z') });
         await page.clock.pauseAt(new Date('2035-01-01T00:00:01Z'));
       }
       try {
         await page.goto(baseUrl.href, { waitUntil: 'domcontentloaded' });
-        await page.getByRole('textbox', { name: 'Add task', exact: true }).waitFor();
+        await page.getByRole('textbox', { name: language === 'ru' ? 'Добавить задачу' : 'Add task', exact: true }).waitFor();
         await run(page, {
           assertLoading: () => assert.equal(loadingRequested, true, 'the account request is intercepted and still pending'),
           releaseLoading,
@@ -1006,5 +1007,35 @@ test('AC6: compact profile opens Settings in two actions for guest, ready, loadi
         await assertFocused(avatar);
       }, { width: account === 'guest' ? 320 : 390, account });
     });
+  }
+});
+
+test('AC5: 390px Add list and status filters stay tappable without overflow in every palette and language', async (t) => {
+  for (const language of ['en', 'ru']) {
+    for (const theme of ['classic-light', 'classic-dark', 'airy-pink', 'night-shift']) {
+      await t.test(`${language} ${theme}`, async () => {
+        await withPage(async (page) => {
+          const add = page.locator('.timetag-workspace-add-trigger');
+          const statuses = page.locator('.timetag-status-filter');
+          await Promise.all([add.waitFor(), statuses.first().waitFor()]);
+          assert.equal(await page.locator(`.timetag-shell[data-theme="${theme}"]`).count(), 1, `${language} ${theme} hydrates the requested palette before interaction`);
+          assert.equal(await statuses.count(), 3, `${language} ${theme} exposes the three compact status filters`);
+          for (let index = 0; index < await statuses.count(); index += 1) {
+            const status = statuses.nth(index);
+            const target = await status.boundingBox();
+            assert.ok(target && target.width >= 44 && target.height >= 44, `${language} ${theme} status ${index + 1} has a 44px by 44px touch target`);
+            await status.tap();
+            assert.equal(await status.getAttribute('aria-pressed'), 'true', `${language} ${theme} status ${index + 1} accepts its own tap`);
+          }
+          const addBox = await add.boundingBox();
+          assert.ok(addBox && addBox.width >= 44 && addBox.height >= 44, `${language} ${theme} Add list has a 44px by 44px touch target`);
+          await page.touchscreen.tap(addBox.x + addBox.width * 0.94, addBox.y + addBox.height / 2);
+          await page.waitForFunction(() => document.activeElement?.classList.contains('timetag-workspace-name-input'));
+          await page.keyboard.press('Escape');
+          assert.equal(await add.evaluate((element) => document.activeElement === element), true, `${language} ${theme} edge tap opens Add list and Escape restores its focus`);
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `${language} ${theme} keeps the compact list and status controls inside the viewport`);
+        }, { width: 390, height: 844, language, theme });
+      });
+    }
   }
 });

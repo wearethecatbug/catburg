@@ -46,6 +46,10 @@ async function withPage(run, viewport) {
 const results = (page) => page.getByLabel('Matching tasks', { exact: true });
 const rows = (page) => results(page).locator('div[data-timer-mode]');
 
+function overlaps(a, b) {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
 async function addTask(page, title) {
   await page.getByRole('textbox', { name: 'Add task', exact: true }).fill(title);
   await page.getByRole('textbox', { name: 'Add task', exact: true }).locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
@@ -113,3 +117,83 @@ for (const width of [320, 390]) {
     }, { width, height: 844 });
   });
 }
+
+test('AC2: the wide-row completion circle keeps a 20px visual, 44px hit target, and row action order', async (t) => {
+  for (const [width, edge] of [[900, 0.06], [1280, 0.94]]) {
+    await t.test(`${width}px`, async () => {
+      await withPage(async (page) => {
+        if (width === 1280) {
+          await page.getByRole('button', { name: /^Change theme/ }).click();
+          await page.getByRole('menuitemradio', { name: 'Airy Pink', exact: true }).click();
+          await page.locator('.timetag-shell[data-theme="airy-pink"]').waitFor();
+        }
+        const title = `Direct completion ${width}`;
+        const row = await addTask(page, title);
+        const completion = row.getByRole('button', { name: 'Mark as done', exact: true });
+        const start = row.locator('button[data-timer-action]');
+        const options = row.getByRole('button', { name: 'Task options', exact: true });
+        const titleNode = row.getByText(title, { exact: true });
+        await Promise.all([completion.waitFor(), start.waitFor(), options.waitFor(), titleNode.waitFor()]);
+
+        const [rowBox, completionBox, titleBox, startBox, optionsBox] = await Promise.all([
+          row.boundingBox(), completion.boundingBox(), titleNode.boundingBox(), start.boundingBox(), options.boundingBox(),
+        ]);
+        assert.ok(rowBox && completionBox && titleBox && startBox && optionsBox, 'the complete row is measurable');
+        assert.ok(rowBox.height >= 64 && rowBox.height <= 80, 'the desktop row retains its dense single-row height');
+        assert.ok(completionBox.width >= 44 && completionBox.height >= 44, 'the completion action has a 44px by 44px hit target');
+        assert.equal(overlaps(completionBox, titleBox), false, 'the completion action does not cover the task title');
+        assert.equal(overlaps(completionBox, startBox), false, 'the completion action does not cover Start');
+        assert.equal(overlaps(completionBox, optionsBox), false, 'the completion action does not cover task options');
+        assert.ok(titleBox.width > 0 && titleBox.x + titleBox.width <= startBox.x, 'the title remains visibly reachable before the row actions');
+
+        const marker = await completion.evaluate((element) => {
+          const read = (node, pseudo) => {
+            const style = getComputedStyle(node, pseudo);
+            const rect = node.getBoundingClientRect();
+            const width = pseudo ? Number.parseFloat(style.width) : rect.width;
+            const height = pseudo ? Number.parseFloat(style.height) : rect.height;
+            const painted = Number.parseFloat(style.borderTopWidth) > 0 ? style.borderTopColor : style.stroke;
+            return {
+              width,
+              height,
+              circular: node instanceof SVGCircleElement || Number.parseFloat(style.borderRadius) >= (Math.min(width, height) / 2) - 1,
+              painted,
+            };
+          };
+          return [element, ...element.querySelectorAll('*')].flatMap((node) => [read(node), read(node, '::before'), read(node, '::after')])
+            .find(({ width, height, circular, painted }) => circular && Math.abs(width - height) <= 1 && width >= 19 && width <= 21 && painted && painted !== 'none');
+        });
+        assert.ok(marker, 'the visible completion marker is a painted 20px circle rather than an enlarged glyph');
+
+        await completion.focus();
+        let sawStart = false;
+        for (let index = 0; index < 8; index += 1) {
+          await page.keyboard.press('Tab');
+          if (await start.evaluate((element) => document.activeElement === element)) sawStart = true;
+          if (await options.evaluate((element) => document.activeElement === element)) break;
+        }
+        assert.equal(sawStart, true, 'Tab reaches Start after completion within the active row');
+        assert.equal(await options.evaluate((element) => document.activeElement === element), true, 'Tab eventually reaches task options without leaving the row');
+
+        if (width === 1280) {
+          const contrast = await completion.evaluate((element, paint) => {
+            const parse = (value) => value.match(/\d+(?:\.\d+)?/g)?.slice(0, 3).map(Number);
+            const rgb = parse(paint);
+            if (!rgb) return 0;
+            const luminance = (channels) => channels.map((channel) => channel / 255).map((channel) => (
+              channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+            )).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
+            const value = luminance(rgb);
+            return (1.05) / (value + 0.05);
+          }, marker.painted);
+          assert.ok(contrast >= 3, `Airy Pink resting completion ring contrasts with white at least 3:1 (observed ${contrast.toFixed(2)}:1)`);
+        }
+
+        await page.mouse.click(completionBox.x + completionBox.width * edge, completionBox.y + completionBox.height / 2);
+        await page.getByRole('button', { name: 'Undo', exact: true }).waitFor();
+        await row.waitFor({ state: 'detached' });
+        assert.equal(await page.getByRole('dialog', { name: 'Task actions', exact: true }).count(), 0, 'an edge click completes only its own task and never opens the ellipsis menu');
+      }, { width, height: 844 });
+    });
+  }
+});

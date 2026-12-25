@@ -18,7 +18,7 @@
   display: grid;
   width: 20px;
   height: 20px;
-  place-items: center;
+  place-items: start;
 }
 
 .orderControl {
@@ -63,12 +63,6 @@
     .row:has(.orderControl):has(.primaryAction):not(.selecting) .play { grid-column: 5; }
     .row:has(.orderControl):has(.primaryAction):not(.selecting) .actions { grid-column: 6; }
   }
-}
-
-.completedStatusAction {
-  border-color: var(--tt-accent);
-  background: var(--tt-accent);
-  color: var(--tt-on-accent);
 }
 
 .selectionAction {
@@ -126,6 +120,7 @@
      the grip. Keep the action strip in the same final desktop column. */
   .row:has(.orderControl):has(.primaryAction):not(.selecting) {
     grid-template-columns: max-content 20px minmax(0, 1fr) 112px var(--tt-row-control) auto;
+    --tt-row-gap: 14px;
   }
 
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .primaryAction { grid-column: 2; }
@@ -264,7 +259,8 @@ label.selectCheckbox {
 }
 
 .doneAction[data-completing='true'] {
-  background: var(--tt-soft);
+  --tt-status-ring: var(--tt-accent);
+  --tt-status-surface: var(--tt-soft);
   color: var(--tt-accent);
   opacity: 1;
 }
@@ -917,13 +913,6 @@ label.selectCheckbox {
     --tt-done-control: 44px;
   }
 
-  .doneAction {
-    width: 44px;
-    height: 44px;
-    margin: -12px;
-    opacity: 0.72;
-  }
-
   .play :global(button) {
     width: 44px !important;
     height: 44px !important;
@@ -960,15 +949,46 @@ label.selectCheckbox {
 /* Completion is a persistent, left-aligned row action on desktop. Its quiet
    resting state keeps the list scannable; the soft circular hover confirms
    that it is the direct completion control rather than a row selection. */
-.doneAction {
-  width: 20px;
-  height: 20px;
+.doneAction,
+.statusAction {
+  /* The 20px status circle stays inside a 44px completion target: 14px left
+     gutter plus the row gap keep the manual drag grip clear. */
+  position: relative;
+  display: grid;
+  width: 44px;
+  height: 44px;
   margin: 0;
-  border: 1px solid color-mix(in srgb, var(--tt-muted) 58%, var(--tt-line));
-  border-radius: 999px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 0.5rem;
   background: transparent;
   color: var(--tt-muted);
   opacity: 1;
+  --tt-status-ring: var(--tt-check-border);
+  --tt-status-surface: transparent;
+}
+
+.doneAction::before,
+.statusAction::before {
+  position: absolute;
+  top: 50%;
+  left: 14px;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--tt-status-ring);
+  border-radius: 999px;
+  background: var(--tt-status-surface);
+  content: '';
+  transform: translateY(-50%);
+}
+
+.doneAction svg,
+.statusAction svg {
+  position: absolute;
+  z-index: 1;
+  left: 18px;
 }
 
 .doneAction svg {
@@ -980,22 +1000,61 @@ label.selectCheckbox {
   opacity: 0;
 }
 
+.statusAction svg {
+  width: 12px;
+  height: 12px;
+}
+
+.primaryAction .doneAction,
+.primaryAction .statusAction {
+  transform: translate(-14px, -12px);
+}
+
+.statusAction.completedStatusAction {
+  --tt-status-ring: var(--tt-accent);
+  --tt-status-surface: var(--tt-accent);
+  color: var(--tt-on-accent);
+}
+
+.statusAction:not(.completedStatusAction):not(:disabled):hover,
+.statusAction:not(.completedStatusAction):focus-visible {
+  --tt-status-ring: var(--tt-accent);
+  --tt-status-surface: var(--tt-soft);
+  color: var(--tt-accent);
+}
+
+.statusAction:focus-visible {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: 2px;
+}
+
+.statusAction:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.statusAction:not(:disabled):active {
+  --tt-status-ring: var(--tt-accent-active);
+  --tt-status-surface: color-mix(in srgb, var(--tt-accent) 24%, var(--tt-soft));
+  color: var(--tt-accent-active);
+}
+
 @media (hover: hover) {
   .row:hover .doneAction,
   .row:focus-within .doneAction {
     opacity: 1;
   }
 
-  .primaryAction .doneAction:hover {
-    border-color: color-mix(in srgb, var(--tt-accent) 52%, var(--tt-line));
-    background: var(--tt-soft);
+.primaryAction .doneAction:hover {
+    --tt-status-ring: var(--tt-accent);
+    --tt-status-surface: var(--tt-soft);
     color: var(--tt-accent);
   }
 }
 
 .primaryAction .doneAction:focus-visible {
-  border-color: var(--tt-accent);
-  background: var(--tt-soft);
+  --tt-status-ring: var(--tt-accent);
+  --tt-status-surface: var(--tt-soft);
   outline: 2px solid var(--tt-accent);
   outline-offset: 2px;
 }
@@ -1010,19 +1069,19 @@ label.selectCheckbox {
    tinted as running; the ordinary row keeps its quieter soft feedback. */
 @media (hover: hover) {
   .row:where([data-running='true']) .primaryAction .doneAction:where(:not(:disabled)):hover {
-    border-color: var(--tt-accent);
-    background: var(--tt-surface);
+    --tt-status-ring: var(--tt-accent);
+    --tt-status-surface: var(--tt-surface);
   }
 }
 
 .row:where([data-running='true']) .primaryAction .doneAction:where(:not(:disabled)):focus-visible {
-  border-color: var(--tt-accent);
-  background: var(--tt-surface);
+  --tt-status-ring: var(--tt-accent);
+  --tt-status-surface: var(--tt-surface);
 }
 
 .primaryAction .doneAction:not(:disabled):active {
-  border-color: var(--tt-accent-active);
-  background: color-mix(in srgb, var(--tt-accent) 24%, var(--tt-soft));
+  --tt-status-ring: var(--tt-accent-active);
+  --tt-status-surface: color-mix(in srgb, var(--tt-accent) 24%, var(--tt-soft));
   color: var(--tt-accent-active);
 }
 
@@ -1106,8 +1165,8 @@ label.selectCheckbox {
 }
 
 :global(.timetag-shell[data-theme='classic-light']) .completedStatusAction {
-  border-color: var(--tt-accent);
-  background: var(--tt-accent);
+  --tt-status-ring: var(--tt-accent);
+  --tt-status-surface: var(--tt-accent);
   color: #ffffff;
 }
 
@@ -1136,17 +1195,23 @@ label.selectCheckbox {
   opacity: 1;
 }
 
-:global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:not(:disabled):focus-visible),
-:global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction:focus-visible {
+:global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:not(:disabled):focus-visible) {
   border-color: var(--tt-accent);
   background: #ffffff;
   color: #145d43;
   outline-color: #185c47;
 }
 
+:global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction:focus-visible {
+  --tt-status-ring: var(--tt-accent);
+  --tt-status-surface: #ffffff;
+  color: #145d43;
+  outline-color: #185c47;
+}
+
 :global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction[data-completing='true'] {
-  border-color: #20684e;
-  background: #20684e;
+  --tt-status-ring: #20684e;
+  --tt-status-surface: #20684e;
   color: #ffffff;
 }
 
@@ -1170,36 +1235,41 @@ label.selectCheckbox {
   }
 
   :global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction:not(:disabled):hover {
-    border-color: var(--tt-accent);
-    background: #d5eddf;
+    --tt-status-ring: var(--tt-accent);
+    --tt-status-surface: #d5eddf;
     color: #145d43;
   }
 
   :global(.timetag-shell[data-theme='classic-light']) :where(.row[data-running='true']) .primaryAction .doneAction:not(:disabled):hover {
-    border-color: #20684e;
-    background: #ffffff;
+    --tt-status-ring: #20684e;
+    --tt-status-surface: #ffffff;
     color: #145d43;
   }
 
   :global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction[data-completing='true']:hover {
-    border-color: #20684e;
-    background: #20684e;
+    --tt-status-ring: #20684e;
+    --tt-status-surface: #20684e;
     color: #ffffff;
   }
 
   :global(.timetag-shell[data-theme='classic-light']) .completedStatusAction:not(:disabled):hover {
-    border-color: #18583f;
-    background: #18583f;
+    --tt-status-ring: #18583f;
+    --tt-status-surface: #18583f;
     color: #ffffff;
   }
 }
 
 :global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:not(:disabled):not([data-running]):active),
-:global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:where([data-running='true']):not(:disabled):active),
-:global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction:not(:disabled):active,
-:global(.timetag-shell[data-theme='classic-light']) .completedStatusAction:not(:disabled):active {
+:global(.timetag-shell[data-theme='classic-light']) .play :global(button[data-timer-action]:where([data-running='true']):not(:disabled):active) {
   border-color: #104730;
   background: #104730;
+  color: #ffffff;
+}
+
+:global(.timetag-shell[data-theme='classic-light']) .primaryAction .doneAction:not(:disabled):active,
+:global(.timetag-shell[data-theme='classic-light']) .completedStatusAction:not(:disabled):active {
+  --tt-status-ring: #104730;
+  --tt-status-surface: #104730;
   color: #ffffff;
 }
 

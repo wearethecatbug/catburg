@@ -216,7 +216,7 @@ test('relinking a later fall-back occurrence preserves its selected instant but 
   assert.equal(relinked.reminder.snoozeConsumedOccurrenceId, undefined);
 });
 
-test('editor draft keeps standalone and task ownership distinct while awaiting a real server receipt', () => {
+test('editor draft keeps standalone and task ownership distinct without promising server confirmation', () => {
   const standalone = buildReminderDraft({
     id: 'standalone', title: 'Water the plants', cadence: 'once', localDate: '2026-12-08', localTime: '12:15', timeZone: 'UTC', nowIso: NOW, idempotencyKey: 'standalone-create',
   });
@@ -230,7 +230,7 @@ test('editor draft keeps standalone and task ownership distinct while awaiting a
   assert.equal(linked.reminder.taskId, 'deadline-task', 'the shared editor retains the initiating task ID');
   assert.equal(standalone.reminder.remote.state, 'pending', 'local save cannot claim server delivery');
   assert.equal(standalone.reminder.remote.pendingOperation, 'create');
-  assert.equal(reminderStatusText(standalone.reminder), 'Saved on this device. Waiting for server confirmation.');
+  assert.equal(reminderStatusText(standalone.reminder), 'Saved on this device. Keep this tab open.');
 });
 
 test('editor draft rejects an empty title but trims a valid standalone title without inventing a task owner', () => {

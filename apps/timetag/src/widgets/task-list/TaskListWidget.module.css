@@ -272,7 +272,8 @@
     gap: 0 .625rem;
   }
   .scope :global(.timetag-status-filters) { width: 100%; }
-  .scope :global(.timetag-status-filter) { flex: 1 1 0; justify-content: center; min-height: 2.5rem; }
+  .scope :global(.timetag-status-filter) { flex: 1 1 0; justify-content: center; min-width: 44px; min-height: 44px; }
+  .scope :global(.timetag-workspace-add-trigger) { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
   .scope :global(.timetag-task-toolbar) { gap: .625rem; }
   .scope :global(.timetag-task-toolbar-search) { flex-basis: 100%; max-width: none; }
   .scope :global(.timetag-workspace-adding) { grid-template-columns: minmax(0, 1fr) auto auto; }
