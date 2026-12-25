@@ -47,6 +47,8 @@ type RetiredReminder = SyncedReminder & {
   retired: true;
   /** Whether the cancellation acknowledged a durable remote record. */
   remoteExists: boolean;
+  /** The cancellation fence has been durably recorded but still needs dispatch. */
+  pendingRetirement?: boolean;
 };
 
 type StoredLedger = {
@@ -221,7 +223,8 @@ function isSyncedReminder(value: unknown): value is SyncedReminder {
 function isRetiredReminder(value: unknown): value is RetiredReminder {
   return isSyncedReminder(value)
     && (value as Record<string, unknown>).retired === true
-    && typeof (value as Record<string, unknown>).remoteExists === 'boolean';
+    && typeof (value as Record<string, unknown>).remoteExists === 'boolean'
+    && ((value as Record<string, unknown>).pendingRetirement === undefined || typeof (value as Record<string, unknown>).pendingRetirement === 'boolean');
 }
 
 function readSyncedReminders(installationId: string, accountId: string): StoredLedger {
@@ -253,8 +256,11 @@ function readSyncedReminders(installationId: string, accountId: string): StoredL
   } catch { return { reminders: new Map(), retired: new Map() }; }
 }
 
-function writeSyncedReminders(installationId: string, accountId: string, reminders: ReadonlyMap<string, SyncedReminder>, retired: ReadonlyMap<string, RetiredReminder>) {
-  try { window.localStorage.setItem(INSTALLATION_SYNC_STORAGE_KEY, JSON.stringify({ installationId, accountId, reminders: [...reminders.values()], retired: [...retired.values()] })); } catch { /* storage is an optimization only */ }
+function writeSyncedReminders(installationId: string, accountId: string, reminders: ReadonlyMap<string, SyncedReminder>, retired: ReadonlyMap<string, RetiredReminder>): boolean {
+  try {
+    window.localStorage.setItem(INSTALLATION_SYNC_STORAGE_KEY, JSON.stringify({ installationId, accountId, reminders: [...reminders.values()], retired: [...retired.values()] }));
+    return true;
+  } catch { return false; }
 }
 
 function retirementKey(reminder: SyncedReminder): string {
@@ -297,6 +303,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
   const retiredSyncedRemindersRef = useRef(new Map<string, RetiredReminder>());
   const retiringReminderIdsRef = useRef(new Set<string>());
   const retirementAttemptsRef = useRef(new Map<string, number>());
+  const ledgerWriteAttemptsRef = useRef(new Map<string, number>());
   const commandControllersRef = useRef(new Set<AbortController>());
   const focusValueRef = useRef<string | null | undefined>(undefined);
   const focusQueueRef = useRef(Promise.resolve());
@@ -336,6 +343,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
     preparedKeyByReminderIdRef.current.clear();
     retiringReminderIdsRef.current.clear();
     retirementAttemptsRef.current.clear();
+    ledgerWriteAttemptsRef.current.clear();
     const ledger = installationId && accountId ? readSyncedReminders(installationId, accountId) : { reminders: new Map<string, SyncedReminder>(), retired: new Map<string, RetiredReminder>() };
     knownSyncedRemindersRef.current = ledger.reminders;
     retiredSyncedRemindersRef.current = ledger.retired;
@@ -357,7 +365,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       // render.
       if (reminder.kind !== 'scheduled' || reminder.remote.pendingOperation !== undefined
         || reminder.remote.scheduleId !== undefined || reminder.remote.version !== undefined) continue;
-      const known = knownSyncedRemindersRef.current.get(reminder.id) ?? retiredSyncedRemindersRef.current.get(reminder.id);
+      const known = retiredSyncedRemindersRef.current.get(reminder.id) ?? knownSyncedRemindersRef.current.get(reminder.id);
       const retired = known !== undefined && isRetiredReminder(known);
       const hasRetirementFloor = retired && known.intentSequence !== undefined;
       if (!known || (!hasReconciliationIdentity(known) && !hasRetirementFloor) || preparedKeyByReminderIdRef.current.has(reminder.id)) continue;
@@ -415,13 +423,15 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       if (reminder.kind !== 'scheduled' || !reminder.enabled || CANCELLING_OPERATIONS.has(reminder.remote.pendingOperation ?? '')) continue;
       const mustCreate = reminder.remote.state === 'active' || (reminder.remote.state === 'pending' && reminder.remote.pendingOperation !== 'create');
       const preparedKey = preparedKeyByReminderIdRef.current.get(reminder.id);
-      if (preparedKey !== undefined && preparedKey !== reminder.remote.idempotencyKey && knownSyncedRemindersRef.current.has(reminder.id)) {
+      const retired = retiredSyncedRemindersRef.current.get(reminder.id);
+      if (preparedKey !== undefined && preparedKey !== reminder.remote.idempotencyKey
+        && (knownSyncedRemindersRef.current.has(reminder.id) || retired !== undefined)) {
         // A later local edit superseded our prepared Create. It belongs to the
         // already-known installation and must retain its update/restore intent.
         preparedKeyByReminderIdRef.current.delete(reminder.id);
       }
       const known = knownSyncedRemindersRef.current.get(reminder.id);
-      if (!mustCreate || (known !== undefined && hasReconciliationIdentity(known)) || preparedKeyByReminderIdRef.current.has(reminder.id)) continue;
+      if (!mustCreate || (known !== undefined && hasReconciliationIdentity(known)) || retired !== undefined || preparedKeyByReminderIdRef.current.has(reminder.id)) continue;
       const sequence = (reminder.remote.intentSequence ?? 0) + 1;
       const issuedAt = new Date().toISOString();
       const pending: ScheduledReminderRecord = {
@@ -573,21 +583,79 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
   useEffect(() => {
     if (!installationId || !accountId || persistence.kind !== 'ready') return;
     const currentIds = new Set(reminders.filter((reminder): reminder is ScheduledReminderRecord => reminder.kind === 'scheduled').map((reminder) => reminder.id));
-    for (const [reminderId, known] of knownSyncedRemindersRef.current) {
+    const persistRetirementLedger = (retryKey: string): boolean => {
+      if (writeSyncedReminders(installationId, accountId, knownSyncedRemindersRef.current, retiredSyncedRemindersRef.current)) {
+        ledgerWriteAttemptsRef.current.delete(retryKey);
+        return true;
+      }
+      const attempt = ledgerWriteAttemptsRef.current.get(retryKey) ?? 0;
+      if (attempt >= RETRY_DELAYS_MS.length) return false;
+      ledgerWriteAttemptsRef.current.set(retryKey, attempt + 1);
+      const timer = setTimeout(() => {
+        retryTimersRef.current.delete(timer);
+        if (currentConnection(installationId, accountId)) persistRetirementLedger(retryKey);
+      }, RETRY_DELAYS_MS[attempt]);
+      retryTimersRef.current.add(timer);
+      return false;
+    };
+    const candidates = new Map(knownSyncedRemindersRef.current);
+    for (const [reminderId, retired] of retiredSyncedRemindersRef.current) {
+      if (retired.pendingRetirement) candidates.set(reminderId, retired);
+    }
+    for (const [reminderId, candidate] of candidates) {
       if (currentIds.has(reminderId) || retiringReminderIdsRef.current.has(reminderId)) continue;
+      const resumingRetirement = isRetiredReminder(candidate) && candidate.pendingRetirement === true;
+      let known: SyncedReminder | RetiredReminder = candidate;
+      if (!resumingRetirement) {
+        const sequence = (candidate.intentSequence ?? 0) + 1;
+        const floor: RetiredReminder = {
+          id: reminderId,
+          confirmed: true,
+          active: false,
+          retired: true,
+          remoteExists: true,
+          pendingRetirement: true,
+          ...(candidate.scheduleId === undefined ? {} : { scheduleId: candidate.scheduleId }),
+          ...(candidate.version === undefined ? {} : { version: candidate.version }),
+          ...(candidate.occurrenceId === undefined ? {} : { occurrenceId: candidate.occurrenceId }),
+          intentSequence: sequence,
+        };
+        const nextKnown = new Map(knownSyncedRemindersRef.current);
+        const nextRetired = new Map(retiredSyncedRemindersRef.current);
+        nextKnown.delete(reminderId);
+        nextRetired.set(reminderId, floor);
+        if (!writeSyncedReminders(installationId, accountId, nextKnown, nextRetired)) {
+          const storageKey = `retire-floor:${retirementKey(candidate)}`;
+          const writeAttempt = ledgerWriteAttemptsRef.current.get(storageKey) ?? 0;
+          if (writeAttempt < RETRY_DELAYS_MS.length) {
+            ledgerWriteAttemptsRef.current.set(storageKey, writeAttempt + 1);
+            const timer = setTimeout(() => {
+              retryTimersRef.current.delete(timer);
+              if (currentConnection(installationId, accountId)) setRetryRevision((revision) => revision + 1);
+            }, RETRY_DELAYS_MS[writeAttempt]);
+            retryTimersRef.current.add(timer);
+          }
+          continue;
+        }
+        ledgerWriteAttemptsRef.current.delete(`retire-floor:${retirementKey(candidate)}`);
+        knownSyncedRemindersRef.current = nextKnown;
+        retiredSyncedRemindersRef.current = nextRetired;
+        known = floor;
+      }
       const knownKey = retirementKey(known);
       const attempt = retirementAttemptsRef.current.get(knownKey) ?? 0;
       if (attempt >= RETRY_DELAYS_MS.length) continue;
       retiringReminderIdsRef.current.add(reminderId);
-      const sequence = known.intentSequence === undefined ? undefined : known.intentSequence + 1;
+      const sequence = known.intentSequence;
       const localKey = `retire:${knownKey}`;
       const requestKey = scopedIdempotencyKey(installationId, localKey);
       const controller = new AbortController();
       const retirementStillApplies = () => {
         const currentKnown = knownSyncedRemindersRef.current.get(reminderId);
+        const currentFloor = retiredSyncedRemindersRef.current.get(reminderId);
         return currentKnown === known || (
           currentKnown?.confirmed === false && currentKnown.intentSequence === known.intentSequence
-        );
+        ) || currentFloor === known;
       };
       const retryRetirement = () => {
         retirementAttemptsRef.current.set(knownKey, attempt + 1);
@@ -630,6 +698,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
             active: false,
             retired: true,
             remoteExists: response.ok,
+            pendingRetirement: false,
             ...(response.ok && acknowledged.scheduleId !== undefined ? { scheduleId: acknowledged.scheduleId } : {}),
             ...(response.ok && acknowledged.version !== undefined ? { version: acknowledged.version } : {}),
             ...(response.ok && acknowledged.occurrenceId !== undefined ? { occurrenceId: acknowledged.occurrenceId } : {}),
@@ -637,7 +706,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
           });
           knownSyncedRemindersRef.current.delete(reminderId);
           retirementAttemptsRef.current.delete(knownKey);
-          writeSyncedReminders(installationId, accountId, knownSyncedRemindersRef.current, retiredSyncedRemindersRef.current);
+          persistRetirementLedger(`retire-complete:${knownKey}`);
           setConfirmedIds((current) => {
             const next = new Set(current);
             next.delete(reminderId);
@@ -648,8 +717,16 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         const current = body && typeof body === 'object' ? (body as { current?: unknown }).current : undefined;
         if (response.status === 409 && isServerScheduledReminder(current) && current.id === reminderId) {
           const refreshed = syncedReminder(current);
-          knownSyncedRemindersRef.current.set(reminderId, refreshed);
-          writeSyncedReminders(installationId, accountId, knownSyncedRemindersRef.current, retiredSyncedRemindersRef.current);
+          retiredSyncedRemindersRef.current.set(reminderId, {
+            ...refreshed,
+            active: false,
+            retired: true,
+            remoteExists: true,
+            pendingRetirement: true,
+            ...(sequence === undefined ? {} : { intentSequence: sequence }),
+          });
+          knownSyncedRemindersRef.current.delete(reminderId);
+          persistRetirementLedger(`retire-conflict:${knownKey}`);
         }
         const retryable = response.status === 409 || response.status === 408 || response.status === 429 || response.status >= 500;
         if (!retryable) return;

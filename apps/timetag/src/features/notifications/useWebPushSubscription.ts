@@ -255,7 +255,6 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     if (mounted.current) {
       setState('pending');
       setVerified(null);
-      setDisableRecovery(null);
     }
     if (!stored) {
       if (current(id, owner)) setState('inactive');
@@ -429,6 +428,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     // a different account merely because this component just mounted.
     if (cleanup?.accountId === accountId && !stored) {
       setVerified(null);
+      setDisableRecovery(cleanup);
       setState('failed');
       return;
     }

@@ -17,7 +17,7 @@ const LOCK_NAME = 'timetag-local-alert-delivery';
 const RECEIPT_TTL_MS = 2 * 60 * 1000;
 const VISUAL_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const TIMELY_REMINDER_WINDOW_MS = 75 * 1000;
-const REMOTE_FALLBACK_CHECKS_MS = [0, 10_000, 40_000, 55_000, 70_000] as const;
+const REMOTE_FALLBACK_CHECKS_MS = [0, 10_000, 40_000, 55_000, 70_000, 74_000] as const;
 type LockManagerLike = { request<T>(name: string, callback: () => Promise<T> | T): Promise<T> };
 type RemoteInstallation = { installationId: string; accountId: string };
 type FallbackIdentity = Pick<ScheduledReminderRecord, 'taskId' | 'schedule'>;
@@ -25,6 +25,8 @@ type DeliveryOptions = {
   deferVisual?: boolean;
   keepLocalSystemForSnooze?: boolean;
   systemOnly?: boolean;
+  /** Re-evaluated immediately before a remotely-authorized local notification. */
+  systemAllowed?: () => boolean;
   deliveryGeneration?: number;
   plannerGeneration?: string | null | undefined;
 };
@@ -341,8 +343,9 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     if (mayPrepareSound) {
       try { preparedAlert = await prepareAlert(event.kind); } catch { /* System delivery remains available. */ }
     }
+    const systemAllowed = () => channelAllowed('system') && (options.systemAllowed?.() ?? true);
     const systemRequested = setting.system
-      && channelAllowed('system')
+      && systemAllowed()
       && (systemOnly || !(event.reminderId && remotelyScheduledReminderIds.has(event.reminderId) && !keepLocalSystemForSnooze))
       && 'Notification' in window
       && Notification.permission === 'granted';
@@ -369,7 +372,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           && channelAllowed('sound')
           && legacy[soundReceipt] === undefined
           && legacy[audibleReceipt] === undefined;
-        const shouldSendSystem = systemRequested && channelAllowed('system') && legacy[systemReceipt] === undefined;
+        const shouldSendSystem = systemRequested && systemAllowed() && legacy[systemReceipt] === undefined;
         if (!shouldPlayTone && !shouldSendSystem) return 'duplicate';
         const id = `channels:${event.id}`;
         let toneReserved = false;
@@ -406,7 +409,10 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           try { appTonePlayed = preparedAlert(() => channelAllowed('sound')); } catch { /* System delivery remains available. */ }
         }
         let systemDelivered = false;
-        if (systemReserved && channelAllowed('system') && Notification.permission === 'granted') {
+        // The fallback response can be delayed behind IDB work. Recheck the
+        // current reminder before creating the browser notification so a
+        // snooze, cancellation, or focus change cannot leak the old event.
+        if (systemReserved && systemAllowed() && Notification.permission === 'granted') {
           try {
             new Notification('TimeTag', {
               body: event.title,
@@ -469,6 +475,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         && record.enabled
         && !record.deleted
         && !isOutstandingReminderSnoozeOccurrence(record, event.occurredAt)
+        && record.snoozedForOccurrenceId !== event.id
         && sameFallbackIdentity(record, identity)
         && (record.taskId === undefined || task?.status === 'active')
         && record.remote.state !== 'cancelled'
@@ -479,6 +486,17 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         && !(policy.preferences.focusMode && policy.focusWorking)
         && Notification.permission === 'granted'
         && Date.now() - occurredAt <= TIMELY_REMINDER_WINDOW_MS;
+    };
+    const scheduleRetry = (index: number) => {
+      const nextIndex = REMOTE_FALLBACK_CHECKS_MS.findIndex((checkpoint, checkpointIndex) => checkpointIndex > index && occurredAt + checkpoint > Date.now());
+      const target = nextIndex === -1 ? null : occurredAt + REMOTE_FALLBACK_CHECKS_MS[nextIndex];
+      const delay = target === null ? -1 : target - Date.now();
+      if (delay < 0 || delay > TIMELY_REMINDER_WINDOW_MS) return finish();
+      const timer = window.setTimeout(() => {
+        fallbackTimersRef.current.delete(timer);
+        void check(nextIndex);
+      }, delay);
+      fallbackTimersRef.current.add(timer);
     };
     const check = async (index: number) => {
       if (!allowed()) return finish();
@@ -493,28 +511,23 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           body: JSON.stringify({ installationId: installation.installationId, reminderId: event.reminderId, occurredAt: event.occurredAt }),
         });
       } catch {
-        return finish();
+        return scheduleRetry(index);
       }
       let result: unknown = null;
-      try { result = await response.json(); } catch { /* A malformed reply is not proof that local delivery is safe. */ }
+      let parsed = true;
+      try { result = await response.json(); } catch { parsed = false; }
       if (!allowed()) return finish();
       const state = result && typeof result === 'object' ? (result as { state?: unknown }).state : undefined;
       if (response.ok && state === 'local') {
-        void deliver(event, { deferVisual: true, systemOnly: true, deliveryGeneration, plannerGeneration });
+        void deliver(event, { deferVisual: true, systemOnly: true, systemAllowed: allowed, deliveryGeneration, plannerGeneration });
         return finish();
       }
-      if (response.ok && state === 'pending') {
-        const nextIndex = REMOTE_FALLBACK_CHECKS_MS.findIndex((checkpoint, checkpointIndex) => checkpointIndex > index && occurredAt + checkpoint > Date.now());
-        const target = nextIndex === -1 ? null : occurredAt + REMOTE_FALLBACK_CHECKS_MS[nextIndex];
-        const delay = target === null ? -1 : target - Date.now();
-        if (delay >= 0 && delay <= TIMELY_REMINDER_WINDOW_MS) {
-          const timer = window.setTimeout(() => {
-            fallbackTimersRef.current.delete(timer);
-            void check(nextIndex);
-          }, delay);
-          fallbackTimersRef.current.add(timer);
-          return;
-        }
+      if (!parsed
+        || state === 'pending'
+        || response.status === 408
+        || response.status === 429
+        || response.status >= 500) {
+        return scheduleRetry(index);
       }
       finish();
     };

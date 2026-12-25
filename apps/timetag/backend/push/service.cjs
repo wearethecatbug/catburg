@@ -8,9 +8,13 @@ const MAX_ATTEMPTS = 3;
 const RETRIES_MS = [10_000, 30_000];
 const LEASE_MS = 60_000;
 const FRESHNESS_MS = 75_000;
-const HEARTBEAT_MS = 90_000;
+const HEALTHY_HEARTBEAT_MS = 45_000;
+const LOCAL_HANDOFF_MS = 70_000;
 const MAX_ACTIVE_REMINDERS_PER_ACCOUNT = 256;
 const MAX_RECEIPTS_PER_ACCOUNT = 1_024;
+const MAX_STORED_INSTALLATIONS_PER_ACCOUNT = 256;
+const MAX_RETAINED_REMINDER_IDENTITIES_PER_ACCOUNT = 4_096;
+const MAX_TERMINAL_DELIVERIES_PER_ACCOUNT = 4_096;
 const OPERATIONS = new Set(['create', 'update', 'cancel', 'task-done', 'task-delete', 'task-undo-delete', 'task-reopen']);
 const CANCELLING = new Set(['cancel', 'task-done', 'task-delete']);
 const RESTORING = new Set(['task-undo-delete', 'task-reopen']);
@@ -97,17 +101,49 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
     });
   }
   function getSubscription(accountId, installationId) { return safeResult(db.prepare('SELECT * FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId), clock()); }
+  function storedInstallationCount(accountId) { return db.prepare('SELECT COUNT(*) AS count FROM subscriptions WHERE account_id=?').get(accountId).count; }
+  function retainedReminderIdentityCount(accountId) {
+    return db.prepare(`SELECT COUNT(*) AS count FROM (
+      SELECT installation_id,reminder_id FROM reminders WHERE account_id=?
+      UNION
+      SELECT installation_id,reminder_id FROM reminder_fences WHERE account_id=?
+    )`).get(accountId, accountId).count;
+  }
+  function pruneTerminalDeliveries(accountId) {
+    db.prepare(`DELETE FROM deliveries WHERE account_id=? AND state NOT IN ('queued','leased') AND rowid NOT IN (
+      SELECT rowid FROM deliveries WHERE account_id=? AND state NOT IN ('queued','leased')
+      ORDER BY due_at DESC,rowid DESC LIMIT ?
+    )`).run(accountId, accountId, MAX_TERMINAL_DELIVERIES_PER_ACCOUNT);
+  }
+  function activeReminderCount(accountId, now, includeInstallationId = null) {
+    const includeTarget = includeInstallationId === null ? '' : ' OR reminders.installation_id=?';
+    const values = [accountId, now];
+    if (includeInstallationId !== null) values.push(includeInstallationId);
+    return db.prepare(`SELECT COUNT(*) AS count FROM reminders
+      LEFT JOIN subscriptions ON subscriptions.account_id=reminders.account_id
+        AND subscriptions.installation_id=reminders.installation_id
+      WHERE reminders.account_id=? AND reminders.active=1
+        AND ((subscriptions.active=1 AND (subscriptions.expiration_time IS NULL OR subscriptions.expiration_time>?))${includeTarget})`).get(...values).count;
+  }
   function putSubscription(accountId, installationId, payload, idempotencyKey) {
     if (!validInstallationId(installationId) || !payload || payload.consent !== true) return { status: 400, body: { error: 'invalid-subscription' } };
     if (!validSubscription(payload.subscription)) return { status: 422, body: { error: 'invalid-subscription' } };
     return receipt(accountId, idempotencyKey, { installationId, payload }, () => {
-      const now = clock(); const old = db.prepare('SELECT version FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId);
+      const now = clock(); const old = db.prepare('SELECT * FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId);
       const expires = payload.subscription.expirationTime === null || payload.subscription.expirationTime === undefined ? null : Number(payload.subscription.expirationTime);
       if (expires !== null && (!Number.isFinite(expires) || expires <= now)) return { status: 400, body: { error: 'invalid-subscription' } };
+      if (!old && storedInstallationCount(accountId) >= MAX_STORED_INSTALLATIONS_PER_ACCOUNT) return { status: 429, body: { error: 'storage_limit' } };
+      const wasActive = safeResult(old, now).state === 'active';
+      if (!wasActive) {
+        // This installation's retained reminders resume too. Count them even
+        // while its old subscription is inactive, so activation cannot take
+        // the account beyond the aggregate remote-reminder cap.
+        if (activeReminderCount(accountId, now, installationId) > MAX_ACTIVE_REMINDERS_PER_ACCOUNT) return { status: 429, body: { error: 'reminder_limit' } };
+      }
       const version = (old?.version ?? 0) + 1;
       db.prepare(`INSERT INTO subscriptions VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,installation_id) DO UPDATE SET endpoint=excluded.endpoint,expiration_time=excluded.expiration_time,auth_key=excluded.auth_key,p256dh_key=excluded.p256dh_key,version=excluded.version,active=1,updated_at=excluded.updated_at`).run(accountId, installationId, payload.subscription.endpoint, expires, payload.subscription.keys.auth, payload.subscription.keys.p256dh, version, 1, now);
       return { status: 200, body: safeResult(db.prepare('SELECT * FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId), now) };
-    });
+    }, (result) => result.body?.error !== 'reminder_limit' && result.body?.error !== 'storage_limit');
   }
   function deleteSubscription(accountId, installationId, idempotencyKey) {
     return receipt(accountId, idempotencyKey, { installationId, delete: true }, () => {
@@ -126,6 +162,7 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
         const record = reminder ? JSON.parse(reminder.record) : null;
         if (reminder && reminder.active && `${reminder.schedule_id}:${record.schedule.nextOccurrenceAt}` === row.occurrence_id) advanceAfterConsumption(row, reminder, now);
       }
+      pruneTerminalDeliveries(accountId);
       return { status: 204, body: null };
     });
   }
@@ -133,9 +170,11 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
     const parsed = quietUntil === null ? null : Date.parse(quietUntil);
     if (!validInstallationId(installationId) || (quietUntil !== null && (!Number.isFinite(parsed) || iso(parsed) !== quietUntil || parsed <= clock()))) return { status: 422, body: { error: 'invalid-focus' } };
     return receipt(accountId, idempotencyKey, { installationId, quietUntil }, () => {
+      const subscription = db.prepare('SELECT * FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId);
+      if (safeResult(subscription, clock()).state !== 'active') return { status: 422, body: { error: 'subscription_inactive' } };
       db.prepare('INSERT INTO focus VALUES(?,?,?) ON CONFLICT(account_id,installation_id) DO UPDATE SET quiet_until=excluded.quiet_until').run(accountId, installationId, parsed);
       return { status: 200, body: { quietUntil } };
-    });
+    }, (result) => result.body?.error !== 'subscription_inactive');
   }
   function queue(record, accountId, installationId, reminderId, scheduleId, version, intentSequence) {
     const dueAt = Date.parse(record.schedule.nextOccurrenceAt);
@@ -149,7 +188,7 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
         lease_until=CASE WHEN deliveries.state='leased' THEN deliveries.lease_until ELSE NULL END,
         next_attempt_at=CASE WHEN deliveries.state IN ('queued','leased') THEN deliveries.next_attempt_at ELSE excluded.next_attempt_at END,
         state=CASE WHEN deliveries.state IN ('queued','leased') THEN deliveries.state ELSE 'queued' END
-      WHERE deliveries.state IN ('cancelled','local','queued','leased','missed','suppressed')`).run(accountId, installationId, reminderId, occurrenceId, scheduleId, dueAt, version, intentSequence ?? null, dueAt);
+      WHERE deliveries.state IN ('cancelled','queued','leased','missed','suppressed')`).run(accountId, installationId, reminderId, occurrenceId, scheduleId, dueAt, version, intentSequence ?? null, dueAt);
     return occurrenceId;
   }
   function cancelPendingDeliveries(accountId, installationId, reminderId, keepOccurrenceId = null) {
@@ -158,6 +197,7 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
     if (keepOccurrenceId !== null) values.push(keepOccurrenceId);
     db.prepare(`UPDATE deliveries SET state='cancelled',lease_token=NULL,lease_until=NULL
       WHERE account_id=? AND installation_id=? AND reminder_id=? AND state IN ('queued','leased')${keep}`).run(...values);
+    pruneTerminalDeliveries(accountId);
   }
   function executeReminderCommand(accountId, command, idempotencyKey) {
     if (!command || !validInstallationId(command.installationId) || !validId(command.reminderId) || !OPERATIONS.has(command.operation) || (command.taskId !== undefined && !validId(command.taskId)) || (command.expectedVersion !== undefined && !Number.isSafeInteger(command.expectedVersion)) || (command.intentSequence !== undefined && !Number.isSafeInteger(command.intentSequence))) return { status: 400, body: { error: 'invalid-command' } };
@@ -181,12 +221,16 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       let record = previous ? JSON.parse(previous.record) : null;
       if (!record && command.operation !== 'create') {
         if (CANCELLING.has(command.operation) && command.intentSequence !== undefined) {
+          const knownInstallation = db.prepare('SELECT 1 FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId);
+          if (knownInstallation && !fence && retainedReminderIdentityCount(accountId) >= MAX_RETAINED_REMINDER_IDENTITIES_PER_ACCOUNT) return { status: 429, body: { kind: 'rejected', code: 'storage_limit' } };
+          if (!knownInstallation) return { status: 422, body: { kind: 'rejected', code: 'reminder_not_found' } };
           db.prepare(`INSERT INTO reminder_fences VALUES(?,?,?,?) ON CONFLICT(account_id,installation_id,reminder_id)
             DO UPDATE SET intent_sequence=MAX(intent_sequence,excluded.intent_sequence)`).run(accountId, installationId, reminderId, command.intentSequence);
         }
         return { status: 422, body: { kind: 'rejected', code: 'reminder_not_found' } };
       }
       if (!record) record = { id: reminderId, taskId: command.taskId, kind: 'scheduled', enabled: true, remote: { state: 'active' } };
+      if (!previous && !fence && command.operation === 'create' && retainedReminderIdentityCount(accountId) >= MAX_RETAINED_REMINDER_IDENTITIES_PER_ACCOUNT) return { status: 429, body: { kind: 'rejected', code: 'storage_limit' } };
       // An explicit edit is allowed to move a reminder to another task or make
       // it standalone. Task lifecycle commands remain bound to the saved task
       // identity, including after an earlier unlink.
@@ -203,6 +247,8 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       const version = (previous?.version ?? 0) + 1;
       const cancelling = CANCELLING.has(command.operation); const restoring = RESTORING.has(command.operation);
       const manualDisabled = record.remote?.manualDisabled === true;
+      const consumedOneTimeUpdate = previous && previous.active !== 1 && record.schedule?.cadence === 'once'
+        && command.operation === 'update' && command.schedule === undefined;
       if (cancelling) {
         record.enabled = false; record.deleted = command.operation === 'task-delete';
         cancelPendingDeliveries(accountId, installationId, reminderId);
@@ -219,13 +265,14 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       } else if (command.operation === 'update' && command.schedule !== undefined) {
         record.enabled = true;
         record.deleted = false;
+      } else if (consumedOneTimeUpdate) {
+        record.enabled = false;
       }
       if (record.enabled) {
         const subscription = db.prepare('SELECT * FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId);
         if (safeResult(subscription, now).state !== 'active') return { status: 422, body: { kind: 'rejected', code: 'subscription_inactive' } };
         if (!previous || previous.active !== 1) {
-          const activeCount = db.prepare('SELECT COUNT(*) AS count FROM reminders WHERE account_id=? AND active=1').get(accountId).count;
-          if (activeCount >= MAX_ACTIVE_REMINDERS_PER_ACCOUNT) return { status: 429, body: { kind: 'rejected', code: 'reminder_limit' } };
+          if (activeReminderCount(accountId, now) >= MAX_ACTIVE_REMINDERS_PER_ACCOUNT) return { status: 429, body: { kind: 'rejected', code: 'reminder_limit' } };
         }
       }
       const occurrenceId = `${scheduleId}:${record.schedule.nextOccurrenceAt}`;
@@ -236,7 +283,7 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
         queue(record, accountId, installationId, reminderId, scheduleId, version, record.remote.intentSequence);
       }
       return { status: 200, body: { kind: 'success', reminder: record, nextOccurrenceAt: record.schedule.nextOccurrenceAt } };
-    }, (result) => result.body?.code !== 'subscription_inactive' && result.body?.code !== 'reminder_limit');
+    }, (result) => result.body?.code !== 'subscription_inactive' && result.body?.code !== 'reminder_limit' && result.body?.code !== 'storage_limit');
   }
   function claimDueDeliveries(limit = 1) {
     return transaction(() => {
@@ -244,7 +291,12 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       db.prepare("UPDATE deliveries SET state='queued',lease_token=NULL,lease_until=NULL WHERE state='leased' AND lease_until<?").run(now);
       // A restart may discover a stale occurrence. Claim it so its recurrence is
       // consumed below; never leave it queued for a later accidental replay.
-      const candidates = db.prepare("SELECT * FROM deliveries WHERE state='queued' AND next_attempt_at<=? ORDER BY due_at LIMIT ?").all(now, Math.max(1, Math.min(Number.isSafeInteger(limit) ? limit : 1, 8)));
+      const candidates = db.prepare(`SELECT deliveries.* FROM deliveries
+        JOIN subscriptions ON subscriptions.account_id=deliveries.account_id
+          AND subscriptions.installation_id=deliveries.installation_id
+        WHERE deliveries.state='queued' AND deliveries.next_attempt_at<=? AND subscriptions.active=1
+          AND (subscriptions.expiration_time IS NULL OR subscriptions.expiration_time>?)
+        ORDER BY deliveries.due_at LIMIT ?`).all(now, now, Math.max(1, Math.min(Number.isSafeInteger(limit) ? limit : 1, 8)));
       const claim = db.prepare("UPDATE deliveries SET state='leased',lease_token=?,lease_until=? WHERE account_id=? AND installation_id=? AND reminder_id=? AND occurrence_id=? AND state='queued'");
       return candidates.flatMap((row) => { const token = crypto.randomUUID(); return claim.run(token, now + LEASE_MS, row.account_id, row.installation_id, row.reminder_id, row.occurrence_id).changes === 1 ? [{ ...row, lease_token: token }] : []; });
     });
@@ -262,16 +314,18 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       const now = clock();
       if (row.due_at !== occurredAt || row.due_at > now || row.due_at < now - FRESHNESS_MS) return { status: 200, body: { state: 'remote' } };
       if (row.state === 'failed' || row.state === 'local') return { status: 200, body: { state: 'local' } };
-      if (row.state === 'leased') return { status: 200, body: { state: 'pending' } };
-      if (row.state !== 'queued') return { status: 200, body: { state: 'remote' } };
+      if (row.state !== 'queued' && row.state !== 'leased') return { status: 200, body: { state: 'remote' } };
       const subscription = db.prepare('SELECT * FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, input.installationId);
       const focus = db.prepare('SELECT * FROM focus WHERE account_id=? AND installation_id=?').get(accountId, input.installationId);
       if (focus?.quiet_until && (focus.quiet_until > row.due_at || focus.quiet_until > now)) return { status: 200, body: { state: 'remote' } };
-      if (safeResult(subscription, now).state === 'active' && health().healthy) return { status: 200, body: { state: 'pending' } };
+      if (row.state === 'leased' && row.lease_until >= now) return { status: 200, body: { state: 'pending' } };
+      if (row.state === 'queued' && safeResult(subscription, now).state === 'active' && health().healthy && now < row.due_at + LOCAL_HANDOFF_MS) return { status: 200, body: { state: 'pending' } };
       const consumed = db.prepare(`UPDATE deliveries SET state='local',lease_token=NULL,lease_until=NULL
-        WHERE account_id=? AND installation_id=? AND reminder_id=? AND occurrence_id=? AND state='queued'`).run(accountId, input.installationId, input.reminderId, occurrenceId);
+        WHERE account_id=? AND installation_id=? AND reminder_id=? AND occurrence_id=? AND state=?
+          AND (state='queued' OR lease_until<?)`).run(accountId, input.installationId, input.reminderId, occurrenceId, row.state, now);
       if (consumed.changes === 1) advanceAfterConsumption(row, reminder, clock());
-      return { status: 200, body: { state: 'local' } };
+      if (consumed.changes === 1) { pruneTerminalDeliveries(accountId); return { status: 200, body: { state: 'local' } }; }
+      return { status: 200, body: { state: 'pending' } };
     });
   }
   function advanceAfterConsumption(row, reminder, now) {
@@ -293,7 +347,9 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
     if (updated.changes === 1) queue(record, row.account_id, row.installation_id, row.reminder_id, reminder.schedule_id, reminder.version, reminder.intent_sequence);
   }
   function finish(row, state, updates = {}) {
-    return db.prepare(`UPDATE deliveries SET state=?,attempt=COALESCE(?,attempt),next_attempt_at=COALESCE(?,next_attempt_at),lease_token=NULL,lease_until=NULL WHERE account_id=? AND installation_id=? AND reminder_id=? AND occurrence_id=? AND state='leased' AND lease_token=?`).run(state, updates.attempt ?? null, updates.nextAttempt ?? null, row.account_id, row.installation_id, row.reminder_id, row.occurrence_id, row.lease_token).changes === 1;
+    const finished = db.prepare(`UPDATE deliveries SET state=?,attempt=COALESCE(?,attempt),next_attempt_at=COALESCE(?,next_attempt_at),lease_token=NULL,lease_until=NULL WHERE account_id=? AND installation_id=? AND reminder_id=? AND occurrence_id=? AND state='leased' AND lease_token=?`).run(state, updates.attempt ?? null, updates.nextAttempt ?? null, row.account_id, row.installation_id, row.reminder_id, row.occurrence_id, row.lease_token).changes === 1;
+    if (finished && state !== 'queued') pruneTerminalDeliveries(row.account_id);
+    return finished;
   }
   function consume(row, state, now) {
     return transaction(() => {
@@ -365,7 +421,7 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
   function heartbeat() { db.prepare('INSERT INTO worker_state VALUES(?,?) ON CONFLICT(name) DO UPDATE SET heartbeat_at=excluded.heartbeat_at').run('push', clock()); }
   function health() {
     const row = db.prepare('SELECT heartbeat_at FROM worker_state WHERE name=?').get('push');
-    return { healthy: Boolean(row && row.heartbeat_at >= clock() - HEARTBEAT_MS) };
+    return { healthy: Boolean(row && row.heartbeat_at >= clock() - HEALTHY_HEARTBEAT_MS) };
   }
   function getConfig() { return { applicationServerKey: vapid.publicKey }; }
   function close() { db.close(); }
