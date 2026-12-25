@@ -415,6 +415,95 @@ function assertMutationsBoundTo(accountId, captures, message) {
   );
 }
 
+test('deleting a synced reminder retains its local tombstone after a successful remote cancellation', async () => {
+  const captures = [];
+  const title = 'Delete without resurrection';
+  let schedule;
+  let version = 0;
+
+  const remoteReminder = (command, { enabled, deleted, state }) => ({
+    kind: 'success',
+    reminder: {
+      id: command.reminderId,
+      kind: 'scheduled',
+      enabled,
+      deleted,
+      schedule,
+      remote: {
+        state,
+        scheduleId: 'delete-tombstone-schedule',
+        version,
+        occurrenceId: `delete-tombstone-schedule:${schedule.nextOccurrenceAt}`,
+        intentSequence: command.intentSequence,
+        issuedAt: new Date().toISOString(),
+      },
+    },
+  });
+
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+
+    const reminder = await createConfirmedRemoteReminder(page, { title, time: '09:01', cadence: 'daily' });
+    const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+    const cancellation = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'cancel'
+      && response.request().postDataJSON()?.reminderId === reminder.id
+      && response.status() === 200);
+    await card.getByRole('button', { name: `Delete reminder: ${title}`, exact: true }).click();
+    await cancellation;
+    await card.waitFor({ state: 'detached' });
+
+    await page.waitForFunction((reminderId) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      const record = raw && JSON.parse(raw).reminders?.find((candidate) => candidate.id === reminderId);
+      return record?.deleted === true && record.remote?.pendingOperation === undefined;
+    }, reminder.id);
+    const cancellationCommand = captures.findLast((entry) => entry.path === '/api/account/push/reminders/commands');
+    assert.equal(cancellationCommand.body.operation, 'cancel', 'manual Delete uses reminder cancellation rather than task lifecycle commands');
+    assert.equal(cancellationCommand.body.schedule, undefined, 'manual Delete never uploads an unchanged schedule');
+    assert.equal(cancellationCommand.body.title, undefined, 'manual Delete never uploads the reminder title');
+
+    const commandsBeforeReload = captures.filter((entry) => entry.path === '/api/account/push/reminders/commands').length;
+    await page.reload({ waitUntil: 'networkidle' });
+    const remindersHeading = page.getByRole('heading', { name: 'Reminders', exact: true });
+    if (await remindersHeading.count() === 0) await page.getByRole('button', { name: 'Reminders', exact: true }).click();
+    await remindersHeading.waitFor();
+    assert.equal(await page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: title, exact: true }) }).count(), 0, 'the successfully cancelled reminder stays hidden after reload');
+    const tombstone = await page.evaluate((reminderId) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      return JSON.parse(raw ?? '{}').reminders?.find((candidate) => candidate.id === reminderId) ?? null;
+    }, reminder.id);
+    assert.equal(tombstone?.deleted, true, 'a successful cancellation response cannot replace the local deletion tombstone');
+    assert.equal(captures.filter((entry) => entry.path === '/api/account/push/reminders/commands').length, commandsBeforeReload, 'the tombstone does not replay cancellation on reload');
+    assertMutationsBoundTo(account.id, captures, 'synced reminder deletion');
+  }, {
+    captures,
+    initialState: 'active',
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    reminderCommandResponse(command) {
+      if (command.operation === 'create') {
+        schedule = command.schedule;
+        version = 1;
+        return remoteReminder(command, { enabled: true, deleted: false, state: 'active' });
+      }
+      assert.equal(command.operation, 'cancel', 'only the explicit Delete action may cancel this reminder');
+      assert.equal(command.expectedVersion, 1, 'Delete targets the acknowledged remote version');
+      assert.equal(command.intentSequence, 2, 'Delete advances the reminder intent once');
+      version = 2;
+      // This is the real cancellation contract. The server does not know the
+      // device-local tombstone, so its successful response is disabled but not deleted.
+      return remoteReminder(command, { enabled: false, deleted: false, state: 'cancelled' });
+    },
+  });
+});
+
 test('archiving a linked task suspends its remote schedule and unarchiving resumes it without duplicate commands', async () => {
   const captures = [];
   const taskTitle = 'Archive a linked remote reminder';

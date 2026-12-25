@@ -113,12 +113,21 @@ function isServerScheduledReminder(value: unknown): value is ScheduledReminderRe
 function mergeServerReminder(local: ScheduledReminderRecord, server: ScheduledReminderRecord): ScheduledReminderRecord {
   const operation = local.remote.pendingOperation;
   const automatedCancellation = operation === 'task-done' || operation === 'task-delete';
+  const deletionCancellation = operation === 'cancel' && local.deleted === true;
   return {
     ...local,
     // Task lifecycle cancellation is a temporary delivery suspension. The
     // server records it as disabled/deleted, but the local preference and
     // tombstone determine whether a later Reopen/Undo is eligible.
-    ...(automatedCancellation ? {} : { enabled: server.enabled, deleted: server.deleted }),
+    ...(automatedCancellation
+      ? {}
+      : {
+        enabled: server.enabled,
+        // A user deletion is a local tombstone. The server acknowledges a
+        // normal cancel as enabled:false and deleted:false, so do not turn a
+        // confirmed deletion back into a disabled visible reminder.
+        deleted: deletionCancellation ? true : server.deleted,
+      }),
     // A restore may advance a recurrence; a cancellation must not replace the
     // local schedule or device-only delivery receipts with a server snapshot.
     ...(automatedCancellation ? {} : { schedule: server.schedule }),
