@@ -31,7 +31,7 @@ const priorSubscription = {
 const applicationServerKey = `BA${'A'.repeat(85)}`;
 const priorSubscriptionFingerprint = createHash('sha256').update(priorSubscription.endpoint, 'utf8').digest('hex');
 
-function installPushBrowserFixture({ permission = 'default', requestResult = 'granted', supported = true, priorAccountSubscription = false, priorFingerprint = null, unsubscribeSucceeds = true } = {}) {
+function installPushBrowserFixture({ permission = 'default', requestResult = 'granted', supported = true, priorAccountSubscription = false, priorFingerprint = null, unsubscribeSucceeds = true, cleanupStorageFails = false } = {}) {
   // This is the same decoded 65-byte VAPID key returned by the config route,
   // rather than a string stand-in. A real PushSubscription exposes a
   // BufferSource here, so equal-key detection must see the prior subscription.
@@ -44,14 +44,32 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
     expirationTime: null,
     keys: { p256dh: 'previous-p256dh', auth: 'previous-auth' },
   };
-  let currentPermission = permission;
-  let permissionRequests = 0;
-  let registrations = 0;
-  let subscriptions = 0;
-  let unsubscriptions = 0;
+  const fixtureStateKey = 'timetag-test-push-browser-fixture';
+  if (cleanupStorageFails) {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function setFixtureStorageItem(key, value) {
+      if (key === 'timetag-web-push-cleanup') throw new DOMException('fixture cleanup storage failure', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    };
+  }
+  let persisted = null;
+  try { persisted = JSON.parse(sessionStorage.getItem(fixtureStateKey) ?? 'null'); } catch { /* fixture starts clean */ }
+  let currentPermission = persisted?.permission ?? permission;
+  let permissionRequests = persisted?.permissionRequests ?? 0;
+  let registrations = persisted?.registrations ?? 0;
+  let subscriptions = persisted?.subscriptions ?? 0;
+  let unsubscriptions = persisted?.unsubscriptions ?? 0;
   let unsubscribeAllowed = unsubscribeSucceeds;
   const systemNotifications = [];
   let currentSubscription = null;
+  const persist = () => sessionStorage.setItem(fixtureStateKey, JSON.stringify({
+    permission: currentPermission,
+    permissionRequests,
+    registrations,
+    subscriptions,
+    unsubscriptions,
+    subscription: currentSubscription?.toJSON?.() ?? null,
+  }));
   function NotificationFixture(title, options) {
     systemNotifications.push({ title, ...options });
   }
@@ -60,7 +78,9 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
     options: { applicationServerKey: fixtureApplicationServerKey },
     async unsubscribe() {
       unsubscriptions += 1;
-      return unsubscribe();
+      const result = unsubscribe();
+      persist();
+      return result;
     },
     toJSON() { return { endpoint: this.endpoint, expirationTime: this.expirationTime, keys: this.keys }; },
   });
@@ -74,6 +94,12 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
     }));
     currentSubscription = makeSubscription(previousSubscription, () => false);
     registrations = 1;
+  } else if (persisted?.subscription) {
+    currentSubscription = makeSubscription(persisted.subscription, () => {
+      if (!unsubscribeAllowed) return false;
+      currentSubscription = null;
+      return true;
+    });
   }
   const registered = {
     scope: `${location.origin}/`,
@@ -90,6 +116,7 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
           currentSubscription = null;
           return true;
         });
+        persist();
         return currentSubscription;
       },
     },
@@ -101,6 +128,7 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
       requestPermission: { value: async () => {
         permissionRequests += 1;
         currentPermission = requestResult;
+        persist();
         return currentPermission;
       } },
     });
@@ -143,6 +171,7 @@ async function withPage(run, options = {}) {
   const pageErrors = [];
   const consoleErrors = [];
   const expectedHttpErrors = [];
+  const expectedRequestFailures = [];
   const requestFailures = [];
   const unexpectedResponses = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -151,7 +180,9 @@ async function withPage(run, options = {}) {
   });
   page.on('requestfailed', (request) => {
     const failure = request.failure();
-    requestFailures.push(`${request.method()} ${new URL(request.url()).pathname}: ${failure?.errorText ?? 'unknown failure'}`);
+    const failureLabel = `${request.method()} ${new URL(request.url()).pathname}: ${failure?.errorText ?? 'unknown failure'}`;
+    if (options.allowRequestFailure?.({ request, failure, failureLabel })) expectedRequestFailures.push(failureLabel);
+    else requestFailures.push(failureLabel);
   });
   page.on('request', (request) => {
     const url = new URL(request.url());
@@ -175,6 +206,7 @@ async function withPage(run, options = {}) {
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('\n')}`);
     assert.deepEqual(consoleErrors, options.expectedConsoleErrors ?? [], `unexpected browser console errors: ${consoleErrors.join('\n')}`);
     assert.deepEqual(requestFailures, [], `unexpected browser request failures: ${requestFailures.join('\n')}`);
+    assert.equal(expectedRequestFailures.length, options.expectedRequestFailureCount ?? 0, 'expected transport failures must occur exactly the declared number of times');
     assert.deepEqual(unexpectedResponses, [], `unexpected HTTP responses: ${unexpectedResponses.join('\n')}`);
     assert.deepEqual(expectedHttpErrors.map(({ responseLabel }) => responseLabel), options.expectedErrors ?? [], 'expected HTTP failures must occur exactly once each');
     assert.deepEqual(expectedHttpErrors.map(({ url }) => url), options.expectedErrorUrls ?? [], 'expected HTTP failures must target only their declared URLs');
@@ -185,12 +217,15 @@ async function withPage(run, options = {}) {
   }
 }
 
-async function installAccountAndPushRoutes(page, { signedIn = true, configStatus = 200, initialState = 'missing', captures = [], reminderCommandResponse, focusStatus = 200, subscriptionStatus = 200 } = {}) {
-  await page.route('**/api/account/current', (route) => route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify({ account: signedIn ? account : null }),
-  }));
+async function installAccountAndPushRoutes(page, { signedIn = true, currentStatus = 200, configStatus = 200, initialState = 'missing', captures = [], reminderCommandResponse, fallbackResponse, focusStatus = 200, subscriptionStatus = 200 } = {}) {
+  await page.route('**/api/account/current', (route) => {
+    const status = typeof currentStatus === 'function' ? currentStatus() : currentStatus;
+    return route.fulfill({
+      status,
+      contentType: 'application/json',
+      body: JSON.stringify(status === 200 ? { account: signedIn ? account : null } : { error: 'unavailable' }),
+    });
+  });
   await page.route('**/api/account/push/config', (route) => {
     const status = typeof configStatus === 'function' ? configStatus() : configStatus;
     return route.fulfill({
@@ -203,7 +238,7 @@ async function installAccountAndPushRoutes(page, { signedIn = true, configStatus
     const request = route.request();
     const path = new URL(request.url()).pathname;
     captures.push({ method: request.method(), path, body: request.postDataJSON?.() ?? null, idempotencyKey: await request.headerValue('Idempotency-Key'), accountHeader: await request.headerValue('X-TimeTag-Account') });
-    const status = typeof subscriptionStatus === 'function' ? subscriptionStatus(request) : subscriptionStatus;
+    const status = typeof subscriptionStatus === 'function' ? await subscriptionStatus(request) : subscriptionStatus;
     if (request.method() === 'GET') {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: initialState, subscriptionVersion: 7, expiresAt: '2035-02-01T00:00:00.000Z', quietUntil: null }) });
     } else if (request.method() === 'PUT') {
@@ -229,15 +264,27 @@ async function installAccountAndPushRoutes(page, { signedIn = true, configStatus
       body: JSON.stringify(status === 200 ? { quietUntil: request.postDataJSON?.()?.quietUntil ?? null } : { error: 'push-unavailable' }),
     });
   });
+  await page.route('**/api/account/push/reminders/fallback', async (route) => {
+    const request = route.request();
+    const body = request.postDataJSON?.() ?? null;
+    captures.push({ method: request.method(), path: new URL(request.url()).pathname, body, idempotencyKey: await request.headerValue('Idempotency-Key'), accountHeader: await request.headerValue('X-TimeTag-Account') });
+    if (request.method() !== 'POST' || !body?.installationId || !body?.reminderId || typeof body?.occurredAt !== 'string') {
+      await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'invalid-fallback' }) });
+      return;
+    }
+    const result = (await fallbackResponse?.(body)) ?? { state: 'remote' };
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(result) });
+  });
   await page.route('**/api/account/push/reminders/commands', async (route) => {
     const request = route.request();
     const command = request.postDataJSON?.() ?? null;
     captures.push({ method: request.method(), path: new URL(request.url()).pathname, body: command, idempotencyKey: await request.headerValue('Idempotency-Key'), accountHeader: await request.headerValue('X-TimeTag-Account') });
-    if (request.method() !== 'POST' || !command?.installationId || !command?.reminderId || !command?.schedule) {
+    const needsSchedule = command?.operation === 'create' || command?.operation === 'update';
+    if (request.method() !== 'POST' || !command?.installationId || !command?.reminderId || (needsSchedule && !command?.schedule)) {
       await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'invalid-command' }) });
       return;
     }
-    const response = reminderCommandResponse?.(command) ?? {
+    const response = (await reminderCommandResponse?.(command)) ?? {
       kind: 'success',
       reminder: {
         id: command.reminderId,
@@ -256,12 +303,74 @@ async function installAccountAndPushRoutes(page, { signedIn = true, configStatus
         },
       },
     };
+    if (response?.transportError) {
+      await route.abort(response.transportError);
+      return;
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify(response),
     });
   });
+}
+
+async function createConfirmedRemoteReminder(page, { title, time = '09:01', cadence = 'once', confirmed = true }) {
+  await page.getByRole('button', { name: 'Reminders', exact: true }).click();
+  await page.getByRole('heading', { name: 'Reminders', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'New reminder', exact: true }).click();
+  const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+  await editor.getByLabel('What would you like to remember?', { exact: true }).fill(title);
+  await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+  await editor.getByLabel('Time', { exact: true }).fill(time);
+  await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+  await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+  if (cadence === 'daily') {
+    await editor.getByRole('combobox', { name: 'Repeat', exact: true }).click();
+    await editor.getByRole('option', { name: 'Daily', exact: true }).click();
+  }
+  await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+  await page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: title, exact: true }) }).waitFor();
+  const reminder = await page.waitForFunction(([expectedTitle, requireConfirmation]) => {
+    const generation = localStorage.getItem('timetag-planner-active-generation');
+    const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+    const value = raw && JSON.parse(raw)?.reminders?.find((candidate) => candidate.title === expectedTitle);
+    return requireConfirmation
+      ? value?.remote?.state === 'active' && value.remote?.scheduleId && value.remote?.version ? value : false
+      : value?.remote?.state === 'pending' && value.remote?.pendingOperation === 'create' ? value : false;
+  }, [title, confirmed]);
+  return reminder.jsonValue();
+}
+
+async function replacePersistedReminderWithPortableState(page, { id, enabled, localTime, nextOccurrenceAt }) {
+  await page.evaluate(({ id: reminderId, enabled: replacementEnabled, localTime: replacementTime, nextOccurrenceAt: replacementOccurrence }) => {
+    const generation = localStorage.getItem('timetag-planner-active-generation');
+    const key = generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks';
+    const snapshot = JSON.parse(localStorage.getItem(key));
+    const reminder = snapshot.reminders.find((candidate) => candidate.id === reminderId);
+    if (!reminder) throw new Error(`missing stored reminder ${reminderId}`);
+    reminder.enabled = replacementEnabled;
+    reminder.schedule = { ...reminder.schedule, localTime: replacementTime, nextOccurrenceAt: replacementOccurrence };
+    // This is the canonical state produced from a portable backup: local intent
+    // remains, while all remote transport identity is intentionally absent.
+    reminder.remote = { state: 'active' };
+    localStorage.setItem(key, JSON.stringify(snapshot));
+  }, { id, enabled, localTime, nextOccurrenceAt });
+  await page.reload({ waitUntil: 'networkidle' });
+}
+
+async function deletePlannerDataFromSettings(page) {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.locator('#timetag-settings-panel');
+  await settings.waitFor({ state: 'visible' });
+  await settings.getByRole('navigation', { name: 'Settings sections', exact: true })
+    .getByRole('button', { name: 'Data & backup', exact: true }).click();
+  const dangerZone = settings.locator('details').first();
+  if (!await dangerZone.evaluate((element) => element.open)) await dangerZone.locator('summary').click();
+  await settings.getByRole('button', { name: 'Delete TimeTag data from this device', exact: true }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Delete TimeTag data from this device?', exact: true });
+  await confirmation.getByRole('button', { name: 'Delete data', exact: true }).click();
+  await confirmation.waitFor({ state: 'hidden' });
 }
 
 async function openNotificationSettings(page) {
@@ -474,6 +583,51 @@ test('Web Push preserves effective opt-out during an outage after this account e
   });
 });
 
+test('a same-subscription reconciliation cannot revoke a delayed successful retry Enable', async () => {
+  const captures = [];
+  let configStatus = 200;
+  let holdNextPut = false;
+  let releasePut;
+  const delayedPut = new Promise((resolve) => { releasePut = resolve; });
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    const stored = JSON.parse(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')));
+    configStatus = 503;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await settings.getByText('Web Push is temporarily unavailable. Try again later.', { exact: true }).waitFor();
+    configStatus = 200;
+    holdNextPut = true;
+    const delayedRequest = page.waitForRequest((request) => request.url().includes('/api/account/push/subscriptions/') && request.method() === 'PUT');
+    await settings.getByRole('button', { name: 'Retry Web Push', exact: true }).click();
+    await delayedRequest;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    releasePut();
+    await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), 0, 'reconciliation leaves the reused browser subscription alone');
+    assert.equal(captures.filter((entry) => entry.method === 'DELETE').length, 0, 'a late same-consent Enable result never becomes a revocation');
+    const active = JSON.parse(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')));
+    assert.deepEqual([active.accountId, active.installationId, active.fingerprint], [stored.accountId, stored.installationId, stored.fingerprint], 'the same account and installation remain active after the race');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null, 'the race does not create a cleanup record for valid consent');
+    assertMutationsBoundTo(account.id, captures, 'delayed Enable reconciliation');
+  }, {
+    captures,
+    initialState: 'active',
+    configStatus: () => configStatus,
+    async subscriptionStatus(request) {
+      if (request.method() === 'PUT' && holdNextPut) {
+        holdNextPut = false;
+        await delayedPut;
+      }
+      return 200;
+    },
+    allowHttpError: ({ responseLabel }) => responseLabel === 'GET /api/account/push/config 503',
+    allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
+  });
+});
+
 test('a failed remote and browser revocation remains retryable without retaining active consent', async () => {
   const captures = [];
   let deleteStatus = 204;
@@ -506,6 +660,29 @@ test('a failed remote and browser revocation remains retryable without retaining
       return request.method() === 'DELETE' ? deleteStatus : 200;
     },
     browser: { unsubscribeSucceeds: true },
+    allowHttpError: ({ responseLabel }) => responseLabel.startsWith('DELETE /api/account/push/subscriptions/') && responseLabel.endsWith(' 503'),
+    allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
+  });
+});
+
+test('a cleanup storage failure still attempts both revocation channels and retains retryable consent', async () => {
+  const captures = [];
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await page.evaluate(() => window.__timetagPushBrowserFixture.setUnsubscribeAllowed(false));
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).click();
+    await settings.getByText('Web Push could not be disabled. Try again.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), 1, 'a failed cleanup write cannot suppress browser revocation');
+    assert.equal(captures.filter((entry) => entry.method === 'DELETE').length, 1, 'a failed cleanup write cannot suppress remote revocation');
+    assert.ok(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), 'when neither revocation channel succeeds, the original consent remains a retry identity');
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null, 'the fixture rejects only the separate cleanup record');
+    assertMutationsBoundTo(account.id, captures, 'cleanup storage failure');
+  }, {
+    captures,
+    subscriptionStatus: (request) => request.method() === 'DELETE' ? 503 : 200,
+    browser: { cleanupStorageFails: true },
     allowHttpError: ({ responseLabel }) => responseLabel.startsWith('DELETE /api/account/push/subscriptions/') && responseLabel.endsWith(' 503'),
     allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
   });
@@ -548,6 +725,299 @@ test('Focus delivery retries its first unavailable update and keeps the initiati
     allowHttpError: ({ responseLabel }) => responseLabel.startsWith('PUT /api/account/push/focus/') && responseLabel.endsWith(' 503'),
     allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
   });
+});
+
+test('a portable restore with the same reminder id reconciles changed intent and retires its disabled copy', async () => {
+  const captures = [];
+  let lastSchedule = null;
+  let version = 0;
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+
+    const original = await createConfirmedRemoteReminder(page, { title: 'Portable same-id reminder', time: '09:01' });
+    const originalCommands = captures.filter((entry) => entry.path === '/api/account/push/reminders/commands').length;
+    const changedOccurrence = '2035-01-01T09:20:00.000Z';
+    const changedResponse = page.waitForResponse((response) => response.url().includes('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.reminderId === original.id
+      && response.request().postDataJSON()?.schedule?.nextOccurrenceAt === changedOccurrence
+      && response.status() === 200);
+    await replacePersistedReminderWithPortableState(page, {
+      id: original.id,
+      enabled: true,
+      localTime: '09:20',
+      nextOccurrenceAt: changedOccurrence,
+    });
+    await changedResponse;
+    const reconciliation = captures.slice(originalCommands).find((entry) => entry.body?.reminderId === original.id
+      && entry.body?.schedule?.nextOccurrenceAt === changedOccurrence);
+    assert.ok(reconciliation, 'a restored active reminder with stripped remote metadata sends its changed local schedule instead of trusting the old same-id ledger entry');
+    assert.ok(['create', 'update'].includes(reconciliation.body.operation), 'the portable reconciliation is an observable schedule create or update, not a no-op');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 1, 'loading the restored snapshot preserves the original permission request count');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.subscriptions()), 1, 'loading the restored snapshot preserves the original browser subscription count');
+
+    const disabledCancel = page.waitForResponse((response) => response.url().includes('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'cancel'
+      && response.request().postDataJSON()?.reminderId === original.id
+      && response.status() === 200);
+    await replacePersistedReminderWithPortableState(page, {
+      id: original.id,
+      enabled: false,
+      localTime: '09:20',
+      nextOccurrenceAt: changedOccurrence,
+    });
+    await disabledCancel;
+    const cancellation = captures.findLast((entry) => entry.body?.operation === 'cancel' && entry.body?.reminderId === original.id);
+    assert.ok(cancellation, 'the disabled same-id restore targets the previously remote schedule for cancellation');
+    assert.ok(cancellation.body.scheduleId || cancellation.body.expectedVersion, 'the restore cancellation retains a scoped remote identity rather than broadcasting an unscoped delete');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 1, 'the disabled restored snapshot never asks for notification permission');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.subscriptions()), 1, 'the disabled restored snapshot never creates a browser subscription');
+    const commandsBeforeReactivation = captures.length;
+    const reactivatedResponse = page.waitForResponse((response) => response.url().includes('/api/account/push/reminders/commands')
+      && ['create', 'update'].includes(response.request().postDataJSON()?.operation)
+      && response.request().postDataJSON()?.reminderId === original.id
+      && response.request().postDataJSON()?.schedule?.nextOccurrenceAt === changedOccurrence
+      && response.status() === 200);
+    await replacePersistedReminderWithPortableState(page, {
+      id: original.id,
+      enabled: true,
+      localTime: '09:20',
+      nextOccurrenceAt: changedOccurrence,
+    });
+    await reactivatedResponse;
+    assert.ok(
+      captures.slice(commandsBeforeReactivation).some((entry) => ['create', 'update'].includes(entry.body?.operation)
+        && entry.body?.reminderId === original.id && entry.body?.schedule?.nextOccurrenceAt === changedOccurrence),
+      'an enabled same-id restore after cancellation explicitly reactivates its schedule instead of assuming the server is still active',
+    );
+    assertMutationsBoundTo(account.id, captures, 'portable same-id restore');
+  }, {
+    captures,
+    initialState: 'active',
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    reminderCommandResponse(command) {
+      if (command.schedule) lastSchedule = command.schedule;
+      version += 1;
+      return {
+        kind: 'success',
+        reminder: {
+          id: command.reminderId,
+          kind: 'scheduled',
+          enabled: command.operation !== 'cancel',
+          deleted: false,
+          schedule: lastSchedule,
+          remote: {
+            state: command.operation === 'cancel' ? 'cancelled' : 'active',
+            scheduleId: 'portable-restore-schedule',
+            version,
+            occurrenceId: `portable-restore-schedule:${lastSchedule.nextOccurrenceAt}`,
+            ...(command.intentSequence === undefined ? {} : { intentSequence: command.intentSequence }),
+            issuedAt: new Date().toISOString(),
+          },
+        },
+      };
+    },
+  });
+});
+
+async function assertDelayedCreateRetirement({ firstCancelTransportFailure = false, restoreAfterRetirement = false } = {}) {
+  const captures = [];
+  let releaseCreate;
+  const createRelease = new Promise((resolve) => { releaseCreate = resolve; });
+  let acknowledgeCreate;
+  const createAcknowledged = new Promise((resolve) => { acknowledgeCreate = resolve; });
+  let latestSchedule = null;
+  let cancelAttempts = 0;
+  let remoteVersion = 0;
+  let remoteActive = false;
+  let pageUnderTest;
+  await withPage(async (page) => {
+    pageUnderTest = page;
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+
+    const title = 'Create acknowledged after planner deletion';
+    const createRequest = page.waitForRequest((request) => request.url().includes('/api/account/push/reminders/commands')
+      && request.postDataJSON()?.operation === 'create');
+    await createConfirmedRemoteReminder(page, { title, time: '09:05', confirmed: false });
+    const pendingCreate = await createRequest;
+    const createCommand = pendingCreate.postDataJSON();
+    assert.equal(createCommand.reminderId !== undefined, true, 'the held request is a concrete remote create');
+    const cancelRequest = page.waitForRequest((request) => request.url().includes('/api/account/push/reminders/commands')
+      && request.postDataJSON()?.operation === 'cancel'
+      && request.postDataJSON()?.reminderId === createCommand.reminderId);
+    const createResponse = page.waitForResponse((response) => response.url().includes('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'create'
+      && response.request().postDataJSON()?.reminderId === createCommand.reminderId
+      && response.status() === 200);
+    const cancelResponse = firstCancelTransportFailure ? null : page.waitForResponse((response) => response.url().includes('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'cancel'
+      && response.request().postDataJSON()?.reminderId === createCommand.reminderId
+      && response.status() === 200);
+    const firstCancelFailure = firstCancelTransportFailure
+      ? page.waitForEvent('requestfailed', (request) => request.url().includes('/api/account/push/reminders/commands')
+        && request.postDataJSON()?.operation === 'cancel' && request.postDataJSON()?.reminderId === createCommand.reminderId)
+      : null;
+    await deletePlannerDataFromSettings(page);
+    releaseCreate();
+    if (firstCancelTransportFailure) {
+      await Promise.all([cancelRequest, createResponse, firstCancelFailure]);
+      await page.waitForFunction((reminderId) => {
+        const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+        return ledger?.reminders?.some((reminder) => reminder.id === reminderId && reminder.version === 1) === true;
+      }, createCommand.reminderId);
+      const retryResponse = page.waitForResponse((response) => response.url().includes('/api/account/push/reminders/commands')
+        && response.request().postDataJSON()?.operation === 'cancel'
+        && response.request().postDataJSON()?.reminderId === createCommand.reminderId
+        && response.status() === 200);
+      await page.clock.fastForward(1_000);
+      await retryResponse;
+    } else {
+      await Promise.all([cancelRequest, createResponse, cancelResponse]);
+    }
+    await page.waitForFunction((reminderId) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      return raw !== null && !JSON.parse(raw).reminders.some((reminder) => reminder.id === reminderId);
+    }, createCommand.reminderId);
+    await page.waitForFunction((reminderId) => {
+      const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+      return Array.isArray(ledger?.reminders) && !ledger.reminders.some((reminder) => reminder.id === reminderId);
+    }, createCommand.reminderId);
+    const cancelCountBeforeReload = captures.filter((entry) => entry.body?.operation === 'cancel' && entry.body?.reminderId === createCommand.reminderId).length;
+    assert.equal(cancelCountBeforeReload, firstCancelTransportFailure ? 2 : 1, 'retirement has exactly one initial cancellation and, only after the injected transport failure, one bounded retry');
+    assert.equal(remoteActive, false, 'the completed retirement leaves the remote schedule inactive after either the first cancellation or its bounded retry');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 1, 'deleting data during a pending command never re-asks permission in the active document');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.subscriptions()), 1, 'deleting data during a pending command never creates another browser subscription in the active document');
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByRole('tab', { name: 'All', exact: true }).waitFor();
+    const postReloadSettings = await openNotificationSettings(page);
+    await postReloadSettings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await postReloadSettings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await postReloadSettings.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+      return raw !== null && JSON.parse(raw).reminders.length === 0 && Array.isArray(ledger?.reminders) && ledger.reminders.length === 0;
+    });
+    assert.equal(await page.getByText(title, { exact: true }).count(), 0, 'the late create acknowledgement never recreates the deleted local reminder');
+    assert.equal(
+      captures.filter((entry) => entry.body?.operation === 'cancel' && entry.body?.reminderId === createCommand.reminderId).length,
+      cancelCountBeforeReload,
+      'the retirement receipt survives reload and does not send a duplicate cancellation',
+    );
+    const createCapture = captures.find((entry) => entry.body?.operation === 'create' && entry.body?.reminderId === createCommand.reminderId);
+    const cancelCapture = captures.find((entry) => entry.body?.operation === 'cancel' && entry.body?.reminderId === createCommand.reminderId);
+    assert.ok(createCapture && cancelCapture, 'the observable lifecycle includes both the delayed create and its compensating cancel');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 1, 'reload after retirement never asks permission again');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.subscriptions()), 1, 'reload after retirement never creates another browser subscription');
+    if (restoreAfterRetirement) {
+      const cancellation = captures.findLast((entry) => entry.body?.operation === 'cancel' && entry.body?.reminderId === createCommand.reminderId);
+      assert.ok(cancellation?.body?.intentSequence, 'the retirement establishes a server-facing intent floor');
+      const restoreResponse = page.waitForResponse((response) => response.url().includes('/api/account/push/reminders/commands')
+        && ['create', 'update'].includes(response.request().postDataJSON()?.operation)
+        && response.request().postDataJSON()?.reminderId === createCommand.reminderId
+        && response.status() === 200);
+      await page.evaluate(({ id, title: restoredTitle, schedule }) => {
+        const generation = localStorage.getItem('timetag-planner-active-generation');
+        const key = generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks';
+        const snapshot = JSON.parse(localStorage.getItem(key));
+        snapshot.reminders.push({ id, title: restoredTitle, kind: 'scheduled', enabled: true, deleted: false, schedule, remote: { state: 'active' } });
+        localStorage.setItem(key, JSON.stringify(snapshot));
+      }, { id: createCommand.reminderId, title, schedule: createCommand.schedule });
+      await page.reload({ waitUntil: 'networkidle' });
+      await restoreResponse;
+      const restoredCommand = captures.findLast((entry) => ['create', 'update'].includes(entry.body?.operation) && entry.body?.reminderId === createCommand.reminderId);
+      assert.ok(restoredCommand.body.intentSequence > cancellation.body.intentSequence, 'a portable restore starts above the durable retirement fence');
+      assert.equal(restoredCommand.body.title, undefined, 'restoring a retired reminder still keeps its text on the device');
+      await page.waitForFunction((reminderId) => {
+        const generation = localStorage.getItem('timetag-planner-active-generation');
+        const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+        const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+        return JSON.parse(raw ?? '{}').reminders?.some((reminder) => reminder.id === reminderId && reminder.remote?.state === 'active')
+          && ledger?.reminders?.some((reminder) => reminder.id === reminderId && reminder.active === true);
+      }, createCommand.reminderId);
+      const commandsBeforeSecondReload = captures.filter((entry) => entry.path === '/api/account/push/reminders/commands').length;
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.waitForFunction((reminderId) => {
+        const generation = localStorage.getItem('timetag-planner-active-generation');
+        const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+        return JSON.parse(raw ?? '{}').reminders?.some((reminder) => reminder.id === reminderId && reminder.remote?.state === 'active');
+      }, createCommand.reminderId);
+      assert.equal(captures.filter((entry) => entry.path === '/api/account/push/reminders/commands').length, commandsBeforeSecondReload, 'an acknowledged restored reminder does not send a duplicate command after reload');
+    }
+    assertMutationsBoundTo(account.id, captures, 'late create retirement');
+  }, {
+    captures,
+    initialState: 'active',
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    ...(firstCancelTransportFailure ? {
+      allowConsoleError: (message) => message === 'Failed to load resource: net::ERR_FAILED',
+      allowRequestFailure: ({ request }) => request.url().includes('/api/account/push/reminders/commands')
+        && request.postDataJSON()?.operation === 'cancel',
+      expectedRequestFailureCount: 1,
+    } : {}),
+    async reminderCommandResponse(command) {
+      if (command.schedule) latestSchedule = command.schedule;
+      if (command.operation === 'create') {
+        await createRelease;
+        acknowledgeCreate();
+      }
+      if (command.operation === 'cancel') {
+        await createAcknowledged;
+        cancelAttempts += 1;
+        if (firstCancelTransportFailure && cancelAttempts === 1) {
+          await pageUnderTest.waitForFunction((reminderId) => {
+            const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+            return ledger?.reminders?.some((reminder) => reminder.id === reminderId && reminder.version === 1) === true;
+          }, command.reminderId);
+          return { transportError: 'failed' };
+        }
+      }
+      if (command.operation === 'create') remoteActive = true;
+      if (command.operation === 'cancel') remoteActive = false;
+      remoteVersion += 1;
+      return {
+        kind: 'success',
+        reminder: {
+          id: command.reminderId,
+          kind: 'scheduled',
+          enabled: command.operation !== 'cancel',
+          deleted: false,
+          schedule: latestSchedule,
+          remote: {
+            state: command.operation === 'cancel' ? 'cancelled' : 'active',
+            scheduleId: 'late-create-schedule',
+            version: remoteVersion,
+            occurrenceId: `late-create-schedule:${latestSchedule.nextOccurrenceAt}`,
+            ...(command.intentSequence === undefined ? {} : { intentSequence: command.intentSequence }),
+            issuedAt: new Date().toISOString(),
+          },
+        },
+      };
+    },
+  });
+}
+
+test('a delayed create acknowledged after local data deletion is retired once without recreating local data', async () => {
+  await assertDelayedCreateRetirement();
+});
+
+test('a delayed create retirement retries exactly once after its first post-acknowledgement transport failure', async () => {
+  await assertDelayedCreateRetirement({ firstCancelTransportFailure: true });
+});
+
+test('a portable restore after retirement starts above the durable cancellation fence', async () => {
+  await assertDelayedCreateRetirement({ restoreAfterRetirement: true });
 });
 
 async function assertRemoteSnoozeStaysLocal({ cadence, title }) {
@@ -634,4 +1104,191 @@ async function assertRemoteSnoozeStaysLocal({ cadence, title }) {
 test('a confirmed remote schedule suppresses only regular local alerts and keeps daily and once snoozes device-local', async () => {
   await assertRemoteSnoozeStaysLocal({ cadence: 'daily', title: 'Remote daily reminder with local snooze' });
   await assertRemoteSnoozeStaysLocal({ cadence: 'once', title: 'Remote one-time reminder with local snooze' });
+});
+
+test('a delayed remote update cannot replace a newer device-only snooze receipt', async () => {
+  const captures = [];
+  let releaseUpdate;
+  const updateReleased = new Promise((resolve) => { releaseUpdate = resolve; });
+  let heldUpdate = false;
+  const title = 'Daily reminder with delayed update';
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await createConfirmedRemoteReminder(page, { title, time: '09:01', cadence: 'daily' });
+    await page.clock.fastForward(60_000);
+    const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+    await card.getByRole('button', { name: `Edit reminder: ${title}`, exact: true }).click();
+    const editor = page.getByRole('form', { name: 'Edit reminder', exact: true });
+    await editor.getByRole('textbox', { name: 'What would you like to remember?', exact: true }).fill(`${title} edited`);
+    const updateRequest = page.waitForRequest((request) => request.url().endsWith('/api/account/push/reminders/commands') && request.postDataJSON()?.operation === 'update');
+    await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+    await updateRequest;
+    const editedCard = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: `${title} edited`, exact: true }) });
+    await editedCard.getByRole('button', { name: `Snooze for 10 minutes: ${title} edited`, exact: true }).click();
+    const beforeResponse = await page.waitForFunction((expectedTitle) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      const reminder = raw && JSON.parse(raw).reminders.find((item) => item.title === expectedTitle);
+      return reminder?.snoozedUntil && reminder?.snoozedForOccurrenceId ? reminder : false;
+    }, `${title} edited`);
+    const snoozeBeforeResponse = await beforeResponse.jsonValue();
+    releaseUpdate();
+    const afterResponse = await page.waitForFunction(([reminderId, snooze]) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      const reminder = raw && JSON.parse(raw).reminders.find((item) => item.id === reminderId);
+      return reminder?.remote?.state === 'active' && reminder?.snoozedUntil === snooze.snoozedUntil && reminder?.snoozedForOccurrenceId === snooze.snoozedForOccurrenceId ? reminder : false;
+    }, [snoozeBeforeResponse.id, snoozeBeforeResponse]);
+    const persisted = await afterResponse.jsonValue();
+    assert.equal(persisted.lastFiredOccurrenceId, snoozeBeforeResponse.lastFiredOccurrenceId, 'the earlier server response preserves the local observed occurrence');
+    assert.equal(persisted.snoozeConsumedOccurrenceId, snoozeBeforeResponse.snoozeConsumedOccurrenceId, 'the earlier server response preserves local snooze delivery state');
+    assert.equal(heldUpdate, true, 'the test observed the intended delayed update path');
+    assertMutationsBoundTo(account.id, captures, 'delayed update snooze');
+  }, {
+    captures,
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    async reminderCommandResponse(command) {
+      if (command.operation === 'update') {
+        heldUpdate = true;
+        await updateReleased;
+        const version = (command.expectedVersion ?? 0) + 1;
+        return {
+          kind: 'success',
+          reminder: {
+            id: command.reminderId,
+            kind: 'scheduled',
+            enabled: true,
+            deleted: false,
+            schedule: command.schedule,
+            remote: {
+              state: 'active',
+              scheduleId: 'browser-test-schedule',
+              version,
+              occurrenceId: `browser-test-schedule:${command.schedule.nextOccurrenceAt}`,
+              intentSequence: command.intentSequence,
+              issuedAt: new Date().toISOString(),
+            },
+          },
+        };
+      }
+      return undefined;
+    },
+  });
+});
+
+test('a confirmed remote delivery failure releases one timely local system alert after one pending check', async () => {
+  const captures = [];
+  let fallbackCalls = 0;
+  const title = 'Fallback after remote delivery failure';
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('checkbox', { name: 'Reminder due: System notification', exact: true }).check();
+    await page.keyboard.press('Escape');
+    const reminder = await createConfirmedRemoteReminder(page, { title, time: '09:01' });
+    const firstFallback = page.waitForRequest((request) => request.url().endsWith('/api/account/push/reminders/fallback') && request.method() === 'POST');
+    await page.clock.fastForward(60_000);
+    await page.waitForFunction(() => window.__timetagPushBrowserFixture.systemNotifications().length === 0);
+    await firstFallback;
+    await page.clock.fastForward(10_000);
+    await page.waitForFunction(() => window.__timetagPushBrowserFixture.systemNotifications().length === 1);
+    const fallback = captures.filter((entry) => entry.path === '/api/account/push/reminders/fallback');
+    assert.equal(fallback.length, 2, 'one pending fallback check is followed by one decisive local eligibility check');
+    assert.deepEqual(fallback.map((entry) => entry.accountHeader), [encodeURIComponent(account.id), encodeURIComponent(account.id)], 'fallback calls remain bound to the initiating account');
+    assert.deepEqual(fallback.map((entry) => Object.keys(entry.body).sort()), [['installationId', 'occurredAt', 'reminderId'], ['installationId', 'occurredAt', 'reminderId']], 'fallback never uploads reminder text or unrelated state');
+    assert.equal(fallback[0].body.reminderId, reminder.id, 'fallback identifies the due reminder');
+    assert.equal(fallback[0].body.occurredAt, '2035-01-01T09:01:00.000Z', 'fallback uses the canonical scheduled instant');
+    const notifications = await page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications());
+    assert.equal(notifications.length, 1, 'fallback still respects the local system-channel receipt');
+    assert.equal(notifications[0].body, `Reminder: ${title}`, 'fallback uses the normal local notification copy');
+  }, {
+    captures,
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    fallbackResponse() {
+      fallbackCalls += 1;
+      return { state: fallbackCalls === 1 ? 'pending' : 'local' };
+    },
+  });
+});
+
+async function assertTransientAccountAvailabilityOutage({ title, responseLabel, triggerRefresh, selectOutage }) {
+  const captures = [];
+  let configStatus = 200;
+  let currentStatus = 200;
+  let releaseFallback;
+  const fallbackReleased = new Promise((resolve) => { releaseFallback = resolve; });
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('checkbox', { name: 'Reminder due: System notification', exact: true }).check();
+    await page.keyboard.press('Escape');
+    const reminder = await createConfirmedRemoteReminder(page, { title, time: '09:01' });
+    const unavailable = page.waitForResponse((response) => `${response.request().method()} ${new URL(response.url()).pathname} ${response.status()}` === responseLabel);
+    await selectOutage({ setConfigStatus: (value) => { configStatus = value; }, setCurrentStatus: (value) => { currentStatus = value; } });
+    await triggerRefresh(page);
+    await unavailable;
+    const fallbackRequest = page.waitForRequest((request) => request.url().endsWith('/api/account/push/reminders/fallback')
+      && request.method() === 'POST');
+    await page.clock.fastForward(60_000);
+    try {
+      await fallbackRequest;
+      assert.deepEqual(await page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications()), [], 'an outage alone cannot turn remote suppression into an unconditional local system notification');
+    } finally {
+      releaseFallback();
+    }
+    await page.waitForFunction(() => window.__timetagPushBrowserFixture.systemNotifications().length === 1);
+    const fallback = captures.filter((entry) => entry.path === '/api/account/push/reminders/fallback');
+    assert.equal(fallback.length, 1, 'one acknowledged due occurrence asks the server for one atomic fallback decision');
+    assert.equal(fallback[0].accountHeader, encodeURIComponent(account.id), 'fallback is bound to the account that consented to the remote schedule');
+    assert.deepEqual(Object.keys(fallback[0].body).sort(), ['installationId', 'occurredAt', 'reminderId'], 'the fallback handoff carries no reminder text or unrelated planner data');
+    assert.equal(fallback[0].body.reminderId, reminder.id, 'the fallback handoff targets the acknowledged remote reminder');
+    assert.equal(fallback[0].body.occurredAt, '2035-01-01T09:01:00.000Z', 'the fallback handoff uses the canonical due instant');
+  }, {
+    captures,
+    initialState: 'active',
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    configStatus: () => configStatus,
+    currentStatus: () => currentStatus,
+    async fallbackResponse() {
+      await fallbackReleased;
+      return { state: 'local' };
+    },
+    allowHttpError: ({ responseLabel: actualResponseLabel }) => actualResponseLabel === responseLabel,
+    allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
+  });
+}
+
+test('temporary configuration and account outages cannot bypass the account-bound fallback decision for an acknowledged remote reminder', async () => {
+  await assertTransientAccountAvailabilityOutage({
+    title: 'Remote reminder during configuration outage',
+    responseLabel: 'GET /api/account/push/config 503',
+    selectOutage({ setConfigStatus }) { setConfigStatus(503); },
+    async triggerRefresh(page) {
+      const settings = await openNotificationSettings(page);
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await settings.getByText('Web Push is temporarily unavailable. Try again later.', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+    },
+  });
+  await assertTransientAccountAvailabilityOutage({
+    title: 'Remote reminder during account outage',
+    responseLabel: 'GET /api/account/current 503',
+    selectOutage({ setCurrentStatus }) { setCurrentStatus(503); },
+    async triggerRefresh(page) {
+      const settings = await openNotificationSettings(page);
+      await settings.getByRole('navigation', { name: 'Settings sections', exact: true })
+        .getByRole('button', { name: 'Profile', exact: true }).click();
+      await settings.getByRole('tabpanel', { name: 'Account', exact: true })
+        .getByText('The account service is unavailable. Try again later.', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+    },
+  });
 });

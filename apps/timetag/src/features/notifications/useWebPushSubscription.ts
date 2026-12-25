@@ -170,8 +170,9 @@ async function registration() {
 /** Owns browser permission and one opted-in account-installation subscription; never syncs reminder data. */
 export function useWebPushSubscription(account: ProfileAccountState): WebPushSubscriptionControl {
   const [state, setState] = useState<SubscriptionState>('inactive');
-  const [verified, setVerified] = useState<{ installationId: string; accountId: string } | null>(null);
+  const [verified, setVerified] = useState<Stored | null>(null);
   const [revision, setRevision] = useState(0);
+  const [disableRecovery, setDisableRecovery] = useState<Stored | null>(null);
   const accountId = account.kind === 'ready' ? account.account.id : null;
   const operation = useRef(0);
   const mounted = useRef(false);
@@ -233,13 +234,17 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
   const revokeKnown = useCallback(async (stored: Stored, owner: string | null, guard: () => boolean = () => true) => {
     // Start both channels at once. Their outcome is durable separately so a
     // browser or service outage cannot turn an opted-out device into consent.
-    if (!writeCleanup(stored)) return false;
-    if (sameStored(read(), stored)) remove();
+    const cleanupPersisted = writeCleanup(stored);
+    if (cleanupPersisted && sameStored(read(), stored)) remove();
     const [remote, local] = await Promise.all([
       deleteRemote(stored, owner),
       clearOwned(stored.fingerprint, guard),
     ]);
     if (!guard()) return false;
+    // If cleanup storage is unavailable, retain the original consent record
+    // until one revocation channel succeeds. It remains a retryable recovery
+    // identity and must not prevent either revocation attempt.
+    if (!cleanupPersisted && !remote && !local) return false;
     return finishCleanup(stored, remote, local);
   }, [clearOwned, deleteRemote, finishCleanup]);
 
@@ -250,13 +255,17 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     if (mounted.current) {
       setState('pending');
       setVerified(null);
+      setDisableRecovery(null);
     }
     if (!stored) {
       if (current(id, owner)) setState('inactive');
       return;
     }
     const revoked = await revokeKnown(stored, owner, () => current(id, owner));
-    if (current(id, owner)) setState(revoked ? 'inactive' : 'failed');
+    if (current(id, owner)) {
+      setDisableRecovery(revoked ? null : stored);
+      setState(revoked ? 'inactive' : 'failed');
+    }
   }, [current, revokeKnown]);
 
   const enable = useCallback(async () => {
@@ -360,6 +369,10 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       });
       const result = await json(response);
       if (!current(id, owner)) {
+        // A reconciliation for the same still-consenting account can supersede
+        // this Enable operation. Its response confirms that same subscription,
+        // so treating it as a withdrawal would incorrectly revoke consent.
+        if (response.ok && active(result) && currentAccount.current === owner && sameStored(read(), next)) return;
         // A late successful enable must not survive a withdrawn consent. If
         // the session changed, retain an isolated cleanup record for the next
         // authoritative reconciliation instead of touching another account.
@@ -383,7 +396,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         return;
       }
       removeCleanup(next);
-      setVerified({ installationId: nextId, accountId: owner });
+      setVerified(next);
       setState('active');
     } catch {
       if (current(id, owner)) setState('failed');
@@ -402,6 +415,15 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         if (released && mounted.current) setRevision((value) => value + 1);
       });
     };
+    // A failed explicit opt-out keeps either its cleanup record or the
+    // original consent as the retry identity. Reconciliation must not revive
+    // it as active while the user is being offered Disable Web Push again.
+    if (disableRecovery?.accountId === accountId && (sameStored(cleanup, disableRecovery) || sameStored(stored, disableRecovery))) {
+      setVerified(null);
+      setState('failed');
+      return;
+    }
+    if (disableRecovery) setDisableRecovery(null);
     // The first authoritative account result has the same responsibility as a
     // later account transition. A persisted endpoint never becomes usable by
     // a different account merely because this component just mounted.
@@ -450,7 +472,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         const [config, result] = await Promise.all([json(configResponse), json(response)]);
         if (!current(id, owner)) return;
         if (!configResponse.ok || !response.ok || typeof config?.applicationServerKey !== 'string') {
-          setState(configResponse.status === 503 || response.status === 503 ? 'unavailable' : 'failed');
+          setState(configResponse.status >= 500 || response.status >= 500 ? 'unavailable' : 'failed');
           return;
         }
         if (!reg || !isOurWorker(reg) || !active(result)) {
@@ -474,13 +496,13 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
           return;
         }
         if (!current(id, owner)) return;
-        setVerified({ installationId: stored.installationId, accountId: owner });
+        setVerified(stored);
         setState('active');
       })
       .catch(() => {
-        if (current(id, owner)) setState('failed');
+        if (current(id, owner)) setState('unavailable');
       });
-  }, [account, accountId, cancel, current, revision, revokeKnown]);
+  }, [account, accountId, cancel, current, disableRecovery, revision, revokeKnown]);
 
   useEffect(() => {
     const reconcile = () => {
@@ -506,10 +528,20 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       removeEventListener('storage', storage);
     };
   }, [cancel]);
-  const cleanupOnly = state === 'failed' && !read() && readCleanup()?.accountId === accountId;
-  const activePair = state === 'active' && account.kind === 'ready' && verified?.accountId === account.account.id
-    ? verified
-    : null;
+  const cleanupOnly = state === 'failed' && disableRecovery?.accountId === accountId
+    && (sameStored(readCleanup(), disableRecovery) || sameStored(read(), disableRecovery));
+  const persistedConsent = read();
+  const transientAccountRefresh = account.kind === 'loading' || account.kind === 'unavailable';
+  const retainsVerifiedHandoff = (state === 'active' || state === 'pending' || state === 'unavailable')
+    && verified !== null
+    && (account.kind === 'ready'
+      ? verified.accountId === account.account.id
+      : transientAccountRefresh && currentAccount.current === verified.accountId)
+    && sameStored(persistedConsent, verified)
+    && typeof Notification !== 'undefined'
+    && Notification.permission === 'granted'
+    && future(persistedConsent?.expiresAt);
+  const activePair = retainsVerifiedHandoff ? verified : null;
   const canDisable = Boolean(activePair) || read()?.accountId === accountId || readCleanup()?.accountId === accountId;
   return {
     installationId: activePair?.installationId ?? null,

@@ -255,7 +255,7 @@ export function TaskListWidget() {
     }
     flushPendingReminderFiringReceipts();
   }, [flushPendingReminderFiringReceipts, reminders]);
-  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, audio, showToast, onReminderFired: recordReminderFired, remotelyScheduledReminderIds });
+  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, audio, showToast, onReminderFired: recordReminderFired, remotelyScheduledReminderIds, remoteInstallation: webPushInstallation });
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);

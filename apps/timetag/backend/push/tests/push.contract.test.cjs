@@ -162,6 +162,9 @@ test('every push mutation binds the initiating account before accepting the sess
       installationId: INSTALL_A, operation: 'create', reminderId: 'bound-reminder', taskId: 'bound-task',
       schedule: { cadence: 'once', localDate: '2026-11-02', localTime: '09:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-02T09:00:00.000Z' },
     }, 'bound-command'],
+    ['POST', '/api/account/push/reminders/fallback', {
+      installationId: INSTALL_A, reminderId: 'bound-reminder', occurredAt: '2026-11-02T09:00:00.000Z',
+    }, undefined],
   ];
   for (const [method, route, body, key] of operations) {
     const missing = await request(f, method, route, { body, key, initiatingAccount: undefined });
@@ -692,4 +695,238 @@ test('worker health distinguishes missing, stopped, and misconfigured service wi
   const stale = await request(f, 'GET', '/api/account/push/config');
   assert.equal(stale.status, 503, 'a worker heartbeat older than the advertised health window is unavailable');
   assert.equal(JSON.stringify(stale.body).includes('vapid'), false);
+});
+
+test('an unchanged update keeps a claimed recurring occurrence deliverable exactly once', async (t) => {
+  const f = fixture(t);
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'same-occurrence-subscription' })).status, 200);
+  const schedule = { cadence: 'daily', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' };
+  const created = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'same-occurrence-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'same-occurrence-reminder', taskId: 'task-same-occurrence', intentSequence: 1, schedule },
+  });
+  assert.equal(created.status, 200);
+  advanceTo(f, schedule.nextOccurrenceAt);
+  const [leased] = f.service.claimDueDeliveries();
+  assert.ok(leased, 'the due occurrence is actively leased before the unchanged editor save');
+
+  const updated = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'same-occurrence-update', body: {
+      installationId: INSTALL_A, operation: 'update', reminderId: 'same-occurrence-reminder', taskId: 'task-same-occurrence',
+      expectedVersion: created.body.reminder.remote.version, intentSequence: 2,
+    },
+  });
+  assert.equal(updated.status, 200, 'an edit without a replacement schedule is accepted');
+  assert.equal(updated.body.nextOccurrenceAt, schedule.nextOccurrenceAt, 'the saved occurrence remains the one already in flight');
+
+  await f.service.recordDeliveryResult(leased);
+  assert.equal(f.deliveries.length, 1, 'the in-flight sender still completes the preserved occurrence once');
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  assert.equal(f.deliveries.length, 1, 'completion does not put the preserved occurrence back into the queue');
+
+  advanceTo(f, '2026-11-02T06:00:00.000Z');
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  assert.equal(f.deliveries.length, 2, 'completion advances the recurring schedule to its next occurrence');
+});
+
+test('new active schedules require an active subscription and stay bounded per account', async (t) => {
+  const f = fixture(t);
+  const schedule = { cadence: 'once', localDate: '2026-11-02', localTime: '09:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-02T09:00:00.000Z' };
+  const unavailable = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'inactive-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'inactive-reminder', taskId: 'task-inactive', schedule },
+  });
+  assert.deepEqual([unavailable.status, unavailable.body], [422, { kind: 'rejected', code: 'subscription_inactive' }]);
+
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'admission-subscription' })).status, 200);
+  let first;
+  for (let index = 0; index < 256; index += 1) {
+    const result = await request(f, 'POST', '/api/account/push/reminders/commands', {
+      key: `admission-create-${index}`, body: {
+        installationId: INSTALL_A, operation: 'create', reminderId: `admission-${index}`, taskId: `task-admission-${index}`, schedule,
+      },
+    });
+    assert.equal(result.status, 200, `active schedule ${index + 1} is admitted`);
+    if (index === 0) first = result.body.reminder;
+  }
+  const overflow = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'admission-overflow', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'admission-overflow', taskId: 'task-admission-overflow', schedule },
+  });
+  assert.deepEqual([overflow.status, overflow.body], [429, { kind: 'rejected', code: 'reminder_limit' }]);
+
+  const update = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'admission-update-existing', body: {
+      installationId: INSTALL_A, operation: 'update', reminderId: 'admission-0', taskId: 'task-admission-0', expectedVersion: first.remote.version,
+    },
+  });
+  assert.equal(update.status, 200, 'the account cap does not block editing an existing schedule');
+  const cancelled = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'admission-cancel-existing', body: {
+      installationId: INSTALL_A, operation: 'cancel', reminderId: 'admission-0', expectedVersion: update.body.reminder.remote.version,
+    },
+  });
+  assert.equal(cancelled.status, 200, 'the account cap does not block cancellation');
+});
+
+test('fallback hands a due occurrence to the local device only after remote delivery becomes unavailable', async (t) => {
+  const f = fixture(t);
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'fallback-subscription' })).status, 200);
+  const schedule = { cadence: 'daily', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' };
+  const created = await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'fallback-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'fallback-reminder', taskId: 'task-fallback', schedule },
+  });
+  assert.equal(created.status, 200);
+  assert.equal((await request(f, 'DELETE', `/api/account/push/subscriptions/${INSTALL_A}`, { key: 'fallback-disable' })).status, 204);
+  advanceTo(f, schedule.nextOccurrenceAt);
+
+  const fallback = await request(f, 'POST', '/api/account/push/reminders/fallback', {
+    body: { installationId: INSTALL_A, reminderId: 'fallback-reminder', occurredAt: schedule.nextOccurrenceAt },
+  });
+  assert.deepEqual([fallback.status, fallback.body], [200, { state: 'local' }]);
+  assert.equal((await request(f, 'POST', '/api/account/push/reminders/fallback', {
+    body: { installationId: INSTALL_A, reminderId: 'fallback-reminder', occurredAt: schedule.nextOccurrenceAt },
+  })).body.state, 'local', 'the local handoff is a durable idempotent outcome rather than another remote send');
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  assert.equal(f.deliveries.length, 0, 'a locally handed-off occurrence never reaches the remote provider later');
+  const unknownOccurrence = await request(f, 'POST', '/api/account/push/reminders/fallback', {
+    body: { installationId: INSTALL_A, reminderId: 'fallback-reminder', occurredAt: '2026-11-01T06:00:01.000Z' },
+  });
+  assert.deepEqual([unknownOccurrence.status, unknownOccurrence.body], [200, { state: 'remote' }],
+    'a well-formed unknown instant never consumes an arbitrary occurrence or grants local delivery');
+  assert.equal((await request(f, 'POST', '/api/account/push/reminders/fallback', {
+    body: { installationId: INSTALL_A, reminderId: 'fallback-reminder', occurredAt: schedule.nextOccurrenceAt, title: 'private reminder text' },
+  })).status, 400, 'the fallback protocol rejects reminder text instead of accepting it for server storage');
+});
+
+test('fallback leaves a healthy leased occurrence with the remote owner', async (t) => {
+  const f = fixture(t);
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'fallback-pending-subscription' })).status, 200);
+  const schedule = { cadence: 'once', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' };
+  assert.equal((await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'fallback-pending-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'fallback-pending', taskId: 'task-fallback-pending', schedule },
+  })).status, 200);
+  advanceTo(f, schedule.nextOccurrenceAt);
+  const [leased] = f.service.claimDueDeliveries();
+  assert.ok(leased, 'the due occurrence is leased to a healthy remote sender');
+  const result = await request(f, 'POST', '/api/account/push/reminders/fallback', {
+    body: { installationId: INSTALL_A, reminderId: 'fallback-pending', occurredAt: schedule.nextOccurrenceAt },
+  });
+  assert.deepEqual([result.status, result.body], [200, { state: 'pending' }]);
+  await f.service.recordDeliveryResult(leased);
+  assert.equal(f.deliveries.length, 1, 'the fallback query did not steal a live remote lease');
+});
+
+test('fallback distinguishes failed and sent occurrences without leaking another account schedule', async (t) => {
+  const f = fixture(t, Date.parse('2026-11-01T05:50:00.000Z'), {
+    sendPush: async (request) => request.payload.reminderId === 'fallback-failed' ? { statusCode: 410 } : { statusCode: 201 },
+  });
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'fallback-state-subscription' })).status, 200);
+  const sentSchedule = { cadence: 'once', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' };
+  assert.equal((await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'fallback-state-create-sent', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'fallback-sent', taskId: 'fallback-sent', schedule: sentSchedule },
+  })).status, 200);
+  advanceTo(f, sentSchedule.nextOccurrenceAt);
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  const failedSchedule = { cadence: 'once', localDate: '2026-11-01', localTime: '06:05', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:05:00.000Z' };
+  assert.equal((await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'fallback-state-create-failed', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'fallback-failed', taskId: 'fallback-failed', schedule: failedSchedule },
+  })).status, 200);
+  advanceTo(f, failedSchedule.nextOccurrenceAt);
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  const failed = await request(f, 'POST', '/api/account/push/reminders/fallback', {
+    body: { installationId: INSTALL_A, reminderId: 'fallback-failed', occurredAt: failedSchedule.nextOccurrenceAt },
+  });
+  const sent = await request(f, 'POST', '/api/account/push/reminders/fallback', {
+    body: { installationId: INSTALL_A, reminderId: 'fallback-sent', occurredAt: sentSchedule.nextOccurrenceAt },
+  });
+  const otherAccount = await request(f, 'POST', '/api/account/push/reminders/fallback', {
+    account: 'account-b', body: { installationId: INSTALL_A, reminderId: 'fallback-sent', occurredAt: sentSchedule.nextOccurrenceAt },
+  });
+  assert.deepEqual([failed.body, sent.body, otherAccount.body], [{ state: 'local' }, { state: 'remote' }, { state: 'remote' }],
+    'a failed exact occurrence may be delivered locally, while sent and foreign records stay remote-owned');
+});
+
+test('a stale worker hands a due daily occurrence to local delivery and preserves its next recurrence', async (t) => {
+  const f = fixture(t);
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'fallback-stale-subscription' })).status, 200);
+  const schedule = { cadence: 'daily', localDate: '2026-11-01', localTime: '08:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T08:00:00.000Z' };
+  assert.equal((await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'fallback-stale-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'fallback-stale', taskId: 'task-fallback-stale', schedule },
+  })).status, 200);
+  f.advance(90_001);
+  advanceTo(f, schedule.nextOccurrenceAt);
+  const handoff = await request(f, 'POST', '/api/account/push/reminders/fallback', {
+    body: { installationId: INSTALL_A, reminderId: 'fallback-stale', occurredAt: schedule.nextOccurrenceAt },
+  });
+  assert.deepEqual([handoff.status, handoff.body], [200, { state: 'local' }]);
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  assert.equal(f.deliveries.length, 0, 'the worker cannot send an occurrence that was handed to the local device');
+  advanceTo(f, '2026-11-02T08:00:00.000Z');
+  await createPushWorker({ service: f.service, clock: f.now }).runOnce();
+  assert.equal(f.deliveries.length, 1, 'the next recurring occurrence remains remote-deliverable after local fallback');
+});
+
+test('re-enabling an installation before a future daily occurrence restores exactly one remote delivery', async (t) => {
+  const f = fixture(t);
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'renew-before-due-subscription' })).status, 200);
+  const schedule = { cadence: 'daily', localDate: '2026-11-02', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-02T06:00:00.000Z' };
+  assert.equal((await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'renew-before-due-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'renew-before-due', taskId: 'task-renew-before-due', schedule },
+  })).status, 200);
+  assert.equal((await request(f, 'DELETE', `/api/account/push/subscriptions/${INSTALL_A}`, { key: 'renew-before-due-disable' })).status, 204);
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'renew-before-due-enable' })).status, 200);
+
+  advanceTo(f, schedule.nextOccurrenceAt);
+  const worker = createPushWorker({ service: f.service, clock: f.now });
+  t.after(() => worker.stop());
+  await worker.runOnce();
+  assert.equal(f.deliveries.length, 1, 'renewing before due restores the original remote occurrence');
+  await worker.runOnce();
+  assert.equal(f.deliveries.length, 1, 'the restored occurrence cannot be delivered twice');
+
+  advanceTo(f, '2026-11-03T06:00:00.000Z');
+  await worker.runOnce();
+  assert.equal(f.deliveries.length, 2, 'the following daily occurrence remains remote-deliverable');
+});
+
+test('re-enabling during a live daily lease preserves the next remote occurrence exactly once', async (t) => {
+  let releaseFirstSend;
+  const firstSendReleased = new Promise((resolve) => { releaseFirstSend = resolve; });
+  let firstSendStarted;
+  const firstSendStartedPromise = new Promise((resolve) => { firstSendStarted = resolve; });
+  const f = fixture(t, Date.parse('2026-11-01T05:50:00.000Z'), {
+    sendPush: async (_request) => {
+      firstSendStarted();
+      await firstSendReleased;
+      return { statusCode: 201 };
+    },
+  });
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'renew-live-lease-subscription' })).status, 200);
+  const schedule = { cadence: 'daily', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' };
+  assert.equal((await request(f, 'POST', '/api/account/push/reminders/commands', {
+    key: 'renew-live-lease-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'renew-live-lease', taskId: 'task-renew-live-lease', schedule },
+  })).status, 200);
+  advanceTo(f, schedule.nextOccurrenceAt);
+  const [leased] = f.service.claimDueDeliveries();
+  assert.ok(leased, 'the current daily occurrence is leased before the device disables Push');
+  const inFlight = f.service.recordDeliveryResult(leased);
+  await firstSendStartedPromise;
+
+  try {
+    assert.equal((await request(f, 'DELETE', `/api/account/push/subscriptions/${INSTALL_A}`, { key: 'renew-live-lease-disable' })).status, 204);
+    // Advancing to the due instant ages the fixture heartbeat. A real worker
+    // continues to report health while the user re-enables this device.
+    f.service.heartbeat();
+    assert.equal((await putSubscription(f, INSTALL_A, { key: 'renew-live-lease-enable' })).status, 200);
+  } finally {
+    releaseFirstSend();
+    await inFlight;
+  }
+  assert.equal(f.deliveries.length, 1, 'the already-started provider call is observed once and cannot be replayed after re-enable');
+
+  advanceTo(f, '2026-11-02T06:00:00.000Z');
+  const worker = createPushWorker({ service: f.service, clock: f.now });
+  t.after(() => worker.stop());
+  await worker.runOnce();
+  assert.equal(f.deliveries.length, 2, 'cancelling the live lease advances the daily series so the next occurrence remains remote-deliverable');
+  await worker.runOnce();
+  assert.equal(f.deliveries.length, 2, 'the next occurrence is not duplicated after the interrupted lease');
 });

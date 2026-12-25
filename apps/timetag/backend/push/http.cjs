@@ -68,6 +68,11 @@ function validCommandShape(value) {
   return only(value, allowed) && UUID.test(value.installationId ?? '');
 }
 
+function validFallbackShape(value) {
+  return only(value, new Set(['installationId', 'reminderId', 'occurredAt']))
+    && UUID.test(value.installationId ?? '') && typeof value.reminderId === 'string' && typeof value.occurredAt === 'string';
+}
+
 function requestIsBoundToAccount(request, accountId) {
   return request.headers.get('x-timetag-account') === encodeURIComponent(accountId);
 }
@@ -119,6 +124,14 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
         const body = await readJson(request);
         if (!validCommandShape(body)) return json(400, { error: 'invalid-command' });
         const result = service.executeReminderCommand(current.accountId, body, key);
+        return json(result.status, result.body);
+      }
+      if (area === 'reminders' && target === 'fallback' && !trailing) {
+        if (request.method !== 'POST') return methodNotAllowed('POST');
+        if (!requestIsBoundToAccount(request, current.accountId)) return json(403, { error: 'account-mismatch' });
+        const body = await readJson(request);
+        if (!validFallbackShape(body)) return json(400, { error: 'invalid-fallback' });
+        const result = service.fallbackForLocalDelivery(current.accountId, body);
         return json(result.status, result.body);
       }
       return json(404, { error: 'not-found' });

@@ -346,7 +346,22 @@ export function applyReminderCommandResult(
   };
   if (result.kind === 'success' && result.reminder && sameIdentity(result.reminder)) {
     const acknowledgedVersion = (result.reminder.remote as ReminderRemote).version;
-    return acknowledgedVersion === undefined || (currentVersion !== undefined && acknowledgedVersion <= currentVersion) ? record : result.reminder;
+    if (acknowledgedVersion === undefined || (currentVersion !== undefined && acknowledgedVersion <= currentVersion)) return record;
+    if (record.kind !== 'scheduled' || result.reminder.kind !== 'scheduled') return result.reminder;
+    // Acknowledge remote scheduling fields while retaining local delivery
+    // state that may have changed while the request was in flight. Snooze is
+    // intentionally device-only and must not be rolled back by its earlier
+    // schedule receipt.
+    const applied = { ...result.reminder };
+    const localDeliveryFields: Array<keyof Pick<ScheduledReminderRecord,
+      'snoozedUntil' | 'lastFiredOccurrenceId' | 'lastFiredAt' | 'snoozedForOccurrenceId' | 'snoozeConsumedOccurrenceId'>> = [
+        'snoozedUntil', 'lastFiredOccurrenceId', 'lastFiredAt', 'snoozedForOccurrenceId', 'snoozeConsumedOccurrenceId',
+      ];
+    for (const field of localDeliveryFields) {
+      if (record[field] === undefined) delete applied[field];
+      else applied[field] = record[field];
+    }
+    return applied;
   }
   if (result.kind === 'retryable') return record;
   if (result.kind === 'conflict') {
