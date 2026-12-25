@@ -1039,3 +1039,27 @@ test('AC5: 390px Add list and status filters stay tappable without overflow in e
     }
   }
 });
+
+test('Russian 320px status filters contain three-digit counts without shrinking touch targets', async () => {
+  await withPage(async (page) => {
+    const statuses = page.locator('.timetag-status-filter');
+    await statuses.first().waitFor();
+    await page.locator('.timetag-status-count').evaluateAll((counts) => counts.forEach((count) => { count.textContent = '123'; }));
+    assert.equal(await statuses.count(), 3, 'Russian compact layout retains all three status filters under populated-count stress');
+    for (let index = 0; index < await statuses.count(); index += 1) {
+      const status = statuses.nth(index);
+      const target = await status.boundingBox();
+      assert.ok(target && target.width >= 44 && target.height >= 44, `Russian 320px status ${index + 1} retains a 44px touch target with a three-digit count`);
+      const contentBounds = await status.evaluate((button) => {
+        const parent = button.getBoundingClientRect();
+        return [...button.children].map((child) => {
+          const box = child.getBoundingClientRect();
+          return { text: child.textContent, within: box.left >= parent.left && box.right <= parent.right && box.top >= parent.top && box.bottom <= parent.bottom };
+        });
+      });
+      assert.deepEqual(contentBounds.map(({ text }) => text), [index === 0 ? 'Активные' : index === 1 ? 'Выполненные' : 'Архив', '123'], `Russian 320px status ${index + 1} renders its label and stressed count`);
+      assert.equal(contentBounds.every(({ within }) => within), true, `Russian 320px status ${index + 1} keeps both label and three-digit count inside its own target`);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, 'Russian 320px populated filters do not create horizontal overflow');
+  }, { width: 320, height: 844, language: 'ru' });
+});

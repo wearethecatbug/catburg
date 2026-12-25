@@ -1004,8 +1004,7 @@ export function TaskListWidget() {
             reminders={reminders}
             remotePendingReminderKeys={pendingReminderKeys}
             actionError={reminderActionError}
-            taskTitle={(taskId) => taskId === undefined ? undefined : getTaskById(taskId)?.title}
-            taskIsActive={(taskId) => taskId === undefined || getTaskById(taskId)?.status === 'active'}
+            getTaskById={getTaskById}
             newReminderRef={newReminderRef}
             editor={reminderSession?.source === 'reminders'
               ? { content: reminderEditor, ...(reminderSession.reminder ? { recordId: reminderSession.reminder.id } : {}) }

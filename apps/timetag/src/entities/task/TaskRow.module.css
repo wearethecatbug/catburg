@@ -55,6 +55,7 @@
   @container timetag-task-list (max-width: 480px) {
     .row:has(.orderControl):has(.primaryAction):not(.selecting) {
       grid-template-columns: max-content 20px minmax(0, 1fr) 112px var(--tt-row-control) auto;
+      --tt-row-gap: 14px;
     }
 
     .row:has(.orderControl):has(.primaryAction):not(.selecting) .primaryAction { grid-column: 2; }

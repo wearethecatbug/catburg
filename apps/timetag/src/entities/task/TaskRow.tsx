@@ -513,7 +513,7 @@ export function TaskRow({
       {hasLinkedReminders && <div id={`task-reminders-${task.id}`} className={styles.reminderPanel} hidden={!reminderPanelOpen} role="group" aria-label={reminderCopy.taskReminderPanel.replace('{{title}}', task.title)}>
         <ul className={styles.reminderPanelList}>
           {reminderPresentations.map((presentation) => {
-            const status = reminderStatusText(presentation.record, reminderCopy, remotePendingReminderKeys);
+            const status = reminderStatusText(presentation.record, reminderCopy, remotePendingReminderKeys, presentation.eligible);
             return <li key={presentation.record.id} className={styles.reminderPanelItem}>
               <span>{presentation.record.title || task.title}</span>
               <span className={styles.reminderPanelState}>{presentation.eligible ? `${reminderCopy.scheduledFor.replace('{{time}}', formatReminderOccurrence(presentation))} · ${reminderText(i18n.resolvedLanguage ?? i18n.language).reminder[presentation.record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : presentation.record.schedule.cadence]} · ${status}` : `${reminderCopy.noFutureForTask} · ${reminderText(i18n.resolvedLanguage ?? i18n.language).reminder[presentation.record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : presentation.record.schedule.cadence]} · ${status}`}</span>
