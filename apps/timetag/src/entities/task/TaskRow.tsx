@@ -49,6 +49,7 @@ interface TaskRowProps {
   onEditDeadline: (id: string, trigger: HTMLButtonElement | null) => void;
   onEditReminder: (id: string, trigger: HTMLButtonElement | null, reminder?: ReminderRecord) => void;
   reminderPresentations: readonly TaskReminderPresentation[];
+  remotePendingReminderKeys: ReadonlyMap<string, string>;
   approachingRedWindowMinutes: number;
   /** Presentational order control supplied by the list owner. */
   orderControl?: React.ReactNode;
@@ -73,6 +74,7 @@ export function TaskRow({
                           onEditDeadline,
                           onEditReminder,
                           reminderPresentations,
+                          remotePendingReminderKeys,
                           approachingRedWindowMinutes,
                           orderControl,
                           usesMidWidthClock = false,
@@ -341,11 +343,7 @@ export function TaskRow({
             <button
               type="button"
               onClick={() => onToggleStatus(task.id)}
-              className={`flex-shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
-                task.status === 'done'
-                  ? styles.completedStatusAction
-                  : 'border-gray-300 hover:border-gray-400'
-              } ${task.status === 'archived' ? 'opacity-50' : ''}`}
+              className={`${styles.statusAction} ${task.status === 'done' ? styles.completedStatusAction : ''}`}
               aria-label={task.status === 'done' ? t('plannerText.markActive') : t('plannerText.markDone')}
               disabled={task.status === 'archived'}
             >
@@ -514,11 +512,14 @@ export function TaskRow({
         </div>
       {hasLinkedReminders && <div id={`task-reminders-${task.id}`} className={styles.reminderPanel} hidden={!reminderPanelOpen} role="group" aria-label={reminderCopy.taskReminderPanel.replace('{{title}}', task.title)}>
         <ul className={styles.reminderPanelList}>
-          {reminderPresentations.map((presentation) => <li key={presentation.record.id} className={styles.reminderPanelItem}>
-            <span>{presentation.record.title || task.title}</span>
-            <span className={styles.reminderPanelState}>{presentation.eligible ? `${reminderCopy.scheduledFor.replace('{{time}}', formatReminderOccurrence(presentation))} · ${reminderText(i18n.resolvedLanguage ?? i18n.language).reminder[presentation.record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : presentation.record.schedule.cadence]} · ${reminderStatusText(presentation.record, reminderCopy)}` : `${reminderCopy.noFutureForTask} · ${reminderText(i18n.resolvedLanguage ?? i18n.language).reminder[presentation.record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : presentation.record.schedule.cadence]} · ${reminderStatusText(presentation.record, reminderCopy)}`}</span>
-            {isEditableReminder(presentation.record) && <button type="button" onClick={() => { setReminderPanelOpen(false); onEditReminder(task.id, getReminderEditorTrigger(), presentation.record); }} aria-label={reminderCopy.editTaskReminder.replace('{{title}}', presentation.record.title || task.title)}>{reminderCopy.edit}</button>}
-          </li>)}
+          {reminderPresentations.map((presentation) => {
+            const status = reminderStatusText(presentation.record, reminderCopy, remotePendingReminderKeys, presentation.eligible);
+            return <li key={presentation.record.id} className={styles.reminderPanelItem}>
+              <span>{presentation.record.title || task.title}</span>
+              <span className={styles.reminderPanelState}>{presentation.eligible ? `${reminderCopy.scheduledFor.replace('{{time}}', formatReminderOccurrence(presentation))} · ${reminderText(i18n.resolvedLanguage ?? i18n.language).reminder[presentation.record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : presentation.record.schedule.cadence]} · ${status}` : `${reminderCopy.noFutureForTask} · ${reminderText(i18n.resolvedLanguage ?? i18n.language).reminder[presentation.record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : presentation.record.schedule.cadence]} · ${status}`}</span>
+              {isEditableReminder(presentation.record) && <button type="button" onClick={() => { setReminderPanelOpen(false); onEditReminder(task.id, getReminderEditorTrigger(), presentation.record); }} aria-label={reminderCopy.editTaskReminder.replace('{{title}}', presentation.record.title || task.title)}>{reminderCopy.edit}</button>}
+            </li>;
+          })}
         </ul>
         <button type="button" className={styles.addAnotherReminder} onClick={() => { setReminderPanelOpen(false); onEditReminder(task.id, getReminderEditorTrigger()); }}>{reminderCopy.addAnother}</button>
       </div>}

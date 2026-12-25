@@ -5,6 +5,7 @@ const { appRoot, loadTypeScriptModule } = require('./helpers/load-typescript-mod
 
 const contractPath = path.join(appRoot, 'src', 'domain', 'reminder.contract.ts');
 const editorModelPath = path.join(appRoot, 'src', 'features', 'reminders', 'reminder-editor.model.ts');
+const reminderResourcesPath = path.join(appRoot, 'src', 'features', 'language', 'reminderResources.ts');
 const {
   applyReminderCommandResult,
   buildReminderSchedule,
@@ -20,6 +21,7 @@ const {
   rebaseReminderEditorSave,
   reminderStatusText,
 } = loadTypeScriptModule(editorModelPath);
+const { reminderText } = loadTypeScriptModule(reminderResourcesPath);
 
 const NOW = '2026-12-08T12:00:00.000Z';
 
@@ -216,7 +218,7 @@ test('relinking a later fall-back occurrence preserves its selected instant but 
   assert.equal(relinked.reminder.snoozeConsumedOccurrenceId, undefined);
 });
 
-test('editor draft keeps standalone and task ownership distinct while awaiting a real server receipt', () => {
+test('editor draft keeps standalone and task ownership distinct without promising server confirmation', () => {
   const standalone = buildReminderDraft({
     id: 'standalone', title: 'Water the plants', cadence: 'once', localDate: '2026-12-08', localTime: '12:15', timeZone: 'UTC', nowIso: NOW, idempotencyKey: 'standalone-create',
   });
@@ -230,7 +232,28 @@ test('editor draft keeps standalone and task ownership distinct while awaiting a
   assert.equal(linked.reminder.taskId, 'deadline-task', 'the shared editor retains the initiating task ID');
   assert.equal(standalone.reminder.remote.state, 'pending', 'local save cannot claim server delivery');
   assert.equal(standalone.reminder.remote.pendingOperation, 'create');
-  assert.equal(reminderStatusText(standalone.reminder), 'Saved on this device. Waiting for server confirmation.');
+  assert.equal(reminderStatusText(standalone.reminder), 'Saved on this device. Keep this tab open.');
+});
+
+test('local pending reminder copy stops instructing a guest to keep the tab open once local delivery is unavailable', () => {
+  const pending = {
+    id: 'local-copy', title: 'Local copy', enabled: true, kind: 'scheduled',
+    schedule: { cadence: 'once', localDate: '2026-12-08', localTime: '12:15', timeZone: 'UTC', nextOccurrenceAt: '2026-12-08T12:15:00.000Z' },
+    remote: { state: 'pending', pendingOperation: 'create', idempotencyKey: 'local-copy-create' },
+  };
+  const english = reminderText('en').reminder;
+  const russian = reminderText('ru').reminder;
+
+  const firedOneTime = { ...pending, lastFiredOccurrenceId: 'reminder:local-copy:2026-12-08T12:15:00.000Z' };
+  assert.equal(reminderStatusText(firedOneTime, english, undefined, false), 'Saved on this device.', 'a fired or exhausted one-time guest reminder has neutral local status');
+  assert.equal(reminderStatusText(pending, russian, undefined, false), 'Сохранено на этом устройстве.', 'the exhausted status remains neutral in Russian');
+  assert.equal(reminderStatusText(pending, english, undefined, true), 'Saved on this device. Keep this tab open.', 'a future local reminder retains the open-tab delivery guidance');
+  assert.equal(reminderStatusText({ ...pending, snoozedUntil: '2026-12-08T12:25:00.000Z' }, english, undefined, true), 'Saved on this device. Keep this tab open.', 'a future snooze retains the open-tab delivery guidance');
+  assert.equal(reminderStatusText({ ...pending, schedule: { ...pending.schedule, cadence: 'daily' } }, english, undefined, true), 'Saved on this device. Keep this tab open.', 'a recurring reminder retains the guidance after an earlier occurrence');
+  assert.equal(reminderStatusText({ ...pending, enabled: false, remote: { ...pending.remote, pendingOperation: 'cancel' } }, english, undefined, false), 'Cancellation pending', 'a disabled reminder does not receive delivery guidance');
+
+  const held = new Map([[pending.id, pending.remote.idempotencyKey]]);
+  assert.equal(reminderStatusText(pending, english, held, false), 'Waiting for server confirmation.', 'a held operation keeps its explicit pending transport status');
 });
 
 test('editor draft rejects an empty title but trims a valid standalone title without inventing a task owner', () => {

@@ -170,7 +170,7 @@ export function TaskListWidget() {
   const handleWebPushInstallationChange = useCallback((installationId: string | null, accountId: string | null) => {
     setWebPushInstallation(installationId !== null && accountId !== null ? { installationId, accountId } : null);
   }, []);
-  const remotelyScheduledReminderIds = useRemoteReminderSync(webPushInstallation?.installationId ?? null, webPushInstallation?.accountId ?? null, notificationPreferences.focusMode);
+  const { remotelyScheduledReminderIds, pendingReminderKeys } = useRemoteReminderSync(webPushInstallation?.installationId ?? null, webPushInstallation?.accountId ?? null, notificationPreferences.focusMode);
   const audio = useTimeTagAudio();
   const {
     appearance,
@@ -1002,9 +1002,9 @@ export function TaskListWidget() {
         {screen === 'reminders' ? (
           <RemindersScreen
             reminders={reminders}
+            remotePendingReminderKeys={pendingReminderKeys}
             actionError={reminderActionError}
-            taskTitle={(taskId) => taskId === undefined ? undefined : getTaskById(taskId)?.title}
-            taskIsActive={(taskId) => taskId === undefined || getTaskById(taskId)?.status === 'active'}
+            getTaskById={getTaskById}
             newReminderRef={newReminderRef}
             editor={reminderSession?.source === 'reminders'
               ? { content: reminderEditor, ...(reminderSession.reminder ? { recordId: reminderSession.reminder.id } : {}) }
@@ -1156,6 +1156,7 @@ export function TaskListWidget() {
                 animationsEnabled={animations === 'on'}
                 onRegisterPendingDoneCancellation={registerPendingDoneCancellation}
                 onEditReminder={(id, trigger, reminder) => openReminderEditor(id, trigger, reminder)}
+                remotePendingReminderKeys={pendingReminderKeys}
                 reminderEditor={reminderSession?.taskId && reminderSession.source === 'tasks' ? { taskId: reminderSession.taskId, content: reminderEditor } : null}
                 isSelecting={isSelecting}
                 compact={compactList}

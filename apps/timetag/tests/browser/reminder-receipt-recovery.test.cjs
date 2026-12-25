@@ -75,6 +75,30 @@ async function createDailyReminder(page, title) {
   return persistedReminderByTitle(page, title);
 }
 
+test('the reminders screen removes exhausted one-time keep-open guidance but restores it for a future snooze', async () => {
+  await withPage(async (page) => {
+    const title = 'One-time local guidance';
+    await page.getByRole('button', { name: 'Reminders', exact: true }).click();
+    await page.getByRole('main', { name: 'Reminders', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'New reminder', exact: true }).click();
+    const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+    await editor.getByLabel('What would you like to remember?', { exact: true }).fill(title);
+    await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+    await editor.getByLabel('Time', { exact: true }).fill('09:01');
+    await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+
+    const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+    await card.getByText('Saved on this device. Keep this tab open.', { exact: true }).waitFor();
+    await page.clock.fastForward(61_000);
+    await page.locator('.timetag-toast-card').filter({ hasText: `Reminder: ${title}` }).waitFor({ state: 'visible' });
+    await card.getByText('Saved on this device.', { exact: true }).waitFor();
+    assert.equal(await card.getByText('Saved on this device. Keep this tab open.', { exact: true }).count(), 0, 'the delivered one-time reminder does not retain stale open-tab instructions');
+
+    await card.getByRole('button', { name: `Snooze for 10 minutes: ${title}`, exact: true }).click();
+    await card.getByText('Saved on this device. Keep this tab open.', { exact: true }).waitFor();
+  });
+});
+
 test('a fired reminder receipt survives one failed write and retry leaves Snooze actionable', async () => {
   await withPage(async (page) => {
     const title = 'Receipt through retry';

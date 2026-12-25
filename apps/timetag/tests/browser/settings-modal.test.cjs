@@ -17,9 +17,9 @@ const AUDIO_RACE_MP3 = Buffer.from('SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAy
 
 // Settings regressions are auth-independent: default to a signed-out fixture so
 // optional local auth configuration cannot alter unrelated keyboard assertions.
-async function withPage(run, { fixedTime, clock = false, initScript, initScriptArg, accountFixture = null } = {}) {
+async function withPage(run, { fixedTime, clock = false, hasTouch = false, initScript, initScriptArg, accountFixture = null } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US' });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US', hasTouch });
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
@@ -289,7 +289,6 @@ async function notificationAndAudioTabStops(dialog) {
     ...eventControls('Pomodoro break ends'),
     ...eventControls('Reminder due'),
     notifications.getByRole('button', { name: 'Enable system notifications', exact: true }),
-    notifications.getByRole('link', { name: 'Configure sounds', exact: true }),
     notifications.getByLabel('Quiet ordinary reminders during Pomodoro work', { exact: true }),
     dialog.getByLabel('Mute all TimeTag sounds', { exact: true }),
     dialog.getByLabel('TimeTag sound volume', { exact: true }),
@@ -703,6 +702,54 @@ test('Audio explains mute and volume states separately and event links focus the
       });
     },
   });
+});
+
+test('each notification event has a 44px named sound path that keyboard and touch Back return to its launcher', async () => {
+  for (const activation of ['keyboard', 'touch']) {
+    await withPage(async (page) => {
+      const { dialog } = await openSettings(page, { section: 'Notifications', notificationTab: 'Notification channels' });
+      const notifications = dialog.locator('#timetag-notification-delivery-panel');
+
+      assert.equal(await notifications.getByRole('link', { name: 'Configure sounds', exact: true }).count(), 0, 'the duplicate generic sound route is absent');
+
+      for (const label of ['Timer ends', 'Pomodoro break ends', 'Reminder due']) {
+        const trigger = notifications.getByRole('button', { name: `Configure sounds for ${label}`, exact: true });
+        const event = trigger.locator('xpath=ancestor::tr[1]');
+        const switches = event.getByRole('checkbox');
+
+        assert.equal(await trigger.count(), 1, `${label} has one unambiguous sound route`);
+        const triggerBox = await trigger.boundingBox();
+        assert.ok(triggerBox && triggerBox.width >= 44 && triggerBox.height >= 44, `${label} sound route has a 44px hit area`);
+        assert.equal(await switches.count(), 3, `${label} retains its three named delivery switches`);
+        for (const switchControl of await switches.all()) {
+          const hitArea = switchControl.locator('xpath=ancestor::label[1]');
+          const hitBox = await hitArea.boundingBox();
+          assert.ok(hitBox && hitBox.width >= 44 && hitBox.height >= 44, `${label} delivery switch label has a 44px hit area`);
+        }
+
+        if (activation === 'keyboard') {
+          await trigger.focus();
+          await page.keyboard.press('Enter');
+        } else {
+          await trigger.tap();
+        }
+        const sound = dialog.getByLabel(`${label} sound`, { exact: true });
+        await assert.doesNotReject(sound.waitFor({ state: 'visible' }));
+        await page.waitForFunction((element) => document.activeElement === element, await sound.elementHandle());
+
+        const back = dialog.getByRole('button', { name: /^(Back to Alerts|Вернуться к уведомлениям)$/ });
+        await assert.doesNotReject(back.waitFor({ state: 'visible' }));
+        if (activation === 'keyboard') {
+          await back.focus();
+          await page.keyboard.press('Enter');
+        } else {
+          await back.tap();
+        }
+        await assert.doesNotReject(trigger.waitFor({ state: 'visible' }));
+        await page.waitForFunction((element) => document.activeElement === element, await trigger.elementHandle());
+      }
+    }, { hasTouch: activation === 'touch' });
+  }
 });
 
 test('Audio settings presents its event rows and controls in Russian', async () => {

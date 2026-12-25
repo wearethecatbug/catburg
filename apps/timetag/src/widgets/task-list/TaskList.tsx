@@ -21,6 +21,7 @@ interface TaskListProps {
   onMarkDone: (id: string, exitDelayMs: number) => boolean;
   onRegisterPendingDoneCancellation: (cancel: (ids: string[]) => void) => void;
   onEditReminder: (id: string, trigger: HTMLButtonElement | null, reminder?: ReminderRecord) => void;
+  remotePendingReminderKeys: ReadonlyMap<string, string>;
   animationsEnabled: boolean;
   isSelecting: boolean;
   compact?: boolean;
@@ -40,7 +41,7 @@ interface DeadlineEditingSession {
   returnFocusTarget: HTMLButtonElement | null;
 }
 
-export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, animationsEnabled, isSelecting, compact = false, isOrderEditing, onOrderEditingChange, reminderEditor = null }: TaskListProps) {
+export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, remotePendingReminderKeys, animationsEnabled, isSelecting, compact = false, isOrderEditing, onOrderEditingChange, reminderEditor = null }: TaskListProps) {
   const { t } = useTranslation();
   const {
     filteredTasks,
@@ -367,6 +368,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
         onEditDeadline={openDeadlineEditor}
         onEditReminder={onEditReminder}
         reminderPresentations={reminderPresentationsByTask.get(task.id) ?? []}
+        remotePendingReminderKeys={remotePendingReminderKeys}
         approachingRedWindowMinutes={state.filter.approachingRed.windowMinutes}
         usesMidWidthClock={usesMidWidthClock}
         orderControl={isOrderEditing && !isCompleting ? (

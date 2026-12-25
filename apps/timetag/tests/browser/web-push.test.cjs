@@ -658,6 +658,124 @@ test('Web Push is user-only: a signed-out Settings page does not register or req
   }, { signedIn: false });
 });
 
+test('a guest save remains local across reload in English and Russian without requesting Web Push', async () => {
+  const captures = [];
+  const title = 'Guest local reminder';
+  await withPage(async (page) => {
+    const pushRequests = [];
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith('/api/account/push/')) pushRequests.push(`${request.method()} ${path}`);
+    });
+    await page.getByRole('button', { name: 'Reminders', exact: true }).click();
+    await page.getByRole('heading', { name: 'Reminders', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'New reminder', exact: true }).click();
+    const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+    await editor.getByLabel('What would you like to remember?', { exact: true }).fill(title);
+    await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+    await editor.getByLabel('Time', { exact: true }).fill('09:01');
+    await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+
+    const englishStatus = 'Saved on this device. Keep this tab open.';
+    await page.getByText(englishStatus, { exact: true }).waitFor();
+    assert.equal(await page.getByText(/waiting for server confirmation/i).count(), 0, 'a guest save never promises remote confirmation');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 0, 'saving locally never asks a guest for notification permission');
+    assert.equal(captures.length, 0, 'saving locally never sends a Web Push request for a guest');
+    assert.deepEqual(pushRequests, [], 'saving locally never starts a Web Push request for a guest');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'Reminders', exact: true }).click();
+    await page.getByRole('heading', { name: 'Reminders', exact: true }).waitFor();
+    await page.getByText(englishStatus, { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 0, 'reload does not request notification permission for a guest');
+    assert.equal(captures.length, 0, 'reload does not create a deferred Web Push request for a guest');
+    assert.deepEqual(pushRequests, [], 'reload does not start a deferred Web Push request for a guest');
+
+    await page.evaluate(() => localStorage.setItem('timetag-language', 'ru'));
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'Напоминания', exact: true }).click();
+    await page.getByRole('heading', { name: 'Напоминания', exact: true }).waitFor();
+    await page.getByText('Сохранено на этом устройстве. Оставьте вкладку открытой.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 0, 'Russian guest status does not request notification permission');
+    assert.equal(captures.length, 0, 'Russian guest status does not create a Web Push request');
+    assert.deepEqual(pushRequests, [], 'Russian guest status does not start a Web Push request');
+  }, { signedIn: false, captures });
+});
+
+test('a confirmed installation shows pending confirmation only while its create request is in flight', async () => {
+  let releaseCreate;
+  const createHeld = new Promise((resolve) => { releaseCreate = resolve; });
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+
+    await createConfirmedRemoteReminder(page, { title: 'Confirmed pending reminder', time: '09:01', confirmed: false });
+    await page.getByText('Waiting for server confirmation.', { exact: true }).waitFor();
+    releaseCreate();
+  }, {
+    async reminderCommandResponse(command) {
+      if (command.operation === 'create') await createHeld;
+      return undefined;
+    },
+  });
+});
+
+test('a linked task reminder panel shows pending confirmation only while its create request is in flight', async () => {
+  const taskTitle = 'Task with a pending linked reminder';
+  const reminderTitle = 'Pending linked reminder';
+  let releaseCreate;
+  const createHeld = new Promise((resolve) => { releaseCreate = resolve; });
+  await withPage(async (page) => {
+    try {
+      const settings = await openNotificationSettings(page);
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+      await settings.waitFor({ state: 'hidden' });
+
+      const taskInput = page.getByRole('textbox', { name: 'Add task', exact: true });
+      await taskInput.fill(taskTitle);
+      await taskInput.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
+      const row = page.getByText(taskTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+      await row.waitFor();
+      await row.getByRole('button', { name: 'New reminder', exact: true }).click();
+
+      const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+      await editor.getByLabel('What would you like to remember?', { exact: true }).fill(reminderTitle);
+      await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+      await editor.getByLabel('Time', { exact: true }).fill('09:01');
+      await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+      await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+      const createRequest = page.waitForRequest((request) => request.url().endsWith('/api/account/push/reminders/commands')
+        && request.postDataJSON()?.operation === 'create' && typeof request.postDataJSON()?.taskId === 'string');
+      await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+      await createRequest;
+
+      const panelButton = row.getByRole('button', { name: `Inspect reminders for ${taskTitle}`, exact: true });
+      await panelButton.waitFor();
+      await panelButton.click();
+      const panel = page.getByRole('group', { name: `Reminders for ${taskTitle}`, exact: true });
+      await panel.getByText(/Waiting for server confirmation\./).waitFor();
+
+      releaseCreate();
+      await panel.getByText(/ · Confirmed$/).waitFor();
+      await panel.getByText(/Waiting for server confirmation\./).waitFor({ state: 'hidden' });
+    } finally {
+      releaseCreate();
+    }
+  }, {
+    async reminderCommandResponse(command) {
+      if (command.operation === 'create') {
+        await createHeld;
+      }
+      return undefined;
+    },
+  });
+});
+
 test('Enable Web Push asks permission only on its explicit click, registers once, and confirms the server subscription', async () => {
   const captures = [];
   await withPage(async (page) => {
@@ -699,15 +817,23 @@ test('Web Push keeps denial, unsupported browsers, unavailable configuration, an
   await withPage(async (page) => {
     const settings = await openNotificationSettings(page);
     await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
-    await settings.getByText('Notifications are blocked in this browser.').waitFor();
+    const blockedStatus = settings.getByRole('status').filter({ hasText: 'Web Push is unavailable because notifications are blocked.' });
+    await blockedStatus.waitFor();
+    assert.equal(await blockedStatus.count(), 1, 'the Web Push status gives one short blocked explanation');
+    assert.equal(await blockedStatus.innerText(), 'Web Push is unavailable because notifications are blocked.');
     assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 1);
+    const systemPermission = page.locator('#timetag-system-notification-permission');
+    assert.equal(await systemPermission.count(), 1, 'the detailed permission guidance has one stable system-permission location');
     assert.match(
-      await page.locator('#timetag-system-notification-permission').innerText(),
+      await systemPermission.innerText(),
       /System permission: blocked\./,
       'the System permission status reflects the denied explicit Web Push request without a window focus event',
     );
     assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.registrations()), 0, 'denied permission never registers or subscribes');
     assert.equal(await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).count(), 0);
+    const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true });
+    await enable.waitFor({ state: 'visible' });
+    assert.equal(await enable.isDisabled(), true, 'blocked browser permission leaves the unusable enable action disabled');
   }, { browser: { permission: 'default', requestResult: 'denied' } });
 
   await withPage(async (page) => {

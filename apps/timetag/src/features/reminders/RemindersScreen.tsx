@@ -3,7 +3,9 @@
 import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ReminderRecord, ScheduledReminderRecord } from '@/domain/reminder.contract';
+import type { Task } from '@/domain/task.types';
 import { nextFutureOccurrence } from '@/domain/reminder.contract';
+import { getReminderObservation } from '@/features/notifications/notification-events';
 import { BellIcon, TrashIcon } from '@/shared/icons';
 import { reminderStatusText } from './reminder-editor.model';
 import { reminderText } from '@/features/language/reminderResources';
@@ -11,9 +13,9 @@ import styles from './Reminders.module.css';
 
 interface Props {
   reminders: readonly ReminderRecord[];
+  remotePendingReminderKeys: ReadonlyMap<string, string>;
   actionError: string | null;
-  taskTitle: (taskId: string | undefined) => string | undefined;
-  taskIsActive: (taskId: string | undefined) => boolean;
+  getTaskById: (taskId: string) => Task | undefined;
   onCreate: () => void;
   onEdit: (record: ReminderRecord, trigger: HTMLButtonElement) => void;
   onToggle: (record: ReminderRecord, enabled: boolean, trigger: HTMLInputElement) => void;
@@ -84,11 +86,12 @@ function nextTime(record: ReminderRecord, now: number, text: ReturnType<typeof r
   return { label: record.remote.state === 'active' ? copy.estimatedNext : copy.awaitingConfirmation, instant: record.schedule.nextOccurrenceAt };
 }
 
-export function RemindersScreen({ reminders, actionError, taskTitle, taskIsActive, onCreate, onEdit, onToggle, onDelete, onSnooze, newReminderRef, editor }: Props) {
+export function RemindersScreen({ reminders, remotePendingReminderKeys, actionError, getTaskById, onCreate, onEdit, onToggle, onDelete, onSnooze, newReminderRef, editor }: Props) {
   const { i18n } = useTranslation();
   const text = reminderText(i18n.resolvedLanguage ?? i18n.language);
   const [clockRevision, refreshClock] = useState(0);
   const now = Date.now();
+  const nowIso = new Date(now).toISOString();
   const scheduled = reminders.filter((record): record is ScheduledReminderRecord => record.kind === 'scheduled' && !record.deleted);
   const reminderItems = scheduled.map((record) => ({ record, occurrence: nextTime(record, now, text) }));
   const nextRefreshAt = reminderItems.reduce<number | null>((earliest, { record, occurrence }) => {
@@ -110,21 +113,25 @@ export function RemindersScreen({ reminders, actionError, taskTitle, taskIsActiv
     {editor && editor.recordId === undefined ? editor.content : null}
     {actionError && <p className={styles.error} role="alert">{actionError}</p>}
     {scheduled.length === 0 ? <p className={styles.empty} role="status">{text.reminder.noReminders}</p> : <ul className={styles.list} aria-label={text.reminder.listLabel}>{reminderItems.map(({ record, occurrence }) => {
-      const taskActionAvailable = record.taskId === undefined || taskIsActive(record.taskId);
+      const task = record.taskId === undefined ? undefined : getTaskById(record.taskId);
+      const taskActionAvailable = record.taskId === undefined || task?.status === 'active';
       const terminalDelivery = record.remote.state === 'already-delivered' && record.schedule.cadence === 'once';
+      const localDeliveryAvailable = record.remote.state === 'pending' && (record.remote.pendingOperation === 'create' || record.remote.pendingOperation === 'update')
+        ? getReminderObservation(record, task ? [task] : [], nowIso) !== null
+        : undefined;
       const editable = taskActionAvailable && !terminalDelivery && record.remote.pendingOperation !== 'cancel';
       // A past schedule alone is not proof of a new alert: recurring schedules
       // retain their original anchor. The durable observed occurrence is.
       const observedOccurrenceId = record.lastFiredOccurrenceId ?? (record.remote.state === 'already-delivered' ? record.remote.occurrenceId ?? `server:${record.id}:${record.schedule.nextOccurrenceAt}` : undefined);
       const due = record.enabled && taskActionAvailable && observedOccurrenceId !== undefined &&
         observedOccurrenceId !== record.snoozedForOccurrenceId && observedOccurrenceId !== record.snoozeConsumedOccurrenceId;
-      const displayTitle = record.title || (record.taskId ? taskTitle(record.taskId) : undefined) || text.reminder.standalone;
+      const displayTitle = record.title || task?.title || text.reminder.standalone;
       const displayInstant = occurrence.instant ?? record.schedule.nextOccurrenceAt;
       const showOccurrenceState = Boolean(record.snoozedUntil && Date.parse(record.snoozedUntil) > now)
         || (record.remote.state === 'active' && Date.parse(record.schedule.nextOccurrenceAt) <= now);
       return <li key={record.id} className={styles.card}>
         <div className={styles.cardIcon} aria-hidden="true"><BellIcon size="sm" /></div>
-        <div className={styles.cardCopy}><h3>{displayTitle}</h3><p><time dateTime={displayInstant}>{formatOccurrenceTime(displayInstant, now, i18n.resolvedLanguage ?? i18n.language, record.schedule.timeZone, text)}</time> · {record.schedule.timeZone} · {text.reminder[record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : record.schedule.cadence]}{record.taskId && <> · {taskTitle(record.taskId) ?? text.reminder.linkedTaskFallback}</>}</p>{showOccurrenceState && <p className={styles.deliveryState}>{occurrence.label}</p>}<p className={styles.status} role="status">{reminderStatusText(record, text.reminder)}</p></div>
+        <div className={styles.cardCopy}><h3>{displayTitle}</h3><p><time dateTime={displayInstant}>{formatOccurrenceTime(displayInstant, now, i18n.resolvedLanguage ?? i18n.language, record.schedule.timeZone, text)}</time> · {record.schedule.timeZone} · {text.reminder[record.schedule.cadence === 'monthly-last-day' ? 'lastDayOfMonth' : record.schedule.cadence]}{record.taskId && <> · {task?.title ?? text.reminder.linkedTaskFallback}</>}</p>{showOccurrenceState && <p className={styles.deliveryState}>{occurrence.label}</p>}<p className={styles.status} role="status">{reminderStatusText(record, text.reminder, remotePendingReminderKeys, localDeliveryAvailable)}</p></div>
         <div className={styles.cardActions}>
           <label className={styles.toggle}><input type="checkbox" role="switch" checked={record.enabled} disabled={!taskActionAvailable} aria-label={`${record.enabled ? text.reminder.disable : text.reminder.enable}: ${displayTitle}`} onChange={(event) => onToggle(record, event.target.checked, event.currentTarget)} /><span>{record.enabled ? text.reminder.on : text.reminder.off}</span></label>
           <button className={styles.iconButton} type="button" aria-label={`${text.reminder.edit}: ${displayTitle}`} onClick={(event) => onEdit(record, event.currentTarget)} disabled={!editable}><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m4 16.5-.5 4 4-.5L19 8.5 15.5 5 4 16.5Z" /><path d="m13.5 7 3.5 3.5" /></svg></button>

@@ -56,6 +56,17 @@ type StoredLedger = {
   retired: Map<string, RetiredReminder>;
 };
 
+type InFlightReminder = {
+  installationId: string;
+  accountId: string;
+  idempotencyKey: string;
+};
+
+export type RemoteReminderSyncState = {
+  remotelyScheduledReminderIds: ReadonlySet<string>;
+  pendingReminderKeys: ReadonlyMap<string, string>;
+};
+
 function isRemoteOperation(value: unknown): value is RemoteOperation {
   return typeof value === 'string' && REMINDER_OPERATIONS.has(value);
 }
@@ -299,9 +310,10 @@ function focusQuietUntil(reminders: ReturnType<typeof useTasks>['state']['tasks'
  * installation. It never turns an unavailable push service into a local
  * failure: pending local reminders remain eligible for local delivery.
  */
-export function useRemoteReminderSync(installationId: string | null, accountId: string | null, focusMode: boolean): ReadonlySet<string> {
+export function useRemoteReminderSync(installationId: string | null, accountId: string | null, focusMode: boolean): RemoteReminderSyncState {
   const { state, reminders, pendingReminderOperations, applyReminderResult, saveReminder, persistence } = useTasks();
   const [confirmedIds, setConfirmedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [inFlightReminders, setInFlightReminders] = useState<ReadonlyMap<string, InFlightReminder>>(() => new Map());
   const mountedRef = useRef(true);
   const installationRef = useRef<string | null>(installationId);
   const accountRef = useRef<string | null>(accountId);
@@ -359,6 +371,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
     focusValueRef.current = undefined;
     focusRetriesRef.current.clear();
     setConfirmedIds(new Set([...knownSyncedRemindersRef.current.values()].filter((reminder) => reminder.confirmed && reminder.active).map((reminder) => reminder.id)));
+    setInFlightReminders(new Map());
   }, [accountId, installationId]);
 
   // Portable restores deliberately retain only the local delivery state. When
@@ -508,6 +521,8 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         writeSyncedReminders(installationId, accountId, knownSyncedRemindersRef.current, retiredSyncedRemindersRef.current);
       }
       inFlightRef.current.add(requestKey);
+      // Pending UI belongs to this connection and exact operation, not merely this reminder.
+      setInFlightReminders((current) => new Map(current).set(reminder.id, { installationId, accountId, idempotencyKey: key }));
       const controller = new AbortController();
       commandControllersRef.current.add(controller);
       void fetch('/api/account/push/reminders/commands', {
@@ -596,6 +611,15 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       }).finally(() => {
         commandControllersRef.current.delete(controller);
         inFlightRef.current.delete(requestKey);
+        if (currentConnection(installationId, accountId)) {
+          setInFlightReminders((current) => {
+            // A stale completion must not clear a newer operation's pending state.
+            if (current.get(reminder.id)?.idempotencyKey !== key) return current;
+            const next = new Map(current);
+            next.delete(reminder.id);
+            return next;
+          });
+        }
       });
     }
   }, [accountId, applyReminderResult, currentConnection, installationId, pendingReminderOperations, retryRevision, saveReminder]);
@@ -807,11 +831,21 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
     });
   }, [accountId, currentConnection, installationId, quietUntil, retryRevision]);
 
-  return useMemo(() => new Set([...confirmedIds].filter((id) => reminders.some((reminder) => {
+  const remotelyScheduledReminderIds = useMemo(() => new Set([...confirmedIds].filter((id) => reminders.some((reminder) => {
     if (reminder.id !== id || reminder.kind !== 'scheduled' || reminder.remote.state !== 'active' || !reminder.enabled) return false;
     const known = knownSyncedRemindersRef.current.get(id);
     return known !== undefined && hasReconciliationIdentity(known) && known.active
       && sameSchedule(known.schedule, reminder.schedule)
       && known.taskId === reminder.taskId;
   }))), [confirmedIds, reminders]);
+  const pendingReminderKeys = useMemo(() => {
+    const keys = new Map<string, string>();
+    if (!installationId || !accountId) return keys;
+    // Expose only this installation-account's keys; rows compare the exact key before showing pending.
+    inFlightReminders.forEach((operation, reminderId) => {
+      if (operation.installationId === installationId && operation.accountId === accountId) keys.set(reminderId, operation.idempotencyKey);
+    });
+    return keys;
+  }, [accountId, inFlightReminders, installationId]);
+  return { remotelyScheduledReminderIds, pendingReminderKeys };
 }

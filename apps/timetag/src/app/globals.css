@@ -191,7 +191,7 @@ body {
   --tt-primary: #b42c61; --tt-on-primary: #ffffff; --tt-primary-hover: #9c2053; --tt-primary-active: #8a1943;
   --tt-header-background: transparent; --tt-header-text: #352c35; --tt-header-muted: #675965; --tt-header-logo: #a25f78; --tt-header-hover: #ffffffbc; --tt-header-active: #f5c6da;
   --tt-hover: #fff0f6; --tt-row-hover: #fff8fb; --tt-track: #e8d7de; --tt-selection: #965970; --tt-selection-ink: #844e65; --tt-selection-bg: #f3e0e7;
-  --tt-warm: #82502a; --tt-danger: #a33e46; --tt-focus: #972051; --tt-accent-hover: #7b4258; --tt-control-active: #ead5dd; --tt-check-border: #9c8795; --tt-disabled-text: #75606b; --tt-disabled-bg: #f1e7eb; --tt-avatar-bg: #efdde3; --tt-avatar-text: #75465b; --tt-shadow-popover: #67384d1f; --tt-shadow-menu: #67384d17; --tt-shadow-small: #67384d0e;
+  --tt-warm: #82502a; --tt-danger: #a33e46; --tt-focus: #972051; --tt-accent-hover: #7b4258; --tt-control-active: #ead5dd; --tt-check-border: #958494; --tt-disabled-text: #75606b; --tt-disabled-bg: #f1e7eb; --tt-avatar-bg: #efdde3; --tt-avatar-text: #75465b; --tt-shadow-popover: #67384d1f; --tt-shadow-menu: #67384d17; --tt-shadow-small: #67384d0e;
   --tt-theme-icon: #a25f78;
   --tt-pinned-shadow: 0 3px 10px #67384d17;
   --tt-modal-backdrop: #352c35;
