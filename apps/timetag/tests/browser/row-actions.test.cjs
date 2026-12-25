@@ -239,3 +239,49 @@ test('525px constrained manual order keeps the final move grip above the complet
     await page.getByRole('dialog', { name: 'Move task', exact: true }).waitFor();
   }, { width: 525, height: 844 });
 });
+
+test('921px large-text pinned rail keeps manual-order grip hit testing separate from completion', async () => {
+  await withPage(async (page) => {
+    const pinnedTask = await addTask(page, 'Pinned large-text task');
+    await addTask(page, 'Large-text manual middle');
+    await addTask(page, 'Large-text manual final');
+
+    await pinnedTask.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Pin task', exact: true }).click();
+    const pinnedToggle = page.getByRole('button', { name: /^Pinned · 1$/, exact: true });
+    if (await pinnedToggle.getAttribute('aria-expanded') === 'false') await pinnedToggle.click();
+    await page.locator('#timetag-pinned-panel').waitFor();
+    await page.evaluate(() => { document.documentElement.style.fontSize = '20px'; });
+
+    const list = results(page);
+    const constrained = await list.evaluate((element) => ({
+      width: element.getBoundingClientRect().width,
+      containerName: getComputedStyle(element).containerName,
+      viewportWidth: window.innerWidth,
+    }));
+    assert.ok(constrained.viewportWidth > 640, 'the pinned-rail regression runs above the compact viewport breakpoint');
+    assert.ok(constrained.width <= 480, 'the expanded pinned rail and standard large text constrain the named task list to its narrow container branch');
+    assert.equal(constrained.containerName, 'timetag-task-list', 'the measured constrained list is the task-list query container');
+
+    const sort = page.getByRole('button', { name: /^Sort(?: tasks)?:/ });
+    await sort.click();
+    await page.getByRole('menuitem', { name: 'Edit order…', exact: true }).click();
+
+    const finalRow = rows(page).filter({ has: page.locator('[data-order-grip]') }).last();
+    const finalGrip = finalRow.locator('[data-order-grip]');
+    await finalGrip.scrollIntoViewIfNeeded();
+    const [gripBox, completionBox] = await Promise.all([
+      finalGrip.boundingBox(),
+      finalRow.getByRole('button', { name: 'Mark as done', exact: true }).boundingBox(),
+    ]);
+    assert.ok(gripBox && completionBox, 'the scrolled final order grip and its row completion control are measurable');
+    assert.equal(overlaps(gripBox, completionBox), false, 'the large-text pinned-rail grip does not overlap completion in its own row');
+    const hitTarget = await finalGrip.evaluate((element, point) => {
+      const hit = document.elementFromPoint(point.x, point.y);
+      return Boolean(hit && element.contains(hit));
+    }, { x: gripBox.x + gripBox.width - 1, y: gripBox.y + gripBox.height / 2 });
+    assert.equal(hitTarget, true, 'the scrolled final grip owns its right-edge pixel before the real pointer interaction');
+    await page.mouse.click(gripBox.x + gripBox.width - 1, gripBox.y + gripBox.height / 2);
+    await page.getByRole('dialog', { name: 'Move task', exact: true }).waitFor();
+  }, { width: 921, height: 900 });
+});

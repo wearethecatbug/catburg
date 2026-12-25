@@ -55,7 +55,6 @@
   @container timetag-task-list (max-width: 480px) {
     .row:has(.orderControl):has(.primaryAction):not(.selecting) {
       grid-template-columns: max-content 20px minmax(0, 1fr) 112px var(--tt-row-control) auto;
-      --tt-row-gap: 14px;
     }
 
     .row:has(.orderControl):has(.primaryAction):not(.selecting) .primaryAction { grid-column: 2; }
@@ -121,7 +120,6 @@
      the grip. Keep the action strip in the same final desktop column. */
   .row:has(.orderControl):has(.primaryAction):not(.selecting) {
     grid-template-columns: max-content 20px minmax(0, 1fr) 112px var(--tt-row-control) auto;
-    --tt-row-gap: 14px;
   }
 
   .row:has(.orderControl):has(.primaryAction):not(.selecting) .primaryAction { grid-column: 2; }
@@ -713,6 +711,7 @@ label.selectCheckbox {
     grid-template-columns: minmax(0, 1fr) 44px 44px 44px;
     grid-template-rows: auto auto;
     --tt-row-gap: 0.5rem;
+    row-gap: 0.5rem;
     padding-block: var(--tt-row-block-padding, 0.75rem);
     padding-inline: 0.75rem;
   }
@@ -1411,6 +1410,15 @@ label.selectCheckbox {
     outline-offset: 2px;
   }
 }
+}
+
+/* The 44px completion target extends 14px to the left of its 20px placement track.
+   Keep manual-order desktop layouts clear of the drag grip, including a
+   desktop viewport whose list container selects the compact row tracks. */
+@media (width >= 525px) {
+  .row:has(.orderControl):has(.primaryAction):not(.selecting) {
+    --tt-row-gap: 14px;
+  }
 }
 
 .taskActionsDialog {
