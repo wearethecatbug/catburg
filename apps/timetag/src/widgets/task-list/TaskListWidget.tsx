@@ -21,6 +21,7 @@ import {
   useLocalAlertDelivery,
   useNotificationPreferences,
 } from '@/features';
+import { useRemoteReminderSync } from '@/features/notifications/useRemoteReminderSync';
 import type { ReminderRecord, ScheduledReminderRecord } from '@/domain/reminder.contract';
 import { generateId } from '@/domain/helpers';
 import { TaskList } from '@/widgets';
@@ -165,6 +166,11 @@ export function TaskListWidget() {
   }, []);
   const { toasts, showToast, removeToast } = useToast();
   const { preferences: notificationPreferences, update: updateNotificationPreferences } = useNotificationPreferences();
+  const [webPushInstallation, setWebPushInstallation] = useState<{ installationId: string; accountId: string } | null>(null);
+  const handleWebPushInstallationChange = useCallback((installationId: string | null, accountId: string | null) => {
+    setWebPushInstallation(installationId !== null && accountId !== null ? { installationId, accountId } : null);
+  }, []);
+  const remotelyScheduledReminderIds = useRemoteReminderSync(webPushInstallation?.installationId ?? null, webPushInstallation?.accountId ?? null, notificationPreferences.focusMode);
   const audio = useTimeTagAudio();
   const {
     appearance,
@@ -249,7 +255,7 @@ export function TaskListWidget() {
     }
     flushPendingReminderFiringReceipts();
   }, [flushPendingReminderFiringReceipts, reminders]);
-  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, audio, showToast, onReminderFired: recordReminderFired });
+  useLocalAlertDelivery({ tasks: state.tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences: notificationPreferences, audio, showToast, onReminderFired: recordReminderFired, remotelyScheduledReminderIds, remoteInstallation: webPushInstallation });
 
   const addInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -943,6 +949,7 @@ export function TaskListWidget() {
         onDensityChange={selectDensity}
         onAnimationsChange={selectAnimations}
         onNotificationPreferencesChange={updateNotificationPreferences}
+        onWebPushInstallationChange={handleWebPushInstallationChange}
         onSettingsVisibilityChange={handleSettingsVisibilityChange}
         primaryNavigation={<nav className={`${styles.sectionNavigation} timetag-navigation-shell`} aria-label={sectionCopy.navigationLabel}>
           <div className={styles.sectionControls}>

@@ -366,7 +366,7 @@ function createTask(input: CreateTaskInput, now = new Date().toISOString()): Tas
 function requestLinkedReminderOperation(reminders: ReminderRecord[], taskIds: Set<string>, operation: 'task-done' | 'task-delete' | 'task-undo-delete' | 'task-reopen', nowIso: string): ReminderRecord[] {
   const now = Date.parse(nowIso);
   return reminders.map((reminder) => {
-    if (reminder.kind !== 'scheduled' || reminder.taskId === undefined || !taskIds.has(reminder.taskId) || !reminder.enabled) return reminder;
+    if (reminder.kind !== 'scheduled' || reminder.taskId === undefined || !taskIds.has(reminder.taskId) || !reminder.enabled || reminder.deleted === true) return reminder;
     const restoring = operation === 'task-undo-delete' || operation === 'task-reopen';
     const pastOccurrence = Date.parse(reminder.schedule.nextOccurrenceAt) <= now;
     // A past/delivered single occurrence cannot come back. Recurrences are
@@ -392,7 +392,7 @@ function lifecycleNowIso(action: QueryStampedAction): string | null {
   if (action.type === 'DELETE_TASK') return typeof action.payload === 'string' ? null : action.payload.nowIso;
   if (action.type === 'DELETE_SELECTED') return action.payload?.nowIso ?? null;
   if (action.type === 'UNDO_DELETE' || action.type === 'UNDO_LIFECYCLE') return action.payload.nowIso ?? null;
-  if (action.type === 'MARK_DONE_SELECTED' || action.type === 'TRANSITION_TASKS' || action.type === 'UPDATE_TASK') return action.payload.nowIso;
+  if (action.type === 'MARK_DONE_SELECTED' || action.type === 'ARCHIVE_SELECTED' || action.type === 'TRANSITION_TASKS' || action.type === 'UPDATE_TASK') return action.payload.nowIso;
   return null;
 }
 
@@ -408,7 +408,7 @@ function shouldReconcileReminders(action: QueryStampedAction): boolean {
   return action.type === 'SET_TASKS' ||
     (action.type === 'REPLACE_PERSISTED_TASKS' && action.reminders === undefined) ||
     action.type === 'ADD_TASK' || action.type === 'DELETE_TASK' || action.type === 'DELETE_SELECTED' || action.type === 'UNDO_DELETE' ||
-    action.type === 'MARK_DONE_SELECTED' || action.type === 'TRANSITION_TASKS' || action.type === 'UNDO_LIFECYCLE' || action.type === 'UPDATE_TASK';
+    action.type === 'MARK_DONE_SELECTED' || action.type === 'ARCHIVE_SELECTED' || action.type === 'TRANSITION_TASKS' || action.type === 'UNDO_LIFECYCLE' || action.type === 'UPDATE_TASK';
 }
 
 function legacyMarkerRecordId(taskId: string, markerId: string, index: number): string {
@@ -480,10 +480,12 @@ function applyReminderLifecycle(previous: TaskState, next: TaskState, action: Qu
   const removed = new Set([...before.keys()].filter((id) => !after.has(id)));
   const restored = new Set([...after.keys()].filter((id) => !before.has(id)));
   const done = new Set([...after.entries()].filter(([id, task]) => task.status === 'done' && before.get(id)?.status !== 'done').map(([id]) => id));
-  // Archive → active is not a completed-task Reopen and must not restore an
-  // associated schedule. A newly restored deleted task is handled separately.
+  const archived = new Set([...after.entries()].filter(([id, task]) => task.status === 'archived' && before.get(id)?.status === 'active').map(([id]) => id));
+  // Archive → active restores a schedule suspended by archive. It remains
+  // separate from completed-task Reopen and deleted-task Undo.
   const reopened = new Set([...after.entries()].filter(([id, task]) => task.status === 'active' && before.get(id)?.status === 'done' && !restored.has(id)).map(([id]) => id));
-  const affectedIds = new Set([...removed, ...done, ...restored, ...reopened]);
+  const unarchived = new Set([...after.entries()].filter(([id, task]) => task.status === 'active' && before.get(id)?.status === 'archived' && !restored.has(id)).map(([id]) => id));
+  const affectedIds = new Set([...removed, ...done, ...archived, ...restored, ...reopened, ...unarchived]);
   // Legacy direct reducer callers did not carry an intent clock. Their stored
   // task revision is deterministic, unlike sampling wall time inside reducer.
   const nowIso = lifecycleNowIso(action) ?? storedLifecycleTimestamp(previous, next, affectedIds);
@@ -491,9 +493,11 @@ function applyReminderLifecycle(previous: TaskState, next: TaskState, action: Qu
   if (nowIso) {
     if (removed.size) reminders = requestLinkedReminderOperation(reminders, removed, 'task-delete', nowIso);
     if (done.size) reminders = requestLinkedReminderOperation(reminders, done, 'task-done', nowIso);
+    if (archived.size) reminders = requestLinkedReminderOperation(reminders, archived, 'task-delete', nowIso);
     const restoredActive = new Set([...restored].filter((id) => after.get(id)?.status === 'active'));
     if (restoredActive.size) reminders = requestLinkedReminderOperation(reminders, restoredActive, 'task-undo-delete', nowIso);
     if (reopened.size) reminders = requestLinkedReminderOperation(reminders, reopened, 'task-reopen', nowIso);
+    if (unarchived.size) reminders = requestLinkedReminderOperation(reminders, unarchived, 'task-undo-delete', nowIso);
   }
   return reminders === next.reminders ? next : { ...next, reminders, tasks: projectTaskReminders(next.tasks, reminders) };
 }

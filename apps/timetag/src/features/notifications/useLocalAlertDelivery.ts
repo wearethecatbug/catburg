@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type ReminderRecord, type ReminderSchedule } from '@/domain/reminder.contract';
+import { type ReminderRecord, type ReminderSchedule, type ScheduledReminderRecord } from '@/domain/reminder.contract';
 import type { Task } from '@/domain/task.types';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { getActivePlannerGenerationStrict, onPlannerStorageChange } from '@/features/data/planner-storage';
-import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation, type LocalAlertEvent } from './notification-events';
+import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation, isOutstandingReminderSnoozeOccurrence, type LocalAlertEvent } from './notification-events';
 import type { NotificationPreferences } from './useNotificationPreferences';
 import { reminderText } from '@/features/language/reminderResources';
 
@@ -17,7 +17,19 @@ const LOCK_NAME = 'timetag-local-alert-delivery';
 const RECEIPT_TTL_MS = 2 * 60 * 1000;
 const VISUAL_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const TIMELY_REMINDER_WINDOW_MS = 75 * 1000;
+const REMOTE_FALLBACK_CHECKS_MS = [0, 10_000, 40_000, 55_000, 70_000, 74_000] as const;
 type LockManagerLike = { request<T>(name: string, callback: () => Promise<T> | T): Promise<T> };
+type RemoteInstallation = { installationId: string; accountId: string };
+type FallbackIdentity = Pick<ScheduledReminderRecord, 'taskId' | 'schedule'>;
+type DeliveryOptions = {
+  deferVisual?: boolean;
+  keepLocalSystemForSnooze?: boolean;
+  systemOnly?: boolean;
+  /** Re-evaluated immediately before a remotely-authorized local notification. */
+  systemAllowed?: () => boolean;
+  deliveryGeneration?: number;
+  plannerGeneration?: string | null | undefined;
+};
 
 type VisualReceipt = { id: string; at: number };
 type ChannelReceipt = VisualReceipt & { sound: boolean; system: boolean; pending: boolean };
@@ -156,7 +168,22 @@ function occursLater(candidate: LocalAlertEvent, current: LocalAlertEvent): bool
   return Number.isFinite(candidateAt) && Number.isFinite(currentAt) && candidateAt > currentAt;
 }
 
-export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, audio, showToast, onReminderFired }: {
+function sameRemoteInstallation(left: RemoteInstallation | null, right: RemoteInstallation): boolean {
+  return left?.installationId === right.installationId && left.accountId === right.accountId;
+}
+
+function sameFallbackIdentity(left: ScheduledReminderRecord, right: FallbackIdentity): boolean {
+  return left.taskId === right.taskId
+    && left.schedule.cadence === right.schedule.cadence
+    && left.schedule.localDate === right.schedule.localDate
+    && left.schedule.localTime === right.schedule.localTime
+    && left.schedule.timeZone === right.schedule.timeZone
+    && left.schedule.nextOccurrenceAt === right.schedule.nextOccurrenceAt
+    && left.schedule.anchorDate === right.schedule.anchorDate
+    && left.schedule.missingDatePolicy === right.schedule.missingDatePolicy;
+}
+
+export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, audio, showToast, onReminderFired, remotelyScheduledReminderIds = new Set<string>(), remoteInstallation = null }: {
   tasks: readonly Task[];
   reminders: readonly ReminderRecord[];
   timerTickRevision?: number;
@@ -166,6 +193,8 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   audio: Pick<TimeTagAudio, 'canPlayAlert' | 'prepareAlert'>;
   showToast: (message: string) => void;
   onReminderFired?: (reminderId: string, occurrenceId: string, occurredAt: string, snoozeConsumed: boolean) => void;
+  remotelyScheduledReminderIds?: ReadonlySet<string>;
+  remoteInstallation?: RemoteInstallation | null;
 }) {
   const { i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
@@ -185,13 +214,29 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   const observedPlannerGenerationRef = useRef<string | null | undefined>(undefined);
   const flushDeferredRemindersRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const storageFailureNotifiedRef = useRef(false);
+  const remindersRef = useRef(reminders);
+  const tasksRef = useRef(tasks);
+  const remoteInstallationRef = useRef<RemoteInstallation | null>(remoteInstallation);
+  const fallbackRequestsRef = useRef(new Set<string>());
+  const fallbackTimersRef = useRef(new Set<number>());
+  const requestRemoteFallbackRef = useRef<(event: LocalAlertEvent, installation: RemoteInstallation, identity: FallbackIdentity, deliveryGeneration: number, plannerGeneration: string | null | undefined) => void>(() => {});
   const focusWorking = tasks.some((task) => task.status === 'active' && task.timerMode === 'pomodoro' && task.timerStatus === 'running' && task.pomodoro?.isBreak === false);
   const reminderVisual = preferences.alerts['reminder-due'].visual;
   const deliveryPolicy = useRef<{ preferences: NotificationPreferences; focusWorking: boolean } | null>(null);
   useLayoutEffect(() => {
     deliveryPolicy.current = { preferences, focusWorking };
+    remindersRef.current = reminders;
+    tasksRef.current = tasks;
     return () => { deliveryPolicy.current = null; };
-  }, [preferences, focusWorking]);
+  }, [preferences, focusWorking, reminders, tasks]);
+  useEffect(() => {
+    remoteInstallationRef.current = remoteInstallation;
+  }, [remoteInstallation]);
+  useEffect(() => () => {
+    fallbackTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+    fallbackTimersRef.current.clear();
+    fallbackRequestsRef.current.clear();
+  }, []);
   useEffect(() => {
     try {
       observedPlannerGenerationRef.current = getActivePlannerGenerationStrict();
@@ -259,9 +304,12 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       // delivery or its independent sound and system channels.
     });
   }, [isCurrentDelivery, preferences.alerts, queueTimerVisual, showToast]);
-  const deliver = useCallback(async (event: LocalAlertEvent, deferVisual = false) => {
-    const deliveryGeneration = deliveryGenerationRef.current;
-    const plannerGeneration = observedPlannerGenerationRef.current;
+  const deliver = useCallback(async (event: LocalAlertEvent, options: DeliveryOptions = {}) => {
+    const deliveryGeneration = options.deliveryGeneration ?? deliveryGenerationRef.current;
+    const plannerGeneration = options.plannerGeneration ?? observedPlannerGenerationRef.current;
+    const deferVisual = options.deferVisual ?? false;
+    const keepLocalSystemForSnooze = options.keepLocalSystemForSnooze ?? false;
+    const systemOnly = options.systemOnly ?? false;
     const setting = preferences.alerts[event.kind];
     if (!setting || (!setting.visual && !setting.sound && !setting.system)) return false;
     const occurredAt = Date.parse(event.occurredAt ?? '');
@@ -273,14 +321,32 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       if (current.preferences.focusMode && current.focusWorking && event.kind === 'reminder-due') return false;
       return !Number.isFinite(occurredAt) || Date.now() - occurredAt <= deliveryWindow;
     }
-    if (!deferVisual) void deliverVisual(event);
-    const mayPrepareSound = setting.sound && event.soundAllowed && channelAllowed('sound') && canPlayAlert(event.kind);
+    if (!deferVisual && !systemOnly) void deliverVisual(event);
+    const remoteSystemCandidate = !systemOnly
+      && event.reminderId !== undefined
+      && event.occurredAt !== undefined
+      && remotelyScheduledReminderIds.has(event.reminderId)
+      && !keepLocalSystemForSnooze
+      && remoteInstallation !== null
+      && setting.system
+      && channelAllowed('system')
+      && 'Notification' in window
+      && Notification.permission === 'granted';
+    const fallbackRecord = event.reminderId === undefined
+      ? undefined
+      : remindersRef.current.find((candidate): candidate is ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
+    if (remoteSystemCandidate && fallbackRecord) {
+      requestRemoteFallbackRef.current(event, remoteInstallation, { taskId: fallbackRecord.taskId, schedule: { ...fallbackRecord.schedule } }, deliveryGeneration, plannerGeneration);
+    }
+    const mayPrepareSound = !systemOnly && setting.sound && event.soundAllowed && channelAllowed('sound') && canPlayAlert(event.kind);
     let preparedAlert: ((stillAllowed: () => boolean) => boolean) | null = null;
     if (mayPrepareSound) {
       try { preparedAlert = await prepareAlert(event.kind); } catch { /* System delivery remains available. */ }
     }
+    const systemAllowed = () => channelAllowed('system') && (options.systemAllowed?.() ?? true);
     const systemRequested = setting.system
-      && channelAllowed('system')
+      && systemAllowed()
+      && (systemOnly || !(event.reminderId && remotelyScheduledReminderIds.has(event.reminderId) && !keepLocalSystemForSnooze))
       && 'Notification' in window
       && Notification.permission === 'granted';
     if (!preparedAlert && !systemRequested) return;
@@ -306,7 +372,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           && channelAllowed('sound')
           && legacy[soundReceipt] === undefined
           && legacy[audibleReceipt] === undefined;
-        const shouldSendSystem = systemRequested && channelAllowed('system') && legacy[systemReceipt] === undefined;
+        const shouldSendSystem = systemRequested && systemAllowed() && legacy[systemReceipt] === undefined;
         if (!shouldPlayTone && !shouldSendSystem) return 'duplicate';
         const id = `channels:${event.id}`;
         let toneReserved = false;
@@ -343,7 +409,10 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           try { appTonePlayed = preparedAlert(() => channelAllowed('sound')); } catch { /* System delivery remains available. */ }
         }
         let systemDelivered = false;
-        if (systemReserved && channelAllowed('system') && Notification.permission === 'granted') {
+        // The fallback response can be delayed behind IDB work. Recheck the
+        // current reminder before creating the browser notification so a
+        // snooze, cancellation, or focus change cannot leak the old event.
+        if (systemReserved && systemAllowed() && Notification.permission === 'granted') {
           try {
             new Notification('TimeTag', {
               body: event.title,
@@ -387,7 +456,87 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       }
       if (outcome === 'delivered' || outcome === 'duplicate') storageFailureNotifiedRef.current = false;
     });
-  }, [canPlayAlert, deliverVisual, isCurrentDelivery, notificationText.storageUnavailable, prepareAlert, preferences, showToast]);
+  }, [canPlayAlert, deliverVisual, isCurrentDelivery, notificationText.storageUnavailable, prepareAlert, preferences, remoteInstallation, remotelyScheduledReminderIds, showToast]);
+
+  const requestRemoteFallback = useCallback((event: LocalAlertEvent, installation: RemoteInstallation, identity: FallbackIdentity, deliveryGeneration: number, plannerGeneration: string | null | undefined) => {
+    if (!event.reminderId || !event.occurredAt || fallbackRequestsRef.current.has(event.id)) return;
+    const occurredAt = Date.parse(event.occurredAt);
+    if (!Number.isFinite(occurredAt) || Date.now() - occurredAt > TIMELY_REMINDER_WINDOW_MS) return;
+    fallbackRequestsRef.current.add(event.id);
+    const finish = () => { fallbackRequestsRef.current.delete(event.id); };
+    const allowed = () => {
+      const policy = deliveryPolicy.current;
+      const record = remindersRef.current.find((candidate): candidate is ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
+      const task = record?.taskId === undefined ? undefined : tasksRef.current.find((candidate) => candidate.id === record.taskId);
+      if (!policy) return false;
+      return isCurrentDelivery(deliveryGeneration, plannerGeneration)
+        && sameRemoteInstallation(remoteInstallationRef.current, installation)
+        && record !== undefined
+        && record.enabled
+        && !record.deleted
+        && !isOutstandingReminderSnoozeOccurrence(record, event.occurredAt)
+        && record.snoozedForOccurrenceId !== event.id
+        && sameFallbackIdentity(record, identity)
+        && (record.taskId === undefined || task?.status === 'active')
+        && record.remote.state !== 'cancelled'
+        && record.remote.state !== 'failed'
+        && record.remote.state !== 'already-delivered'
+        && (record.remote.state !== 'pending' || ['create', 'update', 'task-undo-delete', 'task-reopen'].includes(record.remote.pendingOperation ?? ''))
+        && policy.preferences.alerts['reminder-due'].system
+        && !(policy.preferences.focusMode && policy.focusWorking)
+        && Notification.permission === 'granted'
+        && Date.now() - occurredAt <= TIMELY_REMINDER_WINDOW_MS;
+    };
+    const scheduleRetry = (index: number) => {
+      const nextIndex = REMOTE_FALLBACK_CHECKS_MS.findIndex((checkpoint, checkpointIndex) => checkpointIndex > index && occurredAt + checkpoint > Date.now());
+      const target = nextIndex === -1 ? null : occurredAt + REMOTE_FALLBACK_CHECKS_MS[nextIndex];
+      const delay = target === null ? -1 : target - Date.now();
+      if (delay < 0 || delay > TIMELY_REMINDER_WINDOW_MS) return finish();
+      const timer = window.setTimeout(() => {
+        fallbackTimersRef.current.delete(timer);
+        void check(nextIndex);
+      }, delay);
+      fallbackTimersRef.current.add(timer);
+    };
+    const check = async (index: number) => {
+      if (!allowed()) return finish();
+      let response: Response;
+      try {
+        response = await fetch('/api/account/push/reminders/fallback', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'X-TimeTag-Account': encodeURIComponent(installation.accountId),
+          },
+          body: JSON.stringify({ installationId: installation.installationId, reminderId: event.reminderId, occurredAt: event.occurredAt }),
+        });
+      } catch {
+        return scheduleRetry(index);
+      }
+      let result: unknown = null;
+      let parsed = true;
+      try { result = await response.json(); } catch { parsed = false; }
+      if (!allowed()) return finish();
+      const state = result && typeof result === 'object' ? (result as { state?: unknown }).state : undefined;
+      if (response.ok && state === 'local') {
+        void deliver(event, { deferVisual: true, systemOnly: true, systemAllowed: allowed, deliveryGeneration, plannerGeneration });
+        return finish();
+      }
+      if (!parsed
+        || state === 'pending'
+        || response.status === 408
+        || response.status === 429
+        || response.status >= 500) {
+        return scheduleRetry(index);
+      }
+      finish();
+    };
+    void check(0);
+  }, [deliver, isCurrentDelivery]);
+  useEffect(() => {
+    requestRemoteFallbackRef.current = requestRemoteFallback;
+    return () => { requestRemoteFallbackRef.current = () => {}; };
+  }, [requestRemoteFallback]);
 
   useEffect(() => {
     const previous = previousTasksRef.current;
@@ -537,13 +686,17 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         return followUp && Number.isFinite(followUpAt) && now - followUpAt <= TIMELY_REMINDER_WINDOW_MS ? followUp : null;
       };
       const deliverFresh = (event: LocalAlertEvent, deferVisual = false) => {
+        const canonical = event.reminderId === undefined
+          ? undefined
+          : reminders.find((candidate): candidate is import('@/domain/reminder.contract').ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
+        const keepLocalSystemForSnooze = canonical !== undefined
+          && isOutstandingReminderSnoozeOccurrence(canonical, event.occurredAt);
         advance(event);
         if (event.reminderId && event.occurredAt) {
-          const canonical = reminders.find((candidate): candidate is import('@/domain/reminder.contract').ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
           onReminderFired?.(event.reminderId, event.id, event.occurredAt, canonical?.snoozedUntil === event.occurredAt);
         }
         if (reminderVisual && document.visibilityState !== 'visible') hiddenReminderEventsRef.current.set(event.id, { event, claimed: false });
-        void deliver(event, deferVisual);
+        void deliver(event, { deferVisual, keepLocalSystemForSnooze });
       };
       freshEvents.forEach((event) => deliverFresh(event));
       const recoveredFreshEvents = staleEvents.flatMap((event) => {

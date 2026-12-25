@@ -4,3 +4,5 @@ export type { NotificationPreferences } from './useNotificationPreferences';
 export { deriveDueReminderAlertEvents, deriveTimerAlertEvents } from './notification-events';
 export type { AlertEventKind, LocalAlertEvent } from './notification-events';
 export { useLocalAlertDelivery } from './useLocalAlertDelivery';
+export { useWebPushSubscription } from './useWebPushSubscription';
+export type { WebPushSubscriptionControl } from './useWebPushSubscription';
