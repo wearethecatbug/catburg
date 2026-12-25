@@ -421,6 +421,32 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
     if (!installationId || !accountId) return;
     for (const reminder of reminders) {
       if (reminder.kind !== 'scheduled' || !reminder.enabled || CANCELLING_OPERATIONS.has(reminder.remote.pendingOperation ?? '')) continue;
+      const task = reminder.taskId === undefined ? undefined : state.tasks.find((candidate) => candidate.id === reminder.taskId);
+      const known = knownSyncedRemindersRef.current.get(reminder.id);
+      // An archive freezes the task but intentionally retains the reminder
+      // preference. A new installation must not recreate remote delivery, and
+      // a persisted archive suspends the known schedule after hydration.
+      if (task?.status === 'archived') {
+        if (reminder.deleted === true) continue;
+        if (!known?.active || !hasReconciliationIdentity(known) || reminder.remote.pendingOperation !== undefined) continue;
+        const sequence = Math.max(reminder.remote.intentSequence ?? 0, known.intentSequence ?? 0) + 1;
+        const pending: ScheduledReminderRecord = {
+          ...reminder,
+          remote: {
+            ...reminder.remote,
+            state: 'pending',
+            pendingOperation: 'task-delete',
+            scheduleId: known.scheduleId,
+            version: known.version,
+            occurrenceId: known.occurrenceId,
+            intentSequence: sequence,
+            idempotencyKey: `task-delete:${reminder.id}:${known.scheduleId}:${sequence}`,
+            issuedAt: new Date().toISOString(),
+          },
+        };
+        if (saveReminder(pending, reminder)) preparedKeyByReminderIdRef.current.set(reminder.id, pending.remote.idempotencyKey!);
+        continue;
+      }
       const mustCreate = reminder.remote.state === 'active' || (reminder.remote.state === 'pending' && reminder.remote.pendingOperation !== 'create');
       const preparedKey = preparedKeyByReminderIdRef.current.get(reminder.id);
       const retired = retiredSyncedRemindersRef.current.get(reminder.id);
@@ -430,7 +456,6 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         // already-known installation and must retain its update/restore intent.
         preparedKeyByReminderIdRef.current.delete(reminder.id);
       }
-      const known = knownSyncedRemindersRef.current.get(reminder.id);
       if (!mustCreate || (known !== undefined && hasReconciliationIdentity(known)) || retired !== undefined || preparedKeyByReminderIdRef.current.has(reminder.id)) continue;
       const sequence = (reminder.remote.intentSequence ?? 0) + 1;
       const issuedAt = new Date().toISOString();
@@ -450,7 +475,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       };
       if (saveReminder(pending, reminder)) preparedKeyByReminderIdRef.current.set(reminder.id, pending.remote.idempotencyKey!);
     }
-  }, [accountId, installationId, reminders, saveReminder]);
+  }, [accountId, installationId, reminders, saveReminder, state.tasks]);
 
   useEffect(() => {
     if (!installationId || !accountId) return;

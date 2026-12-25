@@ -415,6 +415,149 @@ function assertMutationsBoundTo(accountId, captures, message) {
   );
 }
 
+test('archiving a linked task suspends its remote schedule and unarchiving resumes it without duplicate commands', async () => {
+  const captures = [];
+  const taskTitle = 'Archive a linked remote reminder';
+  const reminderTitle = 'Follow up after archive';
+  let taskId;
+  let schedule;
+  let version = 0;
+
+  const remoteReminder = (command, enabled, state, deleted = false) => ({
+    kind: 'success',
+    reminder: {
+      id: command.reminderId,
+      taskId,
+      kind: 'scheduled',
+      enabled,
+      deleted,
+      schedule,
+      remote: {
+        state,
+        scheduleId: 'archive-linked-schedule',
+        version,
+        occurrenceId: `archive-linked-schedule:${schedule.nextOccurrenceAt}`,
+        intentSequence: command.intentSequence,
+        issuedAt: new Date().toISOString(),
+      },
+    },
+  });
+
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+
+    const taskInput = page.getByRole('textbox', { name: 'Add task', exact: true });
+    await taskInput.fill(taskTitle);
+    await taskInput.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
+    const row = page.getByText(taskTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+    await row.waitFor();
+    await row.getByRole('button', { name: 'New reminder', exact: true }).click();
+
+    const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+    await editor.getByLabel('What would you like to remember?', { exact: true }).fill(reminderTitle);
+    await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+    await editor.getByLabel('Time', { exact: true }).fill('09:01');
+    await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+    await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+    await editor.getByRole('combobox', { name: 'Repeat', exact: true }).click();
+    await editor.getByRole('option', { name: 'Daily', exact: true }).click();
+    await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+
+    const linked = await page.waitForFunction(([expectedTask, expectedReminder]) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      const snapshot = raw && JSON.parse(raw);
+      const task = snapshot?.tasks?.find((candidate) => candidate.title === expectedTask);
+      const reminder = snapshot?.reminders?.find((candidate) => candidate.title === expectedReminder);
+      return task && reminder?.taskId === task.id && reminder.remote?.state === 'active' ? { task, reminder } : false;
+    }, [taskTitle, reminderTitle]);
+    const saved = await linked.jsonValue();
+    assert.equal(saved.reminder.enabled, true, 'an archive suspension preserves the linked reminder preference');
+
+    const archiveSuspension = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'task-delete' && response.status() === 200);
+    await row.getByRole('button', { name: 'Task options', exact: true }).click();
+    await page.getByText('Archive', { exact: true }).first().click();
+    await archiveSuspension;
+    await page.waitForFunction(([expectedTask, expectedReminder]) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      const snapshot = raw && JSON.parse(raw);
+      const task = snapshot?.tasks?.find((candidate) => candidate.title === expectedTask);
+      const reminder = snapshot?.reminders?.find((candidate) => candidate.title === expectedReminder);
+      return task?.status === 'archived' && reminder?.enabled === true && reminder.remote?.pendingOperation === undefined;
+    }, [taskTitle, reminderTitle]);
+
+    const archiveCommand = captures.findLast((entry) => entry.path === '/api/account/push/reminders/commands');
+    assert.equal(archiveCommand.body.operation, 'task-delete', 'archive suspends delivery without treating the task as completed');
+    assert.equal(archiveCommand.body.taskId, saved.task.id, 'archive lifecycle command remains bound to its linked task');
+    assert.equal(archiveCommand.body.schedule, undefined, 'archive suspension never uploads an unchanged schedule');
+    assert.equal(archiveCommand.body.title, undefined, 'archive suspension never uploads the reminder title');
+
+    await page.getByRole('button', { name: /^Archived 1$/ }).click();
+    const archivedRow = page.getByText(taskTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+    await archivedRow.getByRole('button', { name: 'Task options', exact: true }).click();
+    const resume = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'task-undo-delete' && response.status() === 200);
+    await page.getByText('Unarchive', { exact: true }).first().click();
+    await resume;
+    await page.waitForFunction(([expectedTask, expectedReminder]) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      const snapshot = raw && JSON.parse(raw);
+      const task = snapshot?.tasks?.find((candidate) => candidate.title === expectedTask);
+      const reminder = snapshot?.reminders?.find((candidate) => candidate.title === expectedReminder);
+      return task?.status === 'active' && reminder?.enabled === true && reminder.remote?.state === 'active';
+    }, [taskTitle, reminderTitle]);
+
+    const commandsBeforeReload = captures.filter((entry) => entry.path === '/api/account/push/reminders/commands').length;
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(([expectedTask, expectedReminder]) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const raw = localStorage.getItem(generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks');
+      const snapshot = raw && JSON.parse(raw);
+      return snapshot?.tasks?.some((candidate) => candidate.title === expectedTask && candidate.status === 'active')
+        && snapshot?.reminders?.some((candidate) => candidate.title === expectedReminder && candidate.remote?.state === 'active');
+    }, [taskTitle, reminderTitle]);
+    assert.equal(captures.filter((entry) => entry.path === '/api/account/push/reminders/commands').length, commandsBeforeReload, 'the acknowledged unarchive never replays a remote command after reload');
+    assert.equal(captures.filter((entry) => entry.path === '/api/account/push/reminders/commands').every((entry) => entry.body?.title === undefined), true, 'the remote archive lifecycle never exposes the reminder title');
+    assertMutationsBoundTo(account.id, captures, 'archive and unarchive linked reminder lifecycle');
+  }, {
+    captures,
+    initialState: 'active',
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    reminderCommandResponse(command) {
+      if (command.operation === 'create') {
+        assert.equal(typeof command.taskId, 'string', 'the initial linked Create carries its owning task identity');
+        taskId = command.taskId;
+        schedule = command.schedule;
+        version = 1;
+        return remoteReminder(command, true, 'active');
+      }
+      if (command.operation === 'task-delete') {
+        assert.equal(command.taskId, taskId, 'archive suspension remains linked to its original task');
+        assert.equal(command.expectedVersion, 1, 'archive suspension keeps the known remote version');
+        assert.equal(command.intentSequence, 2, 'archive suspension advances reminder ordering once');
+        assert.equal(command.schedule, undefined, 'archive suspension keeps the existing server schedule private');
+        version = 2;
+        return remoteReminder(command, false, 'cancelled', true);
+      }
+      assert.equal(command.operation, 'task-undo-delete', 'unarchive restores the temporary archive suspension instead of reopening a completed task');
+      assert.equal(command.taskId, taskId, 'unarchive preserves the original task association');
+      assert.equal(command.expectedVersion, 2, 'unarchive targets the archived schedule version');
+      assert.equal(command.intentSequence, 3, 'unarchive advances the archive cancellation fence');
+      assert.equal(command.schedule, undefined, 'unarchive restores the retained future recurring schedule without uploading it again');
+      version = 3;
+      return remoteReminder(command, true, 'active');
+    },
+  });
+});
+
 test('Web Push is user-only: a signed-out Settings page does not register or request permission', async () => {
   await withPage(async (page) => {
     const settings = await openNotificationSettings(page);
