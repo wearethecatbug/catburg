@@ -59,3 +59,116 @@ test("peer saves do not erase proven guest progress or resurrect a completed tra
   assert.deepEqual(afterRemoval.completedTransfers, [], "a writer that clears a completed receipt must not have it resurrected by a concurrent peer save");
   assert.deepEqual(afterRemoval.pending.map((entry) => entry.operationId), ["peer-save"], "removing the completed receipt does not discard the unrelated peer save");
 });
+
+test("a stale deferred delete survives a peer create ACK and becomes the one revision-safe delete", () => {
+  const create = operation("create-x", "x", task("x", "Draft"));
+  const base = state({ snapshot: snapshot([task("x", "Draft")]), pending: [create] });
+  const peerAcknowledged = state({
+    cursor: "c1", snapshot: snapshot([task("x", "Draft")]), revisions: { "task:x": 9 }, pending: [], settledOperationIds: ["create-x"],
+  });
+  const staleDelete = state({
+    snapshot: snapshot([task("x", "Draft")]), pending: [create],
+    deferredDeletes: [{ entity: "task", entityId: "x", creationOperationId: "create-x", occurredAt: AT }],
+  });
+
+  const merged = reconcileSyncDurableState(base, peerAcknowledged, staleDelete);
+  const deletes = merged.pending.filter((entry) => entry.entity === "task" && entry.entityId === "x" && entry.kind === "delete");
+  assert.equal(merged.snapshot.tasks.some((entry) => entry.id === "x"), false, "the stale tab's local deletion remains visible after the other tab's create ACK");
+  assert.equal(deletes.length, 1, "the deferred user deletion is materialized exactly once rather than lost or doubled");
+  assert.equal(deletes[0].baseRevision, 9, "the delete uses the peer ACK's authoritative revision");
+  assert.equal(merged.deferredDeletes?.length ?? 0, 0, "materializing the delete consumes the obsolete pre-ACK receipt");
+});
+
+test("a stale create ACK cannot undo a peer's already durable deferred deletion", () => {
+  const create = operation("create-x", "x", task("x", "Draft"));
+  const base = state({ snapshot: snapshot([task("x", "Draft")]), pending: [create] });
+  const deleteOperation = deleted("delete-x", "x", 9);
+  const peerDeleted = state({
+    cursor: "c1", snapshot: snapshot(), revisions: { "task:x": 9 }, pending: [deleteOperation],
+    deferredDeletes: [], settledOperationIds: ["create-x"],
+  });
+  const staleAcknowledgement = state({ cursor: "c1", snapshot: snapshot([task("x", "Draft")]), revisions: { "task:x": 9 }, pending: [], settledOperationIds: ["create-x"] });
+
+  const merged = reconcileSyncDurableState(base, peerDeleted, staleAcknowledgement);
+  const deletes = merged.pending.filter((entry) => entry.entity === "task" && entry.entityId === "x" && entry.kind === "delete");
+  assert.equal(merged.snapshot.tasks.some((entry) => entry.id === "x"), false, "a stale create ACK cannot resurrect a task that the peer already deleted");
+  assert.equal(deletes.length, 1, "the durable delete remains a single outbox entry after the stale ACK");
+  assert.equal(deletes[0].baseRevision, 9, "the retained delete keeps the acknowledged create revision");
+});
+
+test("an unrelated peer task does not discard a blocked local-only todo deletion", () => {
+  const blockedTodoDelete = { operationId: "blocked-todo-delete", entity: "todo", kind: "delete", entityId: "local-only", baseRevision: 4, occurredAt: AT };
+  const base = state({ snapshot: { ...snapshot(), todos: [{ id: "local-only", title: "Private", completed: false }] }, revisions: { "todo:local-only": 4 }, pending: [blockedTodoDelete], blockedOperationIds: [blockedTodoDelete.operationId] });
+  const locallyDeleted = state({ snapshot: snapshot(), revisions: { "todo:local-only": 4 }, pending: [blockedTodoDelete], blockedOperationIds: [blockedTodoDelete.operationId] });
+  const peerTask = operation("peer-save", "peer", task("peer", "Peer"));
+  const incomingPeer = state({ cursor: "peer-cursor", snapshot: snapshot([task("peer", "Peer")]), pending: [peerTask] });
+
+  const merged = reconcileSyncDurableState(base, locallyDeleted, incomingPeer);
+  assert.equal(merged.snapshot.todos.some((entry) => entry.id === "local-only"), false, "the blocked local-only todo stays deleted after unrelated reconciliation");
+  assert.equal(merged.pending.filter((entry) => entry.operationId === blockedTodoDelete.operationId).length, 1, "the protected deletion remains durable for explicit user resolution");
+  assert.equal(merged.blockedOperationIds?.includes(blockedTodoDelete.operationId), true, "the protected deletion remains marked ineligible for transport");
+  assert.equal(merged.pending.some((entry) => entry.operationId === peerTask.operationId), true, "the unrelated peer task is preserved independently");
+});
+
+test("a delayed guest finalizer cannot recreate progress after another tab completed cleanup", () => {
+  const batchOperation = operation("transfer-op", "guest-task", task("guest-task", "Guest"));
+  const transfer = { rootTransferId: "transfer-1", batches: [{ transferId: "transfer-1:0", operations: [batchOperation] }], nextBatch: 0, acknowledgements: [] };
+  const base = state({ guestTransfer: transfer });
+  const peerCompleted = state({ cursor: "c1", guestTransfer: undefined, completedTransferIds: ["transfer-1"], pending: [] });
+  const delayedFinalizer = state({ cursor: "c1", guestTransfer: { ...transfer, nextBatch: 1, acknowledgements: [{ operationId: "transfer-op", entity: "task", entityId: "guest-task", revision: 5 }] }, pending: [] });
+
+  const merged = reconcileSyncDurableState(base, peerCompleted, delayedFinalizer);
+  assert.equal(merged.guestTransfer, undefined, "a delayed finalizer cannot revive cleanup that its peer already completed");
+  assert.equal(merged.completedTransferIds?.filter((id) => id === "transfer-1").length, 1, "completion remains an idempotent one-time marker");
+});
+
+test("a blocked local-only original keeps an edited or absent peer projection without queuing it", () => {
+  const blockedOriginal = { operationId: "blocked-original", entity: "todo", kind: "upsert", entityId: "local-only", baseRevision: null, occurredAt: AT, payload: { id: "local-only", title: "Original", completed: false } };
+  const base = state({ snapshot: { ...snapshot(), todos: [blockedOriginal.payload] }, pending: [blockedOriginal], blockedOperationIds: [blockedOriginal.operationId] });
+  const current = state({ snapshot: { ...snapshot([task("peer", "Peer")]), todos: [blockedOriginal.payload] }, pending: [blockedOriginal], blockedOperationIds: [blockedOriginal.operationId] });
+
+  for (const [name, incomingTodos, expectedTitle] of [
+    ["edit", [{ id: "local-only", title: "Edited locally", completed: true }], "Edited locally"],
+    ["deletion", [], undefined],
+  ]) {
+    const incoming = state({ cursor: `peer-${name}`, snapshot: { ...snapshot([task("peer", "Peer")]), todos: incomingTodos }, pending: [blockedOriginal], blockedOperationIds: [blockedOriginal.operationId] });
+    const merged = reconcileSyncDurableState(base, current, incoming);
+    const protectedTodo = merged.snapshot.todos.find((entry) => entry.id === "local-only");
+    assert.equal(protectedTodo?.title, expectedTitle, `${name} of the blocked local-only value survives the peer baseline`);
+    assert.equal(merged.snapshot.tasks.some((entry) => entry.id === "peer"), true, `${name} retains the unrelated peer task`);
+    assert.deepEqual(merged.pending.map((entry) => entry.operationId), [blockedOriginal.operationId], `${name} never creates an automatic upload for the blocked original`);
+    assert.deepEqual(merged.blockedOperationIds, [blockedOriginal.operationId], `${name} retains the explicit transport block`);
+  }
+});
+
+test("completed cleanup rejects its delayed receipt but preserves a genuinely new acknowledgement", () => {
+  const root = "transfer-cleaned";
+  const oldReceipt = { rootTransferId: root, completedAt: AT };
+  const newReceipt = { rootTransferId: "transfer-new", completedAt: "2026-12-27T00:01:00.000Z" };
+  const base = state({ guestTransfer: { rootTransferId: root, batches: [], nextBatch: 0, acknowledgements: [] } });
+  const current = state({ guestTransfer: undefined, completedTransferIds: [root], completedTransfers: [] });
+  const delayed = state({ cursor: "c1", guestTransfer: undefined, completedTransferIds: [root], completedTransfers: [oldReceipt, newReceipt] });
+
+  const merged = reconcileSyncDurableState(base, current, delayed);
+  assert.equal(merged.guestTransfer, undefined, "cleanup remains final when its delayed writer arrives");
+  assert.deepEqual(merged.completedTransfers, [newReceipt], "the obsolete receipt is not revived while a distinct new acknowledgement is retained");
+});
+
+test("a reverse stale create ACK materializes deletion only for its unchanged original projection", () => {
+  const create = operation("create-x", "x", task("x", "Draft"));
+  const base = state({ snapshot: snapshot([task("x", "Draft")]), pending: [create] });
+  const locallyDeleted = state({ snapshot: snapshot(), pending: [create], deferredDeletes: [{ entity: "task", entityId: "x", creationOperationId: "create-x", occurredAt: AT }] });
+  const staleAcknowledgement = state({ cursor: "c1", snapshot: snapshot([task("x", "Draft")]), revisions: { "task:x": 9 }, pending: [], settledOperationIds: ["create-x"] });
+
+  const merged = reconcileSyncDurableState(base, locallyDeleted, staleAcknowledgement);
+  const deletes = merged.pending.filter((entry) => entry.entity === "task" && entry.entityId === "x" && entry.kind === "delete");
+  assert.equal(merged.snapshot.tasks.some((entry) => entry.id === "x"), false, "the current tab's pre-ACK deletion wins over the stale ACK projection");
+  assert.equal(deletes.length, 1, "the acknowledged original creates exactly one revision-safe delete");
+  assert.equal(deletes[0].baseRevision, 9, "the delete uses the acknowledged revision");
+
+  const newerProjection = state({ cursor: "c2", snapshot: snapshot([task("x", "Remote edit")]), revisions: { "task:x": 10 }, pending: [], settledOperationIds: ["create-x"] });
+  const retained = reconcileSyncDurableState(base, locallyDeleted, newerProjection);
+  assert.equal(retained.snapshot.tasks.find((entry) => entry.id === "x")?.title, "Remote edit", "a changed newer remote projection is never deleted automatically");
+  assert.equal(retained.pending.some((entry) => entry.entity === "task" && entry.entityId === "x" && entry.kind === "delete"), false, "the unresolved local deletion is not turned into an unsafe delete");
+  assert.equal(retained.deferredDeletes?.length, 1, "the local deletion intent remains available for explicit resolution");
+});

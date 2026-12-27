@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { SyncIdentityBridge, useGuestTransferConflictModel } from '@/features/sync/provider';
 import type { SyncIdentity } from '@/features/sync/client';
 import type { SyncChange, SyncOperation } from '@/domain/sync-contract/index.cjs';
-import { profileSyncLocalOnlyMessages, profileSyncMessages } from '@/features/language/translations';
+import { profileSyncLocalOnlyMessages, profileSyncMessages, profileSyncRecoveryMessages } from '@/features/language/translations';
 import styles from './ProfileSettings.module.css';
 
 type AccountIdentity = { id: string; name?: string; email: string } | null;
@@ -80,6 +80,7 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
 }) {
   const { t, i18n } = useTranslation();
   const copy = profileSyncMessages[i18n.resolvedLanguage?.startsWith('ru') ? 'ru' : 'en'];
+  const recoveryCopy = profileSyncRecoveryMessages[i18n.resolvedLanguage?.startsWith('ru') ? 'ru' : 'en'];
   const localOnlyCopy = profileSyncLocalOnlyMessages[i18n.resolvedLanguage?.startsWith('ru') ? 'ru' : 'en'];
   const model = useGuestTransferConflictModel(identity);
   const [wanted, setWanted] = useState<DialogKind>(null);
@@ -197,6 +198,14 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
       // The model retains the action state; the UI deliberately exposes no internal error text.
     }
   };
+  const endTransfer = async () => {
+    try {
+      await model.endTransfer();
+      close();
+    } catch {
+      // The model preserves the recovery state and the device records.
+    }
+  };
 
   const resolve = async (index: number, strategy: 'local' | 'server' | 'both') => {
     try {
@@ -234,7 +243,7 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
     {hasRetainedLocalOnly && <div className={styles.syncEntry}>
       <p className={`${styles.note} ${styles.alertNote}`} role="alert">{localOnlyCopy.notice}</p>
       <div className={styles.syncConflictList}>{model.retainedLocalOnly.map((operation) => <section key={operation.operationId} className={styles.syncConflict}>
-        <p>{changeSummary(operation, copy, i18n.resolvedLanguage ?? 'en')}</p>
+        <p className={styles.syncVersion}>{changeSummary(operation, copy, i18n.resolvedLanguage ?? 'en')}</p>
         <p className={styles.note}>{localOnlyCopy.reason}</p>
       </section>)}</div>
     </div>}
@@ -244,13 +253,14 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
       {model.error && !hasConflicts && <p className={`${styles.note} ${styles.alertNote}`} role="alert">{hasExpiredTasks ? copy.expiredFailed : copy.failed}</p>}
     </div>}
     {mounted && createPortal(<dialog ref={transferDialogRef} className={`timetag-account-dialog ${styles.syncDialog}`} aria-labelledby="timetag-sync-transfer-title" onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }} onCancel={(event) => { event.preventDefault(); event.stopPropagation(); close(); }} onClose={() => setShown((current) => current === 'transfer' ? null : current)}>
-      <h2 id="timetag-sync-transfer-title">{model.canResume ? copy.resumeTitle : copy.title}</h2>
-        <p>{description}</p>{!model.canResume && <div className={styles.syncTransferSummary}><p>{copy.guestCount.replace('{{count}}', String(model.guestRecordCount))}{model.guestTaskCount > 0 ? ` · ${copy.guestTasks.replace('{{count}}', String(model.guestTaskCount))}` : ''}</p><p>{copy.transferIncludes}</p></div>}
+      <h2 id="timetag-sync-transfer-title">{model.canEndGuestTransfer ? recoveryCopy.interruptedTitle : model.canResume ? copy.resumeTitle : copy.title}</h2>
+        <p>{model.canEndGuestTransfer ? recoveryCopy.interruptedDescription : description}</p>{!model.canResume && <div className={styles.syncTransferSummary}><p>{copy.guestCount.replace('{{count}}', String(model.guestRecordCount))}{model.guestTaskCount > 0 ? ` · ${copy.guestTasks.replace('{{count}}', String(model.guestTaskCount))}` : ''}</p><p>{copy.transferIncludes}</p></div>}
         {model.busy === 'transfer' && <p className={styles.note} role="status">{t('profile.working')}</p>}
       {model.status.kind === 'offline' && <p className={`${styles.note} ${styles.alertNote}`} role="status">{copy.offline}</p>}
         {model.error && <p className={`${styles.note} ${styles.alertNote}`} role="alert">{copy.failed}</p>}
       <div className={styles.actionRow}>
           <button type="button" className={`timetag-settings-inline-button ${styles.primaryAction}`} onClick={() => void move()} disabled={!hasTransfer || Boolean(model.busy)} aria-busy={model.busy === 'transfer'}>{model.busy === 'transfer' ? t('profile.working') : model.error ? copy.retry : model.canCleanup ? copy.recover : model.canResume ? copy.resume : copy.move}</button>
+          {model.canEndGuestTransfer && <button type="button" className={`timetag-settings-inline-button ${styles.secondaryAction}`} onClick={() => void endTransfer()} disabled={Boolean(model.busy)}>{recoveryCopy.endTransfer}</button>}
           <button type="button" className={`timetag-settings-inline-button ${styles.secondaryAction}`} onClick={() => close()}>{copy.later}</button>
       </div>
     </dialog>, portalHost ?? document.body)}

@@ -188,3 +188,56 @@ test("an explicit unrelated guest transfer is allowed, while a retained todo wit
     "same entity/id overlap is never silently imported as a new guest duplicate",
   );
 });
+
+test("a purged recordless task-delete conflict is discarded without inventing a receipt while an unrelated edit retries", async (t) => {
+  const requests = [];
+  const originalTask = task("purged-task");
+  const originalTodo = { id: "todo-unrelated", title: "Before", createdAt: AT, updatedAt: AT, completedAt: null };
+  const durable = new Map();
+  let rejectPurgedDeletion = false;
+  const transport = {
+    async sync(request) {
+      requests.push(structuredClone(request));
+      const obsoleteDelete = request.operations.find((operation) => operation.entity === "task" && operation.entityId === "purged-task" && operation.kind === "delete");
+      if (rejectPurgedDeletion && obsoleteDelete) {
+        return reply(request, {
+          acknowledgements: [],
+          conflicts: [],
+          rejected: [{ operationId: obsoleteDelete.operationId, code: "CONFLICT", retryable: false }],
+        });
+      }
+      return reply(request);
+    },
+  };
+  const { coordinator } = harness(transport, durable);
+  t.after(() => coordinator.dispose());
+
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => requests.some((request) => request.operations.length === 0) && coordinator.getDurableState()?.cursor === "cursor-1" && coordinator.getStatus().kind === "idle", "the retained account baseline must complete");
+  coordinator.observeLocalSnapshot(snapshot({ tasks: [originalTask], todos: [originalTodo] }), "local");
+  await eventually(() => coordinator.getDurableState()?.revisions["task:purged-task"] === 1 && coordinator.getDurableState()?.revisions["todo:todo-unrelated"] === 2 && coordinator.getDurableState()?.pending.length === 0, "the task deletion must start from an acknowledged positive base revision");
+  const requestCountBeforeDelete = requests.length;
+  rejectPurgedDeletion = true;
+  coordinator.observeLocalSnapshot(snapshot({ todos: [{ ...originalTodo, title: "Valid unrelated edit", updatedAt: "2026-12-27T01:00:00.000Z" }] }), "local");
+  await eventually(() => requests.slice(requestCountBeforeDelete).some((request) => request.operations.length > 0) && coordinator.getStatus().kind === "idle" && durable.get("account-a")?.pending?.length === 0, "the obsolete deletion must be dropped and the unrelated edit acknowledged");
+
+  const operationRequests = requests.slice(requestCountBeforeDelete).filter((request) => request.operations.length > 0);
+  const deletedAttempts = operationRequests.flatMap((request) => request.operations).filter((operation) => operation.entity === "task" && operation.entityId === "purged-task");
+  const unrelatedAttempts = operationRequests.flatMap((request) => request.operations).filter((operation) => operation.entity === "todo" && operation.entityId === "todo-unrelated");
+  const rejectedBatch = operationRequests.find((request) => request.operations.some((operation) => operation.operationId === deletedAttempts[0]?.operationId));
+  assert.deepEqual(rejectedBatch?.operations.map((operation) => [operation.entity, operation.kind, operation.entityId]), [["task", "delete", "purged-task"], ["todo", "upsert", "todo-unrelated"]], "the terminal recordless rejection rolls back one batch containing the positive-base delete and valid unrelated edit");
+  assert.equal(deletedAttempts.length, 1, "the obsolete deletion is never replayed after the terminal recordless rejection");
+  assert.equal(unrelatedAttempts.length, 2, "the rolled-back unrelated edit retries once and is then acknowledged");
+  assert.equal(new Set(unrelatedAttempts.map((operation) => operation.operationId)).size, 1, "the retry preserves its original immutable operation id");
+  const settled = durable.get("account-a");
+  assert.equal(settled.revisions["task:purged-task"], 1, "the rejection cannot synthesize a new task revision");
+  assert.equal(settled.snapshot.tasks.some((entry) => entry.id === "purged-task"), false, "the purged task remains locally deleted after the rejection");
+
+  coordinator.dispose();
+  const { coordinator: reloaded } = harness(transport, durable);
+  t.after(() => reloaded.dispose());
+  reloaded.observeIdentity({ uid: "account-a", generation: 2, verified: true });
+  await eventually(() => requests.filter((request) => request.operations.length === 0).length >= 2 && reloaded.getDurableState()?.generation === 2 && reloaded.getStatus().kind === "idle", "reload must restore the settled durable outbox");
+  assert.equal(reloaded.getDurableState()?.pending.length, 0, "reload must not restore an obsolete deletion or acknowledged unrelated edit");
+  assert.equal(reloaded.getDurableState()?.snapshot.tasks.some((entry) => entry.id === "purged-task"), false, "reload preserves the local deletion");
+});

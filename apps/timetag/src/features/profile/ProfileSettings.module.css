@@ -180,7 +180,7 @@
 }
 
 .syncEntry { display: grid; gap: .5rem; margin-top: .8rem; }
-.syncDurabilityWarning { position: fixed; z-index: 110; right: max(1rem, env(safe-area-inset-right)); bottom: max(1rem, env(safe-area-inset-bottom)); left: max(1rem, env(safe-area-inset-left)); display: grid; gap: .5rem; max-width: 34rem; margin-inline: auto; padding: .75rem; border: 1px solid var(--tt-line); border-radius: .75rem; color: var(--tt-text); background: var(--tt-surface); box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / .2); }
+.syncDurabilityWarning { position: fixed; z-index: 110; right: max(1rem, env(safe-area-inset-right)); bottom: max(1rem, env(safe-area-inset-bottom)); left: max(1rem, env(safe-area-inset-left)); display: grid; gap: .5rem; max-width: 34rem; margin-inline: auto; padding: .75rem; border: 1px solid #b9d8c0; border-radius: .75rem; color: #f5fff6; background: #17351f; box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / .45); }
 .syncDialog { width: min(34rem, calc(100vw - 2rem)); max-height: min(42rem, calc(100dvh - 2rem)); overflow: auto; border: 1px solid var(--tt-line); border-radius: 1rem; padding: 1.25rem; color: var(--tt-text); background: var(--tt-surface); }
 .syncDialog::backdrop { background: rgb(12 20 14 / .48); }
 .syncConflictList { display: grid; gap: .75rem; }

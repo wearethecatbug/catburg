@@ -47,6 +47,7 @@ function isValidSyncState(uid: string, value: unknown): value is SyncDurableStat
       if (transfer.cleanupDigests !== undefined && !validCleanupDigests(transfer.cleanupDigests)) return false;
     }
     if (value.completedTransferIds !== undefined && (!Array.isArray(value.completedTransferIds) || value.completedTransferIds.length > 20 || value.completedTransferIds.some((id) => typeof id !== 'string'))) return false;
+    if (value.abandonedTransferIds !== undefined && (!Array.isArray(value.abandonedTransferIds) || value.abandonedTransferIds.length > 20 || value.abandonedTransferIds.some((id) => typeof id !== 'string'))) return false;
     if (value.completedTransfers !== undefined) {
       if (!Array.isArray(value.completedTransfers) || value.completedTransfers.length > 20) return false;
       for (const receipt of value.completedTransfers) {

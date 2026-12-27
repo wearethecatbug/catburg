@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { createAccountSyncTransport, createSyncCoordinator, type SyncCoordinator, type SyncIdentity, type SyncStatus } from './client';
 import type { SyncOperation } from '@/domain/sync-contract/index.cjs';
 import { readSyncState, writeSyncState } from './storage';
+import { createPortableTaskSnapshot } from '@/store/task.persistence';
 import { isBuiltInWorkspaceId } from '@/domain/workspaces';
 import { profileSyncMessages, profileSyncStorageMessages } from '@/features/language/translations';
 import styles from '@/features/profile/ProfileSettings.module.css';
@@ -46,10 +47,24 @@ function getDeviceId(): string {
   return next;
 }
 
-function semanticSnapshot(snapshot: ReturnType<ReturnType<typeof useTasks>['syncSnapshot']>): string {
+function newTransferRoot(): string {
+  const root = globalThis.crypto?.randomUUID?.();
+  if (!root) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+  return root;
+}
+
+function portableSyncSnapshot(snapshot: SyncSnapshot) {
+  const portable = createPortableTaskSnapshot(snapshot.tasks, snapshot.reminders, snapshot.todos);
+  return {
+    ...portable,
+    workspaceEntries: snapshot.workspaceEntries.map((workspace) => ({ id: workspace.id, label: workspace.label })),
+  };
+}
+
+function semanticSnapshot(portable: ReturnType<typeof portableSyncSnapshot>): string {
   return JSON.stringify({
-    ...snapshot,
-    tasks: snapshot.tasks.map((source) => {
+    ...portable,
+    tasks: portable.tasks.map((source) => {
       const task = { ...source };
       for (const field of ['remainingSec', 'lastTimerUpdateAt', 'pausedTimerRemainderMs', 'updatedAt'] as const) Reflect.deleteProperty(task, field);
       return task;
@@ -72,6 +87,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const guestCaptureVersion = useRef(0);
   const lifecycle = useMemo(() => ({ generation: 0 }), []);
   const durabilityAttempt = useRef(0);
+  const visibleRefreshQueued = useRef(false);
   const [durabilityWarning, setDurabilityWarning] = useState<{ uid: string; attempt: number } | null>(null);
   const coordinatorRef = useRef<SyncCoordinator | null>(null);
   if (!coordinatorRef.current) coordinatorRef.current = createSyncCoordinator({
@@ -89,11 +105,14 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     },
     applyRemote: (snapshot) => {
       if (!mounted.current) return;
-      tasksRef.current.applySyncSnapshot(snapshot);
+      const uid = coordinatorRef.current?.getStatus().uid;
+      if (!uid) return;
+      tasksRef.current.applySyncSnapshot(snapshot, uid);
       // The resulting TaskProvider projection is the baseline, not a local
       // edit to echo straight back into the account outbox.
-      previous.current = JSON.stringify(tasksRef.current.syncSnapshot());
-      previousSemantic.current = semanticSnapshot(tasksRef.current.syncSnapshot());
+      const projection = portableSyncSnapshot(tasksRef.current.syncSnapshot());
+      previous.current = JSON.stringify(projection);
+      previousSemantic.current = semanticSnapshot(projection);
       remoteProjectionActive.current = true;
     },
     clearRemote: () => {
@@ -102,8 +121,9 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       setDurabilityWarning(null);
       if (!mounted.current) return;
       tasksRef.current.clearSyncProjection();
-      previous.current = JSON.stringify(tasksRef.current.syncSnapshot());
-      previousSemantic.current = semanticSnapshot(tasksRef.current.syncSnapshot());
+      const projection = portableSyncSnapshot(tasksRef.current.syncSnapshot());
+      previous.current = JSON.stringify(projection);
+      previousSemantic.current = semanticSnapshot(projection);
     },
   });
   const coordinator = coordinatorRef.current;
@@ -170,8 +190,9 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       return;
     }
     const snapshot = tasksRef.current.syncSnapshot();
-    const serialised = JSON.stringify(snapshot);
-    const semantic = semanticSnapshot(snapshot);
+    const portable = portableSyncSnapshot(snapshot);
+    const serialised = JSON.stringify(portable);
+    const semantic = semanticSnapshot(portable);
     if (serialised === previous.current) {
       timerRevision.current = currentTimerRevision;
       return;
@@ -186,6 +207,29 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     const retry = () => { void coordinator.retry(); };
     window.addEventListener('online', retry);
     return () => window.removeEventListener('online', retry);
+  }, [coordinator]);
+  useEffect(() => {
+    const refreshWhenHealthy = () => {
+      if (document.visibilityState !== 'visible' || visibleRefreshQueued.current) return;
+      const status = coordinator.getStatus();
+      // Do not turn a focus event into a retry for a paused, conflicting, or
+      // replaced session.  `idle` with an active remote projection is the
+      // established-account baseline; retry() then performs a pull-only
+      // recheck when there is no local outbox work.
+      if (!remoteProjectionActive.current || status.kind !== 'idle' || !status.uid) return;
+      visibleRefreshQueued.current = true;
+      queueMicrotask(() => {
+        visibleRefreshQueued.current = false;
+        const current = coordinator.getStatus();
+        if (document.visibilityState === 'visible' && remoteProjectionActive.current && current.kind === 'idle' && current.uid) void coordinator.retry();
+      });
+    };
+    window.addEventListener('focus', refreshWhenHealthy);
+    document.addEventListener('visibilitychange', refreshWhenHealthy);
+    return () => {
+      window.removeEventListener('focus', refreshWhenHealthy);
+      document.removeEventListener('visibilitychange', refreshWhenHealthy);
+    };
   }, [coordinator]);
   useEffect(() => {
     if (!durabilityWarning) return;
@@ -263,7 +307,7 @@ export function useSyncStatus(): SyncStatus {
 }
 
 type ConflictStrategy = 'local' | 'server' | 'both';
-type SyncActionState = { key: string; busy: 'transfer' | 'conflict' | 'expired' | null; error?: string };
+type SyncActionState = { key: string; busy: 'transfer' | 'conflict' | 'expired' | null; error?: string; interruptedGuestTransfer?: boolean };
 
 /**
  * A nonvisual, account-bound model for a later Profile-owned transfer and
@@ -277,6 +321,7 @@ export function useGuestTransferConflictModel(identity: SyncIdentity) {
   const status = useSyncStatus();
   useSyncExternalStore(guestCapture?.subscribe ?? (() => () => {}), guestCapture?.getVersion ?? (() => 0), () => 0);
   const [action, setAction] = useState<SyncActionState>({ key: '', busy: null });
+  const [freshConsent, setFreshConsent] = useState<{ key: string; transferId: string } | null>(null);
   const capture = guestCapture?.current() ?? null;
   const target = useMemo(() => identity.verified && status.uid === identity.uid && status.generation === identity.generation
     ? { uid: identity.uid, generation: identity.generation, verified: true as const }
@@ -285,12 +330,13 @@ export function useGuestTransferConflictModel(identity: SyncIdentity) {
   const key = target ? `${target.uid}:${target.generation}` : '';
   const durable = target ? coordinator.getDurableState() : null;
   const consentId = captureForTarget?.consentId ?? null;
+  const consentKey = target && consentId ? `${target.uid}:${target.generation}:${consentId}` : '';
   const guestRecordCount = captureForTarget ? transferableGuestRecordCount(captureForTarget.snapshot) : 0;
   const scopedDurable = target && capture && durable && durable.uid === target.uid && durable.generation === target.generation ? durable : null;
   const accountScoped = Boolean(scopedDurable);
   const resumableTransfer = scopedDurable?.guestTransfer;
   const recoverableReceipt = !resumableTransfer ? [...(scopedDurable?.completedTransfers ?? [])].reverse().find((receipt) => receipt.cleanupDigests?.length) ?? null : null;
-  const transferId = resumableTransfer?.rootTransferId ?? recoverableReceipt?.rootTransferId ?? consentId;
+  const transferId = resumableTransfer?.rootTransferId ?? recoverableReceipt?.rootTransferId ?? (freshConsent?.key === consentKey ? freshConsent.transferId : consentId);
   const transferAcknowledged = Boolean(transferId && scopedDurable?.completedTransferIds?.includes(transferId));
   const blockedOperationIds = new Set(scopedDurable?.blockedOperationIds ?? []);
   const blockedPending = (scopedDurable?.pending ?? []).filter((operation) => blockedOperationIds.has(operation.operationId));
@@ -305,7 +351,7 @@ export function useGuestTransferConflictModel(identity: SyncIdentity) {
     const payload = values.find((value) => value.id === operation.entityId);
     return payload ? [{ ...operation, payload } as SyncOperation] : [];
   });
-  const canCleanup = Boolean(accountScoped && recoverableReceipt && transferAcknowledged && guestActionsClear);
+  const canCleanup = Boolean(accountScoped && recoverableReceipt && guestActionsClear);
   const canResume = Boolean(resumableTransfer && transferId === resumableTransfer.rootTransferId &&
     resumableTransfer.nextBatch <= resumableTransfer.batches.length && !scopedDurable?.completedTransferIds?.includes(transferId) && guestActionsClear &&
     (status.kind === 'idle' || status.kind === 'paused' || status.kind === 'offline' || blockedOnlyNonTaskConflict) && (action.key !== key || !action.busy));
@@ -364,15 +410,17 @@ export function useGuestTransferConflictModel(identity: SyncIdentity) {
     }
     setAction({ key, busy: 'transfer' });
     try {
-      if (canResume) await coordinator.resumeGuestTransfer(captureForTarget.snapshot, { uid: target.uid, generation: target.generation, transferId });
-      else if (!canCleanup) await coordinator.transferGuestSnapshot(captureForTarget.snapshot, { uid: target.uid, generation: target.generation, transferId });
-      const completion = await coordinator.getGuestTransferCompletionForCurrent(captureForTarget.snapshot, { uid: target.uid, generation: target.generation, transferId });
+      const actualTransferId = !canResume && !canCleanup && scopedDurable?.abandonedTransferIds?.includes(transferId) ? newTransferRoot() : transferId;
+      if (!canResume && !canCleanup && actualTransferId !== transferId) setFreshConsent({ key: consentKey, transferId: actualTransferId });
+      if (canResume) await coordinator.resumeGuestTransfer(captureForTarget.snapshot, { uid: target.uid, generation: target.generation, transferId: actualTransferId });
+      else if (!canCleanup) await coordinator.transferGuestSnapshot(captureForTarget.snapshot, { uid: target.uid, generation: target.generation, transferId: actualTransferId });
+      const completion = await coordinator.getGuestTransferCompletionForCurrent(captureForTarget.snapshot, { uid: target.uid, generation: target.generation, transferId: actualTransferId });
       if (!completion) throw Object.assign(new Error('CLEANUP_PENDING'), { code: 'UNAVAILABLE' });
       const residual = await tasks.commitGuestCleanup(completion.acknowledgements, () => {
         const latest = coordinator.getStatus();
         return latest.uid === target.uid && latest.generation === target.generation && latest.kind !== 'bootstrapping';
       });
-      await coordinator.acknowledgeGuestCleanup({ uid: target.uid, generation: target.generation, transferId });
+      await coordinator.acknowledgeGuestCleanup({ uid: target.uid, generation: target.generation, transferId: actualTransferId });
       // Only the v2 snapshot committed by TaskProvider becomes the next guest
       // capture. Account data is never used to derive cleanup or retry input.
       guestCapture?.replaceSnapshot(target, residual);
@@ -383,11 +431,24 @@ export function useGuestTransferConflictModel(identity: SyncIdentity) {
       const conflictIsVisible = code === 'CONFLICT' && currentDurable?.uid === target.uid &&
         currentDurable.generation === target.generation && currentDurable.conflicts.length > 0;
       setAction((current) => current.key === key
-        ? conflictIsVisible ? { key, busy: null } : { key, busy: null, error: error instanceof Error ? error.message : 'TRANSFER_FAILED' }
+        ? conflictIsVisible ? { key, busy: null } : { key, busy: null, error: error instanceof Error ? error.message : 'TRANSFER_FAILED', interruptedGuestTransfer: code === 'RESYNC_REQUIRED' && canResume }
         : current);
       throw error;
     }
-  }, [canCleanup, canResume, canTransfer, captureForTarget, coordinator, durable, guestCapture, key, target, tasks, transferId]);
+  }, [canCleanup, canResume, canTransfer, captureForTarget, consentKey, coordinator, durable, guestCapture, key, scopedDurable?.abandonedTransferIds, target, tasks, transferId]);
+  const endTransfer = useCallback(async (): Promise<void> => {
+    if (!target || !transferId || !canResume || action.key !== key || !action.interruptedGuestTransfer) {
+      throw Object.assign(new Error('TRANSFER_NOT_READY'), { code: 'RESYNC_REQUIRED' });
+    }
+    setAction({ key, busy: 'transfer', interruptedGuestTransfer: true });
+    try {
+      await coordinator.endGuestTransfer({ uid: target.uid, generation: target.generation, transferId });
+      setAction((current) => current.key === key ? { key, busy: null } : current);
+    } catch (error) {
+      setAction((current) => current.key === key ? { key, busy: null, error: error instanceof Error ? error.message : 'TRANSFER_FAILED', interruptedGuestTransfer: true } : current);
+      throw error;
+    }
+  }, [action.interruptedGuestTransfer, action.key, canResume, coordinator, key, target, transferId]);
   return {
     target: target ? { uid: target.uid, generation: target.generation } : null,
     guestTaskCount: target && captureForTarget ? captureForTarget.snapshot.tasks.length : 0,
@@ -395,7 +456,9 @@ export function useGuestTransferConflictModel(identity: SyncIdentity) {
     canTransfer,
     canResume,
     canCleanup,
+    canEndGuestTransfer: Boolean(action.key === key && action.interruptedGuestTransfer && canResume),
     transfer,
+    endTransfer,
     conflicts,
     expiredTasks,
     retainedLocalOnly,

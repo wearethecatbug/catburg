@@ -311,7 +311,8 @@ function focusQuietUntil(reminders: ReturnType<typeof useTasks>['state']['tasks'
  * failure: pending local reminders remain eligible for local delivery.
  */
 export function useRemoteReminderSync(installationId: string | null, accountId: string | null, focusMode: boolean): RemoteReminderSyncState {
-  const { state, reminders, pendingReminderOperations, applyReminderResult, saveReminder, persistence, isGuestReminderRetained } = useTasks();
+  const { state, reminders, pendingReminderOperations, applyReminderResult, saveReminder, persistence, isGuestReminderRetained, guestReminderRetentionVersion, remoteProjectionAccountId } = useTasks();
+  const hasCurrentRemoteProjection = accountId !== null && remoteProjectionAccountId === accountId;
   const [confirmedIds, setConfirmedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [inFlightReminders, setInFlightReminders] = useState<ReadonlyMap<string, InFlightReminder>>(() => new Map());
   const mountedRef = useRef(true);
@@ -380,7 +381,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
   // the restored schedule is still current. This neither subscribes nor asks
   // for permission: it only reconciles an existing opted-in installation.
   useEffect(() => {
-    if (!installationId || !accountId || persistence.kind !== 'ready') return;
+    if (!installationId || !accountId || !hasCurrentRemoteProjection || persistence.kind !== 'ready') return;
     for (const reminder of reminders) {
       // Only portable data has this stripped identity. Do not reinterpret a
       // normal acknowledged cancellation as a fresh cancellation on each
@@ -394,6 +395,12 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       const task = reminder.taskId === undefined ? undefined : state.tasks.find((candidate) => candidate.id === reminder.taskId);
       const manuallyOff = !reminder.enabled || reminder.deleted === true;
       const taskIneligible = reminder.taskId !== undefined && task?.status !== 'active';
+      // A portable reload drops the command result from the reminder itself,
+      // but this installation's ledger still records its acknowledged inactive
+      // schedule. Do not turn that acknowledgement into a new cancellation on
+      // every reload. A later explicit re-enable remains below as an active
+      // record with `known.active === false` and is therefore reconciled.
+      if (known.confirmed && !known.active && (manuallyOff || taskIneligible)) continue;
       if (retired && (manuallyOff || taskIneligible)) continue;
       const sameOwner = known.taskId === reminder.taskId;
       const operation: RemoteOperation | null = manuallyOff
@@ -434,13 +441,13 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       };
       if (saveReminder(pending, reminder)) preparedKeyByReminderIdRef.current.set(reminder.id, pending.remote.idempotencyKey!);
     }
-  }, [accountId, installationId, persistence.kind, reminders, saveReminder, state.tasks]);
+  }, [accountId, hasCurrentRemoteProjection, installationId, persistence.kind, reminders, saveReminder, state.tasks]);
 
   // A backend schedule belongs to exactly one installation. Unsynced active
   // records (or edits restored on a new installation) start with Create even
   // when their snapshot still contains another device's scheduleId/version.
   useEffect(() => {
-    if (!installationId || !accountId) return;
+    if (!installationId || !accountId || !hasCurrentRemoteProjection) return;
     for (const reminder of reminders) {
       if (reminder.kind !== 'scheduled' || !reminder.enabled || CANCELLING_OPERATIONS.has(reminder.remote.pendingOperation ?? '')) continue;
       const task = reminder.taskId === undefined ? undefined : state.tasks.find((candidate) => candidate.id === reminder.taskId);
@@ -497,10 +504,10 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       };
       if (saveReminder(pending, reminder)) preparedKeyByReminderIdRef.current.set(reminder.id, pending.remote.idempotencyKey!);
     }
-  }, [accountId, installationId, reminders, saveReminder, state.tasks]);
+  }, [accountId, hasCurrentRemoteProjection, installationId, reminders, saveReminder, state.tasks]);
 
   useEffect(() => {
-    if (!installationId || !accountId) return;
+    if (!installationId || !accountId || !hasCurrentRemoteProjection) return;
     for (const reminder of pendingReminderOperations) {
       if (reminder.kind !== 'scheduled') continue;
       const key = reminder.remote.idempotencyKey;
@@ -622,7 +629,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         }
       });
     }
-  }, [accountId, applyReminderResult, currentConnection, installationId, pendingReminderOperations, retryRevision, saveReminder]);
+  }, [accountId, applyReminderResult, currentConnection, hasCurrentRemoteProjection, installationId, pendingReminderOperations, retryRevision, saveReminder]);
 
   useEffect(() => {
     const retryWhenOnline = () => {
@@ -639,7 +646,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
   // acknowledged after the planner snapshot is cleared. Wait until the
   // planner has hydrated a stable snapshot.
   useEffect(() => {
-    if (!installationId || !accountId || persistence.kind !== 'ready') return;
+    if (!installationId || !accountId || !hasCurrentRemoteProjection || persistence.kind !== 'ready') return;
     const currentIds = new Set(reminders.filter((reminder): reminder is ScheduledReminderRecord => reminder.kind === 'scheduled').map((reminder) => reminder.id));
     const persistRetirementLedger = (retryKey: string): boolean => {
       if (writeSyncedReminders(installationId, accountId, knownSyncedRemindersRef.current, retiredSyncedRemindersRef.current)) {
@@ -802,7 +809,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         if (currentConnection(installationId, accountId)) retiringReminderIdsRef.current.delete(reminderId);
       });
     }
-  }, [accountId, currentConnection, installationId, isGuestReminderRetained, persistence.kind, reminders, retryRevision]);
+  }, [accountId, currentConnection, guestReminderRetentionVersion, hasCurrentRemoteProjection, installationId, isGuestReminderRetained, persistence.kind, reminders, retryRevision]);
 
   const quietUntil = useMemo(() => focusQuietUntil(state.tasks, focusMode), [focusMode, state.tasks]);
   useEffect(() => {
