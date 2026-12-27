@@ -311,7 +311,7 @@ function focusQuietUntil(reminders: ReturnType<typeof useTasks>['state']['tasks'
  * failure: pending local reminders remain eligible for local delivery.
  */
 export function useRemoteReminderSync(installationId: string | null, accountId: string | null, focusMode: boolean): RemoteReminderSyncState {
-  const { state, reminders, pendingReminderOperations, applyReminderResult, saveReminder, persistence } = useTasks();
+  const { state, reminders, pendingReminderOperations, applyReminderResult, saveReminder, persistence, isGuestReminderRetained } = useTasks();
   const [confirmedIds, setConfirmedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [inFlightReminders, setInFlightReminders] = useState<ReadonlyMap<string, InFlightReminder>>(() => new Map());
   const mountedRef = useRef(true);
@@ -662,6 +662,11 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
     }
     for (const [reminderId, candidate] of candidates) {
       if (currentIds.has(reminderId) || retiringReminderIdsRef.current.has(reminderId)) continue;
+      // An empty account projection may temporarily hide a guest reminder
+      // without a user cancellation, deletion, or task lifecycle transition.
+      // Its existing device schedule must remain intact until an explicit
+      // move/retirement intent makes this absence authoritative.
+      if (isGuestReminderRetained(reminderId)) continue;
       const resumingRetirement = isRetiredReminder(candidate) && candidate.pendingRetirement === true;
       let known: SyncedReminder | RetiredReminder = candidate;
       if (!resumingRetirement) {
@@ -797,7 +802,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         if (currentConnection(installationId, accountId)) retiringReminderIdsRef.current.delete(reminderId);
       });
     }
-  }, [accountId, currentConnection, installationId, persistence.kind, reminders, retryRevision]);
+  }, [accountId, currentConnection, installationId, isGuestReminderRetained, persistence.kind, reminders, retryRevision]);
 
   const quietUntil = useMemo(() => focusQuietUntil(state.tasks, focusMode), [focusMode, state.tasks]);
   useEffect(() => {

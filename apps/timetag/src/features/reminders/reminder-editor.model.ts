@@ -250,7 +250,14 @@ export function reminderStatusText(
             : localSavedStatus
           : localSavedStatus;
   }
-  if (record.remote.state === 'active') return copy.statusConfirmed;
+  // Account sync may project an accepted remote state before this browser has
+  // the exact schedule revision accepted for its own push installation. Keep
+  // that local state truthful rather than claiming a delivery confirmation.
+  if (record.remote.state === 'active') {
+    return record.remote.scheduleId !== undefined && record.remote.version !== undefined
+      ? copy.statusConfirmed
+      : localDeliveryAvailable === false ? copy.statusSavedLocallyExhausted : copy.statusSavedLocally;
+  }
   if (record.remote.state === 'cancelled') return copy.statusCancelled;
   if (record.remote.state === 'failed') return copy.statusFailed;
   return copy.alreadyDelivered;

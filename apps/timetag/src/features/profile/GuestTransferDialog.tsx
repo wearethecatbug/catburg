@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { SyncIdentityBridge, useGuestTransferConflictModel } from '@/features/sync/provider';
 import type { SyncIdentity } from '@/features/sync/client';
 import type { SyncChange, SyncOperation } from '@/domain/sync-contract/index.cjs';
-import { profileSyncMessages } from '@/features/language/translations';
+import { profileSyncLocalOnlyMessages, profileSyncMessages } from '@/features/language/translations';
 import styles from './ProfileSettings.module.css';
 
 type AccountIdentity = { id: string; name?: string; email: string } | null;
@@ -80,6 +80,7 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
 }) {
   const { t, i18n } = useTranslation();
   const copy = profileSyncMessages[i18n.resolvedLanguage?.startsWith('ru') ? 'ru' : 'en'];
+  const localOnlyCopy = profileSyncLocalOnlyMessages[i18n.resolvedLanguage?.startsWith('ru') ? 'ru' : 'en'];
   const model = useGuestTransferConflictModel(identity);
   const [wanted, setWanted] = useState<DialogKind>(null);
   const [shown, setShown] = useState<DialogKind>(null);
@@ -95,6 +96,7 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
   const transferDialogAvailable = hasTransfer || (shown === 'transfer' && model.busy === 'transfer');
   const hasConflicts = model.conflicts.length > 0;
   const hasExpiredTasks = model.expiredTasks.length > 0;
+  const hasRetainedLocalOnly = model.retainedLocalOnly.length > 0;
   const visibleExpiredTasks = model.expiredTasks.filter((expired) => !deferredExpiredIds.has(expired.local.operationId));
   const hasVisibleExpiredTasks = visibleExpiredTasks.length > 0;
   const conflictKey = model.conflicts.map((conflict) => conflict.local.operationId).join(':');
@@ -229,6 +231,13 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
 
   const description = useMemo(() => model.canResume ? copy.resumeDescription : copy.description.replace('{{account}}', accountLabel), [accountLabel, copy.description, copy.resumeDescription, model.canResume]);
   return <>
+    {hasRetainedLocalOnly && <div className={styles.syncEntry}>
+      <p className={`${styles.note} ${styles.alertNote}`} role="alert">{localOnlyCopy.notice}</p>
+      <div className={styles.syncConflictList}>{model.retainedLocalOnly.map((operation) => <section key={operation.operationId} className={styles.syncConflict}>
+        <p>{changeSummary(operation, copy, i18n.resolvedLanguage ?? 'en')}</p>
+        <p className={styles.note}>{localOnlyCopy.reason}</p>
+      </section>)}</div>
+    </div>}
     {(hasTransfer || hasConflicts || hasExpiredTasks || model.error) && <div className={styles.syncEntry}>
       <p className={styles.note}>{hasConflicts ? copy.conflict : hasExpiredTasks ? copy.expiredNotice : copy.ready}</p>
       <button ref={entryRef} type="button" className={`timetag-settings-inline-button ${styles.secondaryAction}`} onClick={() => { if (hasExpiredTasks && !hasConflicts) setDeferredExpiredIds(new Set()); setWanted(hasConflicts ? 'conflicts' : hasExpiredTasks ? 'expired' : 'transfer'); }} disabled={Boolean(model.busy)}>{triggerLabel}</button>

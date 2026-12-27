@@ -270,7 +270,7 @@ test('editor draft rejects an empty title but trims a valid standalone title wit
   assert.equal(valid.reminder.taskId, undefined, 'adding reminder text alone never creates a task link');
 });
 
-test('editor cancels through a new pending intent and distinguishes user-visible remote states', () => {
+test('editor cancels through a new pending intent and only exposes confirmation for a complete remote identity', () => {
   const created = buildReminderDraft({
     id: 'reminder-a', title: 'Daily check-in', taskId: 'task-a', cadence: 'daily', localDate: '2026-12-08', localTime: '12:15', timeZone: 'UTC', nowIso: NOW, idempotencyKey: 'create-a',
   });
@@ -284,7 +284,19 @@ test('editor cancels through a new pending intent and distinguishes user-visible
   assert.equal(cancelling.remote.pendingOperation, 'cancel');
   assert.equal(cancelling.remote.intentSequence, 5, 'cancellation must supersede the prior intent');
   assert.equal(reminderStatusText(cancelling), 'Cancellation pending');
-  assert.equal(reminderStatusText({ ...cancelling, remote: { state: 'active' } }), 'Confirmed');
+  const english = reminderText('en').reminder;
+  const russian = reminderText('ru').reminder;
+  const projectedActive = { ...cancelling, remote: { state: 'active' } };
+  const missingVersion = { ...cancelling, remote: { state: 'active', scheduleId: 'server-a' } };
+  const missingScheduleId = { ...cancelling, remote: { state: 'active', version: 2 } };
+  const confirmed = { ...cancelling, remote: { state: 'active', scheduleId: 'server-a', version: 2 } };
+
+  assert.equal(reminderStatusText(projectedActive, english), english.statusSavedLocally, 'an active planner projection alone is only saved on this device');
+  assert.equal(reminderStatusText(projectedActive, russian), russian.statusSavedLocally, 'the localized projection status remains saved-only');
+  assert.equal(reminderStatusText(missingVersion, english), english.statusSavedLocally, 'a schedule identity without its version is not confirmed');
+  assert.equal(reminderStatusText(missingScheduleId, russian), russian.statusSavedLocally, 'a version without its schedule identity is not confirmed');
+  assert.equal(reminderStatusText(confirmed, english), english.statusConfirmed, 'both accepted identity fields confirm the English status');
+  assert.equal(reminderStatusText(confirmed, russian), russian.statusConfirmed, 'both accepted identity fields confirm the Russian status');
   assert.equal(reminderStatusText({ ...cancelling, remote: { state: 'cancelled' } }), 'Cancelled');
   assert.equal(reminderStatusText({ ...cancelling, remote: { state: 'failed' } }), 'Failed');
   assert.equal(reminderStatusText({ ...cancelling, remote: { state: 'already-delivered' } }), 'Reminder already delivered');

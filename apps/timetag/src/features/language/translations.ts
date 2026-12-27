@@ -30,6 +30,22 @@ export const languageLabels: Record<TimeTagLanguage, string> = {
   ru: 'Русский',
 };
 
+export const profileSyncStorageMessages = {
+  en: 'Changes could not be saved. Keep this tab open and try again.',
+  ru: 'Не удалось сохранить изменения. Не закрывайте вкладку и повторите попытку.',
+} as const;
+
+export const profileSyncLocalOnlyMessages = {
+  en: {
+    notice: 'Some account records remain only on this device.',
+    reason: 'The account no longer has the version needed to save this record. It is kept locally and will not be sent again automatically.',
+  },
+  ru: {
+    notice: 'Некоторые записи аккаунта остались только на этом устройстве.',
+    reason: 'В аккаунте больше нет версии, необходимой для сохранения этой записи. Она остаётся локально и не будет автоматически отправлена снова.',
+  },
+} as const;
+
 export const resources = {
   en: {
     translation: {

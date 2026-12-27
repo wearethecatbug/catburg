@@ -1441,6 +1441,8 @@ interface TaskContextValue {
   mutateWorkspaceEntries: (mutation: WorkspaceRegistryMutation) => Promise<WorkspaceRegistryMutationResult>;
   syncSnapshot: () => SyncSnapshot;
   applySyncSnapshot: (snapshot: SyncSnapshot) => void;
+  /** Whether an active account projection has retained this guest reminder. */
+  isGuestReminderRetained: (id: string) => boolean;
   commitGuestCleanup: (acknowledgements: readonly GuestTransferAck[], isCurrent: () => boolean) => Promise<SyncSnapshot>;
   clearSyncProjection: () => void;
 }
@@ -1879,6 +1881,9 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     guestProjectionRef.current = residual;
     return residual;
   }, [commitPersistedGuestCleanup]);
+  const isGuestReminderRetained = useCallback((id: string): boolean =>
+    syncProjectionRef.current && Boolean(guestProjectionRef.current?.reminders.some((reminder) => reminder.id === id && !('deleted' in reminder && reminder.deleted === true))),
+  []);
   const setFilter = useCallback((f: Partial<FilterState>) => {
     return dispatchQueryAction({ type: 'SET_FILTER', payload: f });
   }, [dispatchQueryAction]);
@@ -2026,6 +2031,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     workspaceEntries: state.workspaceEntries,
     mutateWorkspaceEntries,
     syncSnapshot: () => ({ ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos), workspaceEntries: stateRef.current.workspaceEntries }),
+    isGuestReminderRetained,
     applySyncSnapshot: (snapshot) => {
       if (!syncProjectionRef.current) guestProjectionRef.current = { ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos), workspaceEntries: stateRef.current.workspaceEntries };
       syncProjectionRef.current = true;

@@ -1,9 +1,13 @@
 'use client';
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { createAccountSyncTransport, createSyncCoordinator, type SyncCoordinator, type SyncIdentity, type SyncStatus } from './client';
+import type { SyncOperation } from '@/domain/sync-contract/index.cjs';
 import { readSyncState, writeSyncState } from './storage';
 import { isBuiltInWorkspaceId } from '@/domain/workspaces';
+import { profileSyncMessages, profileSyncStorageMessages } from '@/features/language/translations';
+import styles from '@/features/profile/ProfileSettings.module.css';
 import { useTasks } from '@/store/task.store';
 
 const Context = createContext<SyncCoordinator | null>(null);
@@ -54,6 +58,7 @@ function semanticSnapshot(snapshot: ReturnType<ReturnType<typeof useTasks>['sync
 }
 
 export function SyncProvider({ children }: { children: ReactNode }) {
+  const { i18n } = useTranslation();
   const tasks = useTasks();
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
@@ -66,9 +71,22 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const guestCaptureListeners = useRef(new Set<() => void>());
   const guestCaptureVersion = useRef(0);
   const lifecycle = useMemo(() => ({ generation: 0 }), []);
+  const durabilityAttempt = useRef(0);
+  const [durabilityWarning, setDurabilityWarning] = useState<{ uid: string; attempt: number } | null>(null);
   const coordinatorRef = useRef<SyncCoordinator | null>(null);
   if (!coordinatorRef.current) coordinatorRef.current = createSyncCoordinator({
-    transport: createAccountSyncTransport(), deviceId: getDeviceId, load: readSyncState, save: writeSyncState,
+    transport: createAccountSyncTransport(), deviceId: getDeviceId, load: readSyncState,
+    save: async (uid, state, base) => {
+      const attempt = ++durabilityAttempt.current;
+      try {
+        const committed = await writeSyncState(uid, state, base);
+        if (attempt === durabilityAttempt.current) setDurabilityWarning(null);
+        return committed;
+      } catch (error) {
+        if (attempt === durabilityAttempt.current) setDurabilityWarning({ uid, attempt });
+        throw error;
+      }
+    },
     applyRemote: (snapshot) => {
       if (!mounted.current) return;
       tasksRef.current.applySyncSnapshot(snapshot);
@@ -80,6 +98,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     },
     clearRemote: () => {
       remoteProjectionActive.current = false;
+      durabilityAttempt.current += 1;
+      setDurabilityWarning(null);
       if (!mounted.current) return;
       tasksRef.current.clearSyncProjection();
       previous.current = JSON.stringify(tasksRef.current.syncSnapshot());
@@ -167,7 +187,29 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     window.addEventListener('online', retry);
     return () => window.removeEventListener('online', retry);
   }, [coordinator]);
-  return <Context.Provider value={coordinator}><GuestCaptureContext.Provider value={guestCapture}>{children}</GuestCaptureContext.Provider></Context.Provider>;
+  useEffect(() => {
+    if (!durabilityWarning) return;
+    const retry = () => { void coordinator.retry(); };
+    const retryWhenVisible = () => { if (document.visibilityState === 'visible') retry(); };
+    window.addEventListener('focus', retry);
+    document.addEventListener('visibilitychange', retryWhenVisible);
+    return () => {
+      window.removeEventListener('focus', retry);
+      document.removeEventListener('visibilitychange', retryWhenVisible);
+    };
+  }, [coordinator, durabilityWarning]);
+  useEffect(() => {
+    if (!durabilityWarning) return;
+    const preventUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', preventUnload);
+    return () => window.removeEventListener('beforeunload', preventUnload);
+  }, [durabilityWarning]);
+  const language = i18n.resolvedLanguage?.startsWith('ru') ? 'ru' : 'en';
+  const copy = profileSyncMessages[language];
+  return <Context.Provider value={coordinator}><GuestCaptureContext.Provider value={guestCapture}>{children}{durabilityWarning && <div className={styles.syncDurabilityWarning} role="alert"><p className={`${styles.note} ${styles.alertNote}`}>{profileSyncStorageMessages[language]}</p><button type="button" className="timetag-settings-inline-button" onClick={() => void coordinator.retry()}>{copy.retry}</button></div>}</GuestCaptureContext.Provider></Context.Provider>;
 }
 
 export function useSyncCoordinator(): SyncCoordinator {
@@ -250,12 +292,25 @@ export function useGuestTransferConflictModel(identity: SyncIdentity) {
   const recoverableReceipt = !resumableTransfer ? [...(scopedDurable?.completedTransfers ?? [])].reverse().find((receipt) => receipt.cleanupDigests?.length) ?? null : null;
   const transferId = resumableTransfer?.rootTransferId ?? recoverableReceipt?.rootTransferId ?? consentId;
   const transferAcknowledged = Boolean(transferId && scopedDurable?.completedTransferIds?.includes(transferId));
-  const canCleanup = Boolean(accountScoped && recoverableReceipt && transferAcknowledged && !scopedDurable?.pending.length && !scopedDurable?.conflicts.length);
+  const blockedOperationIds = new Set(scopedDurable?.blockedOperationIds ?? []);
+  const blockedPending = (scopedDurable?.pending ?? []).filter((operation) => blockedOperationIds.has(operation.operationId));
+  const onlyBlockedPending = Boolean(scopedDurable && scopedDurable.pending.every((operation) => blockedOperationIds.has(operation.operationId)));
+  const guestEntityKeys = new Set(captureForTarget ? [...captureForTarget.snapshot.tasks.map((value) => `task:${value.id}`), ...captureForTarget.snapshot.todos.map((value) => `todo:${value.id}`), ...captureForTarget.snapshot.reminders.map((value) => `reminder:${value.id}`), ...captureForTarget.snapshot.workspaceEntries.map((value) => `workspace:${value.id}`)] : []);
+  const blockedGuestOverlap = blockedPending.some((operation) => guestEntityKeys.has(`${operation.entity}:${operation.entityId}`));
+  const guestActionsClear = Boolean(captureForTarget && onlyBlockedPending && !blockedGuestOverlap && !scopedDurable?.conflicts.length);
+  const blockedOnlyNonTaskConflict = status.kind === 'conflict' && blockedPending.length > 0 && onlyBlockedPending && blockedPending.every((operation) => operation.entity !== 'task');
+  const retainedLocalOnly = blockedPending.flatMap((operation): SyncOperation[] => {
+    if (operation.entity === 'task' || operation.kind !== 'upsert' || !scopedDurable?.snapshot) return [];
+    const values = operation.entity === 'todo' ? scopedDurable.snapshot.todos : operation.entity === 'reminder' ? scopedDurable.snapshot.reminders : scopedDurable.snapshot.workspaceEntries;
+    const payload = values.find((value) => value.id === operation.entityId);
+    return payload ? [{ ...operation, payload } as SyncOperation] : [];
+  });
+  const canCleanup = Boolean(accountScoped && recoverableReceipt && transferAcknowledged && guestActionsClear);
   const canResume = Boolean(resumableTransfer && transferId === resumableTransfer.rootTransferId &&
-    resumableTransfer.nextBatch <= resumableTransfer.batches.length && !scopedDurable?.completedTransferIds?.includes(transferId) && !scopedDurable?.pending.length && !scopedDurable?.conflicts.length &&
-    (status.kind === 'idle' || status.kind === 'paused' || status.kind === 'offline') && (action.key !== key || !action.busy));
-  const canTransfer = Boolean(accountScoped && captureForTarget && guestRecordCount > 0 && consentId && !transferAcknowledged && !scopedDurable?.pending.length && !scopedDurable?.conflicts.length && !scopedDurable?.guestTransfer && !recoverableReceipt &&
-    status.kind === 'idle' && (action.key !== key || !action.busy));
+    resumableTransfer.nextBatch <= resumableTransfer.batches.length && !scopedDurable?.completedTransferIds?.includes(transferId) && guestActionsClear &&
+    (status.kind === 'idle' || status.kind === 'paused' || status.kind === 'offline' || blockedOnlyNonTaskConflict) && (action.key !== key || !action.busy));
+  const canTransfer = Boolean(accountScoped && captureForTarget && guestRecordCount > 0 && consentId && !transferAcknowledged && guestActionsClear && !scopedDurable?.guestTransfer && !recoverableReceipt &&
+    (status.kind === 'idle' || blockedOnlyNonTaskConflict) && (action.key !== key || !action.busy));
   const conflicts = target && durable?.uid === target.uid && durable.generation === target.generation
     ? durable.conflicts.map((conflict) => ({
       local: conflict.operation,
@@ -343,6 +398,7 @@ export function useGuestTransferConflictModel(identity: SyncIdentity) {
     transfer,
     conflicts,
     expiredTasks,
+    retainedLocalOnly,
     busy: action.key === key ? action.busy : null,
     error: action.key === key ? action.error : undefined,
     status,
