@@ -21,8 +21,8 @@ export const profileSyncMessages = {
 } as const;
 
 export const profileSyncRecoveryMessages = {
-  en: { interruptedTitle: 'Could not finish this move', interruptedDescription: 'The account could not confirm the remaining records. They stay on this device. You can retry, end this unfinished move, or decide later.', endTransfer: 'End unfinished move' },
-  ru: { interruptedTitle: 'Не удалось завершить перенос', interruptedDescription: 'Аккаунт не смог подтвердить оставшиеся записи. Они остаются на этом устройстве. Можно повторить попытку, завершить незаконченный перенос или решить позже.', endTransfer: 'Завершить незаконченный перенос' },
+  en: { interruptedTitle: 'Could not finish this move', interruptedDescription: 'The account could not confirm the remaining records. They stay on this device. Records already sent may still appear in the account. Only confirmed records are removed from this device. You can retry, end this unfinished move, or decide later.', endTransfer: 'End unfinished move' },
+  ru: { interruptedTitle: 'Не удалось завершить перенос', interruptedDescription: 'Аккаунт не смог подтвердить оставшиеся записи. Они остаются на этом устройстве. Уже отправленные записи всё ещё могут появиться в аккаунте. С устройства удаляются только подтверждённые записи. Можно повторить попытку, завершить незаконченный перенос или решить позже.', endTransfer: 'Завершить незаконченный перенос' },
 } as const;
 
 export const profileEditorMessages = {

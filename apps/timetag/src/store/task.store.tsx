@@ -43,7 +43,7 @@ import {
 import { generateId } from '@/domain/helpers';
 import type { TodoItem } from '@/domain/todo.types';
 import { isCanonicalIsoTimestamp } from '@/domain/task.date';
-import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord } from '@/domain/reminder.contract';
+import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord, type ScheduledReminderRecord } from '@/domain/reminder.contract';
 import { canonicalTaskSnapshot, createPortableTaskSnapshot, decodeTaskStorage, projectTaskReminders, useTaskPersistence, type DecodedTasks, type TaskPersistenceStatus } from './task.persistence';
 import type { GuestTransferAck, SyncSnapshot } from '@/features/sync/client';
 import {
@@ -1491,6 +1491,8 @@ interface TaskContextValue {
   remoteProjectionAccountId: string | null;
   /** Whether an active account projection has retained this guest reminder. */
   isGuestReminderRetained: (id: string) => boolean;
+  /** A current-account-scoped, explicit guest cancellation displaced by its first projection. */
+  getRetainedGuestCancellation: (id: string, accountId: string) => ScheduledReminderRecord | null;
   /** Advances only when the active guest reminder retention set changes. */
   guestReminderRetentionVersion: number;
   commitGuestCleanup: (acknowledgements: readonly GuestTransferAck[], isCurrent: () => boolean) => Promise<SyncSnapshot>;
@@ -1535,6 +1537,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const syncProjectionRef = useRef(false);
   const applyingSyncProjectionRef = useRef(false);
   const guestProjectionRef = useRef<SyncSnapshot | null>(null);
+  const guestProjectionAccountRef = useRef<string | null>(null);
   const remoteProjectionAccountRef = useRef<string | null>(null);
   const guestReminderRetentionSignatureRef = useRef<string | null>(null);
   const applyExternalRef = useRef<(snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => void>(() => {});
@@ -1949,6 +1952,14 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const isGuestReminderRetained = useCallback((id: string): boolean =>
     syncProjectionRef.current && Boolean(guestProjectionRef.current?.reminders.some((reminder) => reminder.id === id && !('deleted' in reminder && reminder.deleted === true))),
   []);
+  const getRetainedGuestCancellation = useCallback((id: string, accountId: string): ScheduledReminderRecord | null => {
+    if (!syncProjectionRef.current || guestProjectionAccountRef.current !== accountId) return null;
+    const reminder = guestProjectionRef.current?.reminders.find((candidate): candidate is ScheduledReminderRecord =>
+      candidate.id === id && candidate.kind === 'scheduled' && candidate.remote.state === 'pending'
+        && (candidate.remote.pendingOperation === 'cancel' || candidate.remote.pendingOperation === 'task-done' || candidate.remote.pendingOperation === 'task-delete'),
+    );
+    return reminder ?? null;
+  }, []);
   const setFilter = useCallback((f: Partial<FilterState>) => {
     return dispatchQueryAction({ type: 'SET_FILTER', payload: f });
   }, [dispatchQueryAction]);
@@ -2097,12 +2108,14 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     mutateWorkspaceEntries,
     syncSnapshot: () => ({ ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos), workspaceEntries: stateRef.current.workspaceEntries }),
     isGuestReminderRetained,
+    getRetainedGuestCancellation,
     guestReminderRetentionVersion,
     remoteProjectionAccountId,
     applySyncSnapshot: (snapshot, accountId) => {
       const retainsCurrentAccount = syncProjectionRef.current && remoteProjectionAccountRef.current === accountId;
       if (!syncProjectionRef.current) {
         guestProjectionRef.current = { ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos), workspaceEntries: stateRef.current.workspaceEntries };
+        guestProjectionAccountRef.current = accountId;
         publishGuestReminderRetention(guestProjectionRef.current);
       }
       syncProjectionRef.current = true;
@@ -2127,6 +2140,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       setRemoteProjectionAccountId(null);
       const guest = guestProjectionRef.current;
       guestProjectionRef.current = null;
+      guestProjectionAccountRef.current = null;
       if (guest) {
         applyingSyncProjectionRef.current = true;
         try {

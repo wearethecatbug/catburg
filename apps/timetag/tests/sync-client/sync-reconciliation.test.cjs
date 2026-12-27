@@ -65,6 +65,7 @@ test("a stale deferred delete survives a peer create ACK and becomes the one rev
   const base = state({ snapshot: snapshot([task("x", "Draft")]), pending: [create] });
   const peerAcknowledged = state({
     cursor: "c1", snapshot: snapshot([task("x", "Draft")]), revisions: { "task:x": 9 }, pending: [], settledOperationIds: ["create-x"],
+    creationAcknowledgements: [{ operationId: "create-x", entity: "task", entityId: "x", revision: 9 }],
   });
   const staleDelete = state({
     snapshot: snapshot([task("x", "Draft")]), pending: [create],
@@ -158,7 +159,7 @@ test("a reverse stale create ACK materializes deletion only for its unchanged or
   const create = operation("create-x", "x", task("x", "Draft"));
   const base = state({ snapshot: snapshot([task("x", "Draft")]), pending: [create] });
   const locallyDeleted = state({ snapshot: snapshot(), pending: [create], deferredDeletes: [{ entity: "task", entityId: "x", creationOperationId: "create-x", occurredAt: AT }] });
-  const staleAcknowledgement = state({ cursor: "c1", snapshot: snapshot([task("x", "Draft")]), revisions: { "task:x": 9 }, pending: [], settledOperationIds: ["create-x"] });
+  const staleAcknowledgement = state({ cursor: "c1", snapshot: snapshot([task("x", "Draft")]), revisions: { "task:x": 9 }, pending: [], settledOperationIds: ["create-x"], creationAcknowledgements: [{ operationId: "create-x", entity: "task", entityId: "x", revision: 9 }] });
 
   const merged = reconcileSyncDurableState(base, locallyDeleted, staleAcknowledgement);
   const deletes = merged.pending.filter((entry) => entry.entity === "task" && entry.entityId === "x" && entry.kind === "delete");

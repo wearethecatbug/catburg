@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { useTranslation } from 'react-i18next';
 import { createAccountSyncTransport, createSyncCoordinator, type SyncCoordinator, type SyncIdentity, type SyncStatus } from './client';
 import type { SyncOperation } from '@/domain/sync-contract/index.cjs';
-import { readSyncState, writeSyncState } from './storage';
+import { readSyncState, withGuestTransferLock, writeSyncState } from './storage';
 import { createPortableTaskSnapshot } from '@/store/task.persistence';
 import { isBuiltInWorkspaceId } from '@/domain/workspaces';
 import { profileSyncMessages, profileSyncStorageMessages } from '@/features/language/translations';
@@ -91,7 +91,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const [durabilityWarning, setDurabilityWarning] = useState<{ uid: string; attempt: number } | null>(null);
   const coordinatorRef = useRef<SyncCoordinator | null>(null);
   if (!coordinatorRef.current) coordinatorRef.current = createSyncCoordinator({
-    transport: createAccountSyncTransport(), deviceId: getDeviceId, load: readSyncState,
+    transport: createAccountSyncTransport(), deviceId: getDeviceId, load: readSyncState, withGuestTransferLock,
     save: async (uid, state, base) => {
       const attempt = ++durabilityAttempt.current;
       try {

@@ -243,3 +243,283 @@ test('ending a terminal transfer folds newer peer ACKs into its receipt but leav
   assert.equal(cleanup.acknowledgements.length, 299, 'only unchanged, durably acknowledged guest values are returned for cleanup');
   reloaded.dispose();
 });
+
+test('End serializes a stale peer Resume and prevents another batch from an abandoned root', async () => {
+  const { createSyncCoordinator, reconcileSyncDurableState } = loadTypeScriptModule(clientPath);
+  const durable = new Map();
+  const requests = [];
+  let phase = 'initial';
+  let releaseEndSave;
+  let signalEndSave;
+  const endSaveStarted = new Promise((resolve) => { signalEndSave = resolve; });
+  let lockTail = Promise.resolve();
+  const withGuestTransferLock = async (_uid, callback) => {
+    const previous = lockTail;
+    let release;
+    lockTail = new Promise((resolve) => { release = resolve; });
+    await previous;
+    try { return await callback(); }
+    finally { release(); }
+  };
+  const transport = { async sync(request) {
+    if (!request.transferId) return response(request);
+    requests.push(request);
+    if (phase === 'initial' && requests.length === 2) {
+      phase = 'terminal';
+      throw Object.assign(new Error('lost reply'), { code: 'UNAVAILABLE', retryable: true });
+    }
+    if (phase === 'terminal') throw Object.assign(new Error('expired history'), { code: 'RESYNC_REQUIRED', status: 409, retryable: false });
+    return response(request);
+  } };
+  const make = () => createSyncCoordinator({
+    deviceId: 'two-tab-interrupted-device', transport,
+    // This is the production-facing serialization seam.  The coordinator must
+    // acquire it before refreshing through `load`, not merely serialize saves.
+    withGuestTransferLock,
+    load: async (uid) => structuredClone(durable.get(uid) ?? null),
+    save: async (uid, incoming, base) => {
+      if (incoming.abandonedTransferIds?.includes('shared-root')) {
+        signalEndSave();
+        await new Promise((resolve) => { releaseEndSave = resolve; });
+      }
+      const current = structuredClone(durable.get(uid) ?? incoming);
+      const merged = reconcileSyncDurableState(base, current, incoming);
+      durable.set(uid, structuredClone(merged));
+      return structuredClone(merged);
+    },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+  const consent = snapshot(Array.from({ length: 201 }, (_, index) => task(`task-${index}`, `Original ${index}`)));
+  const endingTab = make();
+  await bootstrap(endingTab);
+  await assert.rejects(
+    endingTab.transferGuestSnapshot(consent, { uid: 'account-a', generation: 1, transferId: 'shared-root' }),
+    (error) => error?.code === 'UNAVAILABLE',
+  );
+
+  const staleTab = make();
+  staleTab.observeIdentity({ uid: 'account-a', generation: 1, verified: true });
+  await eventually(() => staleTab.getStatus().kind === 'idle', 'the second tab retains the interrupted root before End');
+  await assert.rejects(
+    endingTab.resumeGuestTransfer(consent, { uid: 'account-a', generation: 1, transferId: 'shared-root' }),
+    (error) => error?.code === 'RESYNC_REQUIRED',
+  );
+
+  const ending = endingTab.endGuestTransfer({ uid: 'account-a', generation: 1, transferId: 'shared-root' });
+  await endSaveStarted;
+  const callsBeforeStaleResume = requests.length;
+  const staleResume = staleTab.resumeGuestTransfer(consent, { uid: 'account-a', generation: 1, transferId: 'shared-root' });
+  releaseEndSave();
+  await ending;
+  await assert.rejects(staleResume, 'a terminally abandoned root cannot be resumed from a stale tab');
+  assert.equal(requests.length, callsBeforeStaleResume, 'the stale tab never sends a further batch after End abandons this immutable root');
+  assert.equal(durable.get('account-a')?.guestTransfer, undefined, 'the abandoned root is never restored by the queued stale tab');
+  assert.ok(durable.get('account-a')?.abandonedTransferIds?.includes('shared-root'), 'the durable terminal marker remains authoritative across tabs');
+  endingTab.dispose();
+  staleTab.dispose();
+});
+
+test('End waits for a Resume-first peer batch, then retains its ACKs without cleaning the unacknowledged tail', async () => {
+  const { createSyncCoordinator, reconcileSyncDurableState } = loadTypeScriptModule(clientPath);
+  const durable = new Map();
+  const requests = [];
+  let phase = 'initial';
+  let releasePeerResponse;
+  let signalPeerRequest;
+  let heldRequest;
+  const peerRequestStarted = new Promise((resolve) => { signalPeerRequest = resolve; });
+  const peerResponse = new Promise((resolve) => { releasePeerResponse = resolve; });
+  let lockTail = Promise.resolve();
+  const withGuestTransferLock = async (_uid, callback) => {
+    const previous = lockTail;
+    let release;
+    lockTail = new Promise((resolve) => { release = resolve; });
+    await previous;
+    try { return await callback(); }
+    finally { release(); }
+  };
+  const transport = { async sync(request) {
+    if (!request.transferId) return response(request);
+    requests.push(structuredClone(request));
+    if (phase === 'initial' && request.transferId === 'resume-first-root-1') return response(request);
+    if (phase === 'initial' && request.transferId === 'resume-first-root-2') {
+      phase = 'terminal';
+      throw Object.assign(new Error('lost second-batch reply'), { code: 'UNAVAILABLE', retryable: true });
+    }
+    if (phase === 'terminal') {
+      phase = 'peer';
+      throw Object.assign(new Error('expired history'), { code: 'RESYNC_REQUIRED', status: 409, retryable: false });
+    }
+    if (phase === 'peer' && request.transferId === 'resume-first-root-2') {
+      signalPeerRequest(request);
+      const heldResponse = await peerResponse;
+      phase = 'after-peer-ack';
+      return heldResponse;
+    }
+    if (phase === 'after-peer-ack' && request.transferId === 'resume-first-root-3') {
+      throw Object.assign(new Error('expired later history'), { code: 'RESYNC_REQUIRED', status: 409, retryable: false });
+    }
+    throw new Error(`unexpected transfer request ${request.transferId} during ${phase}`);
+  } };
+  const make = () => createSyncCoordinator({
+    deviceId: 'resume-first-interrupted-device', transport, withGuestTransferLock,
+    load: async (uid) => structuredClone(durable.get(uid) ?? null),
+    save: async (uid, incoming, base) => {
+      const current = structuredClone(durable.get(uid) ?? incoming);
+      const merged = reconcileSyncDurableState(base, current, incoming);
+      durable.set(uid, structuredClone(merged));
+      return structuredClone(merged);
+    },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+  const consent = snapshot(Array.from({ length: 201 }, (_, index) => task(`task-${index}`, `Original ${index}`)));
+  const terminalTab = make();
+  const peerTab = make();
+  let peerResume;
+  let ending;
+  try {
+    await bootstrap(terminalTab);
+    await assert.rejects(
+      terminalTab.transferGuestSnapshot(consent, { uid: 'account-a', generation: 1, transferId: 'resume-first-root' }),
+      (error) => error?.code === 'UNAVAILABLE',
+      'the first batch must be durably acknowledged before the continuing root is interrupted',
+    );
+    await assert.rejects(
+      terminalTab.resumeGuestTransfer(consent, { uid: 'account-a', generation: 1, transferId: 'resume-first-root' }),
+      (error) => error?.code === 'RESYNC_REQUIRED',
+      'only a terminal Resume permits the explicit End action',
+    );
+
+    peerTab.observeIdentity({ uid: 'account-a', generation: 1, verified: true });
+    await eventually(() => peerTab.getStatus().kind === 'idle', 'the peer tab restores the continuing partial root');
+    peerResume = peerTab.resumeGuestTransfer(consent, { uid: 'account-a', generation: 1, transferId: 'resume-first-root' });
+    void peerResume.catch(() => {});
+    heldRequest = await peerRequestStarted;
+    let endOutcome = 'pending';
+    ending = terminalTab.endGuestTransfer({ uid: 'account-a', generation: 1, transferId: 'resume-first-root' });
+    void ending.then(() => { endOutcome = 'fulfilled'; }, () => { endOutcome = 'rejected'; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(endOutcome, 'pending', 'End must not return while the Resume-first peer transfer still has no durable ACK');
+
+    releasePeerResponse(response(heldRequest));
+    await assert.rejects(peerResume, (error) => error?.code === 'RESYNC_REQUIRED', 'the later incomplete batch leaves the peer root terminally unfinished');
+    await ending;
+
+    const receipt = durable.get('account-a')?.completedTransfers?.find((entry) => entry.rootTransferId === 'resume-first-root');
+    assert.equal(receipt?.acknowledgements.length, 200, 'End folds the peer\'s newly durable second-batch ACKs into its receipt');
+    assert.equal(durable.get('account-a')?.guestTransfer, undefined, 'the interrupted root is terminal after the queued End settles');
+    const callsBeforeStaleResume = requests.length;
+    await assert.rejects(
+      terminalTab.resumeGuestTransfer(consent, { uid: 'account-a', generation: 1, transferId: 'resume-first-root' }),
+      (error) => error?.code === 'RESYNC_REQUIRED',
+      'the abandoned root cannot send another batch after End',
+    );
+    assert.equal(requests.length, callsBeforeStaleResume, 'no stale request follows the settled End');
+
+    const reloaded = make();
+    reloaded.observeIdentity({ uid: 'account-a', generation: 2, verified: true });
+    await eventually(() => reloaded.getStatus().kind === 'idle', 'the terminal receipt reloads before evaluating cleanup');
+    const cleanup = await reloaded.getGuestTransferCompletionForCurrent(consent, { uid: 'account-a', generation: 2, transferId: 'resume-first-root' });
+    assert.equal(cleanup?.acknowledgements.length, 200, 'only the two durably acknowledged batches are eligible for cleanup');
+    assert.equal(cleanup?.acknowledgements.some((acknowledgement) => acknowledgement.entityId === 'task-200'), false, 'the locally unacknowledged tail remains on the device');
+    reloaded.dispose();
+  } finally {
+    if (heldRequest) releasePeerResponse?.(response(heldRequest));
+    await Promise.allSettled([peerResume, ending].filter(Boolean));
+    terminalTab.dispose();
+    peerTab.dispose();
+  }
+});
+
+test('a generation-rebound account may explicitly move unrelated guest work beside a retained non-task record', async () => {
+  const { createSyncCoordinator, reconcileSyncDurableState } = loadTypeScriptModule(clientPath);
+  const durable = new Map();
+  const requests = [];
+  const saves = [];
+  const locks = [];
+  const retainedTodo = { id: 'todo-a', title: 'Keep this old note', createdAt: AT, updatedAt: AT, completedAt: null };
+  const blockedTodo = {
+    operationId: 'refused-abc', entity: 'todo', kind: 'upsert', entityId: retainedTodo.id,
+    baseRevision: null, occurredAt: AT, payload: retainedTodo,
+  };
+  // This is the persisted envelope written by an earlier tab.  Its generation
+  // is deliberately stale, but the device and account are still the same.
+  durable.set('account-a', {
+    version: 1, uid: 'account-a', deviceId: 'production-locked-device', generation: 3, cursor: 'before-reload',
+    snapshot: { ...snapshot([]), todos: [retainedTodo] },
+    revisions: {}, pending: [blockedTodo], conflicts: [],
+    blockedOperationIds: [blockedTodo.operationId],
+  });
+  let lockTail = Promise.resolve();
+  const withGuestTransferLock = async (uid, callback) => {
+    locks.push(uid);
+    const previous = lockTail;
+    let release;
+    lockTail = new Promise((resolve) => { release = resolve; });
+    await previous;
+    try { return await callback(); } finally { release(); }
+  };
+  const transport = { async sync(request) {
+    requests.push(structuredClone(request));
+    return response(request);
+  } };
+  const make = (deviceId = 'production-locked-device') => createSyncCoordinator({
+    deviceId, transport, withGuestTransferLock,
+    load: async (uid) => structuredClone(durable.get(uid) ?? null),
+    save: async (uid, incoming, base) => {
+      const current = structuredClone(durable.get(uid) ?? incoming);
+      const merged = reconcileSyncDurableState(base, current, incoming);
+      saves.push({ uid, base: structuredClone(base), incoming: structuredClone(incoming), merged: structuredClone(merged) });
+      durable.set(uid, structuredClone(merged));
+      return structuredClone(merged);
+    },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+  const current = make();
+  const guest = snapshot([task('unrelated-guest-task', 'Explicitly move me')]);
+  try {
+    current.observeIdentity({ uid: 'account-a', generation: 4, verified: true });
+    await eventually(
+      () => current.getStatus().kind !== 'bootstrapping' && current.getDurableState()?.generation === 4,
+      'reload must rebind the persisted same-device account envelope while retaining the recordless non-task block',
+    );
+    assert.ok(current.getDurableState()?.blockedOperationIds?.includes(blockedTodo.operationId), 'the retention block remains durable after reconciliation');
+
+    const requestsBeforeRejectedConsent = requests.length;
+    await assert.rejects(
+      current.transferGuestSnapshot(guest, { uid: 'account-a', generation: 3, transferId: 'stale-generation-root' }),
+      (error) => error?.code === 'RESYNC_REQUIRED',
+      'a consent captured by the earlier generation is never reused after reload',
+    );
+    await assert.rejects(
+      current.transferGuestSnapshot(guest, { uid: 'account-b', generation: 4, transferId: 'wrong-account-root' }),
+      (error) => error?.code === 'RESYNC_REQUIRED',
+      'another account cannot spend this account’s guest consent',
+    );
+    assert.equal(requests.length, requestsBeforeRejectedConsent, 'stale or mismatched consent performs no guest transfer request');
+
+    await current.transferGuestSnapshot(guest, { uid: 'account-a', generation: 4, transferId: 'current-consent-root' });
+    const moved = requests.filter((request) => request.transferId === 'current-consent-root-1');
+    assert.equal(moved.length, 1, 'the current explicit consent submits the unrelated guest record exactly once');
+    assert.deepEqual(moved[0].operations.map((operation) => [operation.entity, operation.entityId]), [['task', 'unrelated-guest-task']], 'the retained non-task record is never replayed by the guest move');
+    assert.ok(current.getDurableState()?.blockedOperationIds?.includes(blockedTodo.operationId), 'the unrelated retention block survives the guest transfer');
+    assert.equal(saves.some((entry) => entry.merged.generation === 4), true, 'the production save/reconciliation path persists the current auth generation');
+
+    const beforeForeignDevice = structuredClone(durable.get('account-a'));
+    const foreignDevice = make('other-device');
+    foreignDevice.observeIdentity({ uid: 'account-a', generation: 5, verified: true });
+    await eventually(() => foreignDevice.getStatus().kind === 'paused', 'a mismatched device must not hydrate this device-bound envelope');
+    const requestsBeforeForeignDevice = requests.length;
+    await assert.rejects(
+      foreignDevice.transferGuestSnapshot(guest, { uid: 'account-a', generation: 5, transferId: 'foreign-device-root' }),
+      (error) => error?.code === 'RESYNC_REQUIRED',
+      'a device mismatch cannot create a new guest transfer',
+    );
+    assert.equal(requests.length, requestsBeforeForeignDevice, 'the rejected device sends no transport request');
+    assert.deepEqual(durable.get('account-a'), beforeForeignDevice, 'the rejected device performs no durable write');
+    foreignDevice.dispose();
+  } finally {
+    current.dispose();
+  }
+  assert.ok(locks.includes('account-a') && locks.includes('account-b'), 'the test exercises the production guest-transfer lock for both accepted and rejected identities');
+});

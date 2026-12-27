@@ -1,0 +1,354 @@
+"use strict";
+
+// Independent concurrency oracles use the public coordinator and its durable
+// save contract. The peer below is a real stale writer: it has no reset marker.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const test = require("node:test");
+const { appRoot, loadTypeScriptModule } = require("../helpers/load-typescript-module.cjs");
+
+const { createSyncCoordinator, reconcileSyncDurableState } = loadTypeScriptModule(
+  path.join(appRoot, "src", "features", "sync", "client.ts"),
+);
+const AT = "2026-12-27T00:00:00.000Z";
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+async function eventually(predicate, message) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return;
+    await tick();
+  }
+  assert.fail(message);
+}
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+const task = (id, title = id) => ({ id, title, workspace: "work", status: "active", timerMode: "duration", remainingSec: 60, originalDurationSec: 60, timerStatus: "idle", reminders: [], createdAt: AT, updatedAt: AT });
+const wireTask = (id, title = id) => {
+  const { reminders, ...payload } = task(id, title);
+  void reminders;
+  return payload;
+};
+const snapshot = (tasks = []) => ({ formatVersion: 2, tasks, reminders: [], todos: [], workspaceEntries: [] });
+const create = (operationId, entityId, payload) => ({ operationId, entity: "task", kind: "upsert", entityId, baseRevision: null, occurredAt: AT, payload });
+const deferredDelete = (operationId, entityId = "draft") => ({ entity: "task", entityId, creationOperationId: operationId, occurredAt: AT });
+const state = (overrides = {}) => ({ version: 1, uid: "account-a", deviceId: "device-reset", generation: 1, cursor: "old-cursor", snapshot: snapshot([task("purged", "Old server row")]), revisions: { "task:purged": 1 }, pending: [], conflicts: [], ...overrides });
+const response = (request, extra = {}) => ({ protocolVersion: 1, requestId: request.requestId, expectedUid: request.expectedUid, deviceId: request.deviceId, cursor: "cursor", changes: [], acknowledgements: [], conflicts: [], rejected: [], ...extra });
+
+test("a settled create id alone cannot materialize a deferred delete after a clean reset", () => {
+  const draft = create("create-draft", "draft", wireTask("draft", "Draft"));
+  const blocked = create("blocked-local", "kept", wireTask("kept", "Keep locally"));
+  const base = state({ snapshot: snapshot([task("purged"), task("draft", "Draft")]), pending: [draft] });
+  const locallyDeleted = state({ snapshot: snapshot([task("purged")]), pending: [draft], deferredDeletes: [deferredDelete(draft.operationId)] });
+  const incoming = state({ cursor: "clean", snapshot: snapshot([task("peer", "Peer save")]), revisions: { "task:purged": 6, "task:peer": 7, "task:draft": 5 }, pending: [blocked], settledOperationIds: [draft.operationId], blockedOperationIds: [blocked.operationId] });
+  const merged = reconcileSyncDurableState(base, locallyDeleted, incoming);
+
+  assert.equal(merged.pending.some((entry) => entry.kind === "delete" && entry.entityId === "draft"), false, "settled is not creation-ACK evidence");
+  assert.deepEqual(merged.deferredDeletes?.map((entry) => entry.creationOperationId), [draft.operationId], "the user-visible deferred intent remains unresolved");
+});
+
+test("an A-to-B-to-A peer rename cannot bind a stale deferred delete to the later equal label", () => {
+  const draft = create("create-draft", "draft", wireTask("draft", "A"));
+  const base = state({ snapshot: snapshot([task("draft", "A")]), pending: [draft] });
+  const locallyDeleted = state({ snapshot: snapshot(), pending: [draft], deferredDeletes: [deferredDelete(draft.operationId)] });
+  const peerAfterAtoBtoA = state({ cursor: "r7", snapshot: snapshot([task("draft", "A")]), revisions: { "task:draft": 7 }, pending: [], settledOperationIds: [draft.operationId], creationAcknowledgements: [{ operationId: draft.operationId, entity: "task", entityId: "draft", revision: 5 }] });
+  const merged = reconcileSyncDurableState(base, locallyDeleted, peerAfterAtoBtoA);
+
+  assert.equal(merged.pending.some((entry) => entry.kind === "delete" && entry.entityId === "draft"), false, "equal visible text is not proof that the old draft identity survived");
+  assert.equal(merged.snapshot.tasks.some((entry) => entry.id === "draft"), true, "the later server record remains available for explicit user choice");
+});
+
+test("a stale old-cursor pull yields to a peer clean reset before publishing and resumes from null", async (t) => {
+  let committed = state({ snapshot: snapshot([task("cached", "Cached complete projection")]) });
+  const staleResponse = {};
+  staleResponse.promise = new Promise((resolve) => { staleResponse.resolve = resolve; });
+  const finalResponse = {};
+  finalResponse.promise = new Promise((resolve) => { finalResponse.resolve = resolve; });
+  const requests = [];
+  const applied = [];
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-reset",
+    load: async () => structuredClone(committed),
+    save: async (_uid, incoming, base) => {
+      // B reset after A put its ordinary old-cursor pull on the wire.  The
+      // storage boundary returns its three-way canonical state to A, rather
+      // than treating A's stale response as the newest durable baseline.
+      committed = reconcileSyncDurableState(base, committed, incoming);
+      return structuredClone(committed);
+    },
+    transport: { async sync(request) {
+      requests.push(structuredClone(request));
+      if (requests.length === 1) return staleResponse.promise;
+      if (requests.length === 2) return finalResponse.promise;
+      throw new Error("unexpected extra pull");
+    } },
+    applyRemote: (value) => applied.push(structuredClone(value)), clearRemote: () => {}, now: () => AT,
+    requestId: () => `request-${requests.length + 1}`,
+  });
+  t.after(() => coordinator.dispose());
+
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => requests.length === 1, "A must send its ordinary pull before B resets");
+  assert.equal(requests[0].cursor, "old-cursor", "A starts from its saved ordinary cursor");
+  const publishedBeforeRace = applied.length;
+
+  committed = state({
+    cursor: null,
+    snapshot: snapshot(),
+    revisions: {},
+    pending: [],
+    needsResync: true,
+    cleanResync: { id: "peer-clean-reset-unique", phase: "pending" },
+  });
+  staleResponse.resolve(response(requests[0], {
+    cursor: "stale-short-cursor",
+    changes: [{ entity: "task", entityId: "stale", revision: 2, deleted: false, payload: wireTask("stale", "Stale short response") }],
+  }));
+
+  await eventually(() => requests.length === 2, "A must discard the raced short response and pull B's null-cursor baseline");
+  assert.equal(requests[1].cursor, null, "the continuation starts at B's clean-reset cursor");
+  assert.equal(requests[1].operations.length, 0, "A does not replay data while the peer baseline is incomplete");
+  assert.equal(applied.length, publishedBeforeRace, "A may retain a cached full projection but must not publish B's pending-only empty snapshot or its own partial stale response");
+  assert.notEqual(coordinator.getStatus().kind, "idle", "A is not ready until the replacement baseline is complete");
+
+  finalResponse.resolve(response(requests[1], {
+    cursor: "fresh-cursor",
+    changes: [{ entity: "task", entityId: "fresh", revision: 3, deleted: false, payload: wireTask("fresh", "Fresh complete response") }],
+  }));
+  await eventually(() => coordinator.getStatus().kind === "idle" && applied.length === publishedBeforeRace + 1, "only the completed null-cursor pull may become visible");
+  assert.deepEqual(applied.at(-1).tasks.map((entry) => entry.id), ["fresh"], "the visible projection is complete and contains no raced stale/empty state");
+  assert.equal(coordinator.getDurableState().cursor, "fresh-cursor", "the durable cursor advances only after the replacement pull");
+  assert.equal(coordinator.getDurableState().cleanResync?.phase, "completed", "the peer clean reset completes only after the fresh pull");
+});
+
+test("a peer pending reset and an A edit survive an in-flight stale pull without intermediate publication", async (t) => {
+  let committed = state({ snapshot: snapshot([task("purged", "Old row")]) });
+  const staleResponse = deferred();
+  const freshResponse = deferred();
+  const laterPull = deferred();
+  const requests = [];
+  const applied = [];
+  const peerEdit = create("peer-kept-op", "peer-kept", wireTask("peer-kept", "B retained edit"));
+  const aEdit = task("a-kept", "A retained edit");
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-reset",
+    load: async () => structuredClone(committed),
+    // This is the storage contract: a serialized write reconciles its saved
+    // base with the latest peer envelope and returns that canonical envelope.
+    save: async (_uid, incoming, base) => {
+      committed = reconcileSyncDurableState(base, committed, incoming);
+      return structuredClone(committed);
+    },
+    transport: { async sync(request) {
+      requests.push(structuredClone(request));
+      if (requests.length === 1) return staleResponse.promise;
+      if (requests.length === 2) return freshResponse.promise;
+      if (requests.length === 3) return laterPull.promise;
+      throw new Error("unexpected extra pull");
+    } },
+    applyRemote: (value) => applied.push(structuredClone(value)), clearRemote: () => {}, now: () => AT,
+    requestId: () => `request-${requests.length + 1}`,
+  });
+  t.after(() => coordinator.dispose());
+
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => requests.length === 1, "A must first send the ordinary old-cursor pull");
+  const publishedBeforeRace = applied.length;
+  committed = state({
+    cursor: null,
+    snapshot: snapshot([task("peer-kept", "B retained edit")]),
+    revisions: {},
+    pending: [peerEdit],
+    needsResync: true,
+    cleanResync: { id: "peer-reset-with-pending", phase: "pending" },
+  });
+
+  coordinator.observeLocalSnapshot(snapshot([task("purged", "Old row"), aEdit]), "local");
+  await eventually(() => {
+    const durable = coordinator.getDurableState();
+    return durable?.cleanResync?.id === "peer-reset-with-pending"
+      && durable.pending.some((operation) => operation.operationId === peerEdit.operationId)
+      && durable.pending.some((operation) => operation.entityId === aEdit.id);
+  }, "A's local save must read B's reset marker and reconcile both pending edits");
+
+  staleResponse.resolve(response(requests[0], {
+    cursor: "stale-short-cursor",
+    changes: [{ entity: "task", entityId: "stale", revision: 2, deleted: false, payload: wireTask("stale", "Stale row") }],
+  }));
+  await eventually(() => requests.length === 2, "the raced response must be discarded in favour of B's null-cursor pull");
+  assert.equal(requests[1].cursor, null, "the replacement pull starts at B's reset cursor");
+  assert.equal(applied.length, publishedBeforeRace, "neither the empty/reset nor stale-short projection may be published");
+
+  freshResponse.resolve(response(requests[1], {
+    cursor: "fresh-cursor",
+    changes: [{ entity: "task", entityId: "fresh", revision: 3, deleted: false, payload: wireTask("fresh", "Fresh row") }],
+  }));
+  await eventually(() => applied.length === publishedBeforeRace + 1, "the complete replacement baseline must be the next publication");
+  const visibleIds = applied.at(-1).tasks.map((entry) => entry.id).sort();
+  assert.deepEqual(visibleIds, ["a-kept", "fresh", "peer-kept"], "the fresh row appears only alongside both retained local edits");
+  assert.equal(visibleIds.includes("purged") || visibleIds.includes("stale"), false, "no old-cursor row can return after B's reset");
+  const durable = coordinator.getDurableState();
+  assert.equal(durable.pending.some((operation) => operation.operationId === peerEdit.operationId), true, "B's pending edit remains durable for its later send");
+  assert.equal(durable.pending.some((operation) => operation.entityId === aEdit.id), true, "A's pending edit remains durable for its later send");
+});
+
+test("a completed peer baseline cannot regress to A's stale short page while both edits survive", async (t) => {
+  let committed = state({ snapshot: snapshot([task("purged", "Old row")]) });
+  const staleResponse = deferred();
+  const finalResponse = deferred();
+  const mutationResponse = deferred();
+  const requests = [];
+  const applied = [];
+  const peerEdit = create("peer-complete-op", "peer-complete", wireTask("peer-complete", "B retained edit"));
+  const aEdit = task("a-complete", "A retained edit");
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-reset",
+    load: async () => structuredClone(committed),
+    save: async (_uid, incoming, base) => {
+      committed = reconcileSyncDurableState(base, committed, incoming);
+      return structuredClone(committed);
+    },
+    transport: { async sync(request) {
+      requests.push(structuredClone(request));
+      if (requests.length === 1) return staleResponse.promise;
+      if (requests.length === 2) return finalResponse.promise;
+      if (requests.length === 3) return mutationResponse.promise;
+      throw new Error("unexpected extra pull");
+    } },
+    applyRemote: (value) => applied.push(structuredClone(value)), clearRemote: () => {}, now: () => AT,
+    requestId: () => `request-${requests.length + 1}`,
+  });
+  t.after(() => coordinator.dispose());
+
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => requests.length === 1, "A must put its old-cursor request in flight first");
+  const emissionsBeforeB = applied.length;
+  committed = state({
+    cursor: "b-authoritative-cursor",
+    snapshot: snapshot([task("authoritative", "B completed baseline"), task("peer-complete", "B retained edit")]),
+    revisions: { "task:authoritative": 9 },
+    pending: [peerEdit],
+    cleanResync: { id: "peer-completed-baseline", phase: "completed" },
+  });
+  coordinator.observeLocalSnapshot(snapshot([task("purged", "Old row"), aEdit]), "local");
+  await eventually(() => {
+    const durable = coordinator.getDurableState();
+    return durable?.cleanResync?.id === "peer-completed-baseline"
+      && durable.pending.some((operation) => operation.operationId === peerEdit.operationId)
+      && durable.pending.some((operation) => operation.entityId === aEdit.id);
+  }, "A must reconcile B's completed baseline before accepting its held response");
+
+  staleResponse.resolve(response(requests[0], {
+    cursor: "stale-short-cursor",
+    changes: [{ entity: "task", entityId: "stale", revision: 2, deleted: false, payload: wireTask("stale", "Stale row") }],
+  }));
+  await eventually(() => requests.length === 2, "A must continue from B's authoritative cursor, not finish the stale request");
+  assert.equal(requests[1].cursor, "b-authoritative-cursor", "the completed peer cursor remains authoritative");
+  assert.equal(requests[1].operations.length, 0, "the completed baseline advances through a phase-only pull before either retained edit is replayed");
+  assert.equal(applied.slice(emissionsBeforeB).some((value) => value.tasks.some((entry) => entry.id === "stale" || entry.id === "purged")), false, "the valid pre-B cache is historical only: no stale-short or purged row is published after B begins");
+
+  finalResponse.resolve(response(requests[1], {
+    cursor: "final-cursor",
+    changes: [{ entity: "task", entityId: "fresh-after-peer", revision: 10, deleted: false, payload: wireTask("fresh-after-peer", "Fresh after B baseline") }],
+  }));
+  await eventually(() => requests.length === 3, "the completed baseline must issue a later mutation batch for both unacknowledged edits");
+  assert.deepEqual(requests[2].operations.map((operation) => operation.entityId).sort(), ["a-complete", "peer-complete"], "a separate later mutation batch contains each unacknowledged edit exactly once");
+  mutationResponse.resolve(response(requests[2], {
+    cursor: "final-cursor",
+    acknowledgements: requests[2].operations.map((operation, index) => ({ operationId: operation.operationId, entityId: operation.entityId, revision: 20 + index })),
+  }));
+  await eventually(() => coordinator.getStatus().kind === "idle", "genuine acknowledgements settle the later mutation batch without a false idle");
+  assert.equal(applied.some((value) => value.tasks.some((entry) => entry.id === "fresh-after-peer")), true, "a later complete response must settle the reconciled baseline");
+  const visibleIds = applied.at(-1).tasks.map((entry) => entry.id).sort();
+  assert.deepEqual(visibleIds, ["a-complete", "authoritative", "fresh-after-peer", "peer-complete"], "both edits remain in the completed fresh projection");
+  assert.equal(visibleIds.includes("stale") || visibleIds.includes("purged"), false, "A cannot regress B's completed baseline to old-cursor data");
+  assert.equal(new Set(visibleIds).size, visibleIds.length, "the completed projection does not duplicate retained edits");
+  assert.equal(applied.slice(emissionsBeforeB).some((value) => value.tasks.some((entry) => entry.id === "stale" || entry.id === "purged")), false, "no later emission regresses to stale/removed rows");
+});
+
+for (const delivery of ["thrown", "rejected"]) {
+  test(`${delivery} RESYNC_REQUIRED replaces stale peer state with the fresh clean pull and retains pending edits`, async () => {
+    let committed = state();
+    const peerBase = structuredClone(committed);
+    const requests = [];
+    const applied = [];
+    let peerWrote = false;
+    let laterRequest;
+    const coordinator = createSyncCoordinator({
+      deviceId: "device-reset",
+      load: async () => structuredClone(committed),
+      save: async (_uid, incoming, base) => {
+        if (incoming.cleanResync?.phase === "pending" && !peerWrote) {
+          peerWrote = true;
+          const peerOperation = create("peer-local-create", "peer-local", wireTask("peer-local", "Peer local edit"));
+          // Another tab only saves its old durable state; it has not observed
+          // this tab's reset marker or a clean server baseline.
+          const stalePeer = state({
+            snapshot: snapshot([task("purged", "Old server row"), task("peer-local", "Peer local edit")]),
+            revisions: { "task:purged": 1 },
+            pending: [peerOperation],
+            settledOperationIds: ["peer-settled-id"],
+          });
+          // storage.ts serializes both writes: the peer first reconciles its
+          // stale view against the latest committed value, then this tab saves
+          // its reset against that peer result.
+          const afterPeerSave = reconcileSyncDurableState(peerBase, committed, stalePeer);
+          committed = reconcileSyncDurableState(base, afterPeerSave, incoming);
+          return structuredClone(committed);
+        }
+        committed = reconcileSyncDurableState(base, committed, incoming);
+        return structuredClone(committed);
+      },
+      transport: {
+        async sync(request) {
+          requests.push(structuredClone(request));
+          if (requests.length === 1) return response(request, { cursor: "old-cursor" });
+          if (requests.length === 2) {
+            const rejection = { operationId: request.operations[0].operationId, code: "RESYNC_REQUIRED", retryable: true };
+            if (delivery === "thrown") throw Object.assign(new Error("expired cursor"), { code: "RESYNC_REQUIRED" });
+            return response(request, { rejected: [rejection] });
+          }
+          if (requests.length === 3) return response(request, {
+            cursor: "fresh-cursor",
+            changes: [{ entity: "task", entityId: "server", revision: 2, deleted: false, payload: wireTask("server", "Fresh server change") }],
+          });
+          laterRequest ??= new Promise(() => {});
+          return laterRequest;
+        },
+      },
+      applyRemote: (value) => applied.push(structuredClone(value)), clearRemote: () => {}, now: () => AT,
+      requestId: () => `request-${requests.length + 1}`,
+    });
+
+    coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+    await eventually(() => coordinator.getStatus().kind === "idle", "initial account pull must settle");
+    coordinator.observeLocalSnapshot(snapshot([task("purged", "Old server row"), task("kept", "Keep locally")]), "local");
+    await eventually(() => applied.some((value) => value.tasks.some((entry) => entry.id === "server")), "the coordinator must publish the fresh clean-pull change");
+
+    const durable = coordinator.getDurableState();
+    assert.equal(peerWrote, true, "the reset save must reconcile with a stale concurrent peer write");
+    assert.equal(requests[2].operations.length, 0, "the clean reset must pull before either pending edit is replayed");
+    assert.equal(durable.snapshot.tasks.some((entry) => entry.id === "purged"), false, "a clean reset removes the absent stale row");
+    assert.equal(durable.revisions["task:purged"], undefined, "a clean reset removes the stale row revision too");
+    assert.equal(durable.snapshot.tasks.some((entry) => entry.id === "server"), true, "the fresh server change is observable after the reset");
+    assert.equal(durable.pending.some((entry) => entry.entityId === "kept"), true, "this tab's unsent local edit remains pending");
+    assert.equal(durable.pending.some((entry) => entry.entityId === "peer-local"), true, "the peer's independently pending edit is retained");
+    coordinator.dispose();
+  });
+}
+
+for (const phase of ["pending", "completed"]) {
+  test(`a later same-entity revision advances under the same ${phase} clean-resync marker`, () => {
+    const local = create("local-create", "local", wireTask("local", "Unrelated pending edit"));
+    const base = state({ cursor: "base", snapshot: snapshot([task("shared", "Revision one")]), revisions: { "task:shared": 1 }, cleanResync: { id: "reset-1", phase } });
+    const current = state({ cursor: "base", snapshot: snapshot([task("shared", "Revision one"), task("local", "Unrelated pending edit")]), revisions: { "task:shared": 1 }, pending: [local], cleanResync: { id: "reset-1", phase } });
+    const incoming = state({ cursor: "next", snapshot: snapshot([task("shared", "Revision two")]), revisions: { "task:shared": 2 }, cleanResync: { id: "reset-1", phase } });
+    const merged = reconcileSyncDurableState(base, current, incoming);
+
+    assert.equal(merged.cursor, "next", "a normal later page must advance the cursor instead of remaining on the first clean baseline");
+    assert.equal(merged.revisions["task:shared"], 2, "the same entity must advance to the later server revision");
+    assert.equal(merged.snapshot.tasks.find((entry) => entry.id === "shared")?.title, "Revision two", "the later server revision must win for that entity");
+    assert.equal(merged.pending.some((entry) => entry.operationId === local.operationId), true, "an unrelated pending local edit remains queued");
+  });
+}

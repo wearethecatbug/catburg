@@ -19,6 +19,12 @@ function validAcknowledgements(value: unknown): boolean {
     typeof acknowledgement.entityId === 'string' && typeof acknowledgement.operationId === 'string' && Number.isSafeInteger(acknowledgement.revision));
 }
 
+function validCreationAcknowledgements(value: unknown): boolean {
+  return Array.isArray(value) && value.length <= 500 && value.every((acknowledgement) => isRecord(acknowledgement) &&
+    typeof acknowledgement.entity === 'string' && syncEntities.has(acknowledgement.entity) &&
+    typeof acknowledgement.entityId === 'string' && typeof acknowledgement.operationId === 'string' && Number.isSafeInteger(acknowledgement.revision));
+}
+
 function validCleanupDigests(value: unknown): boolean {
   return Array.isArray(value) && value.every((entry) => isRecord(entry) &&
     typeof entry.entity === 'string' && syncEntities.has(entry.entity) && typeof entry.entityId === 'string' &&
@@ -55,6 +61,10 @@ function isValidSyncState(uid: string, value: unknown): value is SyncDurableStat
       }
     }
     if (value.settledOperationIds !== undefined && (!Array.isArray(value.settledOperationIds) || value.settledOperationIds.length > 500 || value.settledOperationIds.some((id) => typeof id !== 'string'))) return false;
+    // Older envelopes have no factual create receipts and remain readable; they
+    // simply cannot synthesize a deferred delete after reload.
+    if (value.creationAcknowledgements !== undefined && !validCreationAcknowledgements(value.creationAcknowledgements)) return false;
+    if (value.cleanResync !== undefined && (!isRecord(value.cleanResync) || typeof value.cleanResync.id !== 'string' || (value.cleanResync.phase !== 'pending' && value.cleanResync.phase !== 'completed'))) return false;
     if (value.expiredTaskCopies !== undefined) {
       if (!Array.isArray(value.expiredTaskCopies)) return false;
       for (const [index, entry] of value.expiredTaskCopies.entries()) {
@@ -99,6 +109,17 @@ function lockManager(): LockManagerLike | null {
 
 function unavailable(): never {
   throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+}
+
+/**
+ * Guest-import requests need a separate origin-wide critical section.  It must
+ * not share the account-envelope lock below: transfer work writes durable
+ * state, and nesting the same Web Lock is not re-entrant.
+ */
+export async function withGuestTransferLock<T>(uid: string, callback: () => Promise<T> | T): Promise<T> {
+  const locks = lockManager();
+  if (!locks) return unavailable();
+  return locks.request(`timetag-sync-guest-transfer:${encodeURIComponent(uid)}`, callback);
 }
 
 export async function writeSyncState(uid: string, state: SyncDurableState, base: SyncDurableState | null = null): Promise<SyncDurableState | void> {
