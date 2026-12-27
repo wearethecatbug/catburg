@@ -1,0 +1,839 @@
+'use client';
+
+import { decodeSyncResponse, encodeSyncRequest, type SyncChange, type SyncDeleteOperation, type SyncEntity, type SyncErrorCode, type SyncOperation, type SyncRequest, type SyncResponse, type SyncUpsertOperation } from '@/domain/sync-contract/index.cjs';
+import { DEFAULT_WORKSPACES, type WorkspaceEntry } from '@/domain/workspaces';
+import { createPortableTaskSnapshot, restorePortableTaskSnapshot, type PersistedTaskSnapshot } from '@/store/task.persistence';
+
+export type SyncIdentity = { uid: string; generation: number; verified: true } | { uid: null; generation: number; verified: false };
+export type SyncSnapshot = Pick<PersistedTaskSnapshot, 'formatVersion' | 'tasks' | 'reminders' | 'todos'> & { workspaceEntries: readonly WorkspaceEntry[] };
+export type SyncStatus = { kind: 'idle' | 'bootstrapping' | 'syncing' | 'paused' | 'conflict' | 'offline'; uid: string | null; generation: number; reason?: SyncErrorCode | 'identity-not-ready' };
+/** Evidence for one guest record which the service accepted. `transferredValue`
+ * is deliberately the original v2 record, not the reduced wire payload. */
+export type GuestTransferAck = { entity: SyncEntity; entityId: string; operationId: string; revision: number; transferredValue: unknown };
+type GuestCleanupDigest = { entity: SyncEntity; entityId: string; operationId: string; digest: string };
+type GuestTransferReceipt = { rootTransferId: string; generation: number; sourceDigest?: string; acknowledgements: readonly Omit<GuestTransferAck, 'transferredValue'>[]; cleanupDigests?: readonly GuestCleanupDigest[] };
+
+export interface SyncDurableState {
+  version: 1;
+  uid: string;
+  generation: number;
+  deviceId: string;
+  cursor: string | null;
+  /** The last verified account projection; it is never written into guest storage. */
+  snapshot: SyncSnapshot | null;
+  revisions: Record<string, number>;
+  pending: readonly SyncOperation[];
+  deferredDeletes?: readonly { entity: SyncEntity; entityId: string; creationOperationId: string; occurredAt: string }[];
+  conflicts: readonly { operation: SyncOperation; serverRecord: SyncChange }[];
+  /** A 409 requires one clean pull before this immutable outbox can be replayed. */
+  needsResync?: boolean;
+  /** Retained operations that exhausted their one post-resync retry stay blocked until explicitly resolved. */
+  blockedOperationIds?: readonly string[];
+  /** Durable device-only originals and idempotency receipts for explicit copies of retention-expired tasks. */
+  expiredTaskCopies?: readonly { originalOperationId: string; originalOperation: SyncOperation; copyOperationId: string; copyTaskId: string }[];
+  /** Operations which already consumed their one clean-resync retry. */
+  resyncOperationIds?: readonly string[];
+  /** Explicit guest-import work only. It is deliberately separate from the ordinary outbox. */
+  guestTransfer?: {
+    rootTransferId: string;
+    generation: number;
+    batches: readonly { transferId: string; operations: readonly SyncOperation[] }[];
+    nextBatch: number;
+    acknowledgements?: readonly Omit<GuestTransferAck, 'transferredValue'>[];
+    sourceDigest?: string;
+    cleanupDigests?: readonly GuestCleanupDigest[];
+  };
+  /** Completed explicit transfer roots are retained so an ACK-lost UI retry is a no-op. */
+  completedTransferIds?: readonly string[];
+  /** Bounded correlations, not guest snapshots. The current consent snapshot
+   * reconstructs exact local values when cleanup is attempted. */
+  completedTransfers?: readonly GuestTransferReceipt[];
+}
+
+export interface SyncTransport { sync(request: SyncRequest): Promise<SyncResponse>; }
+export interface SyncCoordinator {
+  observeIdentity(identity: SyncIdentity): void;
+  observeLocalSnapshot(snapshot: SyncSnapshot, cause: 'local' | 'timer'): void;
+  subscribe(listener: (status: SyncStatus) => void): () => void;
+  getStatus(): SyncStatus;
+  getDurableState(): SyncDurableState | null;
+  getGuestTransferCompletion(input: { uid: string; generation: number; transferId: string }): { uid: string; generation: number; transferId: string; acknowledgements: readonly GuestTransferAck[] } | null;
+  getGuestTransferCompletionForCurrent(snapshot: SyncSnapshot, input: { uid: string; generation: number; transferId: string }): Promise<{ uid: string; generation: number; transferId: string; acknowledgements: readonly GuestTransferAck[] } | null>;
+  /** Starts an explicitly confirmed, create-only guest import. It never reads or deletes guest storage. */
+  transferGuestSnapshot(snapshot: SyncSnapshot, consent: { uid: string; generation: number; transferId?: string }): Promise<void>;
+  /** Explicitly resumes only the immutable batches of an existing consent root. */
+  resumeGuestTransfer(currentSnapshot: SyncSnapshot, consent: { uid: string; generation: number; transferId: string }): Promise<void>;
+  /** Removes digest-only cleanup evidence after TaskProvider commits local cleanup. */
+  acknowledgeGuestCleanup(input: { uid: string; generation: number; transferId: string }): Promise<void>;
+  /** Resolves a recorded real conflict only when the displayed account generation and revision still match. */
+  resolveConflict(input: { operationId: string; strategy: 'local' | 'server' | 'both'; uid: string; generation: number; serverRevision: number }): Promise<void>;
+  /** Explicitly copies a retention-expired task under a fresh id; it never recreates the old server record. */
+  resolveExpiredTask(input: { operationId: string; uid: string; generation: number }): Promise<void>;
+  retry(): Promise<void>;
+  dispose(): void;
+}
+
+export interface SyncCoordinatorOptions {
+  transport: SyncTransport;
+  deviceId: string | (() => string);
+  load: (uid: string) => Promise<SyncDurableState | null>;
+  save: (uid: string, state: SyncDurableState) => Promise<void>;
+  applyRemote: (snapshot: SyncSnapshot) => void;
+  clearRemote: () => void;
+  now?: () => string;
+  requestId?: () => string;
+}
+
+const key = (entity: string, id: string) => `${entity}:${id}`;
+const requestId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+const TRANSFER_BATCH_SIZE = 100;
+
+/** The durable account projection is a business-only copy: no push transport or audio data. */
+function businessSnapshot(snapshot: SyncSnapshot): SyncSnapshot {
+  const portable = createPortableTaskSnapshot(snapshot.tasks, snapshot.reminders, snapshot.todos);
+  const restored = restorePortableTaskSnapshot(portable);
+  if (!restored) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
+  return { ...restored, workspaceEntries: snapshot.workspaceEntries.map((workspace) => ({ id: workspace.id, label: workspace.label })) };
+}
+
+function applyChanges(snapshot: SyncSnapshot | null, changes: readonly SyncChange[]): SyncSnapshot {
+  const next: SyncSnapshot = snapshot ? structuredClone(snapshot) : { formatVersion: 2, tasks: [], reminders: [], todos: [], workspaceEntries: [...DEFAULT_WORKSPACES] };
+  const apply = <T extends { id: string }>(entity: SyncEntity, values: T[], change: SyncChange) => {
+    const index = values.findIndex((value) => value.id === change.entityId);
+    if (change.deleted) { if (index >= 0) values.splice(index, 1); return; }
+    if (change.entity !== entity) return;
+    const payload = change.payload as unknown as T;
+    if (index >= 0) values[index] = payload; else values.push(payload);
+  };
+  const applyValue = <T extends { id: string }>(values: T[], entityId: string, value: T) => {
+    const index = values.findIndex((entry) => entry.id === entityId);
+    if (index >= 0) values[index] = value; else values.push(value);
+  };
+  changes.forEach((change) => {
+    if (change.deleted) {
+      if (change.entity === 'task') apply('task', next.tasks, change);
+      else if (change.entity === 'todo') apply('todo', next.todos, change);
+      else if (change.entity === 'reminder') apply('reminder', next.reminders, change);
+      else apply('workspace', next.workspaceEntries as WorkspaceEntry[], change);
+      return;
+    }
+    if (change.entity === 'task' && !change.deleted) {
+      applyValue(next.tasks, change.entityId, { ...change.payload, reminders: [] });
+    }
+    else if (change.entity === 'todo') apply('todo', next.todos, change);
+    else if (change.entity === 'reminder' && !change.deleted) {
+      if (change.payload.kind === 'legacy-marker') {
+        if (change.payload.markerId === undefined || change.payload.taskId === undefined) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
+        applyValue(next.reminders, change.entityId, { id: change.payload.id, markerId: change.payload.markerId, taskId: change.payload.taskId, enabled: change.payload.enabled, kind: 'legacy-marker', remote: { state: change.payload.state } });
+      }
+      else {
+        if (change.payload.schedule === undefined) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
+        const { state, kind: _kind, ...payload } = change.payload;
+        void _kind;
+        applyValue(next.reminders, change.entityId, { ...payload, kind: 'scheduled', schedule: change.payload.schedule, remote: { state } });
+      }
+    }
+    else apply('workspace', next.workspaceEntries as WorkspaceEntry[], change);
+  });
+  return next;
+}
+
+function pendingProjection(snapshot: SyncSnapshot | null, operations: readonly SyncOperation[]): SyncSnapshot {
+  const source = snapshot ?? { formatVersion: 2 as const, tasks: [], reminders: [], todos: [], workspaceEntries: [...DEFAULT_WORKSPACES] };
+  const pendingIds = new Set(operations.filter((operation) => operation.kind === 'upsert').map((operation) => key(operation.entity, operation.entityId)));
+  const retainedWorkspaceIds = new Set(['all', ...DEFAULT_WORKSPACES.map((workspace) => workspace.id)]);
+  const workspaceEntries = source.workspaceEntries.filter((item) => retainedWorkspaceIds.has(item.id) || pendingIds.has(key('workspace', item.id)));
+  DEFAULT_WORKSPACES.forEach((workspace) => {
+    if (!workspaceEntries.some((item) => item.id === workspace.id)) workspaceEntries.push({ ...workspace });
+  });
+  return {
+    ...source,
+    tasks: source.tasks.filter((item) => pendingIds.has(key('task', item.id))),
+    todos: source.todos.filter((item) => pendingIds.has(key('todo', item.id))),
+    reminders: source.reminders.filter((item) => pendingIds.has(key('reminder', item.id))),
+    workspaceEntries,
+  };
+}
+
+function operationId(): string { return globalThis.crypto?.randomUUID?.() ?? requestId(); }
+
+async function guestSnapshotDigest(snapshot: SyncSnapshot): Promise<string> {
+  return valueDigest(snapshot);
+}
+
+async function valueDigest(value: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  if (!globalThis.crypto?.subtle) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function cleanupDigests(snapshot: SyncSnapshot, batches: readonly { operations: readonly SyncOperation[] }[]): Promise<readonly GuestCleanupDigest[]> {
+  const operations = batches.flatMap((batch) => batch.operations);
+  return Promise.all(operations.map(async (operation) => {
+    const value = guestValue(snapshot, operation.entity, operation.entityId);
+    if (value === null) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
+    return { entity: operation.entity, entityId: operation.entityId, operationId: operation.operationId, digest: await valueDigest(value) };
+  }));
+}
+
+function guestValue(snapshot: SyncSnapshot, entity: SyncEntity, entityId: string): unknown | null {
+  const values = entity === 'task' ? snapshot.tasks : entity === 'todo' ? snapshot.todos : entity === 'reminder' ? snapshot.reminders : snapshot.workspaceEntries;
+  const value = values.find((item) => item.id === entityId);
+  return value === undefined ? null : structuredClone(value);
+}
+
+function liveChange(operation: SyncUpsertOperation, entityId: string, revision: number): SyncChange {
+  switch (operation.entity) {
+    case 'task': return { entity: 'task', entityId, revision, deleted: false, payload: operation.payload };
+    case 'todo': return { entity: 'todo', entityId, revision, deleted: false, payload: operation.payload };
+    case 'workspace': return { entity: 'workspace', entityId, revision, deleted: false, payload: operation.payload };
+    case 'reminder': return { entity: 'reminder', entityId, revision, deleted: false, payload: operation.payload };
+  }
+}
+
+function acknowledgedChange(operation: SyncOperation, revision: number): SyncChange {
+  return operation.kind === 'delete'
+    ? { entity: operation.entity, entityId: operation.entityId, revision, deleted: true }
+    : liveChange(operation, operation.entityId, revision);
+}
+
+function localOperations(previous: SyncSnapshot | null, next: SyncSnapshot, revisions: Record<string, number>, pending: readonly SyncOperation[], now: string): SyncOperation[] {
+  const operations: SyncOperation[] = [];
+  const visit = <E extends SyncEntity, T extends { id: string }>(entity: E, before: readonly T[], after: readonly T[], toOperation: (item: T, revision: number | undefined) => SyncOperation) => {
+    const previousById = new Map(before.map((item) => [item.id, item]));
+    const nextIds = new Set(after.map((item) => item.id));
+    after.forEach((item) => {
+      const old = previousById.get(item.id);
+      if (old && JSON.stringify(old) === JSON.stringify(item)) return;
+      const revision = revisions[key(entity, item.id)];
+      operations.push(toOperation(item, revision));
+    });
+    before.forEach((item) => {
+      if (nextIds.has(item.id)) return;
+      const revision = revisions[key(entity, item.id)];
+      if (revision !== undefined) {
+        const operation: SyncDeleteOperation<E> = { operationId: operationId(), entity, kind: 'delete', entityId: item.id, baseRevision: revision, occurredAt: now };
+        operations.push(operation);
+      }
+    });
+  };
+  const before = previous ?? { formatVersion: 2 as const, tasks: [], reminders: [], todos: [], workspaceEntries: [] };
+  visit('task', before.tasks, next.tasks, (item, revision) => {
+    const portable = createPortableTaskSnapshot([item], []);
+    const { reminders, ...payload } = portable.tasks[0];
+    void reminders;
+    return { operationId: operationId(), entity: 'task', kind: 'upsert', entityId: item.id, baseRevision: revision ?? null, occurredAt: now, payload };
+  });
+  visit('todo', before.todos, next.todos, (item, revision) => ({ operationId: operationId(), entity: 'todo', kind: 'upsert', entityId: item.id, baseRevision: revision ?? null, occurredAt: now, payload: structuredClone(item) }));
+  visit('reminder', before.reminders, next.reminders, (item, revision) => { const { remote, ...payload } = item; const state = remote.state === 'pending' ? 'active' : remote.state; return { operationId: operationId(), entity: 'reminder', kind: 'upsert', entityId: item.id, baseRevision: revision ?? null, occurredAt: now, payload: { ...payload, state } }; });
+  visit('workspace', before.workspaceEntries.filter((entry) => entry.id !== 'all'), next.workspaceEntries.filter((entry) => entry.id !== 'all'), (item, revision) => ({ operationId: operationId(), entity: 'workspace', kind: 'upsert', entityId: item.id, baseRevision: revision ?? null, occurredAt: now, payload: item }));
+  return operations;
+}
+
+function transferBatches(snapshot: SyncSnapshot, now: string, rootTransferId: string, accountSnapshot: SyncSnapshot | null, revisions: Record<string, number>): readonly { transferId: string; operations: readonly SyncOperation[] }[] {
+  /* `null` deliberately makes every import operation create-only.  The server
+   * atomically rejects an occupied id instead of overwriting an account item. */
+  const operations = localOperations(null, businessSnapshot(snapshot), {}, [], now).filter((operation) => {
+    if (operation.entity !== 'workspace' || operation.kind !== 'upsert' || (operation.entityId !== 'work' && operation.entityId !== 'home')) return true;
+    const accountWorkspace = accountSnapshot?.workspaceEntries.find((entry) => entry.id === operation.entityId);
+    return revisions[key('workspace', operation.entityId)] === undefined || accountWorkspace?.label !== operation.payload.label;
+  });
+  if (operations.length === 0) throw Object.assign(new Error('EMPTY_TRANSFER'), { code: 'INVALID_ENVELOPE' });
+  return Array.from({ length: Math.ceil(operations.length / TRANSFER_BATCH_SIZE) }, (_, index) => ({
+    transferId: `${rootTransferId}-${index + 1}`,
+    operations: operations.slice(index * TRANSFER_BATCH_SIZE, (index + 1) * TRANSFER_BATCH_SIZE),
+  }));
+}
+
+export function createAccountSyncTransport(fetcher: typeof fetch = fetch): SyncTransport {
+  return {
+    async sync(request) {
+      const response = await fetcher('/api/account/sync', {
+        method: 'POST', credentials: 'same-origin', headers: {
+          'content-type': 'application/json', 'x-timetag-account': encodeURIComponent(request.expectedUid),
+        }, body: JSON.stringify(encodeSyncRequest(request)),
+      });
+      const value: unknown = await response.json().catch(() => ({ code: 'UNAVAILABLE', retryable: true }));
+      if (!response.ok) {
+        if (response.status === 409) {
+          try { return decodeSyncResponse(value); } catch { /* 409 may be a typed error envelope instead. */ }
+        }
+        const code = typeof value === 'object' && value !== null && 'code' in value ? (value as { code?: SyncErrorCode }).code : 'UNAVAILABLE';
+        const error = new Error(code ?? 'UNAVAILABLE') as Error & { code?: SyncErrorCode };
+        error.code = code ?? 'UNAVAILABLE';
+        throw error;
+      }
+      return decodeSyncResponse(value);
+    },
+  };
+}
+
+export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoordinator {
+  let identity: SyncIdentity = { uid: null, generation: 0, verified: false };
+  let durable: SyncDurableState | null = null;
+  let persisted: SyncDurableState | null = null;
+  let saveChain: Promise<void> = Promise.resolve();
+  let projectionReady = false;
+  let disposed = false;
+  let activeTransfer: { uid: string; generation: number; transferId: string; promise: Promise<void> } | null = null;
+  /* This is deliberately not receipt data. Retain only the snapshot bound to
+   * the current cleanup attempt; a retry after remount supplies it again. */
+  let guestSnapshot: { transferId: string; snapshot: SyncSnapshot; isOriginalConsent: boolean } | null = null;
+  const running = new Set<string>();
+  const listeners = new Set<(status: SyncStatus) => void>();
+  let status: SyncStatus = { kind: 'idle', uid: null, generation: 0 };
+  const publish = (next: SyncStatus) => { status = next; listeners.forEach((listener) => listener(status)); };
+  const current = () => !disposed && identity.verified && durable?.uid === identity.uid && durable.generation === identity.generation;
+  const save = async (active: SyncIdentity, value: SyncDurableState): Promise<boolean> => {
+    if (!activeFor(active) || durable !== value) return false;
+    const write = saveChain.then(() => options.save(value.uid, structuredClone(value)));
+    saveChain = write.catch(() => undefined);
+    await write;
+    if (!activeFor(active) || durable !== value) return false;
+    persisted = value;
+    return true;
+  };
+  const runKey = (active: SyncIdentity) => `${active.uid ?? 'guest'}:${active.generation}`;
+  const activeFor = (active: SyncIdentity) => current() && identity.uid === active.uid && identity.generation === active.generation;
+  const identityFor = (active: SyncIdentity) => !disposed && identity.uid === active.uid && identity.generation === active.generation && identity.verified === active.verified;
+  const saveOrPause = async (active: SyncIdentity, value: SyncDurableState): Promise<boolean> => {
+    try { return await save(active, value); }
+    catch {
+      if (activeFor(active) && durable === value) publish({ kind: 'paused', uid: active.uid, generation: active.generation, reason: 'UNAVAILABLE' });
+      return false;
+    }
+  };
+  const eligibleOperations = (pending: readonly SyncOperation[], blockedOperationIds: readonly string[] = []): SyncOperation[] => {
+    /* Preserve order and send at most one revision per entity per request. */
+    const entities = new Set<string>();
+    const blocked = new Set(blockedOperationIds);
+    return pending.filter((operation) => {
+      const entity = key(operation.entity, operation.entityId);
+      if (entities.has(entity)) return false;
+      entities.add(entity);
+      return !blocked.has(operation.operationId);
+    });
+  };
+  const requestBatch = (pending: readonly SyncOperation[], blockedOperationIds: readonly string[] = [], retryOperationIds: readonly string[] = []): SyncOperation[] => {
+    const retryOnly = new Set(retryOperationIds);
+    const eligible = eligibleOperations(pending, blockedOperationIds);
+    const retry = eligible.find((operation) => retryOnly.has(operation.operationId));
+    return retry ? [retry] : eligible.slice(0, 100);
+  };
+
+  const run = async (): Promise<void> => {
+    if (!current() || !durable || activeTransfer) return;
+    const active = identity;
+    if (!active.verified) return;
+    const unsaved = durable;
+    if (unsaved !== persisted && unsaved.pending.length > 0) {
+      if (!await saveOrPause(active, unsaved)) return;
+    }
+    const token = runKey(active);
+    if (running.has(token)) return;
+    running.add(token);
+    let rerun = false;
+    let lastFlight: readonly SyncOperation[] = [];
+    const activeUid = active.uid;
+    try {
+      publish({ kind: 'bootstrapping', uid: activeUid, generation: active.generation });
+      do {
+        const before: SyncDurableState | null = durable;
+        if (!before) return;
+        if (before.conflicts.length) {
+          publish({ kind: 'conflict', uid: activeUid, generation: active.generation, reason: 'RESYNC_REQUIRED' }); return;
+        }
+        if (before.pending.length > 0 && persisted !== before) {
+          publish({ kind: 'paused', uid: activeUid, generation: active.generation, reason: 'UNAVAILABLE' }); return;
+        }
+        const pullOnly: boolean = before.needsResync === true;
+        const flight: SyncOperation[] = pullOnly || !projectionReady ? [] : requestBatch(before.pending, before.blockedOperationIds, before.resyncOperationIds);
+        if (!pullOnly && before.pending.length > 0 && flight.length === 0 && before.blockedOperationIds?.length && eligibleOperations(before.pending, before.blockedOperationIds).length === 0) {
+          publish({ kind: 'conflict', uid: activeUid, generation: active.generation, reason: 'RESYNC_REQUIRED' });
+          return;
+        }
+        lastFlight = flight;
+        const outgoingRequestId = options.requestId?.() ?? requestId();
+        const response = await options.transport.sync({ protocolVersion: 1, requestId: outgoingRequestId, expectedUid: activeUid, deviceId: before.deviceId, cursor: before.cursor, operations: flight });
+        if (!activeFor(active) || !durable) return;
+        if (response.requestId !== outgoingRequestId || response.expectedUid !== activeUid || response.deviceId !== before.deviceId) {
+          publish({ kind: 'paused', uid: activeUid, generation: active.generation, reason: 'ACTOR_MISMATCH' }); return;
+        }
+        let after: SyncDurableState = durable;
+        const revisions: Record<string, number> = { ...after.revisions };
+        response.changes.forEach((change) => {
+          const entityKey = key(change.entity, change.entityId);
+          revisions[entityKey] = Math.max(revisions[entityKey] ?? 0, change.revision);
+        });
+        const flightById = new Map(flight.map((operation) => [operation.operationId, operation]));
+        const acknowledged = new Map<string, number>();
+        response.acknowledgements.forEach((ack) => {
+          const operation = flightById.get(ack.operationId);
+          if (operation && operation.entityId === ack.entityId && !acknowledged.has(ack.operationId)) {
+            acknowledged.set(ack.operationId, ack.revision);
+            const entityKey = key(operation.entity, operation.entityId);
+            revisions[entityKey] = Math.max(revisions[entityKey] ?? 0, ack.revision);
+          }
+        });
+        const resyncRejectedIds = response.rejected.filter((rejection) => rejection.code === 'RESYNC_REQUIRED').map((rejection) => rejection.operationId);
+        const exhaustedIds = resyncRejectedIds.filter((operationId) => after.resyncOperationIds?.includes(operationId));
+        if (exhaustedIds.length) {
+          const blockedOperationIds = [...new Set([...(after.blockedOperationIds ?? []), ...exhaustedIds])];
+          const blocked = { ...after, blockedOperationIds, needsResync: false };
+          durable = blocked;
+          if (!await saveOrPause(active, blocked)) return;
+          after = blocked;
+          if (exhaustedIds.length === resyncRejectedIds.length) { rerun = true; continue; }
+        }
+        if (resyncRejectedIds.length > 0 && !pullOnly) {
+          /* Pull an account baseline without replaying the preserved outbox. */
+          const retryIds = resyncRejectedIds.filter((operationId) => !exhaustedIds.includes(operationId));
+          const resync = { ...after, cursor: null, snapshot: pendingProjection(after.snapshot, after.pending), revisions: {}, needsResync: true, resyncOperationIds: [...new Set([...(after.resyncOperationIds ?? []), ...retryIds])] };
+          durable = resync;
+          if (!await saveOrPause(active, resync)) return;
+          continue;
+        }
+        if (pullOnly && resyncRejectedIds.length > 0) {
+          publish({ kind: 'paused', uid: activeUid, generation: active.generation, reason: 'RESYNC_REQUIRED' }); return;
+        }
+        const acknowledgedFlight: Set<string> = new Set(flight.map((operation: SyncOperation) => operation.operationId));
+        const acknowledgedRevisions = new Map<string, number>();
+        acknowledged.forEach((revision, operationId) => {
+          const operation = flightById.get(operationId);
+          if (operation) acknowledgedRevisions.set(key(operation.entity, operation.entityId), revision);
+        });
+        const stillPending: SyncOperation[] = after.pending
+          .filter((operation: SyncOperation) => !(acknowledgedFlight.has(operation.operationId) && acknowledged.has(operation.operationId)))
+          .map((operation: SyncOperation) => {
+            const revision = acknowledgedRevisions.get(key(operation.entity, operation.entityId));
+            return revision !== undefined
+              ? { ...operation, baseRevision: Math.max(operation.baseRevision ?? 0, revision) }
+              : operation;
+          });
+        const deferredDeletes = [...(after.deferredDeletes ?? [])];
+        acknowledged.forEach((revision, acknowledgedOperationId) => {
+          const ack = { operationId: acknowledgedOperationId, revision };
+          const deferred = deferredDeletes.find((entry) => entry.creationOperationId === ack.operationId);
+          if (!deferred) return;
+          const operation: SyncDeleteOperation = { operationId: operationId(), entity: deferred.entity, kind: 'delete', entityId: deferred.entityId, baseRevision: ack.revision, occurredAt: deferred.occurredAt };
+          stillPending.push(operation);
+          deferredDeletes.splice(deferredDeletes.indexOf(deferred), 1);
+        });
+        const pendingEntities: Set<string> = new Set(stillPending.map((operation: SyncOperation) => key(operation.entity, operation.entityId)));
+        const snapshot = applyChanges(after.snapshot, response.changes.filter((change) => !pendingEntities.has(key(change.entity, change.entityId))));
+        const receivedConflicts = response.conflicts.flatMap<{ operation: SyncOperation; serverRecord: SyncChange }>((conflict): Array<{ operation: SyncOperation; serverRecord: SyncChange }> => {
+          const operation: SyncOperation | undefined = after.pending.find((pending) => pending.operationId === conflict.operationId);
+          return operation ? [{ operation, serverRecord: conflict.serverRecord }] : [];
+        });
+        const conflicts = [...after.conflicts, ...receivedConflicts].filter((conflict, index, all) => all.findIndex((candidate) => candidate.operation.operationId === conflict.operation.operationId && candidate.serverRecord.revision === conflict.serverRecord.revision) === index);
+        const merged: SyncDurableState = { ...after, cursor: response.cursor, snapshot, revisions, pending: stillPending, deferredDeletes, needsResync: pullOnly && response.changes.length === 1000 ? true : false, resyncOperationIds: after.resyncOperationIds?.filter((operationId) => stillPending.some((operation) => operation.operationId === operationId)), conflicts };
+        durable = merged;
+        if (!await saveOrPause(active, merged)) return;
+        if (response.changes.length === 1000) continue;
+        /* This is the verified baseline signal, including a deliberately empty account. */
+        options.applyRemote(snapshot);
+        projectionReady = true;
+        if (response.conflicts.length || response.rejected.some((rejection) => !rejection.retryable)) { publish({ kind: 'conflict', uid: activeUid, generation: active.generation, reason: response.rejected[0]?.code ?? 'CONFLICT' }); return; }
+        if (!pullOnly && flight.length > 0 && response.acknowledgements.length === 0 && response.changes.length === 0 && response.conflicts.length === 0 && response.rejected.length === 0) {
+          publish({ kind: 'paused', uid: activeUid, generation: active.generation, reason: 'UNAVAILABLE' }); return;
+        }
+        if (!durable || durable.pending.length === 0 || (flight.length === 0 && durable.blockedOperationIds?.length && eligibleOperations(durable.pending, durable.blockedOperationIds).length === 0)) break;
+      } while (current());
+      if (activeFor(active)) publish(durable?.blockedOperationIds?.length
+        ? { kind: 'conflict', uid: activeUid, generation: active.generation, reason: 'RESYNC_REQUIRED' }
+        : { kind: 'idle', uid: activeUid, generation: active.generation });
+    } catch (error) {
+      if (activeFor(active)) {
+        const code = (error as { code?: SyncErrorCode }).code ?? 'UNAVAILABLE';
+        const retryExhausted = lastFlight.some((operation) => durable?.resyncOperationIds?.includes(operation.operationId));
+        if (code === 'RESYNC_REQUIRED' && durable && retryExhausted) {
+          const blockedOperationIds = [...new Set([...(durable.blockedOperationIds ?? []), ...lastFlight.map((operation) => operation.operationId)])];
+          const blocked = { ...durable, blockedOperationIds, needsResync: false };
+          durable = blocked;
+          if (!await saveOrPause(active, blocked)) return;
+          if (eligibleOperations(blocked.pending, blockedOperationIds).length > 0) {
+            rerun = true;
+            return;
+          }
+          publish({ kind: 'conflict', uid: activeUid, generation: active.generation, reason: code });
+          return;
+        }
+        if (code === 'RESYNC_REQUIRED' && durable && !durable.needsResync) {
+          const resync = { ...durable, cursor: null, snapshot: pendingProjection(durable.snapshot, durable.pending), revisions: {}, needsResync: true, resyncOperationIds: [...new Set([...(durable.resyncOperationIds ?? []), ...lastFlight.map((operation) => operation.operationId)])] };
+          durable = resync;
+          if (!await saveOrPause(active, resync)) return;
+          rerun = true;
+          return;
+        }
+        publish({ kind: code === 'UNAVAILABLE' ? 'offline' : 'paused', uid: activeUid, generation: active.generation, reason: code });
+      }
+    } finally {
+      running.delete(token);
+      if (rerun && activeFor(active)) void run();
+    }
+  };
+
+  const transferGuestSnapshotInternal = async (guest: SyncSnapshot, consent: { uid: string; generation: number; transferId?: string }, resumeOnly = false): Promise<void> => {
+    const active = identity;
+    const state = durable;
+    if (running.has(runKey(active))) {
+      await new Promise<void>((resolve) => {
+        const waitForRun = () => running.has(runKey(active)) ? setTimeout(waitForRun, 0) : resolve();
+        waitForRun();
+      });
+      return transferGuestSnapshotInternal(guest, consent, resumeOnly);
+    }
+    if (state?.conflicts.length) throw Object.assign(new Error('CONFLICT'), { code: 'CONFLICT' });
+    if (!active.verified || active.uid !== consent.uid || active.generation !== consent.generation || !state || !activeFor(active) || !projectionReady || state.pending.length || state.blockedOperationIds?.length || state.conflicts.length) {
+      throw Object.assign(new Error('TRANSFER_NOT_READY'), { code: 'RESYNC_REQUIRED' });
+    }
+    const rootTransferId = consent.transferId ?? requestId();
+    const sourceDigest = await guestSnapshotDigest(guest);
+    // Hashing is asynchronous: never resume a transfer under a replaced
+    // identity, projection, or durable state after that await.
+    if (!activeFor(active) || durable !== state) throw Object.assign(new Error('TRANSFER_NOT_READY'), { code: 'RESYNC_REQUIRED' });
+    const completedReceipt = state.completedTransfers?.find((entry) => entry.rootTransferId === rootTransferId);
+    if (!resumeOnly && completedReceipt?.sourceDigest && completedReceipt.sourceDigest !== sourceDigest) throw Object.assign(new Error('STALE_TRANSFER'), { code: 'CONFLICT' });
+    if (!resumeOnly && state.guestTransfer?.sourceDigest && state.guestTransfer.sourceDigest !== sourceDigest) throw Object.assign(new Error('STALE_TRANSFER'), { code: 'CONFLICT' });
+    if (resumeOnly && (!state.guestTransfer || state.guestTransfer.rootTransferId !== rootTransferId)) throw Object.assign(new Error('TRANSFER_NOT_READY'), { code: 'RESYNC_REQUIRED' });
+    // `transferId` is the provider's opaque digest of this consent snapshot.
+    // Never replace an already-bound value: a caller must obtain a new digest
+    // when local guest data changes.
+    if (!guestSnapshot || guestSnapshot.transferId !== rootTransferId || resumeOnly) {
+      guestSnapshot = { transferId: rootTransferId, snapshot: guest, isOriginalConsent: !resumeOnly };
+    }
+    // An earlier request may have reached durable completion while local cleanup
+    // failed. Rebind the current digest snapshot and retry cleanup, never upload
+    // the acknowledged batch a second time.
+    if (state.completedTransferIds?.includes(rootTransferId)) return;
+    if (state.guestTransfer && state.guestTransfer.rootTransferId !== rootTransferId) throw Object.assign(new Error('TRANSFER_IN_PROGRESS'), { code: 'CONFLICT' });
+    const candidate = state.guestTransfer
+      ? { ...state, guestTransfer: { ...state.guestTransfer, generation: active.generation } }
+      : (() => {
+        const batches = transferBatches(guest, options.now?.() ?? new Date().toISOString(), rootTransferId, state.snapshot, state.revisions);
+        return { ...state, guestTransfer: { rootTransferId, generation: active.generation, sourceDigest, batches, nextBatch: 0, cleanupDigests: undefined as readonly GuestCleanupDigest[] | undefined } };
+      })();
+    if (!candidate.guestTransfer?.cleanupDigests && !resumeOnly) {
+      const digests = await cleanupDigests(guest, candidate.guestTransfer?.batches ?? []);
+      if (!activeFor(active) || durable !== state) throw Object.assign(new Error('TRANSFER_NOT_READY'), { code: 'RESYNC_REQUIRED' });
+      candidate.guestTransfer = { ...candidate.guestTransfer!, cleanupDigests: digests };
+    }
+    durable = candidate;
+    if (!await saveOrPause(active, candidate)) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+    while (activeFor(active) && durable?.guestTransfer && durable.guestTransfer.nextBatch < durable.guestTransfer.batches.length) {
+      const transfer = durable.guestTransfer;
+      const batch = transfer.batches[transfer.nextBatch];
+      try {
+        const outgoingRequestId = options.requestId?.() ?? requestId();
+        const response = await options.transport.sync({ protocolVersion: 1, requestId: outgoingRequestId, expectedUid: active.uid, deviceId: durable.deviceId, cursor: durable.cursor, transferId: batch.transferId, operations: [...batch.operations] });
+        if (!activeFor(active) || !durable || response.requestId !== outgoingRequestId || response.expectedUid !== active.uid || response.deviceId !== durable.deviceId) throw Object.assign(new Error('ACTOR_MISMATCH'), { code: 'ACTOR_MISMATCH' });
+        if (response.conflicts.length || response.rejected.length) {
+          const conflicts = response.conflicts.flatMap((conflict) => {
+            const operation = batch.operations.find((item) => item.operationId === conflict.operationId);
+            return operation ? [{ operation, serverRecord: conflict.serverRecord }] : [];
+          });
+          const blocked = { ...durable, conflicts: [...durable.conflicts, ...conflicts], guestTransfer: transfer };
+          durable = blocked;
+          if (!await saveOrPause(active, blocked)) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+          publish({ kind: 'conflict', uid: active.uid, generation: active.generation, reason: response.rejected[0]?.code ?? 'CONFLICT' });
+          throw Object.assign(new Error(response.rejected[0]?.code ?? 'CONFLICT'), { code: response.rejected[0]?.code ?? 'CONFLICT' });
+        }
+        if (response.acknowledgements.length !== batch.operations.length) {
+          const blocked = { ...durable, guestTransfer: transfer };
+          durable = blocked;
+          if (!await saveOrPause(active, blocked)) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+          publish({ kind: 'paused', uid: active.uid, generation: active.generation, reason: 'UNAVAILABLE' });
+          throw Object.assign(new Error('INCOMPLETE_TRANSFER_ACK'), { code: 'UNAVAILABLE' });
+        }
+        if (response.transferId !== batch.transferId) throw Object.assign(new Error('ACTOR_MISMATCH'), { code: 'ACTOR_MISMATCH' });
+        const acknowledgedOperations = new Map<string, number>();
+        response.acknowledgements.forEach((ack) => {
+          const operation = batch.operations.find((item) => item.operationId === ack.operationId);
+          if (operation && operation.entityId === ack.entityId && !acknowledgedOperations.has(ack.operationId)) acknowledgedOperations.set(ack.operationId, ack.revision);
+        });
+        if (acknowledgedOperations.size !== batch.operations.length) {
+          const blocked = { ...durable, guestTransfer: transfer };
+          durable = blocked;
+          await saveOrPause(active, blocked);
+          throw Object.assign(new Error('INCOMPLETE_TRANSFER_ACK'), { code: 'UNAVAILABLE' });
+        }
+        const revisions: Record<string, number> = { ...durable.revisions };
+        response.changes.forEach((change) => { revisions[key(change.entity, change.entityId)] = Math.max(revisions[key(change.entity, change.entityId)] ?? 0, change.revision); });
+        const pendingEntities = new Set(durable.pending.map((operation) => key(operation.entity, operation.entityId)));
+        const acknowledgedChanges: SyncChange[] = batch.operations.flatMap((operation) => {
+          const revision = acknowledgedOperations.get(operation.operationId)!;
+          revisions[key(operation.entity, operation.entityId)] = Math.max(revisions[key(operation.entity, operation.entityId)] ?? 0, revision);
+          const entityKey = key(operation.entity, operation.entityId);
+          return revisions[entityKey] > revision || pendingEntities.has(entityKey) ? [] : [acknowledgedChange(operation, revision)];
+        });
+        const snapshot = applyChanges(durable.snapshot, [...response.changes.filter((change) => !pendingEntities.has(key(change.entity, change.entityId))), ...acknowledgedChanges]);
+        const acknowledgementEvidence = batch.operations.map((operation) => ({
+          entity: operation.entity,
+          entityId: operation.entityId,
+          operationId: operation.operationId,
+          revision: acknowledgedOperations.get(operation.operationId)!,
+        }));
+        const next: SyncDurableState = {
+          ...durable,
+          cursor: response.cursor,
+          snapshot,
+          revisions,
+          guestTransfer: { ...transfer, nextBatch: transfer.nextBatch + 1, acknowledgements: [...(transfer.acknowledgements ?? []), ...acknowledgementEvidence] },
+        };
+        durable = next;
+        if (!await saveOrPause(active, next)) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+        options.applyRemote(snapshot);
+      } catch (error) {
+        const code = (error as { code?: SyncErrorCode }).code ?? 'UNAVAILABLE';
+        if (activeFor(active)) publish({ kind: code === 'CONFLICT' ? 'conflict' : code === 'UNAVAILABLE' ? 'offline' : 'paused', uid: active.uid, generation: active.generation, reason: code });
+        throw error;
+      }
+    }
+    if (!activeFor(active) || !durable?.guestTransfer) throw Object.assign(new Error('ACTOR_MISMATCH'), { code: 'ACTOR_MISMATCH' });
+    if (durable.guestTransfer.nextBatch >= durable.guestTransfer.batches.length) {
+      const completedTransferId = durable.guestTransfer.rootTransferId;
+      const incomplete = durable;
+      const completedGuestTransfer = incomplete.guestTransfer!;
+      const receipt: GuestTransferReceipt = {
+        rootTransferId: completedTransferId,
+        generation: active.generation,
+        acknowledgements: completedGuestTransfer.acknowledgements ?? [],
+        sourceDigest: completedGuestTransfer.sourceDigest,
+        cleanupDigests: completedGuestTransfer.cleanupDigests,
+      };
+      const complete = {
+        ...incomplete,
+        guestTransfer: undefined,
+        completedTransferIds: [...new Set([...(incomplete.completedTransferIds ?? []), completedTransferId])].slice(-20),
+        completedTransfers: [...(incomplete.completedTransfers ?? []).filter((entry) => entry.rootTransferId !== completedTransferId), receipt].slice(-20),
+      };
+      durable = complete;
+      if (!await saveOrPause(active, complete)) {
+        if (activeFor(active) && durable === complete) durable = incomplete;
+        throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+      }
+      if (activeFor(active) && durable === complete) publish({ kind: 'idle', uid: active.uid, generation: active.generation });
+    }
+  };
+
+  const transferGuestSnapshot = (guest: SyncSnapshot, consent: { uid: string; generation: number; transferId?: string }): Promise<void> => {
+    const requestedTransferId = consent.transferId ?? durable?.guestTransfer?.rootTransferId;
+    if (activeTransfer) {
+      if (activeTransfer.uid === consent.uid && activeTransfer.generation === consent.generation && requestedTransferId === activeTransfer.transferId) return activeTransfer.promise;
+      return Promise.reject(Object.assign(new Error('TRANSFER_IN_PROGRESS'), { code: 'CONFLICT' }));
+    }
+    const promise = transferGuestSnapshotInternal(guest, consent);
+    const transferId = durable?.guestTransfer?.rootTransferId ?? consent.transferId ?? '';
+    activeTransfer = { uid: consent.uid, generation: consent.generation, transferId, promise };
+    void promise.then(() => {
+      if (activeTransfer?.promise === promise) {
+        activeTransfer = null;
+        if (activeFor(identity) && durable && !durable.guestTransfer && durable.conflicts.length === 0 && durable.pending.length > 0) void run();
+      }
+    }, () => {
+      if (activeTransfer?.promise === promise) activeTransfer = null;
+    });
+    return promise;
+  };
+
+  const resumeGuestTransfer = (guest: SyncSnapshot, consent: { uid: string; generation: number; transferId: string }): Promise<void> => {
+    if (activeTransfer) {
+      if (activeTransfer.uid === consent.uid && activeTransfer.generation === consent.generation && activeTransfer.transferId === consent.transferId) return activeTransfer.promise;
+      return Promise.reject(Object.assign(new Error('TRANSFER_IN_PROGRESS'), { code: 'CONFLICT' }));
+    }
+    const promise = transferGuestSnapshotInternal(guest, consent, true);
+    activeTransfer = { uid: consent.uid, generation: consent.generation, transferId: consent.transferId, promise };
+    void promise.then(() => { if (activeTransfer?.promise === promise) activeTransfer = null; }, () => { if (activeTransfer?.promise === promise) activeTransfer = null; });
+    return promise;
+  };
+
+  return {
+    observeIdentity(next) {
+      if (disposed || (next.uid === identity.uid && next.generation === identity.generation && next.verified === identity.verified)) return;
+      identity = next; durable = null; persisted = null; projectionReady = false; activeTransfer = null; guestSnapshot = null; options.clearRemote();
+      if (!next.verified) { publish({ kind: 'idle', uid: null, generation: next.generation }); return; }
+      publish({ kind: 'bootstrapping', uid: next.uid, generation: next.generation });
+      const active = next;
+      void options.load(next.uid).then((loaded) => {
+        if (!identityFor(active)) return;
+        const deviceId = typeof options.deviceId === 'function' ? options.deviceId() : options.deviceId;
+        if (!identityFor(active)) return;
+        if (loaded && loaded.deviceId !== deviceId) { publish({ kind: 'paused', uid: next.uid, generation: next.generation, reason: 'ACTOR_MISMATCH' }); return; }
+        const restored = loaded !== null;
+        durable = restored ? { ...loaded, generation: next.generation } : { version: 1, uid: next.uid, generation: next.generation, deviceId, cursor: null, snapshot: null, revisions: {}, pending: [], conflicts: [] };
+        persisted = restored ? durable : null;
+        projectionReady = restored && durable.snapshot !== null;
+        if (!activeFor(active) || !durable) return;
+        if (durable.snapshot) options.applyRemote(businessSnapshot(durable.snapshot));
+        if (!restored) { void run(); return; }
+        if (durable.blockedOperationIds?.length) {
+          if (eligibleOperations(durable.pending, durable.blockedOperationIds).length === 0) {
+            publish({ kind: 'conflict', uid: active.uid, generation: active.generation, reason: 'RESYNC_REQUIRED' });
+            return;
+          }
+        }
+        const restoredState = durable;
+        void save(active, restoredState).then((saved) => {
+          if (!saved || !activeFor(active) || durable !== restoredState) return;
+          void run();
+        }).catch(() => {
+          if (activeFor(active) && durable === restoredState) publish({ kind: 'paused', uid: active.uid, generation: active.generation, reason: 'UNAVAILABLE' });
+        });
+      }).catch(() => { if (identityFor(active)) publish({ kind: 'paused', uid: active.uid, generation: active.generation, reason: 'INVALID_ENVELOPE' }); });
+    },
+    observeLocalSnapshot(snapshot, cause) {
+      if (cause === 'timer' || !current() || !durable || !projectionReady) return;
+      const beforeLocal = durable;
+      const next = businessSnapshot(snapshot);
+      const expiredTaskKeys = new Set((beforeLocal.expiredTaskCopies ?? []).map((entry) => key(entry.originalOperation.entity, entry.originalOperation.entityId)));
+      const additions = localOperations(beforeLocal.snapshot, next, beforeLocal.revisions, beforeLocal.pending, options.now?.() ?? new Date().toISOString())
+        .filter((operation) => !expiredTaskKeys.has(key(operation.entity, operation.entityId)));
+      const contains = (entity: SyncEntity, entityId: string): boolean => {
+        const items = entity === 'task' ? next.tasks : entity === 'todo' ? next.todos : entity === 'reminder' ? next.reminders : next.workspaceEntries;
+        return items.some((item) => item.id === entityId);
+      };
+      const deferredDeletes = [...(beforeLocal.deferredDeletes ?? [])];
+      beforeLocal.pending.filter((operation) => operation.kind === 'upsert' && operation.baseRevision === null && !contains(operation.entity, operation.entityId)).forEach((operation) => {
+        const hasDelete = beforeLocal.pending.some((candidate) => candidate.kind === 'delete' && candidate.entity === operation.entity && candidate.entityId === operation.entityId);
+        if (!hasDelete && !deferredDeletes.some((entry) => entry.entity === operation.entity && entry.entityId === operation.entityId)) deferredDeletes.push({ entity: operation.entity, entityId: operation.entityId, creationOperationId: operation.operationId, occurredAt: options.now?.() ?? new Date().toISOString() });
+      });
+      const candidate = { ...beforeLocal, snapshot: next, pending: [...beforeLocal.pending, ...additions], deferredDeletes };
+      durable = candidate;
+      const active: SyncIdentity = identity;
+      void save(active, candidate).then((saved) => { if (saved && activeFor(active) && durable === candidate) void run(); }).catch(() => {
+        if (activeFor(active) && durable === candidate) publish({ kind: 'paused', uid: active.uid, generation: active.generation, reason: 'UNAVAILABLE' });
+      });
+    },
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    getStatus: () => status,
+    getDurableState: () => durable,
+    getGuestTransferCompletion({ uid, generation, transferId }) {
+      if (!current() || !durable || durable.uid !== uid || durable.generation !== generation) return null;
+      // Durable state is rebound to the current auth generation on reload; the
+      // UID-scoped digest remains the identity of the original consent snapshot.
+      const receipt = durable.completedTransfers?.find((entry) => entry.rootTransferId === transferId);
+      const snapshot = guestSnapshot?.transferId === transferId && guestSnapshot.isOriginalConsent ? guestSnapshot.snapshot : null;
+      // A resumed snapshot is never treated as the original consent snapshot.
+      // New callers use the digest-checked asynchronous completion path.
+      if (!receipt || !snapshot) return null;
+      const acknowledgements: GuestTransferAck[] = [];
+      for (const acknowledgement of receipt.acknowledgements) {
+        const transferredValue = guestValue(snapshot, acknowledgement.entity, acknowledgement.entityId);
+        // A mismatch means the consent snapshot is not the original digest-bound one.
+        if (transferredValue === null) return null;
+        acknowledgements.push({ ...acknowledgement, transferredValue });
+      }
+      return { uid, generation, transferId, acknowledgements };
+    },
+    async getGuestTransferCompletionForCurrent(snapshot, { uid, generation, transferId }) {
+      if (!current() || !durable || durable.uid !== uid || durable.generation !== generation) return null;
+      const receipt = durable.completedTransfers?.find((entry) => entry.rootTransferId === transferId);
+      if (!receipt?.cleanupDigests) return null;
+      const expectedByOperation = new Map(receipt.cleanupDigests.map((entry) => [entry.operationId, entry]));
+      const acknowledgements: GuestTransferAck[] = [];
+      for (const acknowledgement of receipt.acknowledgements) {
+        const expected = expectedByOperation.get(acknowledgement.operationId);
+        const currentValue = expected && expected.entity === acknowledgement.entity && expected.entityId === acknowledgement.entityId
+          ? guestValue(snapshot, acknowledgement.entity, acknowledgement.entityId) : null;
+        if (currentValue === null || !expected || await valueDigest(currentValue) !== expected.digest) continue;
+        acknowledgements.push({ ...acknowledgement, transferredValue: currentValue });
+      }
+      if (!current() || !durable || durable.uid !== uid || durable.generation !== generation || !durable.completedTransfers?.some((entry) => entry === receipt)) return null;
+      return { uid, generation, transferId, acknowledgements };
+    },
+    transferGuestSnapshot,
+    resumeGuestTransfer,
+    async acknowledgeGuestCleanup({ uid, generation, transferId }) {
+      const active = identity;
+      const state = durable;
+      if (!active.verified || active.uid !== uid || active.generation !== generation || !state || state.uid !== uid || state.generation !== generation || state.guestTransfer || !state.completedTransfers?.some((entry) => entry.rootTransferId === transferId)) {
+        throw Object.assign(new Error('TRANSFER_NOT_READY'), { code: 'RESYNC_REQUIRED' });
+      }
+      const next = { ...state, completedTransfers: state.completedTransfers.filter((entry) => entry.rootTransferId !== transferId) };
+      durable = next;
+      if (!await saveOrPause(active, next)) {
+        if (activeFor(active) && durable === next) durable = state;
+        throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+      }
+    },
+    async resolveConflict({ operationId, strategy, uid, generation, serverRevision }) {
+      const active = identity;
+      const state = durable;
+      if (!active.verified || active.uid !== uid || active.generation !== generation || !state || !activeFor(active) || !projectionReady) throw Object.assign(new Error('ACTOR_MISMATCH'), { code: 'ACTOR_MISMATCH' });
+      const conflict = state.conflicts.find((entry) => entry.operation.operationId === operationId);
+      if (!conflict || conflict.serverRecord.revision !== serverRevision) throw Object.assign(new Error('STALE_CONFLICT'), { code: 'CONFLICT' });
+      if (strategy === 'both' && conflict.operation.kind === 'delete') throw Object.assign(new Error('TOMBSTONE_CANNOT_BE_COPIED'), { code: 'CONFLICT' });
+      if (!state.snapshot) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
+      const remaining = state.conflicts.filter((entry) => entry !== conflict);
+      const transferBatchIndex = state.guestTransfer?.batches.findIndex((batch) => batch.operations.some((operation) => operation.operationId === operationId));
+      let snapshot = strategy === 'local' ? state.snapshot : applyChanges(state.snapshot, [conflict.serverRecord]);
+      let pending = state.pending.filter((operation) => operation.operationId !== operationId);
+      if (strategy !== 'server') {
+        const local = structuredClone(conflict.operation) as SyncOperation;
+        if (strategy === 'both') {
+          const copiedId = requestId();
+          local.entityId = copiedId;
+          if (local.kind === 'upsert') local.payload = { ...local.payload, id: copiedId };
+          if (local.kind === 'upsert') snapshot = applyChanges(snapshot, [liveChange(local, copiedId, 0)]);
+        }
+        const replacement = local.kind === 'delete'
+          ? { ...local, operationId: requestId(), baseRevision: serverRevision, occurredAt: options.now?.() ?? new Date().toISOString() }
+          : { ...local, operationId: requestId(), baseRevision: strategy === 'local' ? serverRevision : null, occurredAt: options.now?.() ?? new Date().toISOString() };
+        pending = [...pending, replacement];
+      }
+      const guestTransfer = transferBatchIndex === undefined || transferBatchIndex < 0 || !state.guestTransfer
+        ? state.guestTransfer
+        : (() => {
+            const replaced = state.guestTransfer.batches.map((batch, index) => index === transferBatchIndex
+              ? { ...batch, operations: batch.operations.filter((operation) => operation.operationId !== operationId) }
+              : batch);
+            const removedBeforeNext = replaced.slice(0, state.guestTransfer.nextBatch).filter((batch) => batch.operations.length === 0).length;
+            const batches = replaced.filter((batch) => batch.operations.length > 0);
+            return { ...state.guestTransfer, batches, nextBatch: Math.max(0, state.guestTransfer.nextBatch - removedBeforeNext) };
+          })();
+      const next = { ...state, snapshot, pending, conflicts: remaining, guestTransfer };
+      durable = next;
+      if (!await saveOrPause(active, next)) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+      options.applyRemote(snapshot); void run();
+    },
+    async resolveExpiredTask({ operationId, uid, generation }) {
+      const active = identity;
+      const state = durable;
+      if (!active.verified || active.uid !== uid || active.generation !== generation || !activeFor(active) || !state || state.uid !== uid || state.generation !== generation || !projectionReady) {
+        throw Object.assign(new Error('ACTOR_MISMATCH'), { code: 'ACTOR_MISMATCH' });
+      }
+      if (state.expiredTaskCopies?.some((entry) => entry.originalOperationId === operationId)) return;
+      const original = state.pending.find((operation) => operation.operationId === operationId);
+      if (!original || original.entity !== 'task' || original.kind !== 'upsert' || !state.blockedOperationIds?.includes(operationId) || !state.snapshot) {
+        throw Object.assign(new Error('STALE_EXPIRED_OPERATION'), { code: 'RESYNC_REQUIRED' });
+      }
+      const copyTaskId = requestId();
+      const currentTask = state.snapshot.tasks.find((task) => task.id === original.entityId);
+      if (!currentTask) throw Object.assign(new Error('STALE_EXPIRED_OPERATION'), { code: 'RESYNC_REQUIRED' });
+      const { reminders, ...payload } = createPortableTaskSnapshot([currentTask], []).tasks[0];
+      void reminders;
+      const copy = { operationId: requestId(), entity: 'task' as const, kind: 'upsert' as const, entityId: copyTaskId, baseRevision: null, occurredAt: options.now?.() ?? new Date().toISOString(), payload: { ...payload, id: copyTaskId } };
+      const withoutExpiredOriginal = { ...state.snapshot, tasks: state.snapshot.tasks.filter((task) => task.id !== original.entityId) };
+      const snapshot = applyChanges(withoutExpiredOriginal, [liveChange(copy, copyTaskId, 0)]);
+      const archivedOriginal = { ...original, payload: structuredClone(payload) };
+      const next = {
+        ...state,
+        snapshot,
+        pending: [...state.pending.filter((operation) => key(operation.entity, operation.entityId) !== key(original.entity, original.entityId)), copy],
+        blockedOperationIds: state.blockedOperationIds.filter((candidate) => candidate !== operationId),
+        expiredTaskCopies: [...(state.expiredTaskCopies ?? []), { originalOperationId: operationId, originalOperation: archivedOriginal, copyOperationId: copy.operationId, copyTaskId }],
+      };
+      durable = next;
+      if (!await saveOrPause(active, next)) {
+        if (activeFor(active) && durable === next) durable = state;
+        throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+      }
+      if (!activeFor(active) || durable !== next) return;
+      options.applyRemote(snapshot);
+      void run();
+    },
+    retry: run,
+    dispose() { disposed = true; listeners.clear(); },
+  };
+}

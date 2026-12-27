@@ -5,6 +5,7 @@ import type { FormEvent, KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { profileEditorMessages } from '@/features/language/translations';
+import { ProfileSyncIntegration } from './GuestTransferDialog';
 import styles from './ProfileSettings.module.css';
 
 type Account = {
@@ -261,16 +262,19 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
-    // A session can change while the account surface is closed. Keep the
-    // opening read alive after close so its shared Header state settles; the
-    // request generation makes any older reply stale.
-    void loadCurrentAccount(undefined, true);
-    const refreshOnFocus = () => void loadCurrentAccount(undefined, true, profilePendingRef.current || logoutPendingRef.current);
+    const refreshOnFocus = () => void loadCurrentAccount(undefined, true, true);
     window.addEventListener('focus', refreshOnFocus);
     return () => {
       window.removeEventListener('focus', refreshOnFocus);
     };
+  }, [loadCurrentAccount]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    // A session can change while Settings is closed. Recheck on opening too,
+    // while the focus listener keeps the hidden account state account-scoped.
+    // A same-owner response preserves the active profile operation.
+    void loadCurrentAccount(undefined, true, true);
   }, [isOpen, loadCurrentAccount]);
 
   useEffect(() => {
@@ -651,7 +655,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   };
 
   useImperativeHandle(ref, () => ({
-    refreshAccount: () => loadCurrentAccount(undefined, true),
+    refreshAccount: () => loadCurrentAccount(undefined, true, true),
     logout,
   }), [loadCurrentAccount, logout]);
 
@@ -766,6 +770,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         )}
       </section>
       <section className={styles.panel} role="tabpanel" id="timetag-profile-account-panel" aria-labelledby="timetag-profile-account-tab" hidden={activeTab !== 'account'}>
+          <ProfileSyncIntegration account={accountState.kind === 'ready' && accountState.account.emailVerified ? { id: accountState.account.id, name: accountState.account.name, email: accountState.account.email } : null} accountModalOpen={accountModalOpen} onCloseAccountModal={onAccountModalClose} portalHost={accountModalHost} />
           {accountState.kind === 'loading' && <p className={styles.note} role="status" aria-busy="true">{t('profile.loadingStatus')}</p>}
           {accountState.kind === 'unavailable' && <div className={styles.stateAction} role="alert"><p className={`${styles.note} ${styles.alertNote}`}>{t('profile.unavailable')}</p><div className={styles.actionRow}><button type="button" className={`timetag-settings-inline-button ${styles.authControl} ${styles.secondaryAction}`} onClick={() => void loadCurrentAccount()}>{t('profile.tryAgain')}</button></div></div>}
           {accountState.kind === 'ready' && <div className={styles.profileRows}>

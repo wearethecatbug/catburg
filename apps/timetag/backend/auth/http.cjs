@@ -54,13 +54,28 @@ function requireLocalSameOrigin(request, service, needsOrigin) {
  * deliberately narrower than the account HTTP dispatcher: it never exposes a
  * provider, token, profile, or cookie value.
  */
-async function requireCurrentAccount(request, { mutation = false } = {}) {
+async function currentAccount(request, { mutation = false } = {}) {
   const service = defaultService();
   requireLocalSameOrigin(request, service, mutation);
   const sessionName = service.sessionCookieName ?? 'timetag_auth_session';
   const result = await service.current(readCookie(request, sessionName));
   if (!result?.account?.id) throw new UnauthenticatedError('No current account');
-  return { accountId: result.account.id };
+  return result.account;
+}
+async function requireCurrentAccount(request, options = {}) {
+  const account = await currentAccount(request, options);
+  return { accountId: account.id };
+}
+
+/**
+ * Sync needs a verified identity, but must share the exact session read and
+ * same-origin guard used by the rest of the account API.  This deliberately
+ * returns no provider or cookie material.
+ */
+async function requireVerifiedAccount(request, { mutation = false } = {}) {
+  const account = await currentAccount(request, { mutation });
+  if (account.emailVerified !== true) throw new RequestRejectedError('Email is not verified');
+  return { uid: account.id, accountId: account.id, verified: true };
 }
 
 async function body(request) {
@@ -226,4 +241,4 @@ async function handleAccountRequest(request) {
   }
 }
 
-module.exports = { handleAccountRequest, closeCachedAuthService, requireCurrentAccount, RequestRejectedError, UnauthenticatedError };
+module.exports = { handleAccountRequest, closeCachedAuthService, requireCurrentAccount, requireVerifiedAccount, RequestRejectedError, UnauthenticatedError };

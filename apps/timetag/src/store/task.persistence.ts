@@ -12,8 +12,12 @@ import {
   getActivePlannerGenerationStrict,
   readLocalDeletionJournalStrict,
   readPlannerValueStrict,
+  withPlannerWrite,
   writePlannerValuesUnderLock,
 } from '@/features/data/planner-storage';
+import { DEFAULT_WORKSPACES, WORKSPACE_STORAGE_KEY, type WorkspaceEntry } from '@/domain/workspaces';
+import { planGuestCleanup } from '@/features/sync/guestCleanup';
+import type { GuestTransferAck, SyncSnapshot } from '@/features/sync/client';
 
 export const TASK_STORAGE_KEY = 'timetag-tasks';
 export const TASK_RECOVERY_KEY = 'timetag-tasks-recovery';
@@ -473,6 +477,7 @@ export interface TaskPersistenceController {
   retry: () => void;
   reload: () => void;
   recover: () => void;
+  commitGuestCleanup: (acknowledgements: readonly GuestTransferAck[], isCurrent: () => boolean) => Promise<SyncSnapshot>;
 }
 
 export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => void): TaskPersistenceController {
@@ -926,5 +931,58 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
     [],
   );
 
-  return { persistence, isTaskPersistenceCurrent, registerLocalSnapshot, persist, retry, reload, recover };
+  const commitGuestCleanup = useCallback(async (acknowledgements: readonly GuestTransferAck[], isCurrent: () => boolean): Promise<SyncSnapshot> => {
+    if (!isTaskPersistenceCurrent() || !isCurrent()) throw new Error('Guest cleanup is no longer current.');
+    const expectedGeneration = getActivePlannerGenerationStrict();
+    return withPlannerWrite(() => {
+      if (!isTaskPersistenceCurrent() || !isCurrent() || getActivePlannerGenerationStrict() !== expectedGeneration)
+        throw new Error('Guest cleanup is no longer current.');
+      const generation = getActivePlannerGenerationStrict();
+      const raw = readPlannerValueStrict(TASK_STORAGE_KEY);
+      const decoded = raw === null ? null : decodeTaskStorage(raw);
+      // Cleanup only has a meaningful comparison against the current v2 record.
+      // Missing, malformed, or legacy storage must remain untouched.
+      if (!decoded || decoded.migrated) throw new Error('Guest cleanup requires current v2 task storage.');
+      const workspaceRaw = readPlannerValueStrict(WORKSPACE_STORAGE_KEY);
+      let workspaceEntries: readonly WorkspaceEntry[];
+      try {
+        const parsed: unknown = workspaceRaw === null ? DEFAULT_WORKSPACES : JSON.parse(workspaceRaw);
+        if (!Array.isArray(parsed) || !parsed.every((entry) => Boolean(entry) && typeof entry.id === 'string' && entry.id !== 'all' && typeof entry.label === 'string'))
+          throw new Error('invalid workspace registry');
+        workspaceEntries = parsed as WorkspaceEntry[];
+      } catch {
+        throw new Error('Guest cleanup requires a valid workspace registry.');
+      }
+      const current: SyncSnapshot = { ...canonicalTaskSnapshot(decoded.tasks, decoded.reminders, decoded.todos), workspaceEntries };
+      const residual = planGuestCleanup(current, acknowledgements);
+      const removed = residual.tasks.length !== current.tasks.length ||
+        residual.reminders.length !== current.reminders.length ||
+        residual.todos.length !== current.todos.length ||
+        residual.workspaceEntries.length !== current.workspaceEntries.length;
+      // A missing workspace key decodes to the defaults. Never materialize it,
+      // refresh the v2 marker, or disturb persistence baselines merely because
+      // no acknowledged record was eligible for deletion.
+      if (!removed) return current;
+      const nextRaw = JSON.stringify(canonicalTaskSnapshot(residual.tasks, residual.reminders, residual.todos));
+      const nextWorkspaceRaw = JSON.stringify(residual.workspaceEntries);
+      if (!isTaskPersistenceCurrent() || getActivePlannerGenerationStrict() !== expectedGeneration || getActivePlannerGenerationStrict() !== generation || readPlannerValueStrict(TASK_STORAGE_KEY) !== raw || readPlannerValueStrict(WORKSPACE_STORAGE_KEY) !== workspaceRaw || !isCurrent())
+        throw new Error('Guest cleanup storage changed before commit.');
+      if (nextRaw !== raw || nextWorkspaceRaw !== workspaceRaw) {
+        writePlannerValuesUnderLock({
+          [TASK_V2_REFERENCE_KEY]: v2RecoveryMarker(nextRaw, raw, 2),
+          [TASK_STORAGE_KEY]: nextRaw,
+          [WORKSPACE_STORAGE_KEY]: nextWorkspaceRaw,
+        });
+      }
+      rawRef.current = nextRaw;
+      confirmedTasksRef.current = canonicalTaskSnapshot(residual.tasks, residual.reminders, residual.todos);
+      desiredRef.current = confirmedTasksRef.current;
+      intentRef.current = false;
+      migrationRef.current = false;
+      normalizingRef.current = false;
+      return residual;
+    });
+  }, [isTaskPersistenceCurrent]);
+
+  return { persistence, isTaskPersistenceCurrent, registerLocalSnapshot, persist, retry, reload, recover, commitGuestCleanup };
 }

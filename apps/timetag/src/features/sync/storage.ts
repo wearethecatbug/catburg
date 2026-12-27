@@ -1,0 +1,96 @@
+'use client';
+
+import type { SyncDurableState } from './client';
+import { encodeSyncRequest, type SyncOperation } from '@/domain/sync-contract/index.cjs';
+
+const prefix = 'timetag-sync-v1:';
+const safeUid = (uid: string) => `${prefix}${encodeURIComponent(uid)}`;
+const forbiddenKeys = new Set(['audio', 'credential', 'credentials', 'password', 'firebase', 'cookie', 'pushsubscription', 'authorization', 'token']);
+const syncEntities = new Set(['task', 'todo', 'workspace', 'reminder']);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validAcknowledgements(value: unknown): boolean {
+  return Array.isArray(value) && value.every((acknowledgement) => isRecord(acknowledgement) &&
+    typeof acknowledgement.entity === 'string' && syncEntities.has(acknowledgement.entity) &&
+    typeof acknowledgement.entityId === 'string' && typeof acknowledgement.operationId === 'string' && Number.isSafeInteger(acknowledgement.revision));
+}
+
+function validCleanupDigests(value: unknown): boolean {
+  return Array.isArray(value) && value.every((entry) => isRecord(entry) &&
+    typeof entry.entity === 'string' && syncEntities.has(entry.entity) && typeof entry.entityId === 'string' &&
+    typeof entry.operationId === 'string' && typeof entry.digest === 'string' && /^[a-f0-9]{64}$/.test(entry.digest));
+}
+
+function isValidSyncState(uid: string, value: unknown): value is SyncDurableState {
+  if (!isRecord(value) || value.version !== 1 || value.uid !== uid || typeof value.deviceId !== 'string' || typeof value.generation !== 'number' ||
+    !(value.cursor === null || typeof value.cursor === 'string') || !isRecord(value.revisions) || !Array.isArray(value.pending) || !Array.isArray(value.conflicts) ||
+    !(value.snapshot === null || isRecord(value.snapshot))) return false;
+  try {
+    for (let offset = 0; offset < value.pending.length; offset += 100) {
+      encodeSyncRequest({ protocolVersion: 1, requestId: `storage-validation-${offset}`, expectedUid: uid, deviceId: value.deviceId, cursor: value.cursor, operations: value.pending.slice(offset, offset + 100) });
+    }
+    if (value.guestTransfer !== undefined) {
+      const transfer = value.guestTransfer;
+      if (!isRecord(transfer)) return false;
+      const nextBatch = transfer.nextBatch;
+      const batches = transfer.batches;
+      if (typeof transfer.rootTransferId !== 'string' || !Number.isSafeInteger(transfer.generation) || typeof nextBatch !== 'number' || !Number.isSafeInteger(nextBatch) || !Array.isArray(batches) || nextBatch < 0 || nextBatch > batches.length) return false;
+      for (const [index, batch] of batches.entries()) {
+        if (!isRecord(batch) || typeof batch.transferId !== 'string' || !Array.isArray(batch.operations) || batch.operations.length === 0 || batch.operations.length > 100) return false;
+        encodeSyncRequest({ protocolVersion: 1, requestId: `storage-transfer-validation-${index}`, expectedUid: uid, deviceId: value.deviceId, cursor: value.cursor, transferId: batch.transferId, operations: batch.operations });
+      }
+      if (transfer.acknowledgements !== undefined && !validAcknowledgements(transfer.acknowledgements)) return false;
+      if (transfer.cleanupDigests !== undefined && !validCleanupDigests(transfer.cleanupDigests)) return false;
+    }
+    if (value.completedTransferIds !== undefined && (!Array.isArray(value.completedTransferIds) || value.completedTransferIds.length > 20 || value.completedTransferIds.some((id) => typeof id !== 'string'))) return false;
+    if (value.completedTransfers !== undefined) {
+      if (!Array.isArray(value.completedTransfers) || value.completedTransfers.length > 20) return false;
+      for (const receipt of value.completedTransfers) {
+        if (!isRecord(receipt) || typeof receipt.rootTransferId !== 'string' || !Number.isSafeInteger(receipt.generation) || (receipt.sourceDigest !== undefined && typeof receipt.sourceDigest !== 'string') || !validAcknowledgements(receipt.acknowledgements) || (receipt.cleanupDigests !== undefined && !validCleanupDigests(receipt.cleanupDigests))) return false;
+      }
+    }
+    if (value.expiredTaskCopies !== undefined) {
+      if (!Array.isArray(value.expiredTaskCopies)) return false;
+      for (const [index, entry] of value.expiredTaskCopies.entries()) {
+        if (!isRecord(entry) || typeof entry.originalOperationId !== 'string' || typeof entry.copyOperationId !== 'string' || typeof entry.copyTaskId !== 'string') return false;
+        encodeSyncRequest({ protocolVersion: 1, requestId: `storage-expired-copy-validation-${index}`, expectedUid: uid, deviceId: value.deviceId, cursor: value.cursor, operations: [entry.originalOperation as SyncOperation] });
+      }
+    }
+    return true;
+  } catch { return false; }
+}
+
+function validatedState(uid: string, value: unknown): SyncDurableState | null {
+  return isValidSyncState(uid, value) ? value : null;
+}
+
+function scrub(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(scrub);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.entries(value).filter(([name]) => !forbiddenKeys.has(name.toLowerCase())).map(([name, child]) => [name, scrub(child)]));
+}
+
+export async function readSyncState(uid: string): Promise<SyncDurableState | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(safeUid(uid));
+    if (raw === null) return null;
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== 'object') return null;
+    const state = validatedState(uid, value);
+    if (state) return state;
+  } catch { /* report corrupt durable state instead of treating it as absent */ }
+  const error = new Error('INVALID_ENVELOPE') as Error & { code?: 'INVALID_ENVELOPE' };
+  error.code = 'INVALID_ENVELOPE';
+  throw error;
+}
+
+export async function writeSyncState(uid: string, state: SyncDurableState): Promise<void> {
+  if (typeof window === 'undefined' || state.uid !== uid) return;
+  const clean = validatedState(uid, scrub(state));
+  if (!clean) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
+  window.localStorage.setItem(safeUid(uid), JSON.stringify(clean));
+}

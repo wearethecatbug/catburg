@@ -45,6 +45,7 @@ import type { TodoItem } from '@/domain/todo.types';
 import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord } from '@/domain/reminder.contract';
 import { canonicalTaskSnapshot, decodeTaskStorage, projectTaskReminders, useTaskPersistence, type DecodedTasks, type TaskPersistenceStatus } from './task.persistence';
+import type { GuestTransferAck, SyncSnapshot } from '@/features/sync/client';
 import {
   createWorkspaceId,
   DEFAULT_WORKSPACES,
@@ -1431,12 +1432,17 @@ interface TaskContextValue {
   hasBaseTasks: boolean;
   hasSelection: boolean;
   persistence: TaskPersistenceStatus;
+  isLocalSnapshotHydrated: boolean;
   isTaskPersistenceCurrent: () => boolean;
   retryPersistence: () => void;
   reloadPersistedTasks: () => void;
   recoverPersistedTasks: () => void;
   workspaceEntries: readonly WorkspaceEntry[];
   mutateWorkspaceEntries: (mutation: WorkspaceRegistryMutation) => Promise<WorkspaceRegistryMutationResult>;
+  syncSnapshot: () => SyncSnapshot;
+  applySyncSnapshot: (snapshot: SyncSnapshot) => void;
+  commitGuestCleanup: (acknowledgements: readonly GuestTransferAck[], isCurrent: () => boolean) => Promise<SyncSnapshot>;
+  clearSyncProjection: () => void;
 }
 
 export type WorkspaceRegistryMutation =
@@ -1474,6 +1480,9 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<TaskState>(initialState);
   const taskOrdersRef = useRef(new Map<string, number>());
   const nextTaskOrderRef = useRef(-1);
+  const syncProjectionRef = useRef(false);
+  const applyingSyncProjectionRef = useRef(false);
+  const guestProjectionRef = useRef<SyncSnapshot | null>(null);
   const applyExternalRef = useRef<(snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => void>(() => {});
   const applyExternal = useCallback((snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => applyExternalRef.current(snapshot, clearSelection, live), []);
   const {
@@ -1484,11 +1493,13 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     retry: retryPersistence,
     reload: reloadPersistedTasks,
     recover: recoverPersistedTasks,
+    commitGuestCleanup: commitPersistedGuestCleanup,
   } = useTaskPersistence(applyExternal);
 
   // Always initialize with empty tasks to avoid hydration mismatch. stateRef is
   // the synchronous transition owner; React state is its single publication.
   const [state, setState] = useState<TaskState>(initialState);
+  const [isLocalSnapshotHydrated, setLocalSnapshotHydrated] = useState(false);
   const [, setLocalDateRevision] = useState(0);
   useEffect(() => {
     let timer: number;
@@ -1525,7 +1536,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       // original order, while the reordered tasks inherit their occupied slots.
       slots.forEach(({ index, token }) => taskOrdersRef.current.set(next.tasks[index].id, token));
     }
-    if (persistTasks && (JSON.stringify(next.tasks) !== JSON.stringify(previous.tasks) || JSON.stringify(next.reminders) !== JSON.stringify(previous.reminders) || JSON.stringify(next.todos) !== JSON.stringify(previous.todos))) {
+    if (persistTasks && !syncProjectionRef.current && (JSON.stringify(next.tasks) !== JSON.stringify(previous.tasks) || JSON.stringify(next.reminders) !== JSON.stringify(previous.reminders) || JSON.stringify(next.todos) !== JSON.stringify(previous.todos))) {
       registerLocalSnapshot(canonicalTaskSnapshot(next.tasks, next.reminders, next.todos));
       persist();
     }
@@ -1546,6 +1557,9 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     };
     applyWorkspaceStorage(true);
     return onPlannerStorageChange((change) => {
+      // Account data is a temporary projection. A guest workspace callback
+      // must not replace it while an authenticated projection is active.
+      if (syncProjectionRef.current) return;
       // An ordinary task write must not reapply workspace state. A committed
       // generation activation replaces every planner value, while other
       // updates are relevant only when they name the workspace registry.
@@ -1567,6 +1581,9 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   // Accept an external snapshot through the same synchronous owner before the
   // persistence layer advances its confirmed raw baseline.
   applyExternalRef.current = (snapshot, clearSelection, live) => {
+    // Local hydration/listeners may finish after an account projection. Only
+    // the explicit projection path below is allowed to replace that state.
+    if (syncProjectionRef.current && !applyingSyncProjectionRef.current) return;
     const now = new Date();
     const nowIso = now.toISOString();
     const timerPhaseBoundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> = [];
@@ -1599,6 +1616,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       queryNowMs: now.getTime(),
       ...(live ? { liveTimerBoundaries: timerPhaseBoundaries } : {}),
     }, false);
+    setLocalSnapshotHydrated(true);
   };
 
   const dispatchWithIntent = useCallback((action: QueryStampedAction) => {
@@ -1787,6 +1805,15 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     dispatchQueryAction({ type: 'SET_WORKSPACE', payload: ws })
   ), [dispatchQueryAction]);
   const mutateWorkspaceEntries = useCallback(async (mutation: WorkspaceRegistryMutation): Promise<WorkspaceRegistryMutationResult> => {
+    if (syncProjectionRef.current) {
+      try {
+        const committed = applyWorkspaceRegistryMutation(stateRef.current.workspaceEntries, mutation);
+        dispatchWithIntent({ type: 'SET_WORKSPACE_ENTRIES', payload: committed.entries });
+        return { ok: true, ...committed };
+      } catch (error) {
+        return { ok: false, reason: error instanceof WorkspaceRegistryMutationError ? error.reason : 'storage' };
+      }
+    }
     const committedRef: { current: { entries: readonly WorkspaceEntry[]; createdId?: WorkspaceType } | null } = { current: null };
     let priorRawValue: string | null | undefined;
     const write = updatePlannerValues(
@@ -1818,6 +1845,16 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     dispatchWithIntent({ type: 'SET_WORKSPACE_ENTRIES', payload: committed.entries });
     return { ok: true, ...committed };
   }, [dispatchWithIntent]);
+  const commitGuestCleanup = useCallback(async (acknowledgements: readonly GuestTransferAck[], isCurrent: () => boolean): Promise<SyncSnapshot> => {
+    const stillCurrent = () => syncProjectionRef.current && isCurrent();
+    if (!stillCurrent()) throw new Error('Guest cleanup is no longer current.');
+    const residual = await commitPersistedGuestCleanup(acknowledgements, stillCurrent);
+    // The commit occurred under the shared lock. Do not turn a completed
+    // transfer into a stale guest restore if identity changed while awaiting it.
+    if (!stillCurrent()) throw new Error('Guest cleanup completed for a stale projection.');
+    guestProjectionRef.current = residual;
+    return residual;
+  }, [commitPersistedGuestCleanup]);
   const setFilter = useCallback((f: Partial<FilterState>) => {
     return dispatchQueryAction({ type: 'SET_FILTER', payload: f });
   }, [dispatchQueryAction]);
@@ -1957,12 +1994,41 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     hasBaseTasks,
     hasSelection: state.selectedIds.size > 0,
     persistence,
+    isLocalSnapshotHydrated,
     isTaskPersistenceCurrent,
     retryPersistence,
     reloadPersistedTasks,
     recoverPersistedTasks,
     workspaceEntries: state.workspaceEntries,
     mutateWorkspaceEntries,
+    syncSnapshot: () => ({ ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos), workspaceEntries: stateRef.current.workspaceEntries }),
+    applySyncSnapshot: (snapshot) => {
+      if (!syncProjectionRef.current) guestProjectionRef.current = { ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos), workspaceEntries: stateRef.current.workspaceEntries };
+      syncProjectionRef.current = true;
+      applyingSyncProjectionRef.current = true;
+      try {
+        applyExternal({ tasks: projectTaskReminders(snapshot.tasks, snapshot.reminders), reminders: snapshot.reminders, todos: snapshot.todos, migrated: false }, true, false);
+        applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: [...snapshot.workspaceEntries] }, false);
+      } finally {
+        applyingSyncProjectionRef.current = false;
+      }
+    },
+    commitGuestCleanup,
+    clearSyncProjection: () => {
+      if (!syncProjectionRef.current) return;
+      syncProjectionRef.current = false;
+      const guest = guestProjectionRef.current;
+      guestProjectionRef.current = null;
+      if (guest) {
+        applyingSyncProjectionRef.current = true;
+        try {
+          applyExternal({ tasks: projectTaskReminders(guest.tasks, guest.reminders), reminders: guest.reminders, todos: guest.todos, migrated: false }, true, false);
+          applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: [...guest.workspaceEntries] }, false);
+        } finally {
+          applyingSyncProjectionRef.current = false;
+        }
+      }
+    },
   };
 
   return <TaskContext.Provider value={value}>{children}</TaskContext.Provider>;

@@ -11,8 +11,10 @@
   },
   "dependencies": {
     "clsx": "^2.1.1",
+    "firebase-admin": "13.10.0",
     "i18next": "^25.10.10",
     "next": "15.5.28",
+    "pg": "8.23.1",
     "react": "19.1.9",
     "react-dom": "19.1.9",
     "react-i18next": "^15.7.4",
