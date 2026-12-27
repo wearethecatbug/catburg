@@ -74,7 +74,9 @@ async function bootstrap(coordinator, uid = "account-a", generation = 1) {
 
 test("confirmed guest transfer is target-account scoped, covers work/home/all/custom, and is duplicate-free on replay", async () => {
   const received = new Map();
+  const transferCalls = [];
   const transport = { sync: async (request) => {
+    if (request.transferId !== undefined) transferCalls.push(structuredClone(request));
     const account = received.get(request.expectedUid) ?? new Map();
     for (const operation of request.operations) account.set(operation.operationId, operation);
     received.set(request.expectedUid, account);
@@ -90,8 +92,12 @@ test("confirmed guest transfer is target-account scoped, covers work/home/all/cu
   const operations = [...received.get("account-a").values()];
   const entities = operations.map((operation) => `${operation.entity}:${operation.entityId}`);
   for (const expected of ["task:guest-work", "task:guest-home", "task:guest-custom", "todo:guest-todo", "reminder:guest-reminder", "workspace:studio"]) assert.ok(entities.includes(expected), `confirmed transfer must include ${expected}`);
-  assert.equal(new Set(operations.map((operation) => operation.operationId)).size, operations.length, "replaying one confirmed transfer cannot create a second operation identity");
+  assert.equal(transferCalls.length, 1, "a confirmed transfer reaches the raw transport exactly once before acknowledgement");
+  const transportedOperations = transferCalls.flatMap((request) => request.operations);
+  assert.deepEqual(transportedOperations.map((operation) => `${operation.entity}:${operation.entityId}`).sort(), ["reminder:guest-reminder", "task:guest-custom", "task:guest-home", "task:guest-work", "todo:guest-todo", "workspace:home", "workspace:studio", "workspace:work"], "one raw transfer call contains exactly one operation for each guest entity, including every workspace needed by those tasks");
+  assert.equal(new Set(transportedOperations.map((operation) => operation.operationId)).size, transportedOperations.length, "the raw transport must not hide duplicate operation identities behind a Map");
   assert.ok(durable.get("account-a")?.completedTransferIds?.includes("guest-transfer-1"), "acknowledged transfer identity survives without retaining an in-flight guest batch");
+  assert.equal(transferCalls.length, 1, "the acknowledged replay performs no extra raw transport operation");
   coordinator.dispose();
 });
 
@@ -132,20 +138,36 @@ test("lost transfer acknowledgement preserves guest source until a reload can re
   second.dispose();
 });
 
-test("an obsolete A transfer acknowledgement cannot transfer, apply, queue, or preview anything into account B", async () => {
+test("an obsolete A transfer acknowledgement cannot transfer, apply, queue, or preview anything into account B", { timeout: 3000 }, async () => {
   let releaseA;
   const aAck = new Promise((resolve) => { releaseA = resolve; });
+  let signalAStarted;
+  const aStarted = new Promise((resolve) => { signalAStarted = resolve; });
   const { coordinator, durable, applied } = makeHarness({ transport: { sync: async (request) => {
-    if (request.expectedUid === "account-a" && request.operations.length) { await aAck; return response(request); }
+    if (request.expectedUid === "account-a" && request.operations.length) { signalAStarted(); await aAck; return response(request); }
     return response(request);
   } } });
   await bootstrap(coordinator, "account-a", 1);
   const transferring = coordinator.transferGuestSnapshot(checkedGuestSnapshot(), { uid: "account-a", generation: 1, transferId: "stale-a" });
-  await tick();
+  const terminal = transferring.then(
+    () => ({ kind: "completed" }),
+    (error) => ({ kind: "rejected", error }),
+  );
+  let startTimeout;
+  try {
+    const firstOutcome = await Promise.race([
+      aStarted.then(() => ({ kind: "started" })),
+      terminal,
+      new Promise((resolve) => { startTimeout = setTimeout(() => resolve({ kind: "timed-out" }), 1000); }),
+    ]);
+    assert.equal(firstOutcome.kind, "started", `A transfer must reach transport before the identity switch; received ${firstOutcome.kind}${firstOutcome.error?.code ? ` (${firstOutcome.error.code})` : ""}`);
+  } finally {
+    clearTimeout(startTimeout);
+  }
   coordinator.observeIdentity({ uid: "account-b", generation: 2, verified: true });
   await eventually(() => coordinator.getStatus().uid === "account-b" && coordinator.getStatus().kind === "idle", "B must become current while A confirmation is pending");
   releaseA();
-  await transferring.catch(() => {});
+  await assert.rejects(transferring, (error) => error?.code === "ACTOR_MISMATCH", "an acknowledgement released after B is idle must reject as obsolete instead of being swallowed");
   assert.equal(durable.has("account-b") && JSON.stringify(durable.get("account-b")).includes("guest-work"), false, "stale A acknowledgement cannot write guest data into B durable state");
   assert.equal(applied.some((snapshot) => snapshot.tasks?.some((entry) => entry.id === "guest-work")), false, "stale A acknowledgement cannot render A guest data under B");
   coordinator.dispose();

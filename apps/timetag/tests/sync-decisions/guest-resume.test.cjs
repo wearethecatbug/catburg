@@ -12,6 +12,11 @@ const contractPath = path.join(appRoot, "src", "domain", "sync-contract", "index
 const AT = "2026-12-26T12:00:00.000Z";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+function deferred() {
+  let resolve;
+  const promise = new Promise((finish) => { resolve = finish; });
+  return { promise, resolve };
+}
 async function eventually(predicate, message) {
   for (let attempt = 0; attempt < 80; attempt += 1) {
     if (predicate()) return;
@@ -114,4 +119,64 @@ test("same-account resume replays only original consent IDs after a lost ACK and
   await reloaded.acknowledgeGuestCleanup({ uid: "account-a", generation: 2, transferId: consentId });
   assert.equal(await reloaded.getGuestTransferCompletionForCurrent(changedGuest, { uid: "account-a", generation: 2, transferId: consentId }), null, "cleanup acknowledgement consumes the receipt only after the caller commits its residual snapshot");
   reloaded.dispose();
+});
+
+test("an edit made while a resumed transfer is held syncs after its acknowledgement without another user action", async () => {
+  const durable = new Map();
+  const requests = [];
+  const releaseResume = deferred();
+  let loseFirstAcknowledgement = true;
+  let resumeTransferStarted = false;
+  const transport = {
+    async sync(request) {
+      requests.push(structuredClone(request));
+      if (request.transferId && request.operations.length && loseFirstAcknowledgement) {
+        loseFirstAcknowledgement = false;
+        throw Object.assign(new Error("response lost after service acceptance"), { code: "UNAVAILABLE", retryable: true });
+      }
+      if (request.transferId && request.operations.length) {
+        resumeTransferStarted = true;
+        await releaseResume.promise;
+      }
+      return response(request);
+    },
+  };
+  const original = snapshot([task("guest-original", "Guest original")]);
+  const accountBeforeResume = snapshot([task("account-existing", "Existing account task")]);
+  const editedDuringResume = snapshot([
+    task("account-existing", "Existing account task"),
+    task("account-edited-during-resume", "Edit made during resume"),
+  ]);
+  const consentId = "guest-consent-edit-during-resume";
+  const first = createHarness({ durable, transport });
+  await bootstrap(first, 1);
+  first.observeLocalSnapshot(accountBeforeResume, "local");
+  await eventually(() => first.getDurableState()?.snapshot?.tasks.some((entry) => entry.id === "account-existing") && first.getDurableState()?.pending.length === 0, "the account projection must be ready before an interrupted guest transfer can later resume");
+  await assert.rejects(first.transferGuestSnapshot(original, { uid: "account-a", generation: 1, transferId: consentId }), (error) => error?.code === "UNAVAILABLE");
+  first.dispose();
+
+  const reloaded = createHarness({ durable, transport });
+  await bootstrap(reloaded, 2);
+  const resuming = reloaded.resumeGuestTransfer(original, { uid: "account-a", generation: 2, transferId: consentId });
+  await eventually(() => resumeTransferStarted, "the retained consent must reach the resumed transport before the edit is made");
+  reloaded.observeLocalSnapshot(editedDuringResume, "local");
+  releaseResume.resolve();
+  await resuming;
+  await eventually(
+    () => requests.some((request) => request.transferId === undefined && request.operations.some((operation) => operation.entity === "task" && operation.entityId === "account-edited-during-resume")),
+    "the edit queued during the held resume must be delivered after completion without another user action",
+  );
+  reloaded.dispose();
+});
+
+test("acknowledged cleanup of a guest with only a custom workspace leaves the absent task set absent and deletes no malformed value", () => {
+  const { planGuestCleanup } = loadTypeScriptModule(cleanupPath);
+  const customOnly = snapshot([]);
+  customOnly.workspaceEntries = [{ id: "studio", label: "Studio" }];
+  const residual = planGuestCleanup(customOnly, [{ entity: "workspace", entityId: "studio", operationId: "custom-only-workspace", revision: 1, transferredValue: { id: "studio", label: "Studio" } }]);
+  assert.deepEqual(residual.tasks, [], "workspace-only cleanup must not materialize a task record when the guest had no task storage");
+  assert.deepEqual(residual.reminders, [], "workspace-only cleanup must not synthesize dependent reminder data");
+  assert.deepEqual(residual.todos, [], "workspace-only cleanup must not synthesize todo data");
+  assert.deepEqual(residual.workspaceEntries, [], "only the acknowledged custom workspace is removed when it is the entire guest workspace set");
+  assert.deepEqual(planGuestCleanup(customOnly, [{ entity: "workspace", entityId: "missing", operationId: "malformed-ack", revision: 1 }]), customOnly, "an acknowledgement lacking the transferred workspace value must not delete or rewrite unrelated guest data");
 });

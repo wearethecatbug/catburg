@@ -157,6 +157,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   const profilePendingRef = useRef(false);
   const logoutPendingRef = useRef(false);
   const accountOwnerRef = useRef<string | null>(null);
+  const committedReadyAccountRef = useRef<Extract<AccountState, { kind: 'ready' }> | null>(null);
   const isOpenRef = useRef(isOpen);
   const actionAbortRef = useRef<AbortController | null>(null);
   const accountModalRef = useRef<HTMLDialogElement>(null);
@@ -171,6 +172,10 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   useEffect(() => {
     isOpenRef.current = isOpen;
   }, [isOpen]);
+
+  useEffect(() => {
+    committedReadyAccountRef.current = accountState.kind === 'ready' ? accountState : null;
+  }, [accountState]);
 
   useEffect(() => {
     if (mode !== 'password-reset') return;
@@ -189,28 +194,57 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     const requestVersion = ++accountRequestVersionRef.current;
     const profileStateVersion = profileStateVersionRef.current;
     setAccountState((current) => (preserveReady && current.kind === 'ready') || (current.kind === 'signed-out' && preserveSignedOut) ? current : { kind: 'loading' });
+
+    const preserveReadyOrSetUnavailable = (): CurrentAccountRefresh => {
+      const confirmedReady = preserveReady ? committedReadyAccountRef.current : null;
+      if (confirmedReady && accountOwnerRef.current === confirmedReady.account.id) {
+        setAccountState({
+          ...confirmedReady,
+          account: { ...confirmedReady.account },
+          capabilities: { ...confirmedReady.capabilities },
+          profile: confirmedReady.profile && { ...confirmedReady.profile },
+        });
+        return 'ready';
+      }
+      setAccountState({ kind: 'unavailable' });
+      return 'unavailable';
+    };
+
+    const setSignedOut = (capabilities: AccountCapabilities): CurrentAccountRefresh => {
+      accountOwnerRef.current = null;
+      profileOperationVersionRef.current += 1;
+      logoutOperationVersionRef.current += 1;
+      profilePendingRef.current = false;
+      logoutPendingRef.current = false;
+      setProfilePending(false);
+      setLogoutPending(false);
+      setDraft(null);
+      setConflictProfile(null);
+      setAccountState({ kind: 'signed-out', capabilities });
+      return 'signed-out';
+    };
+
+    let response: Response;
     try {
-      const response = await fetch(ACCOUNT_CURRENT_URL, { signal, cache: 'no-store' });
+      response = await fetch(ACCOUNT_CURRENT_URL, { signal, cache: 'no-store' });
+      if (signal?.aborted || requestVersion !== accountRequestVersionRef.current) return 'superseded';
+      if (response.status === 401 || response.status === 403) return setSignedOut({ passwordReset: false });
+      if (!response.ok) {
+        if (response.status >= 500 && response.status <= 599) return preserveReadyOrSetUnavailable();
+        setAccountState({ kind: 'unavailable' });
+        return 'unavailable';
+      }
+
       const body = await readJson(response);
       if (signal?.aborted || requestVersion !== accountRequestVersionRef.current) return 'superseded';
-      if (!response.ok || !body || typeof body !== 'object' || !('account' in body)) {
+      if (!body || typeof body !== 'object' || !('account' in body)) {
         setAccountState({ kind: 'unavailable' });
         return 'unavailable';
       }
       const current = (body as { account: unknown; capabilities?: unknown; profile?: unknown }).account;
       const capabilities = readCapabilities((body as { capabilities?: unknown }).capabilities);
       if (current === null) {
-        accountOwnerRef.current = null;
-        profileOperationVersionRef.current += 1;
-        logoutOperationVersionRef.current += 1;
-        profilePendingRef.current = false;
-        logoutPendingRef.current = false;
-        setProfilePending(false);
-        setLogoutPending(false);
-        setDraft(null);
-        setConflictProfile(null);
-        setAccountState({ kind: 'signed-out', capabilities });
-        return 'signed-out';
+        return setSignedOut(capabilities);
       }
       if (isAccount(current)) {
         const responseProfile = (body as { profile?: unknown }).profile;
@@ -245,8 +279,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       return 'unavailable';
     } catch {
       if (signal?.aborted || requestVersion !== accountRequestVersionRef.current) return 'superseded';
-      setAccountState({ kind: 'unavailable' });
-      return 'unavailable';
+      return preserveReadyOrSetUnavailable();
     }
   }, []);
 

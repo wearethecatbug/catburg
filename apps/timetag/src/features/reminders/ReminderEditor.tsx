@@ -8,7 +8,7 @@ import { ThemedSelect, type ThemedSelectOption } from '@/shared/ui';
 import { DateTimePicker } from '@/shared/ui/date-time/DateTimePicker';
 import { reminderText } from '@/features/language/reminderResources';
 import { useRegionalPreferences } from '@/features/settings/useRegionalPreferences';
-import { buildReminderDraft } from './reminder-editor.model';
+import { buildReminderDraft, MAX_REMINDER_TITLE_LENGTH } from './reminder-editor.model';
 import { formatReminderDateInput, futureReminderDefaults, normalizeReminderTime, parseReminderDateInput } from './reminder-date-time';
 import styles from './Reminders.module.css';
 
@@ -169,6 +169,7 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
   const submit = () => {
     setFormError(null); setTitleError(null); setDateError(null); setTimeError(null); setZoneError(null);
     if (!title.trim()) { setTitleError(text.reminder.missingTitle); titleRef.current?.focus(); return; }
+    if (title.trim().length > MAX_REMINDER_TITLE_LENGTH && title !== initial?.title) { setTitleError(text.reminder.titleTooLong); titleRef.current?.focus(); return; }
     if (!scheduleLocalDate) { setDateError(text.reminder.invalidDate); dateRef.current?.focus(); return; }
     const normalizedTime = normalizeReminderTime(time);
     if (!normalizedTime) { setTimeError(text.reminder.invalidTime); timeRef.current?.focus(); return; }
@@ -180,7 +181,10 @@ export function ReminderEditor({ reminder, taskId, taskTitle, tasks, onSave, onC
       ...(cadence === 'monthly' || cadence === 'yearly' ? { missingDatePolicy } : {}), localDate: scheduleLocalDate, localTime: normalizedTime, timeZone,
       ...(scheduleAnchorDate === undefined ? {} : { anchorDate: scheduleAnchorDate }), nowIso: new Date().toISOString(), idempotencyKey: generateId(),
     }, initial);
-    if (!result.ok) { setDateError(text.reminder.invalidFuture); dateRef.current?.focus(); return; }
+    if (!result.ok) {
+      if (result.message === 'A reminder title is too long.') { setTitleError(text.reminder.titleTooLong); titleRef.current?.focus(); return; }
+      setDateError(text.reminder.invalidFuture); dateRef.current?.focus(); return;
+    }
     if (!onSave(result.reminder, result.preservesDeliveryReceipt)) { setFormError(text.reminder.saveFailed); return; }
     close();
   };

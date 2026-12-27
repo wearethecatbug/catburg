@@ -197,6 +197,89 @@ test("sync replays ordinary operation receipts only for the same fingerprint and
   assert.equal(staleDelete.body.conflicts[0].serverRecord.revision, 2, "a stale delete cannot remove a newer ordinary operation");
 });
 
+test("sync preserves a received old offline create through a retention rebaseline without accepting an unreceived one", async (t) => {
+  const { service, clock } = await createSyncPostgresFixture(t);
+  const uid = "uid-retention-receipt";
+  assertedResponse(await service.sync(actor(uid), request({
+    uid,
+    requestId: "old-history",
+    operations: [upsert({ operationId: "old-history-op", id: "old-history" })],
+  })), 200);
+
+  clock.advance(30 * 24 * 60 * 60 * 1000 + 1);
+  const receivedBeforePurge = request({
+    uid,
+    requestId: "offline-before-first-purge",
+    operations: [upsert({
+      operationId: "lost-ack-offline-op",
+      id: "offline-received-before-purge",
+      occurredAt: AT,
+    })],
+  });
+  const original = assertedResponse(await service.sync(actor(uid), receivedBeforePurge), 200);
+  assert.equal(original.acknowledgements.length, 1, "the old offline write is accepted before any retention fence exists");
+
+  const purged = await service.purge();
+  assert.equal(purged.changes, 1, "only unrelated old history advances the retention fence");
+  const rebaseline = assertedResponse(await service.sync(actor(uid), request({ uid, requestId: "fresh-baseline" })), 200);
+  assert.equal(rebaseline.changes.some((change) => change.entityId === "offline-received-before-purge"), true);
+
+  const replay = assertedResponse(await service.sync(actor(uid), {
+    ...clone(receivedBeforePurge),
+    requestId: "lost-ack-replay-after-baseline",
+  }), 200);
+  assert.deepEqual(replay.acknowledgements, original.acknowledgements, "a lost ACK replays its original receipt exactly once after rebaseline");
+
+  const altered = await service.sync(actor(uid), request({
+    uid,
+    requestId: "lost-ack-altered-after-baseline",
+    operations: [upsert({
+      operationId: "lost-ack-offline-op",
+      id: "offline-received-before-purge",
+      title: "altered fingerprint",
+      occurredAt: AT,
+    })],
+  }));
+  assert.deepEqual(altered, { status: 409, body: { code: "CONFLICT", retryable: false } });
+
+  const staleUnreceived = await service.sync(actor(uid), request({
+    uid,
+    requestId: "unreceived-old-offline-write",
+    operations: [upsert({
+      operationId: "never-received-before-purge-op",
+      id: "unreceived-old-offline-write",
+      occurredAt: AT,
+    })],
+  }));
+  assert.deepEqual(staleUnreceived, { status: 409, body: { code: "RESYNC_REQUIRED", retryable: false } });
+});
+
+test("sync rejects duplicate null-base entity creates before any tentative server record or partial write", async (t) => {
+  const { service } = await createSyncPostgresFixture(t);
+  const uid = "uid-duplicate-null-create";
+  const duplicateBatch = request({
+    uid,
+    requestId: "duplicate-null-base-creates",
+    operations: [
+      upsert({ operationId: "first-null-create-op", id: "same-entity", title: "first" }),
+      upsert({ operationId: "second-null-create-op", id: "same-entity", title: "second" }),
+    ],
+  });
+
+  const rejected = await service.sync(actor(uid), duplicateBatch);
+  assert.deepEqual(rejected, { status: 409, body: { code: "CONFLICT", retryable: false } });
+
+  const afterRejectedBatch = assertedResponse(await service.sync(actor(uid), request({ uid, requestId: "read-after-duplicate-preflight" })), 200);
+  assert.equal(afterRejectedBatch.changes.some((change) => change.entityId === "same-entity"), false, "the rejected batch exposes neither a tentative conflict record nor a partial write");
+
+  const independentCreate = assertedResponse(await service.sync(actor(uid), request({
+    uid,
+    requestId: "first-create-after-preflight",
+    operations: [upsert({ operationId: "first-null-create-op", id: "same-entity", title: "first" })],
+  })), 200);
+  assert.deepEqual(independentCreate.acknowledgements, [{ operationId: "first-null-create-op", entityId: "same-entity", revision: 1 }]);
+});
+
 test("sync replay is idempotent, altered fingerprints conflict, and a 30-day purge demands resync without restoring deletes", async (t) => {
   const { service, clock } = await createSyncPostgresFixture(t);
   const uid = "uid-retention";

@@ -78,6 +78,15 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
       const code = cause?.code ?? 'INVALID_ENVELOPE';
       return { status: code === 'ACTOR_MISMATCH' ? 403 : (code === 'CURSOR_INVALID' || code === 'RESYNC_REQUIRED' || code === 'CONFLICT' ? 409 : 400), body: createSyncError(code) };
     }
+    // A batch has one authoritative outcome per object.  Allowing two distinct
+    // operation IDs for the same object would let a later conflict describe a
+    // provisional earlier mutation that this transaction subsequently rolls back.
+    const objectKeys = new Set();
+    for (const operation of request.operations) {
+      const key = `${operation.entity}\u0000${operation.entityId}`;
+      if (objectKeys.has(key)) return { status: 409, body: createSyncError('CONFLICT') };
+      objectKeys.add(key);
+    }
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -94,7 +103,6 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
       const currentHighWater = Number((await client.query('SELECT COALESCE(max(change_id),0)::text AS id FROM timetag_sync_changes WHERE uid=$1', [actor.uid])).rows[0].id);
       const issuedHighWater = Math.max(currentHighWater, retention.rowCount ? Number(retention.rows[0].purged_through) : 0);
       if (request.cursor !== null && after.changeId > issuedHighWater) throw error('CURSOR_INVALID');
-      if (retention.rowCount && request.operations.some((operation) => operation.baseRevision === null && new Date(operation.occurredAt) <= new Date(retention.rows[0].purged_before))) throw error('RESYNC_REQUIRED');
       if (request.transferId) {
         const transfer = await client.query('SELECT batch_fingerprint FROM timetag_sync_transfers WHERE uid=$1 AND transfer_id=$2', [actor.uid, request.transferId]);
         if (transfer.rowCount) {
@@ -116,11 +124,14 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
           acknowledgements.push({ operationId: operation.operationId, entityId: receipt.entity_id, revision: Number(receipt.revision) });
           continue;
         }
+        // A receipt remains the idempotent authority even after history has
+        // been purged.  An unreceipted null-base write at or before that purge
+        // boundary is stale, whether or not the object still exists.
+        if (operation.baseRevision === null && retention.rowCount && retention.rows[0].purged_before && new Date(operation.occurredAt) <= new Date(retention.rows[0].purged_before)) throw error('RESYNC_REQUIRED');
         const current = await client.query('SELECT * FROM timetag_sync_objects WHERE uid=$1 AND entity=$2 AND entity_id=$3 FOR UPDATE', [actor.uid, operation.entity, operation.entityId]);
         const row = current.rows[0];
-        const retentionFence = !row && operation.baseRevision === null && retention.rowCount && retention.rows[0].purged_before && new Date(operation.occurredAt) <= new Date(retention.rows[0].purged_before);
         const stale = operation.kind === 'upsert'
-          ? (operation.baseRevision === null ? !!row || retentionFence : !row || Number(row.revision) !== operation.baseRevision)
+          ? (operation.baseRevision === null ? !!row : !row || Number(row.revision) !== operation.baseRevision)
           : !row || Number(row.revision) !== operation.baseRevision;
         if (stale) {
           if (row) {

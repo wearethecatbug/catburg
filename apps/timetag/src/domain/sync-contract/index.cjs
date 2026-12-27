@@ -342,7 +342,7 @@ function reminderPayload(value) {
     "snoozeConsumedOccurrenceId",
     "markerId",
   ]) {
-    const x = optionalString(v[key], key === "title" ? 512 : MAX_ID);
+    const x = optionalString(v[key], key === "title" ? MAX_STRING : MAX_ID);
     if (x !== undefined) out[key] = x;
   }
   for (const key of ["snoozedUntil", "lastFiredAt"]) {

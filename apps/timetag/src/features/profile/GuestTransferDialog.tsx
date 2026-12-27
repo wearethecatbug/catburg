@@ -11,7 +11,13 @@ import styles from './ProfileSettings.module.css';
 
 type AccountIdentity = { id: string; name?: string; email: string } | null;
 type DialogKind = 'transfer' | 'conflicts' | 'expired' | null;
-type SyncCopy = { deleted: string; changed: string; timer: string; minutes: string; seconds: string; done: string; notDone: string; active: string; archived: string; date: string; reminder: string; workspaceWork: string };
+type SyncCopy = {
+  deleted: string; changed: string; timer: string; minutes: string; seconds: string;
+  done: string; notDone: string; active: string; archived: string; date: string;
+  targetAt: string; workspace: string; workspaceWork: string; reminder: string;
+  enabled: string; disabled: string; recurrence: string; timeZone: string;
+  recurrenceValues: Record<'once' | 'daily' | 'weekly' | 'monthly' | 'monthly-last-day' | 'yearly', string>;
+};
 
 function formatDuration(seconds: number, copy: SyncCopy): string {
   const total = Math.max(0, Math.round(seconds));
@@ -22,12 +28,16 @@ function changeSummary(change: SyncOperation | SyncChange, copy: SyncCopy, local
   if (!('payload' in change)) return copy.deleted;
   switch (change.entity) {
     case 'task': {
-      const { title, status, workspace, remainingSec, originalDurationSec, dueAt } = change.payload;
-      const workspaceName = workspace === 'work' ? copy.workspaceWork : undefined;
-      const details = [copy.timer.replace('{{remaining}}', formatDuration(remainingSec, copy)).replace('{{original}}', formatDuration(originalDurationSec, copy)), status === 'done' ? copy.done : status === 'archived' ? copy.archived : copy.active, workspaceName];
+      const { title, status, workspace, remainingSec, originalDurationSec, dueAt, targetAt } = change.payload;
+      const workspaceName = workspace === 'work' ? copy.workspaceWork : workspace;
+      const details = [copy.timer.replace('{{remaining}}', formatDuration(remainingSec, copy)).replace('{{original}}', formatDuration(originalDurationSec, copy)), status === 'done' ? copy.done : status === 'archived' ? copy.archived : copy.active, `${copy.workspace}: ${workspaceName}`];
       if (dueAt) {
         const date = new Date(dueAt);
         if (!Number.isNaN(date.valueOf())) details.push(`${copy.date}: ${date.toLocaleString(locale)}`);
+      }
+      if (targetAt) {
+        const target = new Date(targetAt);
+        if (!Number.isNaN(target.valueOf())) details.push(`${copy.targetAt}: ${target.toLocaleString(locale)}`);
       }
       return [title || copy.changed, ...details].join(' · ');
     }
@@ -36,9 +46,15 @@ function changeSummary(change: SyncOperation | SyncChange, copy: SyncCopy, local
     case 'workspace':
       return change.payload.label || copy.changed;
     case 'reminder': {
-      const { title, schedule } = change.payload;
+      const { title, enabled, schedule } = change.payload;
       const timing = schedule ? `${schedule.localDate} ${schedule.localTime}` : null;
-      return [title || copy.reminder, timing ? `${copy.date}: ${timing}` : null].filter(Boolean).join(' · ');
+      return [
+        title || copy.reminder,
+        enabled ? copy.enabled : copy.disabled,
+        timing ? `${copy.date}: ${timing}` : null,
+        schedule ? `${copy.recurrence}: ${copy.recurrenceValues[schedule.cadence]}` : null,
+        schedule ? `${copy.timeZone}: ${schedule.timeZone}` : null,
+      ].filter(Boolean).join(' · ');
     }
   }
 }
@@ -76,6 +92,7 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
   const previousIdentityRef = useRef(`${identity.uid ?? 'guest'}:${identity.generation}`);
   const accountLabel = account?.email || account?.name || t('profile.account');
   const hasTransfer = (model.guestRecordCount > 0 && model.canTransfer) || model.canResume || model.canCleanup;
+  const transferDialogAvailable = hasTransfer || (shown === 'transfer' && model.busy === 'transfer');
   const hasConflicts = model.conflicts.length > 0;
   const hasExpiredTasks = model.expiredTasks.length > 0;
   const visibleExpiredTasks = model.expiredTasks.filter((expired) => !deferredExpiredIds.has(expired.local.operationId));
@@ -128,16 +145,16 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
   }, [accountModalOpen, onCloseAccountModal, wanted]);
 
   useEffect(() => {
-    const dialog = shown === 'transfer' && hasTransfer ? transferDialogRef.current : shown === 'conflicts' && hasConflicts ? conflictsDialogRef.current : shown === 'expired' && hasVisibleExpiredTasks ? expiredDialogRef.current : null;
+    const dialog = shown === 'transfer' && transferDialogAvailable ? transferDialogRef.current : shown === 'conflicts' && hasConflicts ? conflictsDialogRef.current : shown === 'expired' && hasVisibleExpiredTasks ? expiredDialogRef.current : null;
     if (!dialog) return;
     if (!dialog.open) dialog.showModal();
     return () => {
       if (dialog.open) dialog.close();
     };
-  }, [hasConflicts, hasTransfer, hasVisibleExpiredTasks, shown]);
+  }, [hasConflicts, hasVisibleExpiredTasks, shown, transferDialogAvailable]);
 
   useLayoutEffect(() => {
-    const dialog = shown === 'expired' && hasVisibleExpiredTasks ? expiredDialogRef.current : null;
+    const dialog = shown === 'transfer' && transferDialogAvailable ? transferDialogRef.current : shown === 'expired' && hasVisibleExpiredTasks ? expiredDialogRef.current : null;
     if (!dialog?.open) return;
     const active = document.activeElement;
     const activeControl = active instanceof HTMLElement && dialog.contains(active) && !active.matches(':disabled') && active.matches('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
@@ -145,7 +162,7 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
     const nextControl = dialog.querySelector<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"]):not(:disabled)');
     if (nextControl) nextControl.focus();
     else dialog.focus();
-  }, [hasVisibleExpiredTasks, model.busy, shown, visibleExpiredTasks]);
+  }, [hasVisibleExpiredTasks, model.busy, shown, transferDialogAvailable, visibleExpiredTasks]);
 
   const close = useCallback((suppressPrompt = true) => {
     if (suppressPrompt) {
@@ -205,8 +222,10 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
   };
 
   useEffect(() => {
-    if ((shown === 'transfer' && !hasTransfer) || (shown === 'conflicts' && !hasConflicts) || (shown === 'expired' && !hasVisibleExpiredTasks)) close(false);
-  }, [close, hasConflicts, hasTransfer, hasVisibleExpiredTasks, shown]);
+    // A transfer makes canTransfer/canResume false while it is in flight. Keep
+    // its dialog open so the user can see progress, or explicitly choose Later.
+    if (((shown === 'transfer' && !transferDialogAvailable) || (shown === 'conflicts' && !hasConflicts) || (shown === 'expired' && !hasVisibleExpiredTasks))) close(false);
+  }, [close, hasConflicts, hasVisibleExpiredTasks, shown, transferDialogAvailable]);
 
   const description = useMemo(() => model.canResume ? copy.resumeDescription : copy.description.replace('{{account}}', accountLabel), [accountLabel, copy.description, copy.resumeDescription, model.canResume]);
   return <>
@@ -217,11 +236,13 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
     </div>}
     {mounted && createPortal(<dialog ref={transferDialogRef} className={`timetag-account-dialog ${styles.syncDialog}`} aria-labelledby="timetag-sync-transfer-title" onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }} onCancel={(event) => { event.preventDefault(); event.stopPropagation(); close(); }} onClose={() => setShown((current) => current === 'transfer' ? null : current)}>
       <h2 id="timetag-sync-transfer-title">{model.canResume ? copy.resumeTitle : copy.title}</h2>
-      <p>{description}</p>{!model.canResume && <div className={styles.syncTransferSummary}><p>{copy.guestCount.replace('{{count}}', String(model.guestRecordCount))}{model.guestTaskCount > 0 ? ` · ${copy.guestTasks.replace('{{count}}', String(model.guestTaskCount))}` : ''}</p><p>{copy.transferIncludes}</p></div>}
+        <p>{description}</p>{!model.canResume && <div className={styles.syncTransferSummary}><p>{copy.guestCount.replace('{{count}}', String(model.guestRecordCount))}{model.guestTaskCount > 0 ? ` · ${copy.guestTasks.replace('{{count}}', String(model.guestTaskCount))}` : ''}</p><p>{copy.transferIncludes}</p></div>}
+        {model.busy === 'transfer' && <p className={styles.note} role="status">{t('profile.working')}</p>}
       {model.status.kind === 'offline' && <p className={`${styles.note} ${styles.alertNote}`} role="status">{copy.offline}</p>}
+        {model.error && <p className={`${styles.note} ${styles.alertNote}`} role="alert">{copy.failed}</p>}
       <div className={styles.actionRow}>
-        <button type="button" className={`timetag-settings-inline-button ${styles.primaryAction}`} onClick={() => void move()} disabled={!hasTransfer || Boolean(model.busy)} aria-busy={model.busy === 'transfer'}>{model.busy === 'transfer' ? t('profile.working') : model.canCleanup ? copy.recover : model.canResume ? copy.resume : copy.move}</button>
-        <button type="button" className={`timetag-settings-inline-button ${styles.secondaryAction}`} onClick={() => close()} disabled={Boolean(model.busy)}>{copy.later}</button>
+          <button type="button" className={`timetag-settings-inline-button ${styles.primaryAction}`} onClick={() => void move()} disabled={!hasTransfer || Boolean(model.busy)} aria-busy={model.busy === 'transfer'}>{model.busy === 'transfer' ? t('profile.working') : model.error ? copy.retry : model.canCleanup ? copy.recover : model.canResume ? copy.resume : copy.move}</button>
+          <button type="button" className={`timetag-settings-inline-button ${styles.secondaryAction}`} onClick={() => close()}>{copy.later}</button>
       </div>
     </dialog>, portalHost ?? document.body)}
     {mounted && createPortal(<dialog ref={conflictsDialogRef} className={`timetag-account-dialog ${styles.syncDialog}`} aria-labelledby="timetag-sync-conflicts-title" onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }} onCancel={(event) => { event.preventDefault(); event.stopPropagation(); close(); }} onClose={() => setShown((current) => current === 'conflicts' ? null : current)}>

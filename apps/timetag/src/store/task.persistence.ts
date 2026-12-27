@@ -939,9 +939,13 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
         throw new Error('Guest cleanup is no longer current.');
       const generation = getActivePlannerGenerationStrict();
       const raw = readPlannerValueStrict(TASK_STORAGE_KEY);
-      const decoded = raw === null ? null : decodeTaskStorage(raw);
-      // Cleanup only has a meaningful comparison against the current v2 record.
-      // Missing, malformed, or legacy storage must remain untouched.
+      // A guest containing only custom workspaces legitimately has no task
+      // value. Treat that absence as the empty current snapshot, while an
+      // actual malformed or legacy value remains a hard failure below.
+      const decoded = raw === null
+        ? { tasks: [] as Task[], reminders: [] as ReminderRecord[], todos: [] as TodoItem[], migrated: false }
+        : decodeTaskStorage(raw);
+      // Malformed or legacy task storage must remain untouched.
       if (!decoded || decoded.migrated) throw new Error('Guest cleanup requires current v2 task storage.');
       const workspaceRaw = readPlannerValueStrict(WORKSPACE_STORAGE_KEY);
       let workspaceEntries: readonly WorkspaceEntry[];
@@ -963,14 +967,16 @@ export function useTaskPersistence(applyExternal: (snapshot: DecodedTasks, clear
       // refresh the v2 marker, or disturb persistence baselines merely because
       // no acknowledged record was eligible for deletion.
       if (!removed) return current;
-      const nextRaw = JSON.stringify(canonicalTaskSnapshot(residual.tasks, residual.reminders, residual.todos));
+      const nextRaw = raw === null ? null : JSON.stringify(canonicalTaskSnapshot(residual.tasks, residual.reminders, residual.todos));
       const nextWorkspaceRaw = JSON.stringify(residual.workspaceEntries);
       if (!isTaskPersistenceCurrent() || getActivePlannerGenerationStrict() !== expectedGeneration || getActivePlannerGenerationStrict() !== generation || readPlannerValueStrict(TASK_STORAGE_KEY) !== raw || readPlannerValueStrict(WORKSPACE_STORAGE_KEY) !== workspaceRaw || !isCurrent())
         throw new Error('Guest cleanup storage changed before commit.');
       if (nextRaw !== raw || nextWorkspaceRaw !== workspaceRaw) {
         writePlannerValuesUnderLock({
-          [TASK_V2_REFERENCE_KEY]: v2RecoveryMarker(nextRaw, raw, 2),
-          [TASK_STORAGE_KEY]: nextRaw,
+          ...(nextRaw === null ? {} : {
+            [TASK_V2_REFERENCE_KEY]: v2RecoveryMarker(nextRaw, raw, 2),
+            [TASK_STORAGE_KEY]: nextRaw,
+          }),
           [WORKSPACE_STORAGE_KEY]: nextWorkspaceRaw,
         });
       }

@@ -1,12 +1,13 @@
 'use client';
 
-import type { SyncDurableState } from './client';
+import { reconcileSyncDurableState, type SyncDurableState } from './client';
 import { encodeSyncRequest, type SyncOperation } from '@/domain/sync-contract/index.cjs';
 
 const prefix = 'timetag-sync-v1:';
 const safeUid = (uid: string) => `${prefix}${encodeURIComponent(uid)}`;
 const forbiddenKeys = new Set(['audio', 'credential', 'credentials', 'password', 'firebase', 'cookie', 'pushsubscription', 'authorization', 'token']);
 const syncEntities = new Set(['task', 'todo', 'workspace', 'reminder']);
+type LockManagerLike = { request<T>(name: string, callback: () => Promise<T> | T): Promise<T> };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -52,6 +53,7 @@ function isValidSyncState(uid: string, value: unknown): value is SyncDurableStat
         if (!isRecord(receipt) || typeof receipt.rootTransferId !== 'string' || !Number.isSafeInteger(receipt.generation) || (receipt.sourceDigest !== undefined && typeof receipt.sourceDigest !== 'string') || !validAcknowledgements(receipt.acknowledgements) || (receipt.cleanupDigests !== undefined && !validCleanupDigests(receipt.cleanupDigests))) return false;
       }
     }
+    if (value.settledOperationIds !== undefined && (!Array.isArray(value.settledOperationIds) || value.settledOperationIds.length > 500 || value.settledOperationIds.some((id) => typeof id !== 'string'))) return false;
     if (value.expiredTaskCopies !== undefined) {
       if (!Array.isArray(value.expiredTaskCopies)) return false;
       for (const [index, entry] of value.expiredTaskCopies.entries()) {
@@ -88,9 +90,35 @@ export async function readSyncState(uid: string): Promise<SyncDurableState | nul
   throw error;
 }
 
-export async function writeSyncState(uid: string, state: SyncDurableState): Promise<void> {
+function lockManager(): LockManagerLike | null {
+  const browserNavigator = globalThis.navigator as (Navigator & { locks?: LockManagerLike }) | undefined;
+  const locks = browserNavigator?.locks;
+  return locks && typeof locks.request === 'function' ? locks : null;
+}
+
+function unavailable(): never {
+  throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+}
+
+export async function writeSyncState(uid: string, state: SyncDurableState, base: SyncDurableState | null = null): Promise<SyncDurableState | void> {
   if (typeof window === 'undefined' || state.uid !== uid) return;
   const clean = validatedState(uid, scrub(state));
   if (!clean) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
-  window.localStorage.setItem(safeUid(uid), JSON.stringify(clean));
+  const locks = lockManager();
+  // A whole account envelope cannot safely be read-modify-written across tabs
+  // without an origin-wide lock.  Refuse a potentially lossy fallback.
+  if (!locks) return unavailable();
+  return locks.request(`timetag-sync-account:${encodeURIComponent(uid)}`, async () => {
+    const raw = window.localStorage.getItem(safeUid(uid));
+    let current: SyncDurableState | null = null;
+    if (raw !== null) {
+      try { current = validatedState(uid, JSON.parse(raw)); } catch { return unavailable(); }
+      if (!current) return unavailable();
+    }
+    const reconciled = reconcileSyncDurableState(base, current, clean);
+    const checked = validatedState(uid, scrub(reconciled));
+    if (!checked) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
+    window.localStorage.setItem(safeUid(uid), JSON.stringify(checked));
+    return checked;
+  });
 }

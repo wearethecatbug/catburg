@@ -1559,7 +1559,19 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     return onPlannerStorageChange((change) => {
       // Account data is a temporary projection. A guest workspace callback
       // must not replace it while an authenticated projection is active.
-      if (syncProjectionRef.current) return;
+      if (syncProjectionRef.current) {
+        // Do not overwrite the account projection, but retain the live guest
+        // registry for a later logout rollback.
+        try {
+          const entries = normalizeWorkspaceEntries(readPlannerValue(WORKSPACE_STORAGE_KEY));
+          if (entries && guestProjectionRef.current) {
+            guestProjectionRef.current = { ...guestProjectionRef.current, workspaceEntries: entries };
+          }
+        } catch {
+          // Keep the last known guest registry when storage is unavailable.
+        }
+        return;
+      }
       // An ordinary task write must not reapply workspace state. A committed
       // generation activation replaces every planner value, while other
       // updates are relevant only when they name the workspace registry.
@@ -1583,7 +1595,15 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   applyExternalRef.current = (snapshot, clearSelection, live) => {
     // Local hydration/listeners may finish after an account projection. Only
     // the explicit projection path below is allowed to replace that state.
-    if (syncProjectionRef.current && !applyingSyncProjectionRef.current) return;
+    if (syncProjectionRef.current && !applyingSyncProjectionRef.current) {
+      // Keep the guest rollback baseline live while account data is projected.
+      // It is deliberately not applied until the projection is cleared.
+      guestProjectionRef.current = {
+        ...canonicalTaskSnapshot(snapshot.tasks, snapshot.reminders, snapshot.todos),
+        workspaceEntries: guestProjectionRef.current?.workspaceEntries ?? stateRef.current.workspaceEntries,
+      };
+      return;
+    }
     const now = new Date();
     const nowIso = now.toISOString();
     const timerPhaseBoundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> = [];
@@ -1842,6 +1862,10 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
     const committed = committedRef.current;
     if (!committed) return { ok: false, reason: 'storage' };
+    // A guest registry write can settle after account projection activates.
+    // The generation-bound writer preserves the guest value (or rejects an
+    // activation race); never dispatch its late continuation into account UI.
+    if (syncProjectionRef.current) return { ok: false, reason: 'storage' };
     dispatchWithIntent({ type: 'SET_WORKSPACE_ENTRIES', payload: committed.entries });
     return { ok: true, ...committed };
   }, [dispatchWithIntent]);

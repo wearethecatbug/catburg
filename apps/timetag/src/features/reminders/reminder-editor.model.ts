@@ -22,6 +22,8 @@ export interface ReminderDraftInput {
   idempotencyKey: string;
 }
 
+export const MAX_REMINDER_TITLE_LENGTH = 10_000;
+
 export type ReminderDraftResult =
   | { ok: true; reminder: ScheduledReminderRecord; preservesDeliveryReceipt: boolean }
   | { ok: false; message: string };
@@ -77,8 +79,12 @@ export function rebaseReminderEditorSave(
 /** Pure bridge from the form's wall-clock fields to the shared reminder contract. */
 export function buildReminderDraft(input: ReminderDraftInput, existing?: ReminderRecord): ReminderDraftResult {
   if (existing?.kind === 'legacy-marker') return { ok: false, message: 'This older reminder cannot be edited as a schedule.' };
-  const title = typeof input.title === 'string' ? input.title.trim() : '';
+  const unchangedLegacyTitle = typeof existing?.title === 'string'
+    && existing.title.length > MAX_REMINDER_TITLE_LENGTH
+    && input.title === existing.title;
+  const title = unchangedLegacyTitle ? existing.title : typeof input.title === 'string' ? input.title.trim() : '';
   if (!title) return { ok: false, message: 'Enter a reminder.' };
+  if (!unchangedLegacyTitle && title.length > MAX_REMINDER_TITLE_LENGTH) return { ok: false, message: 'A reminder title is too long.' };
   const preserveExistingAnchor = existing?.kind === 'scheduled'
     && (input.cadence === 'monthly' || input.cadence === 'yearly')
     && existing.schedule.cadence === input.cadence
