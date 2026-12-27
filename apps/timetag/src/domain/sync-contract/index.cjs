@@ -15,6 +15,7 @@ const MAX_CURSOR = 2048;
 const MAX_OPERATIONS = 500;
 const MAX_CHANGES = 1000;
 const MAX_STRING = 10_000;
+const MAX_WORKSPACE_LABEL = 256;
 
 const ENTITY_VALUES = new Set(["task", "todo", "workspace", "reminder"]);
 const OPERATION_VALUES = new Set(["upsert", "delete"]);
@@ -301,7 +302,7 @@ function workspacePayload(value) {
   const v = onlyKeys(value, ["id", "label"]);
   const workspaceId = id(required(v, "id"));
   if (workspaceId === "all") fail("INVALID_FIELD");
-  return { id: workspaceId, label: string(required(v, "label"), 256) };
+  return { id: workspaceId, label: string(required(v, "label"), MAX_WORKSPACE_LABEL) };
 }
 function reminderPayload(value) {
   const v = onlyKeys(value, [
@@ -633,6 +634,9 @@ function validateVerifiedActor(request, actor) {
 module.exports = {
   PROTOCOL_VERSION,
   SYNC_POLICY,
+  MAX_STRING_LENGTH: MAX_STRING,
+  MAX_ID_LENGTH: MAX_ID,
+  MAX_WORKSPACE_LABEL_LENGTH: MAX_WORKSPACE_LABEL,
   createSyncError,
   decodeSyncRequest,
   encodeSyncRequest,

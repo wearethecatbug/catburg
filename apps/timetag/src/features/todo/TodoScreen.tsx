@@ -7,6 +7,7 @@ import type { TodoUndoHandle } from '@/store/task.store';
 import { CheckIcon } from '@/shared/icons';
 import styles from './TodoScreen.module.css';
 import { todoText } from './todoResources';
+import { MAX_STRING_LENGTH } from '@/domain/sync-contract/index.cjs';
 
 type SessionState = { draft: string; completedOpen: boolean; scrollTop: number };
 type Props = {
@@ -24,6 +25,7 @@ type Props = {
 export function TodoScreen({ todos, language, session, onSessionChange, addTodo, renameTodo, setTodoCompleted, deleteTodo, onToast }: Props) {
   const copy = todoText(language);
   const inputRef = useRef<HTMLInputElement>(null);
+  const editInputRef = useRef<HTMLInputElement>(null);
   const checkboxRefs = useRef(new Map<string, HTMLButtonElement>());
   const titleRefs = useRef(new Map<string, HTMLButtonElement>());
   const moreRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -78,6 +80,7 @@ export function TodoScreen({ todos, language, session, onSessionChange, addTodo,
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
     const title = session.draft.trim();
+    if (title.length > MAX_STRING_LENGTH) { setError(copy.tooLong.replace('{{max}}', String(MAX_STRING_LENGTH))); inputRef.current?.focus(); return; }
     if (!title || !addTodo(title)) { setError(copy.blank); inputRef.current?.focus(); return; }
     changeDraft(''); setError(null); announce(title); inputRef.current?.focus();
   };
@@ -95,6 +98,7 @@ export function TodoScreen({ todos, language, session, onSessionChange, addTodo,
     if (!editing) return;
     const title = editDraft.trim();
     if (!title) return;
+    if (title.length > MAX_STRING_LENGTH) { setEditError(copy.tooLong.replace('{{max}}', String(MAX_STRING_LENGTH))); editInputRef.current?.focus(); return; }
     if (title !== editing.title && !renameTodo(editing.id, title, editing.updatedAt)) {
       setEditError(copy.conflict);
       return;
@@ -117,7 +121,7 @@ export function TodoScreen({ todos, language, session, onSessionChange, addTodo,
       {editing?.id === item.id ? (
         <form className={styles.rename} onSubmit={(event) => { event.preventDefault(); saveEdit(); }} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); const focus = pendingFocusRef.current; setEditing(null); setEditError(null); if (focus) restoreRowFocus(focus.id, focus.control); } }}>
           <label className={styles.live} htmlFor={editId}>{copy.editLabel.replace('{{title}}', item.title)}</label>
-          <input id={editId} autoFocus value={editDraft} aria-invalid={editError ? 'true' : undefined} aria-describedby={editError ? `${editId}-error` : undefined} onChange={(event) => { setEditDraft(event.target.value); if (editError) setEditError(null); }} />
+          <input id={editId} ref={editInputRef} autoFocus value={editDraft} aria-invalid={editError ? 'true' : undefined} aria-describedby={editError ? `${editId}-error` : undefined} onChange={(event) => { setEditDraft(event.target.value); if (editError) setEditError(null); }} />
           {editError && <p id={`${editId}-error`} className={styles.error} role="alert">{editError}</p>}
           <button type="submit">{copy.save}</button><button type="button" onClick={() => { const focus = pendingFocusRef.current; setEditing(null); setEditError(null); if (focus) restoreRowFocus(focus.id, focus.control); }}>{copy.cancel}</button>
         </form>

@@ -3,6 +3,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isBuiltInWorkspaceId, localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
+import { MAX_WORKSPACE_LABEL_LENGTH } from '@/domain/sync-contract/index.cjs';
 import type { WorkspaceType } from '@/domain/task.types';
 import { useTasks, type WorkspaceRegistryMutation } from '@/store';
 import styles from './WorkspaceSettings.module.css';
@@ -119,8 +120,22 @@ export function WorkspaceSettings() {
     return pendingMutation.kind !== 'create' && pendingMutation.id === mutation.id;
   };
 
-  const createWorkspace = () => saveMutation({ kind: 'create', label: newLabel, reservedLabels });
-  const renameWorkspace = (id: WorkspaceType) => saveMutation({ kind: 'rename', id, expectedLabel: renameExpectedLabel, label: renameLabel, reservedLabels });
+  const rejectOverlongLabel = (label: string, target: ValidationFocus['target']) => {
+    if (label.trim().length <= MAX_WORKSPACE_LABEL_LENGTH) return false;
+    setError(t('workspace.nameTooLong', { max: MAX_WORKSPACE_LABEL_LENGTH }));
+    setErrorTarget(target === 'create' ? 'create' : { kind: 'rename', id: target.id });
+    setFailedMutation(null);
+    setValidationFocus({ target, origin: document.activeElement });
+    return true;
+  };
+  const createWorkspace = () => {
+    if (rejectOverlongLabel(newLabel, 'create')) return;
+    void saveMutation({ kind: 'create', label: newLabel, reservedLabels });
+  };
+  const renameWorkspace = (id: WorkspaceType) => {
+    if (rejectOverlongLabel(renameLabel, { kind: 'rename', id })) return;
+    void saveMutation({ kind: 'rename', id, expectedLabel: renameExpectedLabel, label: renameLabel, reservedLabels });
+  };
   const removeWorkspace = (id: WorkspaceType, label: string, expectedLabel: string) => {
     if (!window.confirm(t('workspace.removeConfirm', { label }))) return;
     void saveMutation({ kind: 'remove', id, expectedLabel });
@@ -163,7 +178,7 @@ export function WorkspaceSettings() {
             ref={createInputRef}
           />
         </label>
-        <button type="button" onClick={() => void createWorkspace()} disabled={Boolean(pendingMutation)}>
+        <button type="button" onClick={createWorkspace} disabled={Boolean(pendingMutation)}>
           {isPending({ kind: 'create', label: '', reservedLabels }) ? t('workspace.saving') : t('workspace.createList')}
         </button>
       </div>
@@ -198,7 +213,7 @@ export function WorkspaceSettings() {
                       />
                     </label>
                     <div className={styles.actions}>
-                      <button type="button" onClick={() => void renameWorkspace(workspace.id)} disabled={Boolean(pendingMutation)}>
+                      <button type="button" onClick={() => renameWorkspace(workspace.id)} disabled={Boolean(pendingMutation)}>
                         {isPending({ kind: 'rename', id: workspace.id, expectedLabel: renameExpectedLabel, label: '', reservedLabels }) ? t('workspace.saving') : t('workspace.saveName')}
                       </button>
                       <button type="button" onClick={cancelRename} disabled={Boolean(pendingMutation)}>{t('workspace.cancelRename')}</button>

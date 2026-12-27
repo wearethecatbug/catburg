@@ -1,6 +1,6 @@
 'use client';
 
-import { decodeSyncResponse, encodeSyncRequest, type SyncChange, type SyncDeleteOperation, type SyncEntity, type SyncErrorCode, type SyncOperation, type SyncRequest, type SyncResponse, type SyncUpsertOperation } from '@/domain/sync-contract/index.cjs';
+import { decodeSyncResponse, encodeSyncRequest, MAX_ID_LENGTH, type SyncChange, type SyncDeleteOperation, type SyncEntity, type SyncErrorCode, type SyncOperation, type SyncRequest, type SyncResponse, type SyncUpsertOperation } from '@/domain/sync-contract/index.cjs';
 import { DEFAULT_WORKSPACES, type WorkspaceEntry } from '@/domain/workspaces';
 import { createPortableTaskSnapshot, restorePortableTaskSnapshot, type PersistedTaskSnapshot } from '@/store/task.persistence';
 
@@ -95,10 +95,8 @@ export interface SyncCoordinatorOptions {
 const key = (entity: string, id: string) => `${entity}:${id}`;
 const requestId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const MAX_SYNC_REQUEST_BYTES = 512 * 1024;
-const MAX_WIRE_ID_LENGTH = 160;
 const MAX_WIRE_CURSOR_LENGTH = 2048;
-const MAX_REMINDER_TITLE_LENGTH = 10_000;
-const GUEST_BUDGET_REQUEST_ID = 'a'.repeat(MAX_WIRE_ID_LENGTH);
+const GUEST_BUDGET_REQUEST_ID = 'a'.repeat(MAX_ID_LENGTH);
 // JSON's six-byte control escape is wider than an ordinary UTF-8 cursor.
 const GUEST_BUDGET_CURSOR = '\u0000'.repeat(MAX_WIRE_CURSOR_LENGTH);
 
@@ -113,11 +111,21 @@ function requestFits(request: SyncRequest): boolean {
   try { return encodedRequestBytes(request) <= MAX_SYNC_REQUEST_BYTES; } catch { return false; }
 }
 
-function isOverLimitLegacyReminderUpsert(operation: SyncOperation): boolean {
-  return operation.entity === 'reminder'
-    && operation.kind === 'upsert'
-    && typeof (operation.payload as { title?: unknown }).title === 'string'
-    && (operation.payload as { title: string }).title.length > MAX_REMINDER_TITLE_LENGTH;
+/** Keep unsendable legacy records local while validating with the canonical wire contract. */
+function isInvalidWireOperation(operation: SyncOperation): boolean {
+  try {
+    encodeSyncRequest({
+      protocolVersion: 1,
+      requestId: GUEST_BUDGET_REQUEST_ID,
+      expectedUid: GUEST_BUDGET_REQUEST_ID,
+      deviceId: GUEST_BUDGET_REQUEST_ID,
+      cursor: null,
+      operations: [operation],
+    });
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 /** The durable account projection is a business-only copy: no push transport or audio data. */
@@ -168,6 +176,45 @@ function applyChanges(snapshot: SyncSnapshot | null, changes: readonly SyncChang
     else apply('workspace', next.workspaceEntries as WorkspaceEntry[], change);
   });
   return next;
+}
+
+function reconcileSnapshotByRevision(base: SyncDurableState | null, current: SyncDurableState, incoming: SyncDurableState, incomingAdvanced: boolean): SyncSnapshot | null {
+  const primary = incomingAdvanced ? incoming : current;
+  const secondary = incomingAdvanced ? current : incoming;
+  const source = primary.snapshot ?? secondary.snapshot;
+  if (!source) return null;
+  const merge = <T extends { id: string }>(entity: SyncEntity, currentRows: readonly T[], incomingRows: readonly T[], primaryValues: readonly T[], secondaryValues: readonly T[], baseRows: readonly T[]): T[] => {
+    const baseValues = new Map(baseRows.map((value) => [value.id, value]));
+    const currentValues = new Map(currentRows.map((value) => [value.id, value]));
+    const incomingValues = new Map(incomingRows.map((value) => [value.id, value]));
+    const primaryIds = new Set(primaryValues.map((value) => value.id));
+    const order = [...primaryValues.map((value) => value.id), ...secondaryValues.map((value) => value.id).filter((entityId) => !primaryIds.has(entityId))];
+    return order.flatMap((entityId) => {
+      const recordKey = key(entity, entityId);
+      const currentRevision = current.revisions[recordKey];
+      const incomingRevision = incoming.revisions[recordKey];
+      const currentValue = currentValues.get(entityId);
+      const incomingValue = incomingValues.get(entityId);
+      if ((currentRevision ?? -1) > (incomingRevision ?? -1)) return currentValue === undefined ? [] : [currentValue];
+      if ((incomingRevision ?? -1) > (currentRevision ?? -1)) return incomingValue === undefined ? [] : [incomingValue];
+      // At an equal (or absent) revision, keep the established primary source
+      // unless only the current projection changed from the common base. This
+      // retains a peer's local pending/delete view without fabricating a merge.
+      const baseValue = baseValues.get(entityId);
+      if (JSON.stringify(currentValue) !== JSON.stringify(baseValue) && JSON.stringify(incomingValue) === JSON.stringify(baseValue)) {
+        return currentValue === undefined ? [] : [currentValue];
+      }
+      const preferred = primary === incoming ? incomingValue : currentValue;
+      return preferred === undefined ? [] : [preferred];
+    });
+  };
+  return structuredClone({
+    ...source,
+    tasks: merge('task', current.snapshot?.tasks ?? [], incoming.snapshot?.tasks ?? [], primary.snapshot?.tasks ?? [], secondary.snapshot?.tasks ?? [], base?.snapshot?.tasks ?? []),
+    todos: merge('todo', current.snapshot?.todos ?? [], incoming.snapshot?.todos ?? [], primary.snapshot?.todos ?? [], secondary.snapshot?.todos ?? [], base?.snapshot?.todos ?? []),
+    reminders: merge('reminder', current.snapshot?.reminders ?? [], incoming.snapshot?.reminders ?? [], primary.snapshot?.reminders ?? [], secondary.snapshot?.reminders ?? [], base?.snapshot?.reminders ?? []),
+    workspaceEntries: merge('workspace', current.snapshot?.workspaceEntries ?? [], incoming.snapshot?.workspaceEntries ?? [], primary.snapshot?.workspaceEntries ?? [], secondary.snapshot?.workspaceEntries ?? [], base?.snapshot?.workspaceEntries ?? []),
+  });
 }
 
 function pendingProjection(snapshot: SyncSnapshot | null, operations: readonly SyncOperation[]): SyncSnapshot {
@@ -358,9 +405,7 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   const revisions: Record<string, number> = { ...current.revisions };
   Object.entries(incoming.revisions).forEach(([entry, revision]) => { revisions[entry] = Math.max(revisions[entry] ?? 0, revision); });
   const incomingAdvanced = incoming.cursor !== (base?.cursor ?? null);
-  let snapshot = incomingAdvanced
-    ? (incoming.snapshot ? structuredClone(incoming.snapshot) : null)
-    : (current.snapshot ? structuredClone(current.snapshot) : incoming.snapshot ? structuredClone(incoming.snapshot) : null);
+  let snapshot = reconcileSnapshotByRevision(base, current, incoming, incomingAdvanced);
   // Rebase each tab's newly-added outbox operations onto the selected verified
   // server baseline.  Do not reapply operations recorded as settled by either
   // writer.
@@ -616,7 +661,7 @@ function transferBatches(snapshot: SyncSnapshot, now: string, rootTransferId: st
   /* `null` deliberately makes every import operation create-only.  The server
    * atomically rejects an occupied id instead of overwriting an account item. */
   const operations = localOperations(null, businessSnapshot(snapshot), {}, [], now).filter((operation) => {
-    if (isOverLimitLegacyReminderUpsert(operation)) return false;
+    if (isInvalidWireOperation(operation)) return false;
     if (operation.entity !== 'workspace' || operation.kind !== 'upsert' || (operation.entityId !== 'work' && operation.entityId !== 'home')) return true;
     const accountWorkspace = accountSnapshot?.workspaceEntries.find((entry) => entry.id === operation.entityId);
     return revisions[key('workspace', operation.entityId)] === undefined || accountWorkspace?.label !== operation.payload.label;
@@ -1237,7 +1282,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         .map((operation) => key(operation.entity, operation.entityId)));
       const visibleOperations = localOperations(localBase, next, localRevisions, beforeLocal.pending, options.now?.() ?? new Date().toISOString());
       const additions = visibleOperations
-        .filter((operation) => !expiredTaskKeys.has(key(operation.entity, operation.entityId)) && !blockedNonTaskKeys.has(key(operation.entity, operation.entityId)) && !isOverLimitLegacyReminderUpsert(operation));
+        .filter((operation) => !expiredTaskKeys.has(key(operation.entity, operation.entityId)) && !blockedNonTaskKeys.has(key(operation.entity, operation.entityId)) && !isInvalidWireOperation(operation));
       const contains = (entity: SyncEntity, entityId: string): boolean => {
         const items = entity === 'task' ? next.tasks : entity === 'todo' ? next.todos : entity === 'reminder' ? next.reminders : next.workspaceEntries;
         return items.some((item) => item.id === entityId);

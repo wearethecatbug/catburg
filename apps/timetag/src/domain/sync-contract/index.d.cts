@@ -3,6 +3,9 @@ import type { TodoItem } from "../todo.types";
 import type { WorkspaceEntry } from "../workspaces";
 
 export const PROTOCOL_VERSION: 1;
+export const MAX_STRING_LENGTH: 10000;
+export const MAX_ID_LENGTH: 160;
+export const MAX_WORKSPACE_LABEL_LENGTH: 256;
 export const SYNC_POLICY: {
   readonly historyDays: 30;
   readonly tombstoneDays: 30;
