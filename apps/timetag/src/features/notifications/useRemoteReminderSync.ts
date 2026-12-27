@@ -507,7 +507,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
   }, [accountId, hasCurrentRemoteProjection, installationId, reminders, saveReminder, state.tasks]);
 
   useEffect(() => {
-    if (!installationId || !accountId || !hasCurrentRemoteProjection) return;
+    if (!installationId || !accountId) return;
     for (const reminder of pendingReminderOperations) {
       if (reminder.kind !== 'scheduled') continue;
       const key = reminder.remote.idempotencyKey;
@@ -519,6 +519,18 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       const requestKey = key ? scopedIdempotencyKey(installationId, key) : '';
       if (!key || !command || inFlightRef.current.has(requestKey) || retryBlockedRef.current.has(requestKey)) continue;
       const knownBeforeDispatch = knownSyncedRemindersRef.current.get(reminder.id);
+      // A full account projection normally establishes the baseline before any
+      // remote command leaves this device. The sole exception is an explicit
+      // cancellation of this installation's already acknowledged active
+      // schedule: withholding it can leave an old remote notification live
+      // while the account-sync backend is unavailable. Do not extend this to
+      // lifecycle cancellation, creates, updates, or restored schedules.
+      const knownExplicitCancellation = command.operation === 'cancel'
+        && knownBeforeDispatch?.active === true
+        && hasReconciliationIdentity(knownBeforeDispatch)
+        && command.scheduleId === knownBeforeDispatch.scheduleId
+        && command.expectedVersion === knownBeforeDispatch.version;
+      if (!hasCurrentRemoteProjection && !knownExplicitCancellation) continue;
       if (command.operation === 'create' && knownBeforeDispatch?.confirmed !== true) {
         // Keep a non-confirmed identity before the request leaves this page.
         // If the user clears local data or the page closes before the response,

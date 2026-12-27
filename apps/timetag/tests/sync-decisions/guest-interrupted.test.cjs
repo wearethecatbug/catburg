@@ -182,3 +182,64 @@ test('ending a multi-batch terminal resume retains only unchanged prior ACK clea
   assert.equal(requests.filter((request) => request.transferId === 'multi-root-2').length, 2, 'only the explicit Resume retried the failing old batch; ending never did');
   reloaded.dispose();
 });
+
+test('ending a terminal transfer folds newer peer ACKs into its receipt but leaves the peer-unacknowledged guest item intact', async () => {
+  const { createSyncCoordinator, reconcileSyncDurableState } = loadTypeScriptModule(clientPath);
+  const durable = new Map();
+  let peerInjected = false;
+  let phase = 'initial';
+  const transport = { async sync(request) {
+    if (!request.transferId) return response(request);
+    if (request.transferId === 'peer-root-2' && phase === 'initial') {
+      phase = 'resume';
+      throw Object.assign(new Error('lost reply'), { code: 'UNAVAILABLE', retryable: true });
+    }
+    if (request.transferId === 'peer-root-2' && phase === 'resume') throw Object.assign(new Error('expired history'), { code: 'RESYNC_REQUIRED', status: 409, retryable: false });
+    return response(request);
+  } };
+  const make = () => createSyncCoordinator({
+    deviceId: 'interrupted-device', transport,
+    load: async (uid) => structuredClone(durable.get(uid) ?? null),
+    save: async (uid, incoming, base) => {
+      let current = structuredClone(durable.get(uid) ?? incoming);
+      if (!peerInjected && incoming.abandonedTransferIds?.includes('peer-root') && current.guestTransfer?.rootTransferId === 'peer-root') {
+        peerInjected = true;
+        const peer = structuredClone(current);
+        const peerBatches = peer.guestTransfer.batches.slice(0, 3);
+        peer.guestTransfer.acknowledgements = peerBatches.flatMap((batch, batchIndex) => batch.operations.map((operation, operationIndex) => ({ entity: operation.entity, entityId: operation.entityId, operationId: operation.operationId, revision: 1000 + (batchIndex * 100) + operationIndex })));
+        peer.guestTransfer.nextBatch = 3;
+        current = peer;
+      }
+      const merged = reconcileSyncDurableState(base, current, incoming);
+      durable.set(uid, structuredClone(merged));
+      return structuredClone(merged);
+    },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+  const consent = snapshot(Array.from({ length: 401 }, (_, index) => task(`task-${index}`, `Original ${index}`)));
+  const first = make();
+  await bootstrap(first);
+  await assert.rejects(first.transferGuestSnapshot(consent, { uid: 'account-a', generation: 1, transferId: 'peer-root' }), (error) => error?.code === 'UNAVAILABLE');
+  first.dispose();
+
+  const resumed = make();
+  resumed.observeIdentity({ uid: 'account-a', generation: 2, verified: true });
+  await eventually(() => resumed.getStatus().kind === 'idle', 'the restored account settles before the explicit terminal resume');
+  await assert.rejects(resumed.resumeGuestTransfer(consent, { uid: 'account-a', generation: 2, transferId: 'peer-root' }), (error) => error?.code === 'RESYNC_REQUIRED');
+  await resumed.endGuestTransfer({ uid: 'account-a', generation: 2, transferId: 'peer-root' });
+  const receipt = durable.get('account-a')?.completedTransfers?.find((entry) => entry.rootTransferId === 'peer-root');
+  assert.equal(receipt?.acknowledgements.length, 300, 'the terminal receipt folds all three durably proven peer batches, not only the stale tab view');
+  assert.equal(receipt?.acknowledgements.some((acknowledgement) => acknowledgement.entityId === 'task-300'), false, 'the fourth, peer-unacknowledged batch is excluded from cleanup proof');
+  resumed.dispose();
+
+  const reloaded = make();
+  reloaded.observeIdentity({ uid: 'account-a', generation: 3, verified: true });
+  await eventually(() => reloaded.getStatus().kind === 'idle', 'the merged terminal receipt survives reload');
+  const changed = snapshot([task('task-0', 'Changed after consent'), ...Array.from({ length: 400 }, (_, index) => task(`task-${index + 1}`, `Original ${index + 1}`))]);
+  const cleanup = await reloaded.getGuestTransferCompletionForCurrent(changed, { uid: 'account-a', generation: 3, transferId: 'peer-root' });
+  assert.ok(cleanup, 'the public cleanup query can use the merged receipt');
+  assert.equal(cleanup.acknowledgements.some((acknowledgement) => acknowledgement.entityId === 'task-0'), false, 'a changed guest value is never eligible for deletion');
+  assert.equal(cleanup.acknowledgements.some((acknowledgement) => acknowledgement.entityId === 'task-300'), false, 'a peer-unacknowledged guest value is never eligible for deletion');
+  assert.equal(cleanup.acknowledgements.length, 299, 'only unchanged, durably acknowledged guest values are returned for cleanup');
+  reloaded.dispose();
+});
