@@ -31,7 +31,10 @@ const wireTask = (id, title = id) => {
   return payload;
 };
 const snapshot = (tasks = []) => ({ formatVersion: 2, tasks, reminders: [], todos: [], workspaceEntries: [] });
+const todo = (id, title = id) => ({ id, title, createdAt: AT, updatedAt: AT, completedAt: null });
+const todoSnapshot = (todos = []) => ({ ...snapshot(), todos });
 const create = (operationId, entityId, payload) => ({ operationId, entity: "task", kind: "upsert", entityId, baseRevision: null, occurredAt: AT, payload });
+const createTodo = (operationId, entityId, payload) => ({ operationId, entity: "todo", kind: "upsert", entityId, baseRevision: null, occurredAt: AT, payload });
 const deferredDelete = (operationId, entityId = "draft") => ({ entity: "task", entityId, creationOperationId: operationId, occurredAt: AT });
 const state = (overrides = {}) => ({ version: 1, uid: "account-a", deviceId: "device-reset", generation: 1, cursor: "old-cursor", snapshot: snapshot([task("purged", "Old server row")]), revisions: { "task:purged": 1 }, pending: [], conflicts: [], ...overrides });
 const response = (request, extra = {}) => ({ protocolVersion: 1, requestId: request.requestId, expectedUid: request.expectedUid, deviceId: request.deviceId, cursor: "cursor", changes: [], acknowledgements: [], conflicts: [], rejected: [], ...extra });
@@ -352,3 +355,279 @@ for (const phase of ["pending", "completed"]) {
     assert.equal(merged.pending.some((entry) => entry.operationId === local.operationId), true, "an unrelated pending local edit remains queued");
   });
 }
+
+test("a peer clean reset keeps an edited blocked create local and never turns it into an unblocked resend", () => {
+  const original = todo("O", "Original");
+  const originalCreate = createTodo("create-o", "O", original);
+  const base = state({
+    cursor: "shared-cursor",
+    snapshot: todoSnapshot([original]),
+    revisions: {},
+    pending: [originalCreate],
+  });
+  const local = state({
+    cursor: "shared-cursor",
+    snapshot: todoSnapshot([todo("O", "Edited")]),
+    revisions: {},
+    pending: [originalCreate],
+    blockedOperationIds: [originalCreate.operationId],
+  });
+  const peerReset = state({
+    cursor: null,
+    snapshot: todoSnapshot([original]),
+    pending: [originalCreate],
+    revisions: {},
+    needsResync: true,
+  });
+
+  for (const [left, right] of [[local, peerReset], [peerReset, local]]) {
+    const merged = reconcileSyncDurableState(base, left, right);
+    assert.equal(merged.snapshot.todos.find((entry) => entry.id === "O")?.title, "Edited", "the value the user edited after blocking the immutable create remains visible over B's stale pre-edit copy regardless of save order");
+    assert.deepEqual(merged.pending.map((entry) => entry.operationId), [originalCreate.operationId], "the immutable original create is retained exactly once");
+    assert.deepEqual(merged.blockedOperationIds, [originalCreate.operationId], "the reset cannot unblock the retained operation for automatic resend");
+    assert.equal(merged.needsResync, true, "the peer's pending clean reset remains required after preserving A's local edit");
+  }
+});
+
+test("a reconciled removal of the shared todo create is an actual undo, not a stale-peer reset", () => {
+  const original = todo("O", "Original");
+  const originalCreate = createTodo("create-o", "O", original);
+  const base = state({ snapshot: todoSnapshot([original]), revisions: {}, pending: [originalCreate] });
+  const undo = state({ snapshot: todoSnapshot([]), revisions: {}, pending: [], settledOperationIds: [originalCreate.operationId] });
+
+  const merged = reconcileSyncDurableState(base, undo, structuredClone(undo));
+
+  assert.equal(merged.pending.some((entry) => entry.operationId === originalCreate.operationId), false, "once both sides reconcile the removal, the original pending create is genuinely undone");
+  assert.equal(merged.blockedOperationIds?.includes(originalCreate.operationId), false, "an actual undo does not preserve an obsolete block");
+  assert.equal(merged.snapshot.todos.some((entry) => entry.id === "O"), false, "the reconciled undo removes the todo rather than being confused with the stale peer copy");
+});
+
+test("a peer's post-ACK edit cannot materialize a pre-ACK deferred delete in either save order", () => {
+  const originalCreate = create("create-x", "X", wireTask("X", "Original"));
+  const editAfterReceipt = { ...create("edit-x-after-r9", "X", wireTask("X", "Edited")), baseRevision: 9 };
+  const base = state({
+    cursor: "before-ack",
+    snapshot: snapshot([task("X", "Original")]),
+    revisions: {},
+    pending: [originalCreate],
+  });
+  const deletedBeforeAcknowledgement = state({
+    cursor: "before-ack",
+    snapshot: snapshot([]),
+    revisions: {},
+    pending: [originalCreate],
+    deferredDeletes: [deferredDelete(originalCreate.operationId, "X")],
+  });
+  const peerAcknowledgedAndEdited = state({
+    cursor: "r9",
+    snapshot: snapshot([task("X", "Edited")]),
+    revisions: { "task:X": 9 },
+    pending: [editAfterReceipt],
+    creationAcknowledgements: [{ operationId: originalCreate.operationId, entity: "task", entityId: "X", revision: 9 }],
+    settledOperationIds: [originalCreate.operationId],
+  });
+
+  for (const [left, right] of [[deletedBeforeAcknowledgement, peerAcknowledgedAndEdited], [peerAcknowledgedAndEdited, deletedBeforeAcknowledgement]]) {
+    const merged = reconcileSyncDurableState(base, left, right);
+    assert.equal(merged.pending.some((entry) => entry.operationId === editAfterReceipt.operationId), true, "the peer's newer edit from revision 9 remains a user-visible pending intent");
+    assert.equal(merged.pending.some((entry) => entry.kind === "delete" && entry.entityId === "X"), false, "the pre-ACK deletion is never materialized behind the peer's newer edit");
+    assert.equal(merged.deferredDeletes?.some((entry) => entry.creationOperationId === originalCreate.operationId && entry.entityId === "X"), true, "the pre-ACK deletion remains durable for an explicit later decision");
+    assert.equal(merged.snapshot.tasks.find((entry) => entry.id === "X")?.title, "Edited", "the peer's edited record is not resurrected as the original create");
+    assert.equal(merged.revisions["task:X"], 9, "the factual peer receipt is retained without inventing a later revision");
+  }
+});
+
+test("an ACK-materialized delete cannot hide a peer edit from the same create receipt", () => {
+  const originalCreate = create("create-x", "X", wireTask("X", "Original"));
+  const editAfterReceipt = { ...create("edit-x-after-r9", "X", wireTask("X", "Edited")), baseRevision: 9 };
+  const receipt = [{ operationId: originalCreate.operationId, entity: "task", entityId: "X", revision: 9 }];
+  const base = state({
+    cursor: "before-ack",
+    snapshot: snapshot(),
+    revisions: {},
+    pending: [originalCreate],
+    deferredDeletes: [deferredDelete(originalCreate.operationId, "X")],
+  });
+  const deleteMaterializedFromAck = state({
+    cursor: "r9",
+    snapshot: snapshot(),
+    revisions: { "task:X": 9 },
+    pending: [{ entity: "task", kind: "delete", operationId: "delete-x-from-ack", entityId: "X", baseRevision: 9, occurredAt: AT }],
+    creationAcknowledgements: receipt,
+    settledOperationIds: [originalCreate.operationId],
+  });
+  const peerEditedAfterSameAck = state({
+    cursor: "r9",
+    snapshot: snapshot([task("X", "Edited")]),
+    revisions: { "task:X": 9 },
+    pending: [editAfterReceipt],
+    creationAcknowledgements: receipt,
+    settledOperationIds: [originalCreate.operationId],
+  });
+
+  for (const [left, right] of [[deleteMaterializedFromAck, peerEditedAfterSameAck], [peerEditedAfterSameAck, deleteMaterializedFromAck]]) {
+    const merged = reconcileSyncDurableState(base, left, right);
+
+    assert.equal(merged.snapshot.tasks.find((entry) => entry.id === "X")?.title, "Edited", "the independently edited task remains visible regardless of serialized save order");
+    assert.equal(merged.pending.some((entry) => entry.operationId === editAfterReceipt.operationId), true, "the peer edit remains pending for delivery");
+    assert.equal(merged.pending.some((entry) => entry.operationId === "delete-x-from-ack"), false, "the stale materialized delete is not rebased behind the competing edit");
+    assert.equal(merged.deferredDeletes?.some((entry) => entry.creationOperationId === originalCreate.operationId && entry.entityId === "X"), true, "the original deferred delete intent remains available for an explicit later decision");
+  }
+});
+
+test("an explicit delete after an acknowledged edit stays a delete when a peer saves another item", () => {
+  const originalCreate = create("create-x", "X", wireTask("X", "Original"));
+  const editAfterReceipt = { ...create("edit-x-after-r9", "X", wireTask("X", "Edited")), baseRevision: 9 };
+  const directDelete = { entity: "task", kind: "delete", operationId: "delete-x-after-r9", entityId: "X", baseRevision: 9, occurredAt: AT };
+  const base = state({
+    cursor: "r9",
+    snapshot: snapshot([task("X", "Edited")]),
+    revisions: { "task:X": 9 },
+    pending: [editAfterReceipt],
+    creationAcknowledgements: [{ operationId: originalCreate.operationId, entity: "task", entityId: "X", revision: 9 }],
+    settledOperationIds: [originalCreate.operationId],
+  });
+  const peerSavedAnotherItem = state({
+    cursor: "r10",
+    snapshot: snapshot([task("X", "Edited"), task("peer", "Unrelated peer save")]),
+    revisions: { "task:X": 9 },
+    pending: [editAfterReceipt, create("peer-save", "peer", wireTask("peer", "Unrelated peer save"))],
+    creationAcknowledgements: base.creationAcknowledgements,
+    settledOperationIds: base.settledOperationIds,
+  });
+  const explicitlyDeleted = state({
+    cursor: "r9",
+    snapshot: snapshot([]),
+    revisions: { "task:X": 9 },
+    pending: [editAfterReceipt, directDelete],
+    creationAcknowledgements: base.creationAcknowledgements,
+    settledOperationIds: base.settledOperationIds,
+  });
+
+  for (const [left, right] of [[peerSavedAnotherItem, explicitlyDeleted], [explicitlyDeleted, peerSavedAnotherItem]]) {
+    const merged = reconcileSyncDurableState(base, left, right);
+
+    assert.equal(merged.pending.some((entry) => entry.operationId === editAfterReceipt.operationId), true, "the acknowledged edit remains in the real local operation sequence");
+    assert.equal(merged.pending.some((entry) => entry.operationId === directDelete.operationId), true, "the direct revision-9 delete remains queued");
+    assert.equal(Boolean(merged.deferredDeletes?.some((entry) => entry.creationOperationId === originalCreate.operationId)), false, "a direct delete is not demoted to a pre-ACK deferred intent");
+    assert.equal(merged.snapshot.tasks.some((entry) => entry.id === "X"), false, "the explicitly deleted task is not resurrected");
+    assert.equal(merged.snapshot.tasks.some((entry) => entry.id === "peer"), true, "the unrelated peer save is retained");
+  }
+});
+
+test("an explicit delete and edit survive a peer save from before the intermediate edit", () => {
+  const originalCreate = create("create-x", "X", wireTask("X", "Original"));
+  const editAfterReceipt = { ...create("edit-x-after-r9", "X", wireTask("X", "Edited")), baseRevision: 9 };
+  const directDelete = { entity: "task", kind: "delete", operationId: "delete-x-after-r9", entityId: "X", baseRevision: 9, occurredAt: AT };
+  const base = state({
+    cursor: "r9",
+    snapshot: snapshot([task("X", "Original")]),
+    revisions: { "task:X": 9 },
+    creationAcknowledgements: [{ operationId: originalCreate.operationId, entity: "task", entityId: "X", revision: 9 }],
+    settledOperationIds: [originalCreate.operationId],
+  });
+  const editedThenExplicitlyDeleted = state({
+    cursor: "r9",
+    snapshot: snapshot([]),
+    revisions: { "task:X": 9 },
+    pending: [editAfterReceipt, directDelete],
+    creationAcknowledgements: base.creationAcknowledgements,
+    settledOperationIds: base.settledOperationIds,
+  });
+  const peerStillOnOriginal = state({
+    cursor: "r9",
+    snapshot: snapshot([task("X", "Original"), task("peer", "Unrelated peer save")]),
+    revisions: { "task:X": 9 },
+    pending: [create("peer-save", "peer", wireTask("peer", "Unrelated peer save"))],
+    creationAcknowledgements: base.creationAcknowledgements,
+    settledOperationIds: base.settledOperationIds,
+  });
+
+  for (const [left, right] of [[editedThenExplicitlyDeleted, peerStillOnOriginal], [peerStillOnOriginal, editedThenExplicitlyDeleted]]) {
+    const merged = reconcileSyncDurableState(base, left, right);
+
+    assert.equal(merged.pending.some((entry) => entry.operationId === editAfterReceipt.operationId), true, "the intermediate explicit edit is retained");
+    assert.equal(merged.pending.some((entry) => entry.operationId === directDelete.operationId), true, "the later explicit delete is retained");
+    assert.equal(Boolean(merged.deferredDeletes?.some((entry) => entry.creationOperationId === originalCreate.operationId)), false, "the acknowledged delete is not demoted to deferred");
+    assert.equal(merged.snapshot.tasks.some((entry) => entry.id === "X"), false, "the peer's stale original cannot resurrect X");
+    assert.equal(merged.snapshot.tasks.some((entry) => entry.id === "peer"), true, "the unrelated peer save is retained");
+  }
+});
+
+test("an exact create receipt still materializes a deferred delete when no newer local edit competes", () => {
+  const originalCreate = create("create-x", "X", wireTask("X", "Original"));
+  const base = state({ snapshot: snapshot([task("X", "Original")]), pending: [originalCreate] });
+  const local = state({ snapshot: snapshot([]), pending: [originalCreate], deferredDeletes: [deferredDelete(originalCreate.operationId, "X")] });
+  const peerReceipt = state({
+    cursor: "r9",
+    snapshot: snapshot([task("X", "Original")]),
+    revisions: { "task:X": 9 },
+    pending: [],
+    creationAcknowledgements: [{ operationId: originalCreate.operationId, entity: "task", entityId: "X", revision: 9 }],
+    settledOperationIds: [originalCreate.operationId],
+  });
+
+  const merged = reconcileSyncDurableState(base, local, peerReceipt);
+
+  assert.deepEqual(merged.pending.map((entry) => [entry.kind, entry.entityId, entry.baseRevision]), [["delete", "X", 9]], "a factual receipt is sufficient for the ordinary unopposed deferred delete");
+});
+
+test("a locked guest transfer cannot synthesize a delete for a peer item revealed by a completed account refresh", async (t) => {
+  let canonical = state({
+    deviceId: "guest-import-device",
+    cursor: "a-only",
+    snapshot: snapshot([task("A", "Already displayed")]),
+    revisions: { "task:A": 4 },
+  });
+  const applied = [];
+  const requests = [];
+  const transferReply = deferred();
+  let lockTail = Promise.resolve();
+  const withGuestTransferLock = async (_uid, callback) => {
+    const previous = lockTail;
+    let release;
+    lockTail = new Promise((resolve) => { release = resolve; });
+    await previous;
+    try { return await callback(); } finally { release(); }
+  };
+  const coordinator = createSyncCoordinator({
+    deviceId: "guest-import-device",
+    withGuestTransferLock,
+    load: async () => structuredClone(canonical),
+    save: async (_uid, incoming, base) => {
+      canonical = reconcileSyncDurableState(base, canonical, incoming);
+      return structuredClone(canonical);
+    },
+    transport: { async sync(request) {
+      requests.push(structuredClone(request));
+      if (request.transferId === "guest-import-root-1") return transferReply.promise;
+      if (requests.length === 1) return response(request, { cursor: "a-only", changes: [{ entity: "task", entityId: "A", revision: 4, deleted: false, payload: wireTask("A", "Already displayed") }] });
+      if (request.operations.some((operation) => operation.entityId === "X")) {
+        return response(request, { acknowledgements: request.operations.map((operation) => ({ operationId: operation.operationId, entityId: operation.entityId, revision: 6 })) });
+      }
+      return response(request, { cursor: "peer-y", changes: [{ entity: "task", entityId: "Y", revision: 5, deleted: false, payload: wireTask("Y", "Saved by B") }] });
+    } },
+    applyRemote: (value) => applied.push(structuredClone(value)), clearRemote: () => {}, now: () => AT,
+  });
+  t.after(() => coordinator.dispose());
+
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => coordinator.getStatus().kind === "idle" && applied.at(-1)?.tasks.some((entry) => entry.id === "A"), "A first sees its complete A-only account projection");
+  canonical = state({ deviceId: "guest-import-device", cursor: "peer-y", snapshot: snapshot([task("A", "Already displayed"), task("Y", "Saved by B")]), revisions: { "task:A": 4, "task:Y": 5 } });
+
+  const guest = snapshot([task("guest", "Explicit transfer")]);
+  const transfer = coordinator.transferGuestSnapshot(guest, { uid: "account-a", generation: 1, transferId: "guest-import-root" });
+  await eventually(() => requests.some((request) => request.transferId === "guest-import-root-1"), "the guest transfer is held after the lock refresh");
+  await coordinator.retry();
+  await eventually(() => applied.at(-1)?.tasks.some((entry) => entry.id === "Y"), "the completed account refresh publishes peer Y before the user edits the displayed list");
+
+  const lastActuallyDisplayed = structuredClone(applied.at(-1));
+  coordinator.observeLocalSnapshot({ ...lastActuallyDisplayed, tasks: [...lastActuallyDisplayed.tasks, task("X", "Added while importing")] }, "local");
+  const held = requests.find((request) => request.transferId === "guest-import-root-1");
+  transferReply.resolve(response(held, { transferId: held.transferId, acknowledgements: held.operations.map((operation) => ({ operationId: operation.operationId, entityId: operation.entityId, revision: 7 })) }));
+  await transfer;
+  await eventually(() => coordinator.getStatus().kind === "idle", "the transfer and the displayed local add settle");
+
+  assert.equal(requests.some((request) => request.operations.some((operation) => operation.kind === "delete" && operation.entityId === "Y")), false, "the actual guest-transfer path never manufactures a delete for peer Y");
+  assert.equal(applied.at(-1).tasks.some((entry) => entry.id === "Y"), true, "the canonical peer item remains visible after release");
+});

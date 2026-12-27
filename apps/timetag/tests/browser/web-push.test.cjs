@@ -660,7 +660,7 @@ test('a confirmed schedule can be explicitly cancelled without a sync baseline, 
   });
 });
 
-test('a pending task completion survives the first account projection while an active retained guest schedule stays untouched', async () => {
+test('a verified task completion waits out a temporary Push outage before first account projection without touching an active retained guest schedule', async () => {
   const captures = [];
   const syncCaptures = [];
   const syncServer = createSyncServer();
@@ -675,6 +675,10 @@ test('a pending task completion survives the first account projection while an a
   let version = 0;
   let confirmedVersion;
   let savedReminderId;
+  let confirmedLedger;
+  let pushAvailable = false;
+  let returnConflictOnce = true;
+  const conflictCommands = [];
 
   const remoteReminder = (command, enabled, state, deleted = false) => ({
     kind: 'success',
@@ -730,6 +734,7 @@ test('a pending task completion survives the first account projection while an a
       return ledger?.reminders?.find((entry) => entry.id === reminderId) ?? null;
     }, saved.reminder.id);
     assert.ok(known?.active && known.scheduleId && Number.isInteger(known.version), 'the opted-in account installation has a confirmed linked schedule before the projection gap');
+    confirmedLedger = known;
     confirmedVersion = known.version;
 
     await page.evaluate(([accountId, localTask, localReminder, knownReminder, unimportedGuestTaskId, unimportedGuestReminderId]) => {
@@ -787,12 +792,33 @@ test('a pending task completion survives the first account projection while an a
     syncServer.remoteChanges.clear();
     assert.equal(syncServer.remoteChanges.size, 0, 'the first authoritative account pull is deliberately empty');
     syncStatus = 503;
+    const unavailableCompletion = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'task-done'
+      && response.request().postDataJSON()?.reminderId === saved.reminder.id
+      && response.status() === 503);
     await page.reload({ waitUntil: 'networkidle' });
-    assert.equal(captures.some((entry) => ['cancel', 'task-done', 'task-delete'].includes(entry.body?.operation)), false, 'no cancellation of any kind leaves before the first account projection is available');
+    await unavailableCompletion;
+    assert.equal(captures.some((entry) => ['cancel', 'task-delete'].includes(entry.body?.operation)), false, 'a verified lifecycle choice is never downgraded to a generic manual cancellation before account projection');
     assert.equal(syncCaptures.flatMap((entry) => entry.operations).some((operation) => operation.entityId === guestTaskId), false, 'the retained guest task is not included in the unavailable pre-projection sync request');
 
-    syncCaptures.length = 0;
     syncStatus = 200;
+    const firstProjection = page.waitForResponse((response) => response.url().endsWith('/api/account/sync') && response.status() === 200);
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await firstProjection;
+
+    pushAvailable = true;
+    const conflict = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'task-done'
+      && response.request().postDataJSON()?.reminderId === saved.reminder.id
+      && response.status() === 409);
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await conflict;
     const cancellation = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
       && response.request().postDataJSON()?.operation === 'task-done'
       && response.request().postDataJSON()?.reminderId === saved.reminder.id
@@ -806,11 +832,15 @@ test('a pending task completion survives the first account projection while an a
       ?.some((entry) => entry.id === guestId) === true, guestReminderId);
 
     const cancellations = captures.filter((entry) => entry.body?.operation === 'task-done');
-    assert.equal(cancellations.length, 1, 'the retained explicit task completion is dispatched once when Push reconnects');
-    assert.equal(cancellations[0].body.scheduleId, known.scheduleId, 'the reconnected cancellation keeps the confirmed device schedule identity');
-    assert.equal(cancellations[0].body.expectedVersion, known.version, 'the reconnected cancellation keeps the confirmed device schedule version');
-    assert.equal(cancellations[0].body.taskId, taskId, 'the reconnected cancellation keeps the schedule owner identity');
-    assert.equal(cancellations[0].body.schedule, undefined, 'the reconnected cancellation does not upload a schedule body');
+    assert.equal(conflictCommands.length, 1, 'the synthetic Push service observed one concrete lifecycle conflict after account projection');
+    assert.equal(conflictCommands[0].taskId, taskId, 'the lifecycle conflict stays bound to the original eligible task');
+    assert.equal(conflictCommands[0].scheduleId, confirmedLedger.scheduleId, 'the lifecycle conflict stays bound to the original active schedule');
+    assert.equal(conflictCommands[0].expectedVersion, confirmedVersion, 'the lifecycle conflict starts from the confirmed ledger version');
+    assert.equal(conflictCommands[0].schedule, undefined, 'the lifecycle conflict is a retirement command, not a schedule update');
+    assert.equal(cancellations.some((entry) => entry.body.expectedVersion === version), true, 'the conflict retry retains the user choice with the server-provided schedule version');
+    assert.equal(cancellations.every((entry) => entry.body.scheduleId === confirmedLedger.scheduleId), true, 'every retry keeps the confirmed device schedule identity');
+    assert.equal(cancellations.every((entry) => entry.body.taskId === taskId), true, 'every retry keeps the schedule owner identity');
+    assert.equal(cancellations.every((entry) => entry.body.schedule === undefined), true, 'every retry remains a lifecycle retirement rather than uploading a schedule body');
     assert.equal(captures.some((entry) => ['cancel', 'task-done', 'task-delete'].includes(entry.body?.operation) && entry.body?.reminderId === guestReminderId), false, 'the active retained guest schedule is never cancelled without an explicit local action');
     assert.equal(syncCaptures.flatMap((entry) => entry.operations).some((operation) => operation.entityId === guestTaskId), false, 'the retained guest task is not uploaded automatically while the account projection reconnects');
     assert.deepEqual(commandFaults, [], 'the synthetic command endpoint observed only the literal confirmed task-done contract');
@@ -823,9 +853,10 @@ test('a pending task completion survives the first account projection while an a
     syncStatus: () => syncStatus,
     clockTime: '2035-01-01T09:00:00.000Z',
     timezoneId: 'UTC',
-    expectedErrors: ['POST /api/account/sync 503'],
-    expectedErrorUrls: [`${target.origin}/api/account/sync`],
-    allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
+    expectedErrors: ['POST /api/account/push/reminders/commands 409'],
+    expectedErrorUrls: [`${target.origin}/api/account/push/reminders/commands`],
+    allowHttpError: ({ responseLabel }) => responseLabel.endsWith(' 503'),
+    allowConsoleError: (message) => message.includes('503 (Service Unavailable)') || message.includes('409 (Conflict)'),
     reminderCommandResponse(command) {
       if (command.operation === 'create') {
         taskId = command.taskId;
@@ -833,7 +864,34 @@ test('a pending task completion survives the first account projection while an a
         version = 1;
         return remoteReminder(command, true, 'active');
       }
-      if (command.operation !== 'task-done' || command.reminderId !== savedReminderId || command.taskId !== taskId || command.expectedVersion !== confirmedVersion || command.schedule !== undefined) {
+      if (!pushAvailable) return { status: 503, body: { error: 'push-unavailable' } };
+      if (returnConflictOnce) {
+        conflictCommands.push(command);
+        returnConflictOnce = false;
+        version = confirmedVersion + 1;
+        return {
+          status: 409,
+          body: {
+            kind: 'conflict',
+            current: {
+              id: command.reminderId,
+              taskId,
+              kind: 'scheduled',
+              enabled: true,
+              deleted: false,
+              schedule,
+              remote: {
+                state: 'active', scheduleId: confirmedLedger.scheduleId, version,
+                // The version changed independently, while this active schedule
+                // still precedes the locally chosen retirement intent.
+                occurrenceId: confirmedLedger.occurrenceId, intentSequence: Math.max(0, (command.intentSequence ?? 1) - 1),
+                issuedAt: new Date().toISOString(),
+              },
+            },
+          },
+        };
+      }
+      if (command.operation !== 'task-done' || command.reminderId !== savedReminderId || command.taskId !== taskId || command.expectedVersion !== version || command.schedule !== undefined) {
         commandFaults.push({ operation: command.operation, reminderId: command.reminderId, taskId: command.taskId, expectedVersion: command.expectedVersion, schedule: command.schedule });
       }
       version = 2;

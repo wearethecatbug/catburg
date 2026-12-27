@@ -551,14 +551,31 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       // remote command leaves this device. The sole exception is an explicit
       // cancellation of this installation's already acknowledged active
       // schedule: withholding it can leave an old remote notification live
-      // while the account-sync backend is unavailable. Do not extend this to
-      // lifecycle cancellation, creates, updates, or restored schedules.
-      const knownExplicitCancellation = command.operation === 'cancel'
+      // while the account-sync backend is unavailable. The separately fenced
+      // lifecycle path below is limited to a confirmed exact identity; do not
+      // extend either exception to creates, updates, or restored schedules.
+      const knownExplicitManualCancellation = command.operation === 'cancel'
         && knownBeforeDispatch?.active === true
         && hasReconciliationIdentity(knownBeforeDispatch)
         && command.scheduleId === knownBeforeDispatch.scheduleId
         && command.expectedVersion === knownBeforeDispatch.version;
-      if (!hasCurrentRemoteProjection && !knownExplicitCancellation) continue;
+      // A completed/deleted task is an explicit, durable local lifecycle
+      // intent, rather than an inference from a missing account projection.
+      // It may safely retire only the exact active schedule this installation
+      // already acknowledged for this UID. In particular, never let a guest
+      // reminder, a newly assigned task, or a changed schedule escape before
+      // the first account projection succeeds.
+      const knownExplicitLifecycleCancellation = (command.operation === 'task-done' || command.operation === 'task-delete')
+        && knownBeforeDispatch?.active === true
+        && hasReconciliationIdentity(knownBeforeDispatch)
+        && knownBeforeDispatch.taskId !== undefined
+        && command.taskId === knownBeforeDispatch.taskId
+        && command.scheduleId === knownBeforeDispatch.scheduleId
+        && command.expectedVersion === knownBeforeDispatch.version
+        && reminder.remote.state === 'pending'
+        && reminder.remote.intentSequence === (knownBeforeDispatch.intentSequence ?? 0) + 1
+        && sameSchedule(knownBeforeDispatch.schedule, reminder.schedule);
+      if (!hasCurrentRemoteProjection && !knownExplicitManualCancellation && !knownExplicitLifecycleCancellation) continue;
       if (command.operation === 'create' && knownBeforeDispatch?.confirmed !== true) {
         // Keep a non-confirmed identity before the request leaves this page.
         // If the user clears local data or the page closes before the response,
@@ -688,9 +705,10 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
   useEffect(() => {
     if (!installationId || !accountId || !hasCurrentRemoteProjection || persistence.kind !== 'ready') return;
     const currentIds = new Set(reminders.filter((reminder): reminder is ScheduledReminderRecord => reminder.kind === 'scheduled').map((reminder) => reminder.id));
-    const persistRetirementLedger = (retryKey: string): boolean => {
+    const persistRetirementLedger = (retryKey: string, onPersisted?: () => void): boolean => {
       if (writeSyncedReminders(installationId, accountId, knownSyncedRemindersRef.current, retiredSyncedRemindersRef.current)) {
         ledgerWriteAttemptsRef.current.delete(retryKey);
+        onPersisted?.();
         return true;
       }
       const attempt = ledgerWriteAttemptsRef.current.get(retryKey) ?? 0;
@@ -698,7 +716,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       ledgerWriteAttemptsRef.current.set(retryKey, attempt + 1);
       const timer = setTimeout(() => {
         retryTimersRef.current.delete(timer);
-        if (currentConnection(installationId, accountId)) persistRetirementLedger(retryKey);
+        if (currentConnection(installationId, accountId)) persistRetirementLedger(retryKey, onPersisted);
       }, RETRY_DELAYS_MS[attempt]);
       retryTimersRef.current.add(timer);
       return false;
@@ -734,6 +752,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
           ...(candidate.version === undefined ? {} : { version: candidate.version }),
           ...(candidate.occurrenceId === undefined ? {} : { occurrenceId: candidate.occurrenceId }),
           ...(candidate.taskId === undefined ? {} : { taskId: candidate.taskId }),
+          ...(candidate.schedule === undefined ? {} : { schedule: { ...candidate.schedule } }),
           ...(explicitRetainedCancellation ? { retirementOperation: retainedCancellationOperation(retainedCancellation) } : {}),
           intentSequence: sequence,
         };
@@ -835,9 +854,46 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         }
         const current = body && typeof body === 'object' ? (body as { current?: unknown }).current : undefined;
         if (response.status === 409 && isServerScheduledReminder(current) && current.id === reminderId) {
+          const currentSequence = current.remote.intentSequence;
+          const lifecycleFloor = isRetiredReminder(known)
+            && (known.retirementOperation === 'task-done' || known.retirementOperation === 'task-delete')
+            ? known
+            : null;
+          const canRefreshLifecycleRetirement = lifecycleFloor !== null
+            && lifecycleFloor.active === false
+            && lifecycleFloor.taskId !== undefined
+            && lifecycleFloor.scheduleId !== undefined
+            && lifecycleFloor.schedule !== undefined
+            && current.remote.state === 'active'
+            && current.taskId === lifecycleFloor.taskId
+            && current.remote.scheduleId === lifecycleFloor.scheduleId
+            && sameSchedule(lifecycleFloor.schedule, current.schedule)
+            && sequence !== undefined
+            && (currentSequence === undefined || currentSequence < sequence);
+          if (lifecycleFloor !== null && !canRefreshLifecycleRetirement) {
+            // A 409 may expose a reassignment, a new schedule, or a newer
+            // intent. Keep the old floor as a non-dispatching receipt rather
+            // than degrading it into a manual cancellation against that record.
+            retiredSyncedRemindersRef.current.set(reminderId, {
+              ...lifecycleFloor,
+              pendingRetirement: false,
+              remoteExists: true,
+            });
+            knownSyncedRemindersRef.current.delete(reminderId);
+            retirementAttemptsRef.current.delete(knownKey);
+            persistRetirementLedger(`retire-conflict-rejected:${knownKey}`);
+            return;
+          }
           const refreshed = syncedReminder(current);
           retiredSyncedRemindersRef.current.set(reminderId, {
-            ...refreshed,
+            ...(lifecycleFloor !== null ? {
+              ...lifecycleFloor,
+              version: refreshed.version,
+              occurrenceId: refreshed.occurrenceId,
+              // Preserve the operation and original task/schedule identity;
+              // only the server's concurrency token may advance on retry.
+              retirementOperation: lifecycleFloor.retirementOperation,
+            } : refreshed),
             active: false,
             retired: true,
             remoteExists: true,
@@ -845,7 +901,10 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
             ...(sequence === undefined ? {} : { intentSequence: sequence }),
           });
           knownSyncedRemindersRef.current.delete(reminderId);
-          persistRetirementLedger(`retire-conflict:${knownKey}`);
+          // A retry must observe its refreshed floor after a reload. Do not
+          // issue it until that exact operation and identity are durable.
+          persistRetirementLedger(`retire-conflict:${knownKey}`, retryRetirement);
+          return;
         }
         const retryable = response.status === 409 || response.status === 408 || response.status === 429 || response.status >= 500;
         if (!retryable) return;

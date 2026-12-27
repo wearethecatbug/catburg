@@ -417,6 +417,46 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   });
   const creationAcknowledgements = reconcileEntries(base?.creationAcknowledgements, current.creationAcknowledgements, incoming.creationAcknowledgements, (entry) => entry.operationId)
     .slice(-500);
+  // A delete synthesized from a just-observed create receipt is not the same
+  // as an explicit delete at that revision. If the other writer independently
+  // added an edit after the common pre-ACK base, retain that original deferred
+  // intent rather than letting the synthesized delete hide the edit. The
+  // provenance checks deliberately exclude an already-ACKed base and a
+  // same-writer edit/delete pair.
+  const reconcileMaterializedDelete = (
+    deleteBranch: readonly SyncOperation[],
+    deleteBranchAcknowledgements: readonly CreationAcknowledgement[] | undefined,
+    peerBranch: readonly SyncOperation[],
+  ): void => {
+    deleteBranch.forEach((operation) => {
+      if (operation.kind !== 'delete' || basePending.has(operation.operationId) || peerBranch.some((candidate) => candidate.operationId === operation.operationId)) return;
+      const acknowledgement = deleteBranchAcknowledgements?.find((entry) => entry.entity === operation.entity
+        && entry.entityId === operation.entityId && entry.revision === operation.baseRevision);
+      const originalCreate = acknowledgement ? basePending.get(acknowledgement.operationId) : undefined;
+      const originalDeferred = acknowledgement ? baseDeferred.get(acknowledgement.operationId) : undefined;
+      const deferredIntent = acknowledgement
+        ? originalDeferred ?? { entity: operation.entity, entityId: operation.entityId, creationOperationId: acknowledgement.operationId, occurredAt: operation.occurredAt }
+        : undefined;
+      const baseAlreadyAcknowledged = acknowledgement && base?.creationAcknowledgements?.some((entry) => entry.operationId === acknowledgement.operationId);
+      const hasNewUpsertOnDeleteBranch = acknowledgement !== undefined && deleteBranch.some((candidate) => candidate.kind === 'upsert'
+        && candidate.entity === operation.entity && candidate.entityId === operation.entityId && candidate.baseRevision === acknowledgement.revision
+        && !basePending.has(candidate.operationId));
+      const hasIndependentPeerEdit = acknowledgement !== undefined && peerBranch.some((candidate) => candidate.kind === 'upsert'
+        && candidate.entity === operation.entity && candidate.entityId === operation.entityId && candidate.baseRevision === acknowledgement.revision
+        && !basePending.has(candidate.operationId) && !deleteBranch.some((deleteCandidate) => deleteCandidate.operationId === candidate.operationId));
+      if (!acknowledgement || !originalCreate || originalCreate.kind !== 'upsert' || originalCreate.baseRevision !== null
+        || !deferredIntent || (originalDeferred && originalDeferred.occurredAt !== operation.occurredAt) || baseAlreadyAcknowledged || hasNewUpsertOnDeleteBranch || !hasIndependentPeerEdit) return;
+      const pendingIndex = pending.findIndex((candidate) => candidate.operationId === operation.operationId);
+      if (pendingIndex === -1) return;
+      pending.splice(pendingIndex, 1);
+      if (!deferredIds.has(acknowledgement.operationId)) {
+        deferredDeletes.push(structuredClone(deferredIntent));
+        deferredIds.add(acknowledgement.operationId);
+      }
+    });
+  };
+  reconcileMaterializedDelete(incoming.pending, incoming.creationAcknowledgements, current.pending);
+  reconcileMaterializedDelete(current.pending, current.creationAcknowledgements, incoming.pending);
   const baseCleanResync = base?.cleanResync;
   const currentCleanResync = current.cleanResync;
   const incomingCleanResync = incoming.cleanResync;
@@ -459,7 +499,8 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   // Rebase each tab's newly-added outbox operations onto the selected verified
   // server baseline.  Do not reapply operations recorded as settled by either
   // writer.
-  const additions = [...currentPendingDelta.added, ...pendingDelta.added].filter((operation, index, all) => !settled.has(operation.operationId)
+  const additions = [...currentPendingDelta.added, ...pendingDelta.added].filter((operation, index, all) => pending.some((retained) => retained.operationId === operation.operationId)
+    && !settled.has(operation.operationId)
     && !rejectedCopyOperationIds.has(operation.operationId)
     && all.findIndex((candidate) => candidate.operationId === operation.operationId) === index);
   if (snapshot && additions.length) snapshot = applyChanges(snapshot, additions.map((operation) => acknowledgedChange(operation, incoming.revisions[key(operation.entity, operation.entityId)] ?? current.revisions[key(operation.entity, operation.entityId)] ?? 0)));
@@ -509,21 +550,23 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   // raw snapshot value across a peer/page baseline without re-queuing it.
   // Both writers must retain the same block: a resolved Undo/expired task has
   // removed it and therefore cannot be resurrected here.
+  const retainedBlockedOperationIds = new Set([
+    ...reconcileIds(base?.blockedOperationIds, current.blockedOperationIds, incoming.blockedOperationIds, pending),
+    ...(current.blockedOperationIds ?? []).filter((operationId) => pending.some((operation) => operation.operationId === operationId)),
+    ...(cleanSource === current ? incoming.blockedOperationIds ?? [] : []).filter((operationId) => pending.some((operation) => operation.operationId === operationId)),
+  ]);
   if (snapshot) {
     let blockedSnapshot: SyncSnapshot = snapshot;
-    const currentBlocked = new Set(current.blockedOperationIds ?? []);
-    const incomingBlocked = new Set(incoming.blockedOperationIds ?? []);
-    incoming.pending.forEach((incomingOperation) => {
-      if (!currentBlocked.has(incomingOperation.operationId) || !incomingBlocked.has(incomingOperation.operationId)) return;
-      const currentOperation = current.pending.find((operation) => operation.operationId === incomingOperation.operationId);
-      if (!currentOperation || !sameOperationExceptBaseRevision(currentOperation, incomingOperation)) return;
-      const baseValue = valueFor(base?.snapshot, incomingOperation.entity, incomingOperation.entityId);
-      const currentValue = valueFor(current.snapshot, incomingOperation.entity, incomingOperation.entityId);
-      const incomingValue = valueFor(incoming.snapshot, incomingOperation.entity, incomingOperation.entityId);
-      const localValue = JSON.stringify(currentValue) !== JSON.stringify(baseValue) ? currentValue
-        : JSON.stringify(incomingValue) !== JSON.stringify(baseValue) ? incomingValue
-          : undefined;
-      if (localValue !== undefined || currentValue === undefined && incomingValue !== undefined || incomingValue === undefined && baseValue !== undefined) blockedSnapshot = replaceValue(blockedSnapshot, incomingOperation.entity, incomingOperation.entityId, localValue);
+    pending.forEach((operation) => {
+      if (!retainedBlockedOperationIds.has(operation.operationId)) return;
+      const currentOperation = current.pending.find((candidate) => candidate.operationId === operation.operationId);
+      const baseValue = valueFor(base?.snapshot, operation.entity, operation.entityId);
+      const currentValue = valueFor(current.snapshot, operation.entity, operation.entityId);
+      const incomingValue = valueFor(incoming.snapshot, operation.entity, operation.entityId);
+      const localValue = currentOperation && sameOperationExceptBaseRevision(currentOperation, operation) && JSON.stringify(currentValue) !== JSON.stringify(baseValue)
+        ? currentValue
+        : JSON.stringify(incomingValue) !== JSON.stringify(baseValue) ? incomingValue : undefined;
+      if (localValue !== undefined || currentValue === undefined && incomingValue !== undefined || incomingValue === undefined && baseValue !== undefined) blockedSnapshot = replaceValue(blockedSnapshot, operation.entity, operation.entityId, localValue);
     });
     snapshot = blockedSnapshot;
   }
@@ -538,7 +581,9 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
     // A factual create receipt, not a settled id or equal-looking payload,
     // binds this delete. A later A -> B -> A edit has a higher revision.
     const exactCreation = revision !== undefined && revisions[entityKey] === revision;
-    if (exactCreation && !alreadyDeleted) {
+    const hasLaterUpsert = pending.some((operation) => operation.operationId !== deferred.creationOperationId
+      && operation.entity === deferred.entity && operation.entityId === deferred.entityId && operation.kind === 'upsert');
+    if (exactCreation && !alreadyDeleted && !hasLaterUpsert) {
       materializedDeletes.push({ operationId: operationId(), entity: deferred.entity, kind: 'delete', entityId: deferred.entityId, baseRevision: revision, occurredAt: deferred.occurredAt });
       deferredDeletes.splice(index, 1);
     }
@@ -551,10 +596,7 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   // ACK arrives.  Its durable intent must nevertheless win over a peer's stale
   // projection, while an Undo removes the intent before reaching this point.
   if (snapshot && deferredDeletes.length) snapshot = applyChanges(snapshot, deferredDeletes.filter((entry) => revisions[key(entry.entity, entry.entityId)] === undefined).map((entry) => acknowledgedChange({ operationId: entry.creationOperationId, entity: entry.entity, kind: 'delete', entityId: entry.entityId, baseRevision: 0, occurredAt: entry.occurredAt } as SyncDeleteOperation, 0)));
-  const blockedOperationIds = [...new Set([
-    ...reconcileIds(base?.blockedOperationIds, current.blockedOperationIds, incoming.blockedOperationIds, pending),
-    ...(current.blockedOperationIds ?? []).filter((operationId) => pending.some((operation) => operation.operationId === operationId)),
-  ])];
+  const blockedOperationIds = [...retainedBlockedOperationIds];
   const resyncOperationIds = reconcileIds(base?.resyncOperationIds, current.resyncOperationIds, incoming.resyncOperationIds, pending);
   const completedTransferIds = [...new Set([...(current.completedTransferIds ?? []), ...(incoming.completedTransferIds ?? [])])].slice(-20);
   const currentTransfer = current.guestTransfer;
@@ -993,8 +1035,9 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           if (!values?.some((value) => value.id === deferred.entityId)) {
             const operation: SyncDeleteOperation = { operationId: operationId(), entity: deferred.entity, kind: 'delete', entityId: deferred.entityId, baseRevision: ack.revision, occurredAt: deferred.occurredAt };
             stillPending.push(operation);
+            deferredDeletes.splice(deferredDeletes.indexOf(deferred), 1);
           }
-          deferredDeletes.splice(deferredDeletes.indexOf(deferred), 1);
+          if (values?.some((value) => value.id === deferred.entityId)) deferredDeletes.splice(deferredDeletes.indexOf(deferred), 1);
         });
         const pendingEntities: Set<string> = new Set(stillPending.map((operation: SyncOperation) => key(operation.entity, operation.entityId)));
         const snapshot = applyChanges(after.snapshot, response.changes.filter((change) => {
@@ -1109,6 +1152,19 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
     }
     durable = reconciled;
     persisted = canonicalForActive;
+    if (!reconciled.snapshot || reconciled.needsResync || reconciled.cleanResync?.phase === 'pending') {
+      // Keep the last complete account on screen, but fence its baseline while
+      // a fresh pull completes. No local operation can leave this stale view.
+      projectionReady = false;
+      void run();
+      return;
+    }
+    const projection = businessSnapshot(reconciled.snapshot);
+    const changed = !publishedProjection
+      || JSON.stringify(publishedProjection.snapshot) !== JSON.stringify(projection)
+      || JSON.stringify(publishedProjection.revisions) !== JSON.stringify(reconciled.revisions);
+    if (changed) applyPublishedProjection(reconciled.snapshot, reconciled.revisions);
+    projectionReady = true;
   };
 
   const transferGuestSnapshotLocked = async (guest: SyncSnapshot, consent: { uid: string; generation: number; transferId?: string }, resumeOnly = false): Promise<void> => {

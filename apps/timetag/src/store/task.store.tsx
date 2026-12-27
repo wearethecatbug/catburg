@@ -488,6 +488,18 @@ function stableSnapshotValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
+// Sync restores portable records, whose optional fields can be present with
+// `undefined` after decoding although JSON omitted them originally. That is
+// the same wire projection, unlike the reminder business comparator above.
+function stableSyncProjectionValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableSyncProjectionValue).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${stableSyncProjectionValue(record[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 function sameReminderBusiness(left: unknown, right: unknown): boolean {
   return stableSnapshotValue(left) === stableSnapshotValue(right);
 }
@@ -2124,9 +2136,24 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       const reminders = retainsCurrentAccount
         ? preserveLocalReminderTransport(stateRef.current.reminders, stateRef.current.tasks, snapshot.reminders, snapshot.tasks)
         : snapshot.reminders;
+      const tasks = projectTaskReminders(snapshot.tasks, reminders);
+      // The coordinator advances its durable revisions before publishing this
+      // callback. An acknowledgement can therefore reproduce the local
+      // optimistic projection exactly. Replacing it would unnecessarily clear
+      // a lifecycle undo handle (and selection) even though no peer state won.
+      // Compare canonical values so JSONB object-key order does not turn that
+      // acknowledgement into a false change; array order remains significant.
+      const isOwnedNoOpProjection = retainsCurrentAccount && stableSyncProjectionValue({
+        ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos),
+        workspaceEntries: stateRef.current.workspaceEntries,
+      }) === stableSyncProjectionValue({
+        ...canonicalTaskSnapshot(tasks, reminders, snapshot.todos),
+        workspaceEntries: snapshot.workspaceEntries,
+      });
+      if (isOwnedNoOpProjection) return;
       applyingSyncProjectionRef.current = true;
       try {
-        applyExternal({ tasks: projectTaskReminders(snapshot.tasks, reminders), reminders, todos: snapshot.todos, migrated: false }, true, false);
+        applyExternal({ tasks, reminders, todos: snapshot.todos, migrated: false }, true, false);
         applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: [...snapshot.workspaceEntries] }, false);
       } finally {
         applyingSyncProjectionRef.current = false;
