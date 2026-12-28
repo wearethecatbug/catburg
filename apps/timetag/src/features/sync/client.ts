@@ -377,6 +377,7 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   if (base && JSON.stringify(base) === JSON.stringify(current)) return structuredClone(incoming);
   const pendingDelta = changedIds(base?.pending, incoming.pending);
   const currentPendingDelta = changedIds(base?.pending, current.pending);
+  const basePending = new Map((base?.pending ?? []).map((operation) => [operation.operationId, operation]));
   const valueFor = (source: SyncSnapshot | null | undefined, entity: SyncEntity, entityId: string): unknown => {
     const values = entity === 'task' ? source?.tasks : entity === 'todo' ? source?.todos : entity === 'reminder' ? source?.reminders : source?.workspaceEntries;
     return values?.find((value) => value.id === entityId);
@@ -390,12 +391,13 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   const currentExpiredCopies = new Map((current.expiredTaskCopies ?? []).map((entry) => [entry.originalOperationId, entry]));
   const incomingRecoveries = (incoming.expiredTaskCopies ?? []).filter((entry) => !baseExpiredCopies.has(entry.originalOperationId));
   const rejectedRecoveryIds = new Set<string>();
+  const rejectedRecoveryKeys = new Set<string>();
   const recoveredOperationIds = new Set<string>();
   incomingRecoveries.forEach((recovery) => {
     const existingRecovery = currentExpiredCopies.get(recovery.originalOperationId);
     const currentOriginal = current.pending.find((operation) => operation.operationId === recovery.originalOperationId);
     const originalKey = key(recovery.originalOperation.entity, recovery.originalOperation.entityId);
-    const baseOriginal = base?.pending.find((operation) => operation.operationId === recovery.originalOperationId);
+    const baseOriginal = basePending.get(recovery.originalOperationId);
     const baseValue = valueFor(base?.snapshot, recovery.originalOperation.entity, recovery.originalOperation.entityId);
     const currentValue = valueFor(current.snapshot, recovery.originalOperation.entity, recovery.originalOperation.entityId);
     const basePendingForEntity = (base?.pending ?? []).filter((operation) => key(operation.entity, operation.entityId) === originalKey);
@@ -415,6 +417,7 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
       || !sameOperationExceptBaseRevision(baseOriginal, currentOriginal)
       || peerChangedEntity) {
       rejectedRecoveryIds.add(recovery.originalOperationId);
+      rejectedRecoveryKeys.add(originalKey);
       return;
     }
     recoveredOperationIds.add(recovery.originalOperationId);
@@ -422,14 +425,20 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   const rejectedCopyOperationIds = new Set(incomingRecoveries
     .filter((recovery) => rejectedRecoveryIds.has(recovery.originalOperationId))
     .map((recovery) => recovery.copyOperationId));
+  // A recovery deliberately consumes the whole local chain for its task. If a
+  // stale recovery is rejected, its removed peers are still live in the newer
+  // writer and must remain pending rather than being mistaken for ACKs.
+  const currentPendingIds = new Set(current.pending.map((operation) => operation.operationId));
+  const effectiveRemovedOperationIds = new Set(pendingDelta.removed.filter((operationId) => {
+    const operation = basePending.get(operationId);
+    return !rejectedRecoveryIds.has(operationId)
+      && !(operation && currentPendingIds.has(operationId) && rejectedRecoveryKeys.has(key(operation.entity, operation.entityId)));
+  }));
   const settled = new Set(current.settledOperationIds ?? []);
-  pendingDelta.removed
-    .filter((operationId) => !rejectedRecoveryIds.has(operationId))
-    .forEach((operationId) => settled.add(operationId));
-  const basePending = new Map((base?.pending ?? []).map((operation) => [operation.operationId, operation]));
+  effectiveRemovedOperationIds.forEach((operationId) => settled.add(operationId));
   const incomingPending = new Map(incoming.pending.map((operation) => [operation.operationId, operation]));
   const pending = current.pending
-    .filter((operation) => !pendingDelta.removed.includes(operation.operationId)
+    .filter((operation) => !effectiveRemovedOperationIds.has(operation.operationId)
       || (current.blockedOperationIds?.includes(operation.operationId) && !recoveredOperationIds.has(operation.operationId)))
     .map((operation) => rebasePendingOperation(basePending.get(operation.operationId), operation, incomingPending.get(operation.operationId)));
   const existing = new Set(pending.map((operation) => operation.operationId));

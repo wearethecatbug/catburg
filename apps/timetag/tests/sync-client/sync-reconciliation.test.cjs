@@ -142,6 +142,44 @@ test("a blocked local-only original keeps an edited or absent peer projection wi
   }
 });
 
+test("a stale expired-copy decision cannot settle the blocked original's later edit over a newer peer edit", () => {
+  const original = operation("P", "x", task("x", "Blocked original"), 5);
+  const laterEdit = operation("E", "x", task("x", "Later local edit"), 5);
+  const peerEdit = operation("Q", "x", task("x", "Newest peer edit"), 6);
+  const unrelated = operation("U", "unrelated", task("unrelated", "Unrelated pending"), 0);
+  const acknowledged = operation("A", "acknowledged", task("acknowledged", "Already acknowledged"), 0);
+  const copy = operation("P-copy", "x-copy", task("x-copy", "Stale recovered copy"));
+  const base = state({
+    snapshot: snapshot([task("x", "Base value")]),
+    revisions: { "task:x": 5 },
+    pending: [original, laterEdit, unrelated, acknowledged],
+    blockedOperationIds: [original.operationId],
+  });
+  const current = state({
+    snapshot: snapshot([task("x", "Newest peer edit")]),
+    revisions: { "task:x": 6 },
+    pending: [original, laterEdit, peerEdit, unrelated],
+    blockedOperationIds: [original.operationId],
+  });
+  const incoming = state({
+    snapshot: snapshot([task("x-copy", "Stale recovered copy")]),
+    revisions: { "task:x": 5, "task:x-copy": 0 },
+    pending: [unrelated, copy],
+    expiredTaskCopies: [{ originalOperationId: original.operationId, originalOperation: original, copyOperationId: copy.operationId, copyTaskId: "x-copy" }],
+  });
+
+  const merged = reconcileSyncDurableState(base, current, incoming);
+
+  assert.deepEqual(merged.pending.map((entry) => entry.operationId), ["P", "E", "Q", "U"], "the stale copy cannot settle any part of the old same-task chain or the unrelated pending work");
+  assert.deepEqual(merged.blockedOperationIds, ["P"], "the original remains explicitly blocked");
+  assert.equal(merged.settledOperationIds?.includes("P"), false, "the rejected recovery does not settle its original");
+  assert.equal(merged.settledOperationIds?.includes("E"), false, "the rejected recovery does not falsely settle the later edit");
+  assert.equal(merged.settledOperationIds?.includes("A"), true, "an independently acknowledged removal remains settled");
+  assert.equal(merged.pending.some((entry) => entry.operationId === "P-copy"), false, "no stale recovered copy is eligible to send");
+  assert.equal(merged.snapshot.tasks.find((entry) => entry.id === "x")?.title, "Newest peer edit", "the newer peer projection remains authoritative");
+  assert.equal(merged.snapshot.tasks.some((entry) => entry.id === "x-copy"), false, "the stale recovered copy is absent from the projection");
+});
+
 test("completed cleanup rejects its delayed receipt but preserves a genuinely new acknowledgement", () => {
   const root = "transfer-cleaned";
   const oldReceipt = { rootTransferId: root, completedAt: AT };

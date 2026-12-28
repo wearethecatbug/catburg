@@ -840,7 +840,12 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         // started. Its completion is then stale, so only release proof that
         // has no exact dependent cancellation.
         const sentUpdate = sentPreprojectionUpdatesRef.current.get(reminder.id);
-        if (sentUpdate?.idempotencyKey === key && sentUpdate.dependentCancellationKey === undefined) {
+        if (sentUpdate?.idempotencyKey === key
+          && sentUpdate.dependentCancellationKey === undefined
+          // A retryable update remains the exact N + 1 proof while its
+          // backoff is pending. A lifecycle cancellation may be created
+          // before that timer releases the identical update for retry.
+          && !retryBlockedRef.current.has(requestKey)) {
           sentPreprojectionUpdatesRef.current.delete(reminder.id);
         }
         commandControllersRef.current.delete(controller);

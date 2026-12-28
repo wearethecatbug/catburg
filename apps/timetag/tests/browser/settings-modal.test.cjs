@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const test = require('node:test');
+const { appRoot, loadTypeScriptModule } = require('../helpers/load-typescript-module.cjs');
+const { readSyncState } = loadTypeScriptModule(path.join(appRoot, 'src', 'features', 'sync', 'storage.ts'));
 const { chromium } = require('playwright');
 
 // Run against a local TimeTag URL. The caller supplies Playwright and Chrome;
@@ -3738,20 +3741,70 @@ test('Data local deletion dialog counts the full current set and Escape preserve
 });
 
 test('Data local deletion requires its final confirmation and leaves an intentionally empty workspace registry', async () => {
+  const accountStorageKey = 'timetag-sync-v1:account-copy-retained-by-local-deletion';
+  const accountCopyWithPendingEdit = {
+    version: 1,
+    uid: 'account-copy-retained-by-local-deletion',
+    deviceId: 'device-retained-by-local-deletion',
+    generation: 3,
+    cursor: 'account-copy-cursor',
+    snapshot: {
+      formatVersion: 2,
+      tasks: [{
+        id: 'account-copy',
+        title: 'Pending unsent account edit must survive local deletion',
+        workspace: 'work',
+        status: 'active',
+        timerMode: 'duration',
+        remainingSec: 1_800,
+        originalDurationSec: 1_800,
+        timerStatus: 'idle',
+        reminders: [],
+        createdAt: '2035-01-01T00:00:00.000Z',
+        updatedAt: '2035-01-01T00:00:00.000Z',
+      }],
+      todos: [],
+      reminders: [],
+      workspaceEntries: [],
+    },
+    revisions: { 'task:account-copy': 7 },
+    pending: [{
+      operationId: 'pending-unsent-edit',
+      entity: 'task',
+      kind: 'upsert',
+      entityId: 'account-copy',
+      baseRevision: 7,
+      occurredAt: '2035-01-01T00:00:00.000Z',
+      payload: {
+        id: 'account-copy',
+        title: 'Pending unsent account edit must survive local deletion',
+        workspace: 'work',
+        status: 'active',
+        timerMode: 'duration',
+        remainingSec: 1_800,
+        originalDurationSec: 1_800,
+        timerStatus: 'idle',
+        createdAt: '2035-01-01T00:00:00.000Z',
+        updatedAt: '2035-01-01T00:00:00.000Z',
+      },
+    }],
+    conflicts: [],
+  };
+  const savedWindow = globalThis.window;
+  const storageCells = new Map([[accountStorageKey, JSON.stringify(accountCopyWithPendingEdit)]]);
+  globalThis.window = { localStorage: {
+    getItem(key) { return storageCells.has(key) ? storageCells.get(key) : null; },
+    setItem(key, value) { storageCells.set(key, String(value)); },
+    removeItem(key) { storageCells.delete(key); },
+  } };
+  try {
+    assert.deepEqual(await readSyncState(accountCopyWithPendingEdit.uid), accountCopyWithPendingEdit,
+      'the real sync storage reader accepts the serialized retained account envelope before deletion');
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window; else globalThis.window = savedWindow;
+  }
   await withPage(async (page) => {
     const title = 'Delete final confirmation source';
-    const accountStorageKey = 'timetag-sync-v1:account-copy-retained-by-local-deletion';
-    const accountCopyWithPendingEdit = {
-      version: 1,
-      uid: 'account-copy-retained-by-local-deletion',
-      deviceId: 'device-retained-by-local-deletion',
-      generation: 3,
-      cursor: 'account-copy-cursor',
-      snapshot: { tasks: [{ id: 'account-copy', title: 'Account copy must survive local deletion' }], todos: [], workspaces: [], reminders: [] },
-      revisions: { 'task:account-copy': 7 },
-      pending: [{ operationId: 'pending-unsent-edit', entity: 'task', kind: 'upsert', entityId: 'account-copy', baseRevision: 7, occurredAt: '2035-01-01T00:00:00.000Z', payload: { id: 'account-copy', title: 'Pending unsent account edit must survive local deletion' } }],
-      conflicts: [],
-    };
     await createDataActiveTask(page, title);
     await createDataWorkspace(page, 'Delete final confirmation workspace');
     await page.evaluate(({ key, value }) => localStorage.setItem(key, JSON.stringify(value)), {

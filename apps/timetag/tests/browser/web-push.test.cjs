@@ -1118,7 +1118,7 @@ test('a delayed accepted update cannot override a same-schedule task completion 
   });
 });
 
-test('a pre-projection task completion preserves its cancellation identity across a retryable failure before rebasing a stale update', async () => {
+async function assertPreProjectionTaskCompletion({ replayedUpdateUnavailable = false } = {}) {
   const captures = [];
   let releaseUpdate;
   const updateReleased = new Promise((resolve) => { releaseUpdate = resolve; });
@@ -1130,6 +1130,7 @@ test('a pre-projection task completion preserves its cancellation identity acros
   let syncStatus = 200;
   const scheduleId = 'pre-projection-held-update-schedule';
   let cancellationAttempts = 0;
+  let updateAttempts = 0;
 
   const remoteReminder = (command, { state, enabled, version, schedule }) => ({
     kind: 'success',
@@ -1172,19 +1173,22 @@ test('a pre-projection task completion preserves its cancellation identity acros
     await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
     await editor.getByRole('option', { name: 'UTC', exact: true }).click();
     await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
-    const linked = await page.waitForFunction(([expectedTask, expectedReminder, accountId]) => {
+    const linked = await page.waitForFunction(([expectedTask, expectedReminder, accountId, expectedScheduleId]) => {
       const snapshot = JSON.parse(localStorage.getItem(`timetag-sync-v1:${accountId}`) ?? '{}').snapshot;
       const task = snapshot?.tasks?.find((candidate) => candidate.title === expectedTask);
       const reminder = snapshot?.reminders?.find((candidate) => candidate.title === expectedReminder);
-      return task && reminder?.taskId === task.id && reminder.remote?.state === 'active' ? { task, reminder } : false;
-    }, [taskTitle, reminderTitle, account.id]);
+      const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+      const confirmed = ledger?.accountId === accountId && ledger.reminders?.find((candidate) => candidate.id === reminder?.id
+        && candidate.active === true && candidate.confirmed === true && candidate.scheduleId === expectedScheduleId
+        && Number.isInteger(candidate.version) && candidate.occurrenceId);
+      return task && reminder?.taskId === task.id && reminder.remote?.state === 'active' && confirmed
+        ? { task, reminder, confirmed }
+        : false;
+    }, [taskTitle, reminderTitle, account.id, scheduleId]);
     const saved = await linked.jsonValue();
     taskId = saved.task.id;
     reminderId = saved.reminder.id;
-    knownReminder = await page.evaluate((id) => {
-      const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
-      return ledger?.reminders?.find((candidate) => candidate.id === id) ?? null;
-    }, reminderId);
+    knownReminder = saved.confirmed;
     assert.ok(knownReminder?.active && knownReminder.scheduleId && Number.isInteger(knownReminder.version) && knownReminder.occurrenceId,
       'the opted-in account installation has a confirmed linked schedule before the projection gap');
     syncStatus = 503;
@@ -1228,8 +1232,12 @@ test('a pre-projection task completion preserves its cancellation identity acros
       }));
       localStorage.removeItem(`timetag-sync-v1:${accountId}`);
     }, [account.id, reminderId, knownReminder]);
+    const replayedUpdateFailure = replayedUpdateUnavailable && page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'update' && response.request().postDataJSON()?.reminderId === reminderId
+      && response.status() === 503);
     await page.reload();
     await replayedUpdate;
+    if (replayedUpdateFailure) await replayedUpdateFailure;
     await page.getByText(taskTitle, { exact: true }).waitFor();
     const persistedUpdate = await page.waitForFunction(([accountId, id]) => {
       const generation = localStorage.getItem('timetag-planner-active-generation');
@@ -1242,6 +1250,25 @@ test('a pre-projection task completion preserves its cancellation identity acros
 
     await page.getByRole('button', { name: 'Tasks', exact: true }).click();
     await row.waitFor();
+    if (replayedUpdateFailure) {
+      const acknowledgedCompletion = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+        && response.request().postDataJSON()?.operation === 'task-done' && response.request().postDataJSON()?.reminderId === reminderId
+        && response.status() === 200);
+      await row.getByRole('button', { name: 'Mark as done', exact: true }).click();
+      const completionResponse = await acknowledgedCompletion;
+      assert.equal(await completionResponse.finished(), null, 'task completion is acknowledged while the sync projection remains unavailable');
+      const completions = captures.filter((entry) => entry.body?.operation === 'task-done' && entry.body?.reminderId === reminderId);
+      assert.equal(completions.length, 1, 'exactly one task completion is sent after the replayed schedule update fails');
+      assert.deepEqual(completions[0].body, {
+        installationId: captures.find((entry) => entry.body?.operation === 'create' && entry.body?.reminderId === reminderId)?.body.installationId,
+        operation: 'task-done', reminderId, taskId, scheduleId, expectedVersion: 1, occurrenceId: knownReminder.occurrenceId,
+        intentSequence: (knownReminder.intentSequence ?? 0) + 2,
+      }, 'the acknowledged completion retains the confirmed schedule identity without an update payload');
+      assert.match(completions[0].idempotencyKey ?? '', /\S/, 'the acknowledged completion carries a nonempty Idempotency-Key header');
+      assertMutationsBoundTo(account.id, captures, 'pre-projection unavailable update then acknowledged task completion');
+      releaseUpdate();
+      return;
+    }
     const retryableFailure = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
       && response.request().postDataJSON()?.operation === 'task-done' && response.request().postDataJSON()?.reminderId === reminderId
       && response.status() === 503);
@@ -1314,11 +1341,19 @@ test('a pre-projection task completion preserves its cancellation identity acros
       }
       if (command.operation === 'update') {
         updatedSchedule = command.schedule;
+        updateAttempts += 1;
+        if (replayedUpdateUnavailable && updateAttempts === 2) {
+          return { status: 503, body: { error: 'push-unavailable' } };
+        }
         await updateReleased;
         return remoteReminder(command, { state: 'active', enabled: true, version: 2, schedule: updatedSchedule });
       }
       assert.equal(command.operation, 'task-done', 'only task completion may replace the held update');
       assert.equal(command.reminderId, reminderId, 'the lifecycle command keeps the edited reminder identity');
+      if (replayedUpdateUnavailable) {
+        assert.equal(command.expectedVersion, 1, 'the acknowledged completion starts from the confirmed schedule despite the unavailable replay');
+        return remoteReminder(command, { state: 'cancelled', enabled: false, version: 2, schedule: initialSchedule });
+      }
       if (cancellationAttempts++ === 0) {
         assert.equal(command.expectedVersion, 1, 'the first cancellation begins from the last confirmed schedule version');
         return { status: 503, body: { error: 'push-unavailable' } };
@@ -1331,6 +1366,14 @@ test('a pre-projection task completion preserves its cancellation identity acros
       return remoteReminder(command, { state: 'cancelled', enabled: false, version: 3, schedule: updatedSchedule });
     },
   });
+}
+
+test('a pre-projection task completion preserves its cancellation identity across a retryable failure before rebasing a stale update', async () => {
+  await assertPreProjectionTaskCompletion();
+});
+
+test('a pre-projection task completion is acknowledged after its replayed schedule update is unavailable', async () => {
+  await assertPreProjectionTaskCompletion({ replayedUpdateUnavailable: true });
 });
 
 test('archiving a linked task suspends its remote schedule and unarchiving resumes it without duplicate commands', async () => {
