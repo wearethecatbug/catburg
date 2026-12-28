@@ -114,6 +114,66 @@ test("a conflict rolls back the whole transfer and keep-server resumes every unc
   coordinator.dispose();
 });
 
+for (const strategy of ["local", "both"]) {
+  test(`a mixed guest conflict keeps the peer for one explicit resume after choosing ${strategy}`, async () => {
+    const sent = [];
+    let phase = "bootstrap";
+    let original;
+    const transport = {
+      async sync(request) {
+        sent.push(structuredClone(request));
+        if (phase === "bootstrap") { phase = "conflict"; return decodedResponse(request); }
+        if (phase === "conflict") {
+          original = request.operations.find((operation) => operation.entityId === "conflicted");
+          assert.ok(original, "fixture must create a genuine conflict within a multi-record guest batch");
+          phase = "settle-choice";
+          return decodedResponse(request, {
+            acknowledgements: [],
+            conflicts: [{ operationId: original.operationId, entityId: original.entityId, baseRevision: null, serverRecord: { entity: "task", entityId: "conflicted", revision: 9, deleted: false, payload: task("conflicted", "Server version") } }],
+          });
+        }
+        return decodedResponse(request);
+      },
+    };
+    const { coordinator } = makeCoordinator(transport);
+    await bootstrap(coordinator);
+    await assert.rejects(
+      coordinator.transferGuestSnapshot(guestSnapshot(), { uid: "account-a", generation: 1, transferId: `mixed-${strategy}` }),
+      (error) => error?.code === "CONFLICT",
+      "the failed batch must expose a real conflict before either choice is available",
+    );
+
+    const choiceStart = sent.length;
+    await coordinator.resolveConflict({ operationId: original.operationId, strategy, uid: "account-a", generation: 1, serverRevision: 9 });
+    await eventually(
+      () => sent.slice(choiceStart).some((request) => request.operations.some((operation) => operation.payload?.title === "Guest conflict")),
+      "a non-server choice must send a replacement rather than discard the selected guest value",
+    );
+    const afterChoice = coordinator.getDurableState();
+    const replacement = sent.slice(choiceStart).flatMap((request) => request.operations).find((operation) => operation.payload?.title === "Guest conflict");
+    assert.ok(replacement, "a non-server choice must replace the conflicted guest operation rather than discard it");
+    assert.notEqual(replacement.operationId, original.operationId, "the rejected guest operation must never be replayed with its original identity");
+    assert.equal(replacement.payload.title, "Guest conflict", "the replacement keeps the guest value selected by the user");
+    if (strategy === "local") {
+      assert.equal(replacement.entityId, "conflicted", "keep-local writes the selected guest value against the original entity");
+      assert.equal(replacement.baseRevision, 9, "keep-local must use the accepted server revision as its base");
+    } else {
+      assert.notEqual(replacement.entityId, "conflicted", "keep-both creates a distinct task identity");
+      assert.equal(replacement.payload.id, replacement.entityId, "the copy payload identity matches its separate task identity");
+      assert.equal(afterChoice?.snapshot?.tasks.find((value) => value.id === "conflicted")?.title, "Server version", "keep-both preserves the server record");
+    }
+    assert.ok(afterChoice?.guestTransfer?.batches.flatMap((batch) => batch.operations).some((operation) => operation.entityId === "peer"), "the unrelated peer remains held for explicit guest-transfer resume");
+
+    await eventually(() => coordinator.getDurableState()?.pending.length === 0, "the conflict choice must settle before the independent guest batch can resume");
+    const resumeStart = sent.length;
+    await coordinator.resumeGuestTransfer(guestSnapshot(), { uid: "account-a", generation: 1, transferId: `mixed-${strategy}` });
+    const resumed = sent.slice(resumeStart).flatMap((request) => request.operations);
+    assert.equal(resumed.filter((operation) => operation.entityId === "peer").length, 1, "explicit resume sends the unrelated peer exactly once");
+    assert.equal(resumed.some((operation) => operation.operationId === original.operationId), false, "explicit resume never replays the rejected conflicting operation");
+    coordinator.dispose();
+  });
+}
+
 test("an incomplete or uncorrelated acknowledgement retains the complete guest batch", async () => {
   let transferRequest;
   const transport = {

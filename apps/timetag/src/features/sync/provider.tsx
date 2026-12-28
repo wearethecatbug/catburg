@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { createAccountSyncTransport, createSyncCoordinator, type SyncCoordinator, type SyncIdentity, type SyncStatus } from './client';
+import { conflictPendingChain, createAccountSyncTransport, createSyncCoordinator, type SyncCoordinator, type SyncIdentity, type SyncStatus } from './client';
 import type { SyncOperation } from '@/domain/sync-contract/index.cjs';
 import { readSyncState, withGuestTransferLock, writeSyncState } from './storage';
 import { createPortableTaskSnapshot } from '@/store/task.persistence';
@@ -358,21 +358,27 @@ export function useGuestTransferConflictModel(identity: SyncIdentity) {
   const canTransfer = Boolean(accountScoped && captureForTarget && guestRecordCount > 0 && consentId && !transferAcknowledged && guestActionsClear && !scopedDurable?.guestTransfer && !recoverableReceipt &&
     (status.kind === 'idle' || blockedOnlyNonTaskConflict) && (action.key !== key || !action.busy));
   const conflicts = target && durable?.uid === target.uid && durable.generation === target.generation
-    ? durable.conflicts.map((conflict) => ({
-      local: conflict.operation,
-      server: conflict.serverRecord,
-      canKeepBoth: conflict.operation.kind !== 'delete',
-      resolve: async (strategy: ConflictStrategy): Promise<void> => {
-        setAction({ key, busy: 'conflict' });
-        try {
-          await coordinator.resolveConflict({ operationId: conflict.operation.operationId, strategy, uid: target.uid, generation: target.generation, serverRevision: conflict.serverRecord.revision });
-          setAction((current) => current.key === key ? { key, busy: null } : current);
-        } catch (error) {
-          setAction((current) => current.key === key ? { key, busy: null, error: error instanceof Error ? error.message : 'CONFLICT' } : current);
-          throw error;
-        }
-      },
-    }))
+    ? durable.conflicts.flatMap((conflict) => {
+      const local = conflictPendingChain(durable.pending, conflict, durable.blockedOperationIds, durable.guestTransfer).at(-1);
+      // A concurrently settled original is not a valid user choice. In
+      // particular, never display its stale first payload as the local version.
+      if (!local) return [];
+      return [{
+        local,
+        server: conflict.serverRecord,
+        canKeepBoth: local.kind !== 'delete',
+        resolve: async (strategy: ConflictStrategy): Promise<void> => {
+          setAction({ key, busy: 'conflict' });
+          try {
+            await coordinator.resolveConflict({ operationId: conflict.operation.operationId, latestOperationId: local.operationId, entity: conflict.operation.entity, entityId: conflict.operation.entityId, strategy, uid: target.uid, generation: target.generation, serverRevision: conflict.serverRecord.revision });
+            setAction((current) => current.key === key ? { key, busy: null } : current);
+          } catch (error) {
+            setAction((current) => current.key === key ? { key, busy: null, error: error instanceof Error ? error.message : 'CONFLICT' } : current);
+            throw error;
+          }
+        },
+      }];
+    })
     : [];
   // A retained operation with no server record is not an ordinary conflict.
   // Only local task operations can be explicitly copied after history expiry.

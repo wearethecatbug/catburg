@@ -243,6 +243,93 @@ for (const strategy of ["server", "both"]) {
   });
 }
 
+test("resolving repeated offline edits discards the stale chain and keeps only the selected fresh intent", async (t) => {
+  const previous = upsert("offline-x-v1", "x", task("x", "Offline draft"), 1);
+  const latest = upsert("offline-x-v2", "x", task("x", "Latest offline value"), 1);
+  const unrelatedTodo = {
+    operationId: "unrelated-todo", entity: "todo", kind: "upsert", entityId: "todo-1", baseRevision: 4,
+    occurredAt: AT, payload: { id: "todo-1", title: "Unrelated pending todo", createdAt: AT, updatedAt: AT, completedAt: null },
+  };
+  const serverRecord = { entity: "task", entityId: "x", revision: 2, deleted: false, payload: task("x", "Peer v2") };
+
+  for (const strategy of ["server", "local", "both"]) {
+    const requests = [];
+    const initial = state({
+      snapshot: { ...snapshot([task("x", "Latest offline value")]), todos: [unrelatedTodo.payload] },
+      revisions: { "task:x": 1, "todo:todo-1": 4 },
+      pending: [previous, latest, unrelatedTodo],
+      conflicts: [{ operation: previous, serverRecord }],
+    });
+    const harness = coordinatorFor({
+      durable: initial,
+      reconcile: true,
+      transport: {
+        sync: async (request) => {
+          requests.push(structuredClone(request));
+          if (request.operations.length === 0) return response(request);
+          throw Object.assign(new Error("synthetic unavailable follow-up"), { code: "UNAVAILABLE" });
+        },
+      },
+    });
+    t.after(() => harness.coordinator.dispose());
+
+    harness.coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+    await eventually(() => harness.read().conflicts.length === 1, `${strategy} retains the real server conflict independently of guest or blocked-operation state`);
+    await harness.coordinator.resolveConflict({ operationId: previous.operationId, strategy, uid: "account-a", generation: 1, serverRevision: 2 });
+
+    await tick();
+    await tick();
+    const resolved = harness.read();
+    const xPending = resolved.pending.filter((operation) => operation.entity === "task");
+    const xProjection = resolved.snapshot.tasks.find((entry) => entry.id === "x");
+    assert.equal(resolved.pending.some((operation) => operation.operationId === unrelatedTodo.operationId), true, `${strategy} preserves an unrelated entity's outbox work`);
+    assert.deepEqual(resolved.blockedOperationIds ?? [], [], `${strategy} does not turn an ordinary conflict into blocked recovery state`);
+    assert.equal(resolved.guestTransfer, undefined, `${strategy} never manufactures guest-transfer state for an ordinary server conflict`);
+    assert.deepEqual(resolved.conflicts, [], `${strategy} clears the resolved server conflict instead of leaving the queue paused`);
+
+    if (strategy === "server") {
+      assert.equal(xProjection?.title, "Peer v2", "server selection publishes the accepted server projection");
+      assert.deepEqual(xPending, [], "server selection drops every stale local operation for X, not only the conflicted tail");
+      assert.deepEqual(requests.flatMap((request) => request.operations).filter((operation) => operation.entity === "task"), [], "server selection does not upload a discarded local value");
+      continue;
+    }
+
+    assert.equal(xPending.length, 1, `${strategy} leaves exactly one fresh follow-up operation for X`);
+    assert.equal(xPending[0].payload?.title, "Latest offline value", `${strategy} carries the latest offline payload, not the older queued edit`);
+    assert.notEqual(xPending[0].operationId, latest.operationId, `${strategy} uses a new idempotency key instead of replaying the rejected operation`);
+    if (strategy === "local") {
+      assert.equal(xPending[0].entityId, "x", "local selection keeps the original entity identity");
+      assert.equal(xPending[0].baseRevision, 2, "local selection rebases once onto peer revision two");
+      assert.equal(xProjection?.title, "Latest offline value", "local selection retains the chosen latest local projection");
+    } else {
+      assert.notEqual(xPending[0].entityId, "x", "both selection creates one separately addressable fresh copy");
+      assert.equal(xPending[0].baseRevision, null, "the fresh copy is created rather than written against the conflicted record");
+      assert.equal(xProjection?.title, "Peer v2", "both selection retains the original server projection");
+      assert.equal(resolved.snapshot.tasks.find((entry) => entry.id === xPending[0].entityId)?.title, "Latest offline value", "only the fresh id carries the selected local payload");
+    }
+  }
+});
+
+test("a deletion conflict cannot use the copy strategy", async (t) => {
+  const firstEdit = upsert("offline-x-v1", "x", task("x", "Offline draft"), 1);
+  const deletion = { operationId: "delete-x", entity: "task", kind: "delete", entityId: "x", baseRevision: 1, occurredAt: AT };
+  const serverRecord = { entity: "task", entityId: "x", revision: 2, deleted: false, payload: task("x", "Peer v2") };
+  const harness = coordinatorFor({
+    durable: state({ snapshot: snapshot(), revisions: { "task:x": 1 }, pending: [firstEdit, deletion], conflicts: [{ operation: firstEdit, serverRecord }] }),
+    transport: { sync: async (request) => response(request) },
+  });
+  t.after(() => harness.coordinator.dispose());
+
+  harness.coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => harness.read().conflicts.length === 1, "the delete remains a real conflict while the coordinator initializes");
+  await assert.rejects(
+    harness.coordinator.resolveConflict({ operationId: firstEdit.operationId, strategy: "both", uid: "account-a", generation: 1, serverRevision: 2 }),
+    { code: "CONFLICT" },
+    "a tombstone must never become an implicit copy",
+  );
+  assert.deepEqual(harness.read().pending, [firstEdit, deletion], "the rejected copy request leaves the latest deletion untouched for an explicit supported choice");
+});
+
 test("concurrent expired-task confirmations create one copy and never resurrect the blocked original", async (t) => {
   const original = upsert("expired-race-original", "expired-race-task", task("expired-race-task", "Blocked local edit"));
   const initial = state({

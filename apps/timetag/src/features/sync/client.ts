@@ -82,7 +82,7 @@ export interface SyncCoordinator {
   /** Removes digest-only cleanup evidence after TaskProvider commits local cleanup. */
   acknowledgeGuestCleanup(input: { uid: string; generation: number; transferId: string }): Promise<void>;
   /** Resolves a recorded real conflict only when the displayed account generation and revision still match. */
-  resolveConflict(input: { operationId: string; strategy: 'local' | 'server' | 'both'; uid: string; generation: number; serverRevision: number }): Promise<void>;
+  resolveConflict(input: { operationId: string; strategy: 'local' | 'server' | 'both'; uid: string; generation: number; serverRevision: number; latestOperationId?: string; entity?: SyncEntity; entityId?: string }): Promise<void>;
   /** Explicitly copies a retention-expired task under a fresh id; it never recreates the old server record. */
   resolveExpiredTask(input: { operationId: string; uid: string; generation: number }): Promise<void>;
   retry(): Promise<void>;
@@ -680,6 +680,46 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
 }
 
 function operationId(): string { return globalThis.crypto?.randomUUID?.() ?? requestId(); }
+
+/**
+ * The service rolls an entire request back when its first operation conflicts.
+ * Consecutive local mutations of that entity therefore share the rejected base
+ * revision. Resolve only that observed suffix: a rebased peer operation, a
+ * blocked retention operation, or a guest-transfer batch remains somebody
+ * else's state and must not be folded into this user's choice.
+ */
+export function conflictPendingChain(
+  pending: readonly SyncOperation[],
+  conflict: { operation: SyncOperation },
+  blockedOperationIds: readonly string[] = [],
+  guestTransfer?: SyncDurableState['guestTransfer'],
+): readonly SyncOperation[] {
+  const blocked = new Set(blockedOperationIds);
+  const guestOperationIds = new Set(guestTransfer?.batches.flatMap((batch) => batch.operations.map((operation) => operation.operationId)) ?? []);
+  const first = pending.findIndex((operation) => operation.operationId === conflict.operation.operationId);
+  if (first < 0) {
+    // Guest batches are deliberately isolated from the account outbox. A real
+    // transfer conflict must still expose its exact live operation, but never
+    // fold its uncommitted peers into a normal offline-edit decision.
+    const guestOperation = guestTransfer?.batches
+      .flatMap((batch) => batch.operations)
+      .find((operation) => operation.operationId === conflict.operation.operationId);
+    return guestOperation && !blocked.has(guestOperation.operationId) ? [guestOperation] : [];
+  }
+  const original = pending[first];
+  if (blocked.has(original.operationId)) return [];
+  const chain = [original];
+  for (let index = first + 1; index < pending.length; index += 1) {
+    const candidate = pending[index];
+    if (candidate.entity !== original.entity || candidate.entityId !== original.entityId) continue;
+    // A newer peer revision ends the obsolete history; do not reach past it
+    // and accidentally consume an unrelated later operation.
+    if (candidate.baseRevision !== original.baseRevision) break;
+    if (blocked.has(candidate.operationId) || guestOperationIds.has(candidate.operationId)) break;
+    chain.push(candidate);
+  }
+  return chain;
+}
 
 async function guestSnapshotDigest(snapshot: SyncSnapshot): Promise<string> {
   return valueDigest(snapshot);
@@ -1629,44 +1669,56 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
       }
     },
-    async resolveConflict({ operationId, strategy, uid, generation, serverRevision }) {
+    async resolveConflict({ operationId, strategy, uid, generation, serverRevision, latestOperationId, entity, entityId }) {
       const active = identity;
       const state = durable;
       if (!active.verified || active.uid !== uid || active.generation !== generation || !state || !activeFor(active) || !projectionReady) throw Object.assign(new Error('ACTOR_MISMATCH'), { code: 'ACTOR_MISMATCH' });
       const conflict = state.conflicts.find((entry) => entry.operation.operationId === operationId);
       if (!conflict || conflict.serverRecord.revision !== serverRevision) throw Object.assign(new Error('STALE_CONFLICT'), { code: 'CONFLICT' });
-      if (strategy === 'both' && conflict.operation.kind === 'delete') throw Object.assign(new Error('TOMBSTONE_CANNOT_BE_COPIED'), { code: 'CONFLICT' });
       if (!state.snapshot) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
+      const chain = conflictPendingChain(state.pending, conflict, state.blockedOperationIds, state.guestTransfer);
+      const local = chain.at(-1);
+      if (!local
+        || (entity !== undefined && entity !== conflict.operation.entity)
+        || (entityId !== undefined && entityId !== conflict.operation.entityId)
+        || (latestOperationId !== undefined && latestOperationId !== local.operationId)) {
+        throw Object.assign(new Error('STALE_CONFLICT'), { code: 'CONFLICT' });
+      }
+      if (strategy === 'both' && local.kind === 'delete') throw Object.assign(new Error('TOMBSTONE_CANNOT_BE_COPIED'), { code: 'CONFLICT' });
       const remaining = state.conflicts.filter((entry) => entry !== conflict);
-      const transferBatchIndex = state.guestTransfer?.batches.findIndex((batch) => batch.operations.some((operation) => operation.operationId === operationId));
-      let snapshot = strategy === 'local' ? state.snapshot : applyChanges(state.snapshot, [conflict.serverRecord]);
-      let pending = state.pending.filter((operation) => operation.operationId !== operationId);
+      const removedOperationIds = new Set(chain.map((operation) => operation.operationId));
+      const transferBatchIndex = state.guestTransfer?.batches.findIndex((batch) => batch.operations.some((operation) => removedOperationIds.has(operation.operationId)));
+      let snapshot = strategy === 'local'
+        ? applyChanges(state.snapshot, [acknowledgedChange(local, state.revisions[key(local.entity, local.entityId)] ?? 0)])
+        : applyChanges(state.snapshot, [conflict.serverRecord]);
+      let pending = state.pending.filter((operation) => !removedOperationIds.has(operation.operationId));
       if (strategy !== 'server') {
-        const local = structuredClone(conflict.operation) as SyncOperation;
         if (strategy === 'both') {
           const copiedId = requestId();
-          local.entityId = copiedId;
-          if (local.kind === 'upsert') local.payload = { ...local.payload, id: copiedId };
-          if (local.kind === 'upsert') snapshot = applyChanges(snapshot, [liveChange(local, copiedId, 0)]);
+          const copy = structuredClone(local) as SyncUpsertOperation;
+          copy.entityId = copiedId;
+          copy.payload = { ...copy.payload, id: copiedId };
+          snapshot = applyChanges(snapshot, [liveChange(copy, copiedId, 0)]);
+          pending = [...pending, { ...copy, operationId: requestId(), baseRevision: null, occurredAt: options.now?.() ?? new Date().toISOString() }];
+        } else {
+          const replacement = { ...local, operationId: requestId(), baseRevision: serverRevision, occurredAt: options.now?.() ?? new Date().toISOString() };
+          pending = [...pending, replacement];
         }
-        const replacement = local.kind === 'delete'
-          ? { ...local, operationId: requestId(), baseRevision: serverRevision, occurredAt: options.now?.() ?? new Date().toISOString() }
-          : { ...local, operationId: requestId(), baseRevision: strategy === 'local' ? serverRevision : null, occurredAt: options.now?.() ?? new Date().toISOString() };
-        pending = [...pending, replacement];
       }
       const guestTransfer = transferBatchIndex === undefined || transferBatchIndex < 0 || !state.guestTransfer
         ? state.guestTransfer
         : (() => {
             const replaced = state.guestTransfer.batches.map((batch, index) => index === transferBatchIndex
-              ? { ...batch, operations: batch.operations.filter((operation) => operation.operationId !== operationId) }
+              ? { ...batch, operations: batch.operations.filter((operation) => !removedOperationIds.has(operation.operationId)) }
               : batch);
             const removedBeforeNext = replaced.slice(0, state.guestTransfer.nextBatch).filter((batch) => batch.operations.length === 0).length;
             const batches = replaced.filter((batch) => batch.operations.length > 0);
             return { ...state.guestTransfer, batches, nextBatch: Math.max(0, state.guestTransfer.nextBatch - removedBeforeNext) };
           })();
-      const revisions = strategy === 'local'
-        ? state.revisions
-        : { ...state.revisions, [key(conflict.serverRecord.entity, conflict.serverRecord.entityId)]: Math.max(state.revisions[key(conflict.serverRecord.entity, conflict.serverRecord.entityId)] ?? 0, conflict.serverRecord.revision) };
+      // Every accepted choice has observed the authoritative server revision.
+      // The local replacement is intentionally rebased to it, so retaining the
+      // obsolete revision would prevent the normal sender from selecting it.
+      const revisions = { ...state.revisions, [key(conflict.serverRecord.entity, conflict.serverRecord.entityId)]: Math.max(state.revisions[key(conflict.serverRecord.entity, conflict.serverRecord.entityId)] ?? 0, conflict.serverRecord.revision) };
       const next = { ...state, snapshot, pending, conflicts: remaining, guestTransfer, revisions };
       durable = next;
       if (!await saveOrPause(active, next)) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
