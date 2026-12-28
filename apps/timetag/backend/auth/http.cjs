@@ -1,5 +1,7 @@
 const { AuthUnavailableError, createAuthServiceFromEnvironment } = require('./service.cjs');
 const { createFirebaseDevAuthServiceFromEnvironment } = require('./firebase-dev-service.cjs');
+const { createFirebaseProductionAuthServiceFromEnvironment } = require('./firebase-production-service.cjs');
+const crypto = require('node:crypto');
 
 const MAX_JSON_BYTES = 8 * 1024;
 let cachedService;
@@ -19,12 +21,24 @@ function readCookie(request, name) {
   try { return decodeURIComponent(match[1]); } catch { return null; }
 }
 
+function sessionGeneration(value) {
+  return crypto.createHash('sha256')
+    .update('timetag-current-session-generation\0')
+    .update(value)
+    .digest('hex');
+}
+
+function isOpaqueSession(value) {
+  return typeof value === 'string' && value.length >= 32 && value.length <= 128;
+}
+
 function defaultService() {
-  const key = `${process.env.TIMETAG_AUTH_PROVIDER ?? 'local'}\n${process.env.TIMETAG_AUTH_ORIGIN ?? ''}\n${process.env.TIMETAG_AUTH_DATA_DIR ?? ''}\n${process.env.TIMETAG_PROFILE_DATA_DIR ?? ''}\n${process.env.TIMETAG_FIREBASE_PROJECT_ID ?? ''}\n${process.env.TIMETAG_FIREBASE_WEB_API_KEY ?? ''}\n${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? ''}`;
+  const key = `${process.env.TIMETAG_AUTH_PROVIDER ?? 'local'}\n${process.env.TIMETAG_AUTH_ORIGIN ?? ''}\n${process.env.TIMETAG_AUTH_DATA_DIR ?? ''}\n${process.env.TIMETAG_PROFILE_DATA_DIR ?? ''}\n${process.env.TIMETAG_SYNC_DATABASE_URL ?? ''}\n${process.env.TIMETAG_FIREBASE_PROJECT_ID ?? ''}\n${process.env.TIMETAG_FIREBASE_WEB_API_KEY ?? ''}\n${process.env.TIMETAG_FIREBASE_ADMIN_CREDENTIALS_JSON ?? ''}\n${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? ''}`;
   if (!cachedService || cachedEnvironmentKey !== key) {
     cachedService?.close();
     const provider = process.env.TIMETAG_AUTH_PROVIDER ?? 'local';
     if (provider === 'firebase-dev') cachedService = createFirebaseDevAuthServiceFromEnvironment();
+    else if (provider === 'firebase-production') cachedService = createFirebaseProductionAuthServiceFromEnvironment();
     else if (provider === 'local') cachedService = createAuthServiceFromEnvironment();
     else throw new AuthUnavailableError('TIMETAG_AUTH_PROVIDER is not supported');
     cachedEnvironmentKey = key;
@@ -145,19 +159,19 @@ function validRevision(value) { return typeof value === 'string' && /^[A-Za-z0-9
  * The App Router adapter forwards the original Request unchanged. This module
  * intentionally does not create routes, expose the local outbox, or log data.
  */
-async function handleAccountRequest(request) {
+async function handleAccountRequest(request, { service: injectedService } = {}) {
   try {
-    const service = defaultService();
+    const service = injectedService ?? defaultService();
     const pathname = new URL(request.url).pathname;
     const action = pathname.replace(/^.*\/api\/account/, '') || '/';
     const mutation = request.method === 'POST';
     requireLocalSameOrigin(request, service, mutation);
-    const firebaseDev = service.provider === 'firebase-dev';
+    const firebaseManaged = service.provider === 'firebase-dev' || service.provider === 'firebase-production';
     const sessionName = service.sessionCookieName ?? 'timetag_auth_session';
 
     if (request.method === 'POST' && action === '/register') {
       const result = await service.register(await body(request) ?? {});
-      if (firebaseDev) {
+      if (firebaseManaged) {
         if (result.state === 'invalid-request') return json(400, { error: 'invalid-request' });
         if (result.state === 'duplicate') return json(202, { state: 'accepted' });
         if (!result.token) return json(503, { error: 'auth-unavailable' });
@@ -166,7 +180,7 @@ async function handleAccountRequest(request) {
       return result.state === 'invalid-request' ? json(400, { error: 'invalid-request' }) : json(202, result);
     }
     if (request.method === 'POST' && action === '/verification/request') {
-      if (!firebaseDev) return json(202, service.requestVerification(await body(request) ?? {}));
+      if (!firebaseManaged) return json(202, service.requestVerification(await body(request) ?? {}));
       const payload = await body(request) ?? {};
       const result = await service.requestVerification(readCookie(request, sessionName), payload.expectedAccountId);
       // Do not let a delayed invalid-session response delete a newer session
@@ -179,7 +193,7 @@ async function handleAccountRequest(request) {
       return json(202, { state: 'accepted' });
     }
     if (request.method === 'POST' && action === '/verify') {
-      if (firebaseDev) return json(405, { error: 'method-not-allowed' }, { allow: 'GET, POST' });
+      if (firebaseManaged) return json(405, { error: 'method-not-allowed' }, { allow: 'GET, POST' });
       const payload = await body(request) ?? {};
       const current = service.current(readCookie(request, 'timetag_auth_session'));
       // A session for another account must never redeem a link for this one.
@@ -191,11 +205,11 @@ async function handleAccountRequest(request) {
     if (request.method === 'POST' && action === '/login') {
       const result = await service.login(await body(request) ?? {});
       return result.state === 'authenticated'
-        ? new Response(null, { status: 204, headers: { 'cache-control': 'no-store', 'set-cookie': sessionCookie(result.token, service.origin, sessionName, firebaseDev ? 3600 : 86400) } })
+        ? new Response(null, { status: 204, headers: { 'cache-control': 'no-store', 'set-cookie': sessionCookie(result.token, service.origin, sessionName, firebaseManaged ? 3600 : 86400) } })
         : json(401, { error: 'invalid-credentials' });
     }
     if (request.method === 'POST' && action === '/password/reset') {
-      if (!firebaseDev) return json(405, { error: 'method-not-allowed' }, { allow: 'GET, POST' });
+      if (!firebaseManaged) return json(405, { error: 'method-not-allowed' }, { allow: 'GET, POST' });
       const result = await service.requestPasswordReset(await body(request) ?? {});
       if (result.state === 'invalid-request') return json(400, { error: 'invalid-request' });
       if (result.state === 'quota') return json(429, { error: 'rate-limited' });
@@ -227,11 +241,24 @@ async function handleAccountRequest(request) {
       return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
     }
     if (request.method === 'GET' && action === '/current') {
-      const result = await service.current(readCookie(request, sessionName));
+      const negotiated = request.headers.get('x-timetag-session-contract') === '1';
+      const session = readCookie(request, sessionName);
+      const result = await service.current(session);
       const { clearSession, ...response } = result;
+      // Existing local/firebase-dev clients retain their byte-for-byte current response until they explicitly negotiate the additive contract.
+      if (negotiated && !response.capabilities?.sessionProof) {
+        response.capabilities = { ...(response.capabilities ?? { passwordReset: firebaseManaged }), sessionProof: firebaseManaged ? 'firebase-dev-v1' : 'local-v1', sync: response.account?.emailVerified === true };
+      }
       // Firebase's fixed cookie name means an old response cannot safely
       // delete it: the browser might already hold a newer opaque session.
-      return json(200, response);
+      // This marker is intentionally derived from the opaque cookie with a
+      // distinct domain label. It lets a negotiated client discard a delayed
+      // response for a replaced same-account session without exposing either
+      // the cookie or its server lookup digest.
+      const headers = negotiated && response.account && isOpaqueSession(session)
+        ? { 'x-timetag-session-generation': sessionGeneration(session) }
+        : {};
+      return json(200, response, headers);
     }
     return json(405, { error: 'method-not-allowed' }, { allow: 'GET, POST' });
   } catch (error) {

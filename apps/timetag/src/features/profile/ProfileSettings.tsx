@@ -17,6 +17,8 @@ type Account = {
 
 type AccountCapabilities = {
   passwordReset: boolean;
+  sync: boolean;
+  sessionProof: 'local-v1' | 'firebase-dev-v1' | 'firebase-production-v1' | null;
 };
 
 export type ProfileAvatar = { kind: 'initials' } | { kind: 'preset'; id: 'sun' | 'moon' | 'leaf' | 'star' };
@@ -28,13 +30,15 @@ type AccountState =
   | { kind: 'loading' }
   | { kind: 'unavailable' }
   | { kind: 'signed-out'; capabilities: AccountCapabilities }
-  | { kind: 'ready'; account: Account; capabilities: AccountCapabilities; profile?: AccountProfile };
+  | { kind: 'ready'; account: Account; capabilities: AccountCapabilities; syncSessionGeneration: number; profile?: AccountProfile };
 
 type Notice = { kind: 'error' | 'status'; message: string } | null;
 type ProfileTab = 'account' | 'security';
 export type CurrentAccountRefresh = 'ready' | 'signed-out' | 'unavailable' | 'superseded';
 
 const ACCOUNT_CURRENT_URL = '/api/account/current';
+const SESSION_CONTRACT_HEADER = { 'X-TimeTag-Session-Contract': '1' };
+const SESSION_GENERATION = /^[a-f0-9]{64}$/;
 
 export type ProfileAccountState =
   | { kind: 'loading' | 'unavailable' | 'signed-out' }
@@ -65,9 +69,26 @@ function isAccount(value: unknown): value is Account {
 }
 
 function readCapabilities(value: unknown): AccountCapabilities {
-  if (!value || typeof value !== 'object') return { passwordReset: false };
+  if (!value || typeof value !== 'object') return { passwordReset: false, sync: false, sessionProof: null };
   const capabilities = value as Record<string, unknown>;
-  return { passwordReset: capabilities.passwordReset === true };
+  const proof = capabilities.sessionProof;
+  return {
+    passwordReset: capabilities.passwordReset === true,
+    sync: capabilities.sync === true,
+    sessionProof: proof === 'local-v1' || proof === 'firebase-dev-v1' || proof === 'firebase-production-v1' ? proof : null,
+  };
+}
+
+function readSessionGeneration(response: Response): string | null {
+  const value = response.headers.get('x-timetag-session-generation');
+  return value !== null && SESSION_GENERATION.test(value) ? value : null;
+}
+
+function hasVerifiedSyncSession(account: Account, capabilities: AccountCapabilities): boolean {
+  return account.emailVerified
+    && account.id.trim().length > 0
+    && capabilities.sync
+    && capabilities.sessionProof !== null;
 }
 
 function isProfile(value: unknown): value is AccountProfile {
@@ -151,6 +172,9 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   const passwordRef = useRef<HTMLInputElement>(null);
   const requestVersionRef = useRef(0);
   const accountRequestVersionRef = useRef(0);
+  const syncSessionGenerationRef = useRef(0);
+  const syncSessionKeyRef = useRef<string | null>(null);
+  const syncReauthRequiredRef = useRef(false);
   const profileOperationVersionRef = useRef(0);
   const profileStateVersionRef = useRef(0);
   const logoutOperationVersionRef = useRef(0);
@@ -226,9 +250,9 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
 
     let response: Response;
     try {
-      response = await fetch(ACCOUNT_CURRENT_URL, { signal, cache: 'no-store' });
+      response = await fetch(ACCOUNT_CURRENT_URL, { signal, cache: 'no-store', headers: SESSION_CONTRACT_HEADER });
       if (signal?.aborted || requestVersion !== accountRequestVersionRef.current) return 'superseded';
-      if (response.status === 401 || response.status === 403) return setSignedOut({ passwordReset: false });
+      if (response.status === 401 || response.status === 403) return setSignedOut({ passwordReset: false, sync: false, sessionProof: null });
       if (!response.ok) {
         if (response.status >= 500 && response.status <= 599) return preserveReadyOrSetUnavailable();
         setAccountState({ kind: 'unavailable' });
@@ -243,6 +267,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       }
       const current = (body as { account: unknown; capabilities?: unknown; profile?: unknown }).account;
       const capabilities = readCapabilities((body as { capabilities?: unknown }).capabilities);
+      const sessionGeneration = readSessionGeneration(response);
       if (current === null) {
         return setSignedOut(capabilities);
       }
@@ -272,7 +297,19 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
           }
         }
         accountOwnerRef.current = current.id;
-        setAccountState({ kind: 'ready', account: current, capabilities, profile });
+        // Do not churn healthy scopes on passive focus refresh. A new UID/proof,
+        // server-confirmed session, or confirmation requested after a scoped
+        // 401/403 denial is a new identity generation.
+        const sessionKey = hasVerifiedSyncSession(current, capabilities)
+          ? `${current.id}:${capabilities.sessionProof}:${sessionGeneration ?? ''}`
+          : null;
+        if (sessionKey !== syncSessionKeyRef.current || syncReauthRequiredRef.current) {
+          syncSessionKeyRef.current = sessionKey;
+          syncReauthRequiredRef.current = false;
+          syncSessionGenerationRef.current += 1;
+        }
+        const syncSessionGeneration = syncSessionGenerationRef.current;
+        setAccountState({ kind: 'ready', account: current, capabilities, syncSessionGeneration, profile });
         return 'ready';
       }
       setAccountState({ kind: 'unavailable' });
@@ -602,7 +639,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
           if (accountOwnerRef.current !== owner) return current;
           if (current.kind === 'ready' && current.account.id === owner) return { ...current, account: nextAccount, profile: nextProfile };
           return current.kind === 'loading'
-            ? { kind: 'ready', account: nextAccount, capabilities: accountState.capabilities, profile: nextProfile }
+            ? { kind: 'ready', account: nextAccount, capabilities: accountState.capabilities, syncSessionGeneration: syncSessionGenerationRef.current, profile: nextProfile }
             : current;
         });
         setDraft(profileDraft(nextProfile));
@@ -803,7 +840,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         )}
       </section>
       <section className={styles.panel} role="tabpanel" id="timetag-profile-account-panel" aria-labelledby="timetag-profile-account-tab" hidden={activeTab !== 'account'}>
-          <ProfileSyncIntegration account={accountState.kind === 'ready' && accountState.account.emailVerified ? { id: accountState.account.id, name: accountState.account.name, email: accountState.account.email } : null} accountModalOpen={accountModalOpen} onCloseAccountModal={onAccountModalClose} portalHost={accountModalHost} />
+          <ProfileSyncIntegration account={accountState.kind === 'ready' && accountState.capabilities.sessionProof !== null && hasVerifiedSyncSession(accountState.account, accountState.capabilities) ? { id: accountState.account.id, name: accountState.account.name, email: accountState.account.email, proof: accountState.capabilities.sessionProof, generation: accountState.syncSessionGeneration } : null} accountModalOpen={accountModalOpen} onCloseAccountModal={onAccountModalClose} portalHost={accountModalHost} onIdentityRejected={() => { syncReauthRequiredRef.current = true; }} />
           {accountState.kind === 'loading' && <p className={styles.note} role="status" aria-busy="true">{t('profile.loadingStatus')}</p>}
           {accountState.kind === 'unavailable' && <div className={styles.stateAction} role="alert"><p className={`${styles.note} ${styles.alertNote}`}>{t('profile.unavailable')}</p><div className={styles.actionRow}><button type="button" className={`timetag-settings-inline-button ${styles.authControl} ${styles.secondaryAction}`} onClick={() => void loadCurrentAccount()}>{t('profile.tryAgain')}</button></div></div>}
           {accountState.kind === 'ready' && <div className={styles.profileRows}>

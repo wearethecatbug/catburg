@@ -12,6 +12,21 @@ const { createSyncCoordinator, reconcileSyncDurableState } = loadTypeScriptModul
 );
 const AT = "2026-12-27T00:00:00.000Z";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+async function waitForHeldRequest(reached, pending, message) {
+  let timeout;
+  const timedOut = new Promise((_, reject) => {
+    timeout = setTimeout(() => reject(new Error(`${message} within 5000ms`)), 5000);
+  });
+  const settledEarly = pending.then(
+    () => Promise.reject(new Error("guest transfer completed before reaching the held request")),
+    (error) => Promise.reject(new Error(`guest transfer rejected before reaching the held request: ${error?.code ?? error?.message ?? String(error)}`)),
+  );
+  try {
+    await Promise.race([reached, settledEarly, timedOut]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 async function eventually(predicate, message) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (predicate()) return;
@@ -584,6 +599,7 @@ test("a locked guest transfer cannot synthesize a delete for a peer item reveale
   const applied = [];
   const requests = [];
   const transferReply = deferred();
+  const transferRequestReached = deferred();
   let lockTail = Promise.resolve();
   const withGuestTransferLock = async (_uid, callback) => {
     const previous = lockTail;
@@ -602,7 +618,10 @@ test("a locked guest transfer cannot synthesize a delete for a peer item reveale
     },
     transport: { async sync(request) {
       requests.push(structuredClone(request));
-      if (request.transferId === "guest-import-root-1") return transferReply.promise;
+      if (request.transferId === "guest-import-root-1") {
+        transferRequestReached.resolve();
+        return transferReply.promise;
+      }
       if (requests.length === 1) return response(request, { cursor: "a-only", changes: [{ entity: "task", entityId: "A", revision: 4, deleted: false, payload: wireTask("A", "Already displayed") }] });
       if (request.operations.some((operation) => operation.entityId === "X")) {
         return response(request, { acknowledgements: request.operations.map((operation) => ({ operationId: operation.operationId, entityId: operation.entityId, revision: 6 })) });
@@ -619,7 +638,7 @@ test("a locked guest transfer cannot synthesize a delete for a peer item reveale
 
   const guest = snapshot([task("guest", "Explicit transfer")]);
   const transfer = coordinator.transferGuestSnapshot(guest, { uid: "account-a", generation: 1, transferId: "guest-import-root" });
-  await eventually(() => requests.some((request) => request.transferId === "guest-import-root-1"), "the guest transfer is held after the lock refresh");
+  await waitForHeldRequest(transferRequestReached.promise, transfer, "the guest transfer did not reach the held request");
   await coordinator.retry();
   await eventually(() => applied.at(-1)?.tasks.some((entry) => entry.id === "Y"), "the completed account refresh publishes peer Y before the user edits the displayed list");
 
@@ -644,6 +663,7 @@ test("a delayed locked guest reply cannot regress a peer revision or resurrect i
   const applied = [];
   const requests = [];
   const transferReply = deferred();
+  const transferRequestReached = deferred();
   let lockTail = Promise.resolve();
   const withGuestTransferLock = async (_uid, callback) => {
     const previous = lockTail;
@@ -662,7 +682,10 @@ test("a delayed locked guest reply cannot regress a peer revision or resurrect i
     },
     transport: { async sync(request) {
       requests.push(structuredClone(request));
-      if (request.transferId === "guest-race-root-1") return transferReply.promise;
+      if (request.transferId === "guest-race-root-1") {
+        transferRequestReached.resolve();
+        return transferReply.promise;
+      }
       if (requests.length === 1) {
         return response(request, { cursor: "account-r1", changes: [{ entity: "task", entityId: "X", revision: 1, deleted: false, payload: wireTask("X", "Account revision 1") }] });
       }
@@ -679,7 +702,7 @@ test("a delayed locked guest reply cannot regress a peer revision or resurrect i
   await eventually(() => coordinator.getStatus().kind === "idle" && applied.at(-1)?.tasks.some((entry) => entry.id === "X"), "the account baseline is rendered before consent");
 
   const transfer = coordinator.transferGuestSnapshot(snapshot([task("guest-consented", "Explicitly consented guest record")]), { uid: "account-a", generation: 1, transferId: "guest-race-root" });
-  await eventually(() => requests.some((request) => request.transferId === "guest-race-root-1"), "the user-consented guest delivery is held behind the production lock seam");
+  await waitForHeldRequest(transferRequestReached.promise, transfer, "the user-consented guest delivery did not reach the held request");
 
   // B writes revision 3 and a tombstone while A's distinct consent batch is in flight.
   canonical = state({
@@ -734,6 +757,7 @@ test("a delayed guest reply cannot outlive a completed peer reset adopted by an 
   const requests = [];
   const applied = [];
   const delayedGuestReply = deferred();
+  const delayedGuestRequestReached = deferred();
   const followUpReply = deferred();
   const coordinator = createSyncCoordinator({
     deviceId: "completed-reset-device",
@@ -744,7 +768,10 @@ test("a delayed guest reply cannot outlive a completed peer reset adopted by an 
     },
     transport: { async sync(request) {
       requests.push(structuredClone(request));
-      if (request.transferId === "completed-reset-guest-1") return delayedGuestReply.promise;
+      if (request.transferId === "completed-reset-guest-1") {
+        delayedGuestRequestReached.resolve();
+        return delayedGuestReply.promise;
+      }
       if (request.operations.some((operation) => operation.entityId === "later-local-edit" || operation.entityId === "post-rejection-edit")) {
         return followUpReply.promise;
       }
@@ -770,7 +797,7 @@ test("a delayed guest reply cannot outlive a completed peer reset adopted by an 
   await eventually(() => coordinator.getStatus().kind === "idle" && applied.at(-1)?.tasks.some((entry) => entry.id === "old-account"), "the account projection is ready before guest consent");
 
   const transfer = coordinator.transferGuestSnapshot(snapshot([task("guest-before-reset", "Explicit guest data")]), { uid: "account-a", generation: 1, transferId: "completed-reset-guest" });
-  await eventually(() => requests.some((request) => request.transferId === "completed-reset-guest-1"), "the guest response is held in flight");
+  await waitForHeldRequest(delayedGuestRequestReached.promise, transfer, "the guest response did not reach the held request");
 
   // B already completed its clean reset. A learns that completed marker only
   // through this unrelated local save, rather than through the held request.

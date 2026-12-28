@@ -62,7 +62,10 @@ async function withPage(run, { guestTasks, respondSync }) {
     const body = request.postDataJSON?.() ?? null;
     api.push({ method: request.method(), path: url.pathname, body });
     if (url.pathname === '/api/account/current') {
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account }) });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        account,
+        capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: account.emailVerified === true },
+      }) });
       return;
     }
     if (url.pathname === '/api/account/sync') {

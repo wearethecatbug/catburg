@@ -89,6 +89,69 @@ host and port and use project `demo-timetag-auth`. The provider rejects any
 other emulator project so a real TimeTag Dev project cannot redirect its
 authentication traffic to an emulator.
 
+## Firebase production provider
+
+`TIMETAG_AUTH_PROVIDER=firebase-production` is a separate, fail-closed path;
+it never falls back to local or Firebase Dev. It requires the exact HTTPS
+`TIMETAG_AUTH_ORIGIN`, the shared `TIMETAG_SYNC_DATABASE_URL`,
+`TIMETAG_FIREBASE_PROJECT_ID`, `TIMETAG_FIREBASE_WEB_API_KEY`, and server-only
+`TIMETAG_FIREBASE_ADMIN_CREDENTIALS_JSON`. An emulator setting, a malformed
+credential, an HTTP origin, an unapproved direct `Host`/mutation `Origin`, or
+an unavailable database/Admin verifier produces a non-diagnostic 503/403.
+Forwarded headers are never trusted.
+
+The provider validates every Firebase ID token through Admin
+`verifyIdToken(token, true)`, then checks subject/localId, project audience and
+issuer, expiry, `auth_time`, email status, disabled accounts, and the current
+Admin revocation boundary. It issues only a one-hour host-only,
+`HttpOnly; Secure; SameSite=Strict` opaque
+`timetag_firebase_production_session` cookie. PostgreSQL persists only a
+SHA-256 digest of that opaque token; raw ID tokens, passwords, credentials, and
+Firebase session material are never persisted, returned, or logged. A
+best-effort unverified resend token exists only in a capped, expiry-pruned
+process-memory cache and expires with the session, so a restart degrades safely
+to unavailable resend.
+
+`postgres-store.cjs` exports `migrateAuth(pool)`. It owns
+`timetag_auth_identities`, `timetag_auth_profiles`, and
+`timetag_auth_sessions`; its schema has no cross-module foreign key to sync.
+The canonical Firebase UID is shared with `timetag_sync_*`, which sync creates
+only after the server has verified the current account. Restore retains
+identities/profiles and deliberately excludes bearer sessions.
+
+Use one dedicated PostgreSQL database per TimeTag environment and Firebase
+project. Do not share it with Firebase Dev, reuse pre-existing development UID
+rows, or rebind it to another Firebase project. Before a pilot, validate that
+the configured database is empty of development data and belongs only to the
+configured production Firebase project; this schema is not multi-project.
+
+Production `/current` returns additive `capabilities` with
+`passwordReset`, `sessionProof: "firebase-production-v1"`, and `sync`, where
+`sync` is true only for a freshly verified email. Existing local/Firebase Dev
+responses remain byte-compatible unless callers negotiate
+`X-TimeTag-Session-Contract: 1`, which adds their explicit provider proof and
+verified-only `sync` capability. This client-visible capability is advisory:
+sync still authenticates only through server-side `requireVerifiedAccount`.
+
+When a client negotiates `X-TimeTag-Session-Contract: 1`, an authenticated
+`/current` response also carries `X-TimeTag-Session-Generation`. It is a
+domain-separated SHA-256 marker of the current opaque cookie, never the cookie
+or the database lookup digest. It is stable for that cookie and changes on a
+new login, so clients can ignore a delayed response for an older same-account
+session. It is omitted for guests and callers that do not negotiate the
+contract.
+
+Successful production logins also remove at most 64 expired or revoked session
+rows. Indexed, skip-locked cleanup is deliberately bounded, preserves every
+unexpired unrevoked session, and lets concurrent logins continue independently.
+
+The public disposable test seam is
+`createFirebaseProductionAuthService({ environment, pool, now, fetchImpl, auth
+})`; injected `auth` implements Admin `verifyIdToken(idToken, true)` and
+`getUser(uid)`. `handleAccountRequest(request, { service })` is the matching
+trusted in-process HTTP-handler seam. The App Router passes only `request`, so
+neither injection is routable.
+
 ## Profile and current-session logout
 
 An authenticated local `GET /api/account/current` adds a top-level `profile`

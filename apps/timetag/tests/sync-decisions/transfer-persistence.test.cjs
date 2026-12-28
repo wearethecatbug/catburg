@@ -18,6 +18,22 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+async function waitForHeldWrite(reached, pending, message) {
+  let timeout;
+  const timedOut = new Promise((_, reject) => {
+    timeout = setTimeout(() => reject(new Error(`${message} within 5000ms`)), 5000);
+  });
+  const settledEarly = pending.then(
+    () => Promise.reject(new Error("transfer completed before reaching the held durable write")),
+    (error) => Promise.reject(new Error(`transfer rejected before reaching the held durable write: ${error?.code ?? error?.message ?? String(error)}`)),
+  );
+  try {
+    await Promise.race([reached, settledEarly, timedOut]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function eventually(predicate, message) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (predicate()) return;
@@ -76,6 +92,7 @@ async function bootstrap(coordinator, uid, generation) {
 test("a delayed A completion commit released after an A-to-B switch cannot leak into B", async () => {
   const durable = new Map();
   const completionWrite = deferred();
+  const completionWriteReached = deferred();
   const transferId = "confirmed-transfer-a";
   let heldCompletion = false;
   let bLoadStarted = false;
@@ -83,6 +100,7 @@ test("a delayed A completion commit released after an A-to-B switch cannot leak 
   const save = async (uid, state) => {
     if (uid === "account-a" && state.completedTransferIds?.includes(transferId) && !heldCompletion) {
       heldCompletion = true;
+      completionWriteReached.resolve();
       await completionWrite.promise;
     }
     durable.set(uid, structuredClone(state));
@@ -99,7 +117,7 @@ test("a delayed A completion commit released after an A-to-B switch cannot leak 
 
   await bootstrap(coordinator, "account-a", 1);
   const transferring = coordinator.transferGuestSnapshot(guestSnapshot(), { uid: "account-a", generation: 1, transferId });
-  await eventually(() => heldCompletion, "the final durable completion commit for A must be in flight");
+  await waitForHeldWrite(completionWriteReached.promise, transferring, "the final durable completion commit for A did not begin");
 
   coordinator.observeIdentity({ uid: "account-b", generation: 2, verified: true });
   await eventually(

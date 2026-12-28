@@ -6,6 +6,19 @@ import { createPortableTaskSnapshot, restorePortableTaskSnapshot, type Persisted
 
 export type SyncIdentity = { uid: string; generation: number; verified: true } | { uid: null; generation: number; verified: false };
 export type SyncSnapshot = Pick<PersistedTaskSnapshot, 'formatVersion' | 'tasks' | 'reminders' | 'todos'> & { workspaceEntries: readonly WorkspaceEntry[] };
+
+type UnauthorizedSyncError = Error & { status: 401 | 403 };
+
+function unauthorizedSyncError(status: 401 | 403): UnauthorizedSyncError {
+  const error = new Error('UNAUTHENTICATED') as UnauthorizedSyncError;
+  error.status = status;
+  return error;
+}
+
+function isUnauthorizedSyncError(error: unknown): error is UnauthorizedSyncError {
+  return typeof error === 'object' && error !== null
+    && (((error as { status?: unknown }).status === 401) || (error as { status?: unknown }).status === 403);
+}
 export type SyncStatus = { kind: 'idle' | 'bootstrapping' | 'syncing' | 'paused' | 'conflict' | 'offline'; uid: string | null; generation: number; reason?: SyncErrorCode | 'identity-not-ready' };
 /** Evidence for one guest record which the service accepted. `transferredValue`
  * is deliberately the original v2 record, not the reduced wire payload. */
@@ -67,6 +80,7 @@ export interface SyncDurableState {
 export interface SyncTransport { sync(request: SyncRequest): Promise<SyncResponse>; }
 export interface SyncCoordinator {
   observeIdentity(identity: SyncIdentity): void;
+  isIdentityRejected(identity: SyncIdentity): boolean;
   observeLocalSnapshot(snapshot: SyncSnapshot, cause: 'local' | 'timer'): void;
   subscribe(listener: (status: SyncStatus) => void): () => void;
   getStatus(): SyncStatus;
@@ -895,6 +909,11 @@ export function createAccountSyncTransport(fetcher: typeof fetch = fetch): SyncT
           'content-type': 'application/json', 'x-timetag-account': encodeURIComponent(request.expectedUid),
         }, body: JSON.stringify(encodeSyncRequest(request)),
       });
+      if (response.status === 401 || response.status === 403) {
+        // The body is intentionally ignored: this remains an account denial
+        // even when a proxy returns malformed JSON.
+        throw unauthorizedSyncError(response.status);
+      }
       const value: unknown = await response.json().catch(() => ({ code: 'UNAVAILABLE', retryable: true }));
       if (!response.ok) {
         if (response.status === 409) {
@@ -914,7 +933,14 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
   let identity: SyncIdentity = { uid: null, generation: 0, verified: false };
   let durable: SyncDurableState | null = null;
   let persisted: SyncDurableState | null = null;
+  // Only the currently denied scope needs fencing. A genuinely fresh identity
+  // replaces this marker, so repeated reauthentication cannot retain history.
+  let rejectedScope: string | null = null;
   let saveChain: Promise<void> = Promise.resolve();
+  // A rejected request must not turn a newer local edit into guest data, but a
+  // failed queued write still needs to survive until this same UID verifies
+  // again. This never participates in another UID's bootstrap.
+  const retainedUnsaved = new Map<string, { base: SyncDurableState | null; state: SyncDurableState }>();
   let projectionReady = false;
   // The UI can remain interactive while a full pull is fenced. Keep its last
   // complete baseline separate from pages accumulated in durable state.
@@ -944,9 +970,14 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
     // never make this queued write reconcile against a different account.
     const base = persisted;
     const payload = structuredClone(value);
+    const retained = { base: base ? structuredClone(base) : null, state: payload };
+    retainedUnsaved.set(value.uid, retained);
     const write = saveChain.then(() => options.save(value.uid, payload, base));
     saveChain = write.then(() => undefined, () => undefined);
     const committed = await write;
+    // Do not clear a later edit's recovery record when this older queued write
+    // succeeds. If this save failed, the record intentionally remains.
+    if (retainedUnsaved.get(value.uid) === retained) retainedUnsaved.delete(value.uid);
     if (!activeFor(active) || durable !== value) return false;
     const canonical = committed && typeof committed === 'object' && 'uid' in committed && 'pending' in committed && committed.uid === value.uid
       ? committed as SyncDurableState
@@ -960,9 +991,41 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
     if (!canonical.needsResync && canonical.snapshot && JSON.stringify(canonical.snapshot) !== JSON.stringify(value.snapshot)) applyPublishedProjection(canonical.snapshot, canonical.revisions);
     return true;
   };
+  const retryRetainedUnsaved = async (): Promise<void> => {
+    // An authorization denial deliberately leaves no active account.  Its
+    // private envelope may nevertheless be retried into local storage; this
+    // path never restores it into a projection or starts a remote request.
+    if (disposed || identity.verified) return;
+    const retained = [...retainedUnsaved.entries()];
+    await Promise.all(retained.map(async ([uid, candidate]) => {
+      const write = saveChain.then(async () => {
+        if (disposed || identity.verified || retainedUnsaved.get(uid) !== candidate) return;
+        const deviceId = typeof options.deviceId === 'function' ? options.deviceId() : options.deviceId;
+        if (candidate.state.uid !== uid || candidate.state.deviceId !== deviceId) return;
+        await options.save(uid, structuredClone(candidate.state), candidate.base ? structuredClone(candidate.base) : null);
+        // The identity may have changed while the already-authorized local
+        // write was in flight. Clear only this exact generation/device-bound
+        // candidate; a newer retained record must remain recoverable.
+        if (retainedUnsaved.get(uid) === candidate) retainedUnsaved.delete(uid);
+      });
+      saveChain = write.then(() => undefined, () => undefined);
+      try { await write; } catch { /* Retain the exact private envelope for another local retry. */ }
+    }));
+  };
   const runKey = (active: SyncIdentity) => `${active.uid ?? 'guest'}:${active.generation}`;
   const activeFor = (active: SyncIdentity) => current() && identity.uid === active.uid && identity.generation === active.generation;
   const identityFor = (active: SyncIdentity) => !disposed && identity.uid === active.uid && identity.generation === active.generation && identity.verified === active.verified;
+  const revokeUnauthorizedScope = (active: SyncIdentity): boolean => {
+    if (!activeFor(active)) return false;
+    // This is deliberately scoped to the request's uid/generation. It cannot
+    // clear a newer account, and it never retries the rejected request.
+    rejectedScope = runKey(active);
+    identity = { uid: null, generation: active.generation, verified: false };
+    durable = null; persisted = null; projectionReady = false; publishedProjection = null; activeTransfer = null; guestSnapshot = null;
+    options.clearRemote();
+    publish({ kind: 'paused', uid: null, generation: active.generation, reason: 'ACTOR_MISMATCH' });
+    return true;
+  };
   const saveOrPause = async (active: SyncIdentity, value: SyncDurableState): Promise<boolean> => {
     try { return await save(active, value); }
     catch {
@@ -1188,6 +1251,10 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         ? { kind: 'conflict', uid: activeUid, generation: active.generation, reason: 'RESYNC_REQUIRED' }
         : { kind: 'idle', uid: activeUid, generation: active.generation });
     } catch (error) {
+      if (isUnauthorizedSyncError(error)) {
+        revokeUnauthorizedScope(active);
+        return;
+      }
       if (activeFor(active)) {
         // The failure belongs to an obsolete request if another tab changed the
         // clean baseline. Resume from the canonical cursor instead of turning a
@@ -1435,6 +1502,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         }
         applyPublishedProjection(durable.snapshot ?? snapshot, durable.revisions);
       } catch (error) {
+        if (isUnauthorizedSyncError(error)) revokeUnauthorizedScope(active);
         const code = (error as { code?: SyncErrorCode }).code ?? 'UNAVAILABLE';
         if (activeFor(active)) publish({ kind: code === 'CONFLICT' ? 'conflict' : code === 'UNAVAILABLE' ? 'offline' : 'paused', uid: active.uid, generation: active.generation, reason: code });
         throw error;
@@ -1564,6 +1632,10 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
   return {
     observeIdentity(next) {
       if (disposed || (next.uid === identity.uid && next.generation === identity.generation && next.verified === identity.verified)) return;
+      // clearRemote() may render before the account boundary changes. Do not
+      // reactivate this exact rejected uid/generation from that render.
+      if (next.verified && rejectedScope === runKey(next)) return;
+      if (rejectedScope !== null) rejectedScope = null;
       identity = next; durable = null; persisted = null; projectionReady = false; publishedProjection = null; activeTransfer = null; guestSnapshot = null; options.clearRemote();
       if (!next.verified) { publish({ kind: 'idle', uid: null, generation: next.generation }); return; }
       publish({ kind: 'bootstrapping', uid: next.uid, generation: next.generation });
@@ -1574,21 +1646,37 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         if (!identityFor(active)) return;
         if (loaded && loaded.deviceId !== deviceId) { publish({ kind: 'paused', uid: next.uid, generation: next.generation, reason: 'ACTOR_MISMATCH' }); return; }
         const restored = loaded !== null;
-        durable = restored ? { ...loaded, generation: next.generation } : { version: 1, uid: next.uid, generation: next.generation, deviceId, cursor: null, snapshot: null, revisions: {}, pending: [], conflicts: [] };
-        persisted = restored ? loaded : null;
+        const retained = retainedUnsaved.get(next.uid);
+        if (retained && retained.state.deviceId !== deviceId) {
+          // A retained outbox belongs to this physical browser installation.
+          // Never attach it to a fresh/foreign device when no stored envelope
+          // happens to be present yet.
+          publish({ kind: 'paused', uid: next.uid, generation: next.generation, reason: 'ACTOR_MISMATCH' });
+          return;
+        }
+        const restoredState: SyncDurableState = restored
+          ? { ...loaded, generation: next.generation }
+          : { version: 1 as const, uid: next.uid, generation: next.generation, deviceId, cursor: null, snapshot: null, revisions: {}, pending: [], conflicts: [] };
+        // Reintroduce private recovery only after a fresh verification of the
+        // same UID, and reconcile it with the just-read canonical envelope.
+        // A different UID cannot observe or inherit this record.
+        durable = retained
+          ? reconcileSyncDurableState(retained.base, loaded, { ...retained.state, generation: next.generation })
+          : restoredState;
+        // Keep the actual read envelope as the next write's CAS/reconcile base.
+        // `durable` alone is rebound to this auth generation for local fencing.
+        persisted = loaded;
         projectionReady = restored && durable.snapshot !== null && !durable.needsResync;
         if (!activeFor(active) || !durable) return;
         if (durable.snapshot && !durable.needsResync) applyPublishedProjection(durable.snapshot, durable.revisions);
-        if (!restored) { void run(); return; }
-        if (!durable.needsResync && durable.blockedOperationIds?.length) {
-          if (eligibleOperations(durable.pending, durable.blockedOperationIds).length === 0) {
+        if (!restored && !retained) { void run(); return; }
+        const persistedState = durable;
+        void save(active, persistedState).then((saved) => {
+          if (!saved || !activeFor(active) || !durable) return;
+          if (!durable.needsResync && durable.blockedOperationIds?.length && eligibleOperations(durable.pending, durable.blockedOperationIds).length === 0) {
             publish({ kind: 'conflict', uid: active.uid, generation: active.generation, reason: 'RESYNC_REQUIRED' });
             return;
           }
-        }
-        const restoredState = durable;
-        void save(active, restoredState).then((saved) => {
-          if (!saved || !activeFor(active) || !durable) return;
           void run();
         }).catch(() => {
           if (activeFor(active) && durable) publish({ kind: 'paused', uid: active.uid, generation: active.generation, reason: 'UNAVAILABLE' });
@@ -1820,7 +1908,16 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
       applyPublishedProjection(durable.snapshot ?? snapshot, durable.revisions);
       void run();
     },
-    retry: run,
+    isIdentityRejected(candidate) {
+      return candidate.verified && rejectedScope === runKey(candidate);
+    },
+    retry: async () => {
+      if (!current() || !durable) {
+        await retryRetainedUnsaved();
+        return;
+      }
+      await run();
+    },
     dispose() { disposed = true; listeners.clear(); },
   };
 }

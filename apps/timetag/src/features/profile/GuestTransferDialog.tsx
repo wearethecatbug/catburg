@@ -9,7 +9,7 @@ import type { SyncChange, SyncOperation } from '@/domain/sync-contract/index.cjs
 import { profileSyncLocalOnlyMessages, profileSyncMessages, profileSyncRecoveryMessages } from '@/features/language/translations';
 import styles from './ProfileSettings.module.css';
 
-type AccountIdentity = { id: string; name?: string; email: string } | null;
+type AccountIdentity = { id: string; name?: string; email: string; proof: 'local-v1' | 'firebase-dev-v1' | 'firebase-production-v1'; generation: number } | null;
 type DialogKind = 'transfer' | 'conflicts' | 'expired' | null;
 type SyncCopy = {
   deleted: string; changed: string; timer: string; minutes: string; seconds: string;
@@ -297,19 +297,21 @@ function ProfileSyncDialogs({ identity, account, accountModalOpen, onCloseAccoun
   </>;
 }
 
-export function ProfileSyncIntegration({ account, accountModalOpen, onCloseAccountModal, portalHost }: {
+export function ProfileSyncIntegration({ account, accountModalOpen, onCloseAccountModal, portalHost, onIdentityRejected }: {
   account: AccountIdentity;
   accountModalOpen: boolean;
   onCloseAccountModal?: () => void;
   portalHost: HTMLElement | null;
+  onIdentityRejected?: () => void;
 }) {
   const generationRef = useRef(0);
   const uidRef = useRef<string | null>(null);
-  const uid = account?.id ?? null;
-  if (uidRef.current !== uid) {
-    uidRef.current = uid;
+  const sessionKey = account ? `${account.id}:${account.proof}:${account.generation}` : null;
+  if (uidRef.current !== sessionKey) {
+    uidRef.current = sessionKey;
     generationRef.current += 1;
   }
+  const uid = account?.id ?? null;
   const identity: SyncIdentity = uid ? { uid, generation: generationRef.current, verified: true } : { uid: null, generation: generationRef.current, verified: false };
-  return <><SyncIdentityBridge identity={identity} /><ProfileSyncDialogs identity={identity} account={account} accountModalOpen={accountModalOpen} onCloseAccountModal={onCloseAccountModal} portalHost={portalHost} /></>;
+  return <><SyncIdentityBridge identity={identity} onIdentityRejected={onIdentityRejected} /><ProfileSyncDialogs identity={identity} account={account} accountModalOpen={accountModalOpen} onCloseAccountModal={onCloseAccountModal} portalHost={portalHost} /></>;
 }
