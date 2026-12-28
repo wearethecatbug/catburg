@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const test = require('node:test');
+const { appRoot, loadTypeScriptModule } = require('../helpers/load-typescript-module.cjs');
+const { readSyncState } = loadTypeScriptModule(path.join(appRoot, 'src', 'features', 'sync', 'storage.ts'));
 const { chromium } = require('playwright');
 
 // Run against a local TimeTag URL. The caller supplies Playwright and Chrome;
@@ -3738,10 +3741,78 @@ test('Data local deletion dialog counts the full current set and Escape preserve
 });
 
 test('Data local deletion requires its final confirmation and leaves an intentionally empty workspace registry', async () => {
+  const accountStorageKey = 'timetag-sync-v1:account-copy-retained-by-local-deletion';
+  const accountCopyWithPendingEdit = {
+    version: 1,
+    uid: 'account-copy-retained-by-local-deletion',
+    deviceId: 'device-retained-by-local-deletion',
+    generation: 3,
+    cursor: 'account-copy-cursor',
+    snapshot: {
+      formatVersion: 2,
+      tasks: [{
+        id: 'account-copy',
+        title: 'Pending unsent account edit must survive local deletion',
+        workspace: 'work',
+        status: 'active',
+        timerMode: 'duration',
+        remainingSec: 1_800,
+        originalDurationSec: 1_800,
+        timerStatus: 'idle',
+        reminders: [],
+        createdAt: '2035-01-01T00:00:00.000Z',
+        updatedAt: '2035-01-01T00:00:00.000Z',
+      }],
+      todos: [],
+      reminders: [],
+      workspaceEntries: [],
+    },
+    revisions: { 'task:account-copy': 7 },
+    pending: [{
+      operationId: 'pending-unsent-edit',
+      entity: 'task',
+      kind: 'upsert',
+      entityId: 'account-copy',
+      baseRevision: 7,
+      occurredAt: '2035-01-01T00:00:00.000Z',
+      payload: {
+        id: 'account-copy',
+        title: 'Pending unsent account edit must survive local deletion',
+        workspace: 'work',
+        status: 'active',
+        timerMode: 'duration',
+        remainingSec: 1_800,
+        originalDurationSec: 1_800,
+        timerStatus: 'idle',
+        createdAt: '2035-01-01T00:00:00.000Z',
+        updatedAt: '2035-01-01T00:00:00.000Z',
+      },
+    }],
+    conflicts: [],
+  };
+  const savedWindow = globalThis.window;
+  const storageCells = new Map([[accountStorageKey, JSON.stringify(accountCopyWithPendingEdit)]]);
+  globalThis.window = { localStorage: {
+    getItem(key) { return storageCells.has(key) ? storageCells.get(key) : null; },
+    setItem(key, value) { storageCells.set(key, String(value)); },
+    removeItem(key) { storageCells.delete(key); },
+  } };
+  try {
+    assert.deepEqual(await readSyncState(accountCopyWithPendingEdit.uid), accountCopyWithPendingEdit,
+      'the real sync storage reader accepts the serialized retained account envelope before deletion');
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window; else globalThis.window = savedWindow;
+  }
   await withPage(async (page) => {
     const title = 'Delete final confirmation source';
     await createDataActiveTask(page, title);
     await createDataWorkspace(page, 'Delete final confirmation workspace');
+    await page.evaluate(({ key, value }) => localStorage.setItem(key, JSON.stringify(value)), {
+      key: accountStorageKey,
+      value: accountCopyWithPendingEdit,
+    });
+    assert.deepEqual(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), accountStorageKey), accountCopyWithPendingEdit,
+      'the fixture establishes an account copy and an unsent account edit before local deletion is confirmed');
 
     const { dialog: settings } = await openSettings(page);
     const data = await dataSettings(settings);
@@ -3760,12 +3831,18 @@ test('Data local deletion requires its final confirmation and leaves an intentio
     const reopenedData = await dataSettings(reopenedSettings);
     await reopenedData.revealDangerActions();
     await reopenedData.deleteLocal.click();
+    assert.match(await deletion.dialog.innerText(), /Deletion cannot be undone\. You can restore data from a backup downloaded earlier\./,
+      'the irreversible warning remains explicit before the final local-only confirmation');
     await deletion.confirm.click();
     await assert.doesNotReject(deletion.dialog.waitFor({ state: 'hidden' }));
+    await assert.doesNotReject(page.getByText('Local guest TimeTag data was deleted from this device. A saved account copy, if present, and unsent changes remain in this browser.', { exact: true }).waitFor(),
+      'success explicitly scopes deletion to guest data and retains the account copy with unsent changes');
     await page.reload({ waitUntil: 'networkidle' });
     assert.equal(await visibleTaskRow(page, title).count(), 0, 'only the explicit final confirmation deletes local tasks');
     assert.equal(await page.getByRole('tab', { name: 'Delete final confirmation workspace', exact: true }).count(), 0, 'the confirmed deletion removes real workspace records');
     assert.equal(await page.getByRole('tab', { name: 'All', exact: true }).count(), 1, 'the virtual All filter remains available without recreating a workspace');
+    assert.deepEqual(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), accountStorageKey), accountCopyWithPendingEdit,
+      'local deletion preserves the account copy and its pending unsent edit across reload');
     const reloadedSettings = (await openSettings(page)).dialog;
     const reloadedData = await dataSettings(reloadedSettings);
     await reloadedData.revealDangerActions();

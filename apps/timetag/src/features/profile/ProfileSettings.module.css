@@ -179,6 +179,21 @@
   min-height: 2.75rem;
 }
 
+.syncEntry { display: grid; gap: .5rem; margin-top: .8rem; }
+.syncDurabilityWarning { position: fixed; z-index: 110; right: max(1rem, env(safe-area-inset-right)); bottom: max(1rem, env(safe-area-inset-bottom)); left: max(1rem, env(safe-area-inset-left)); display: grid; gap: .5rem; max-width: 34rem; margin-inline: auto; padding: .75rem; border: 1px solid #b9d8c0; border-radius: .75rem; color: #f5fff6; background: #17351f; box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / .45); }
+.syncDialog { width: min(34rem, calc(100vw - 2rem)); max-height: min(42rem, calc(100dvh - 2rem)); overflow: auto; border: 1px solid var(--tt-line); border-radius: 1rem; padding: 1.25rem; color: var(--tt-text); background: var(--tt-surface); }
+.syncDialog::backdrop { background: rgb(12 20 14 / .48); }
+.syncConflictList { display: grid; gap: .75rem; }
+.syncConflict { display: grid; gap: .35rem; border: 1px solid var(--tt-line); border-radius: .75rem; padding: .75rem; }
+.syncVersion { margin: 0; overflow-wrap: anywhere; }
+.syncDialog > h2 { margin: 0 0 .75rem; font-weight: 700; }
+.syncDialog > p { margin: 0 0 .85rem; }
+.syncTransferSummary { display: grid; gap: .45rem; margin: 0 0 1rem; padding: .75rem; border: 1px solid var(--tt-line); border-radius: .75rem; background: var(--tt-surface); }
+.syncTransferSummary p { margin: 0; }
+.syncDialog .actionRow { margin-top: .25rem; gap: .5rem; }
+.syncDialog .secondaryAction { border-color: transparent; background: transparent; color: var(--tt-text); }
+@media (max-width: 420px) { .syncDialog { width: calc(100vw - 1rem); padding: 1rem; } .syncDialog .actionRow { align-items: stretch; } .syncDialog .actionRow button { width: 100%; } }
+
 .modalOutcome {
   display: grid;
   gap: 0.625rem;

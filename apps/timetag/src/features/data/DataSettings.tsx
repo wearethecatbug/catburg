@@ -86,7 +86,8 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
   const renderMessage = (message: DisplayMessage | null) => message
     ? ('key' in message ? feedbackCopy[message.key] : t('settingsText.data.activeDoneArchived', message.taskCounts))
     : '';
-  const { persistence, isTaskPersistenceCurrent } = useTasks();
+  const { persistence, isTaskPersistenceCurrent, remoteProjectionAccountId } = useTasks();
+  const hasAccountProjection = remoteProjectionAccountId !== null;
   const [activeTab, setActiveTab] = useState<DataTab>('backup');
   const inputRef = useRef<HTMLInputElement>(null);
   const restoreButtonRef = useRef<HTMLButtonElement>(null);
@@ -539,11 +540,11 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       <section id="timetag-data-backup-panel" role="tabpanel" aria-labelledby="timetag-data-backup-tab" hidden={activeTab !== 'backup'}>
       <div className={styles.actions}>
         <div className={styles.action}>
-          <div><strong>{text('portableBackup')}</strong><span>{text('backupIncludes')}</span></div>
+          <div><strong>{text('portableBackup')}</strong><span>{t('settingsText.dataScope.portableBackup')}</span></div>
           <button type="button" className={styles.primaryButton} onClick={() => void downloadCurrentBackup()} disabled={busy}>{text('downloadBackup')}</button>
         </div>
         <div className={styles.action}>
-          <div><strong>{text('restoreTitle')}</strong><span>{text('restoreHelp')}</span></div>
+          <div><strong>{text('restoreTitle')}</strong><span>{text('restoreHelp')}</span><span>{t('settingsText.dataScope.restore')}</span></div>
           <button ref={restoreButtonRef} type="button" className={styles.secondaryButton} onClick={() => inputRef.current?.click()} disabled={busy}>{text('chooseFile')}</button>
           <input ref={inputRef} hidden type="file" accept="application/json,.json" onChange={(event) => {
             const file = event.currentTarget.files?.[0];
@@ -552,7 +553,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
           }} />
         </div>
       </div>
-      <p className={styles.note}>{text('syncDetail')}</p>
+      <p className={styles.note}>{hasAccountProjection ? t('settingsText.dataScope.accountDetail') : text('syncDetail')}</p>
       {formattedLastExport && <p className={styles.note}>{t('dataStatus.lastExported', { date: formattedLastExport })}</p>}
       {candidate && !isReviewing && (
         <div className={styles.ready}>
@@ -581,6 +582,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
             ? feedbackCopy.legacyChecklistWarning.replace('{{open}}', String(candidate.expectation.todos.open)).replace('{{completed}}', String(candidate.expectation.todos.completed))
             : feedbackCopy.replaceChecklistWarning.replace('{{open}}', String(candidate.expectation.todos.open)).replace('{{completed}}', String(candidate.expectation.todos.completed))}</p>}
           <p className={styles.warning}>{text('restoreWarning')}</p>
+          <p className={styles.note}>{t('settingsText.dataScope.restore')}</p>
           <div className={styles.reviewActions}>
             <button type="button" className={styles.secondaryButton} onClick={() => void downloadCurrentBackup()} disabled={busy}>{text('downloadCurrent')}</button>
             <button type="button" className={styles.dangerButton} onClick={() => void replaceCurrentData()} disabled={busy}>{text('restoreThis')}</button>
@@ -613,7 +615,8 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
       </section>
       <section id="timetag-data-sync-panel" role="tabpanel" aria-labelledby="timetag-data-sync-tab" hidden={activeTab !== 'sync'} className={styles.sync}>
         <div><h4>{text('syncTitle')}</h4></div>
-        <output className={styles.syncState}>{text('syncState')}</output>
+        <output className={styles.syncState}>{hasAccountProjection ? t('settingsText.dataScope.accountState') : text('syncState')}</output>
+        {hasAccountProjection && <p className={styles.note}>{t('settingsText.dataScope.accountDetail')}</p>}
       </section>
       {resetExpectation && resetPortalTarget && createPortal(
         <dialog ref={resetDialogRef} className={styles.resetDialog} aria-labelledby="timetag-reset-preferences-title" onCancel={(event) => {
@@ -681,6 +684,8 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
           </dl>
           <p>{text('deleteAlso')}</p>
           <p className={styles.warning}>{text('deleteWarning')}</p>
+          <p className={styles.note}>{text('deleteAccountScope')}</p>
+          <p className={styles.note}>{t('settingsText.dataScope.portableBackup')}</p>
           <p className={styles.status} role="status" aria-atomic="true">{renderMessage(deletionFeedback)}</p>
           <p className={styles.error} role="alert" aria-atomic="true">{renderMessage(deletionError)}</p>
           <div className={styles.reviewActions}>

@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useId, useState, forwardRef, useRef } fr
 import { useTranslation } from 'react-i18next';
 import { useTasks } from '@/store';
 import type { WorkspaceType, CreateTaskInput } from '@/domain/task.types';
+import { MAX_STRING_LENGTH } from '@/domain/sync-contract/index.cjs';
 import {
     PlusIcon,
     ChevronDownIcon,
@@ -269,6 +270,10 @@ export const AddTaskInput = forwardRef<HTMLInputElement, AddTaskInputProps>(func
         const title = value.trim();
         if (!title) {
             setFormError({ field: 'title', message: t('composer.titleRequired') });
+            return;
+        }
+        if (title.length > MAX_STRING_LENGTH) {
+            setFormError({ field: 'title', message: t('composer.titleTooLong', { max: MAX_STRING_LENGTH }) });
             return;
         }
 

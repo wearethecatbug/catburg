@@ -1,0 +1,157 @@
+"use strict";
+
+// Independent boundary oracles: only the public coordinator/transport seam is used.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const test = require("node:test");
+const { appRoot, loadTypeScriptModule } = require("../helpers/load-typescript-module.cjs");
+
+const { createAccountSyncTransport, createSyncCoordinator } = loadTypeScriptModule(
+  path.join(appRoot, "src", "features", "sync", "client.ts"),
+);
+const AT = "2026-12-26T12:00:00.000Z";
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+async function eventually(predicate, message) {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    if (predicate()) return;
+    await tick();
+  }
+  assert.fail(message);
+}
+function task(id, title = `Task ${id}`) {
+  return { id, title, workspace: "work", status: "active", timerMode: "duration", remainingSec: 60, originalDurationSec: 60, timerStatus: "idle", reminders: [], createdAt: AT, updatedAt: AT };
+}
+function snapshot(tasks = []) { return { formatVersion: 2, tasks, reminders: [], todos: [], workspaceEntries: [] }; }
+function ok(request, extra = {}) {
+  return { protocolVersion: 1, requestId: request.requestId, expectedUid: request.expectedUid, deviceId: request.deviceId, cursor: null, changes: [], acknowledgements: request.operations.map((operation, index) => ({ operationId: operation.operationId, entityId: operation.entityId, revision: index + 1 })), conflicts: [], rejected: [], ...extra };
+}
+function deferred() { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; }
+
+test("verified identity during a blocked first pull never uploads the guest snapshot", async () => {
+  const firstPull = deferred();
+  const requests = [];
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-boundary", transport: { sync(request) { requests.push(structuredClone(request)); return firstPull.promise; } },
+    load: async () => null, save: async () => {}, applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+  coordinator.observeLocalSnapshot(snapshot([task("guest-only")]), "local");
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => requests.length === 1, "verified account must begin one account bootstrap pull");
+  assert.deepEqual(requests[0].operations, [], "guest data needs confirmed transfer, never an implicit first-pull upload");
+  coordinator.observeLocalSnapshot(snapshot([task("guest-only"), task("edited-while-pulling")]), "local");
+  await tick(); await tick();
+  assert.equal(requests.length, 1, "new guest edits cannot turn an outstanding pull into a guest upload");
+  firstPull.resolve(ok(requests[0]));
+  await tick(); await tick(); await tick();
+  assert.equal(requests.length, 1, "completing the pull cannot schedule a later guest upload");
+  assert.equal(coordinator.getDurableState()?.pending.length ?? 0, 0, "account durable state must not contain guest operations without confirmed transfer");
+  coordinator.dispose();
+});
+
+test("A response received before its save settles cannot project state into B", async () => {
+  const aPull = deferred();
+  const aSave = deferred();
+  const aSaveStarted = deferred();
+  const applied = [];
+  let aRequest;
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-boundary", transport: { sync(request) { if (request.expectedUid === "account-a") { aRequest = request; return aPull.promise; } return Promise.resolve(ok(request, { changes: [{ entity: "task", entityId: "b-only", revision: 1, deleted: false, payload: task("b-only") }] })); } },
+    load: async () => null,
+    save: async (uid) => { if (uid === "account-a") { aSaveStarted.resolve(); await aSave.promise; } },
+    applyRemote: (value) => applied.push(structuredClone(value)), clearRemote: () => {}, now: () => AT,
+  });
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await tick();
+  aPull.resolve(ok(aRequest, { changes: [{ entity: "task", entityId: "a-only", revision: 1, deleted: false, payload: task("a-only") }] }));
+  await aSaveStarted.promise;
+  coordinator.observeIdentity({ uid: "account-b", generation: 2, verified: true });
+  aSave.resolve();
+  await eventually(() => coordinator.getStatus().uid === "account-b", "account B must remain current after A persistence unblocks");
+  await eventually(() => applied.some((value) => value.tasks.some((entry) => entry.id === "b-only")), "B bootstrap must still apply after the stale A save releases");
+  assert.equal(applied.some((value) => value.tasks.some((entry) => entry.id === "a-only")), false, "late A state must not be applied to B");
+  coordinator.dispose();
+});
+
+for (const status of [401, 403]) {
+  test(`HTTP ${status} pauses and retains a pending tombstone`, async () => {
+    const durable = new Map(); let call = 0;
+    const fetcher = async (_input, init) => {
+      const request = JSON.parse(init.body); call += 1;
+      if (call <= 2) return new Response(JSON.stringify(ok(request)), { status: 200, headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ code: "ACTOR_MISMATCH", retryable: false }), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+    };
+    const coordinator = createSyncCoordinator({
+      deviceId: "device-boundary", transport: createAccountSyncTransport(fetcher), load: async (uid) => durable.get(uid) ?? null,
+      save: async (uid, state) => durable.set(uid, structuredClone(state)), applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+    });
+    coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+    await eventually(() => coordinator.getStatus().kind === "idle", "baseline pull must finish before the local deletion");
+    coordinator.observeLocalSnapshot(snapshot([task("gone")]), "local");
+    await eventually(() => durable.get("account-a")?.revisions?.["task:gone"] === 1, "the created task needs a known revision before deletion");
+    coordinator.observeLocalSnapshot(snapshot(), "local");
+    await eventually(() => coordinator.getStatus().kind === "paused", `HTTP ${status} must pause unsafe sending`);
+    const pending = durable.get("account-a").pending;
+    assert.equal(pending.length, 1, "authorization failure cannot discard the deletion");
+    assert.deepEqual({ kind: pending[0].kind, entity: pending[0].entity, entityId: pending[0].entityId, baseRevision: pending[0].baseRevision }, { kind: "delete", entity: "task", entityId: "gone", baseRevision: 1 });
+    const callsAtPause = call; await tick(); await tick();
+    assert.equal(call, callsAtPause, "paused authorization must not spin retries");
+    coordinator.dispose();
+  });
+}
+
+test("a complete HTTP 409 conflict envelope preserves a tombstone and server record without retry spin", async () => {
+  const durable = new Map(); let call = 0;
+  const fetcher = async (_input, init) => {
+    const request = JSON.parse(init.body); call += 1;
+    if (call === 1) return new Response(JSON.stringify(ok(request)), { status: 200, headers: { "content-type": "application/json" } });
+    if (call === 2) return new Response(JSON.stringify(ok(request)), { status: 200, headers: { "content-type": "application/json" } });
+    const operation = request.operations[0];
+    const envelope = ok(request, { acknowledgements: [], conflicts: [{ operationId: operation.operationId, entityId: operation.entityId, baseRevision: operation.baseRevision, serverRecord: { entity: "task", entityId: "gone", revision: 2, deleted: true } }] });
+    return new Response(JSON.stringify(envelope), { status: 409, headers: { "content-type": "application/json" } });
+  };
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-boundary", transport: createAccountSyncTransport(fetcher), load: async (uid) => durable.get(uid) ?? null,
+    save: async (uid, state) => durable.set(uid, structuredClone(state)), applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => coordinator.getStatus().kind === "idle", "baseline pull must finish");
+  coordinator.observeLocalSnapshot(snapshot([task("gone")] ), "local");
+  await eventually(() => durable.get("account-a")?.revisions?.["task:gone"] === 1, "creation acknowledgement gives deletion a base revision");
+  coordinator.observeLocalSnapshot(snapshot(), "local");
+  await eventually(() => coordinator.getStatus().kind === "conflict", "semantic 409 must stay explicit");
+  const state = durable.get("account-a");
+  assert.equal(state.pending.length, 1, "409 cannot silently drop the local tombstone");
+  assert.equal(state.pending[0].kind, "delete");
+  assert.equal(state.pending[0].baseRevision, 1);
+  assert.deepEqual(state.conflicts[0].serverRecord, { entity: "task", entityId: "gone", revision: 2, deleted: true }, "full server tombstone remains available for an explicit user choice rather than choosing a winner");
+  const callsAtConflict = call; await tick(); await tick();
+  assert.equal(call, callsAtConflict, "conflict state must not spin retries");
+  coordinator.dispose();
+});
+
+test("deleting a locally created task during its pending ACK queues a revisioned delete and never resurrects it", async () => {
+  const durable = new Map();
+  const createAck = deferred();
+  const requests = [];
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-boundary",
+    transport: { sync(request) {
+      requests.push(structuredClone(request));
+      if (requests.length === 1) return Promise.resolve(ok(request));
+      if (request.operations.some((operation) => operation.kind === "upsert")) return createAck.promise;
+      return Promise.resolve(ok(request));
+    } },
+    load: async (uid) => durable.get(uid) ?? null,
+    save: async (uid, state) => durable.set(uid, structuredClone(state)),
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => coordinator.getStatus().kind === "idle", "baseline pull must finish");
+  coordinator.observeLocalSnapshot(snapshot([task("ephemeral")]), "local");
+  await eventually(() => requests.length === 2, "creation must be sent once");
+  coordinator.observeLocalSnapshot(snapshot(), "local");
+  createAck.resolve(ok(requests[1], { acknowledgements: [{ operationId: requests[1].operations[0].operationId, entityId: "ephemeral", revision: 7 }] }));
+  await eventually(() => requests.some((request) => request.operations.some((operation) => operation.kind === "delete" && operation.entityId === "ephemeral" && operation.baseRevision === 7)), "ACK must not resurrect a locally deleted creation; its delete needs the acknowledged revision");
+  await eventually(() => durable.get("account-a")?.snapshot?.tasks?.some((entry) => entry.id === "ephemeral") === false, "the durable account projection must retain the local deletion");
+  coordinator.dispose();
+});

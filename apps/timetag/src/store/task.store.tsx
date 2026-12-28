@@ -43,8 +43,9 @@ import {
 import { generateId } from '@/domain/helpers';
 import type { TodoItem } from '@/domain/todo.types';
 import { isCanonicalIsoTimestamp } from '@/domain/task.date';
-import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord } from '@/domain/reminder.contract';
-import { canonicalTaskSnapshot, decodeTaskStorage, projectTaskReminders, useTaskPersistence, type DecodedTasks, type TaskPersistenceStatus } from './task.persistence';
+import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord, type ScheduledReminderRecord } from '@/domain/reminder.contract';
+import { canonicalTaskSnapshot, createPortableTaskSnapshot, decodeTaskStorage, projectTaskReminders, useTaskPersistence, type DecodedTasks, type TaskPersistenceStatus } from './task.persistence';
+import type { GuestTransferAck, SyncSnapshot } from '@/features/sync/client';
 import {
   createWorkspaceId,
   DEFAULT_WORKSPACES,
@@ -89,6 +90,8 @@ interface TaskState {
   queryNowMs?: number;
   /** Transient marker for each timer advance, including live peer reconciliation. */
   timerTickRevision?: number;
+  /** Exact wall-clock sample of the latest local interval tick. */
+  lastTimerTickAt?: string;
   timerPhaseBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }>;
   durationPauseAtByTask?: ReadonlyMap<string, string>;
 }
@@ -469,6 +472,92 @@ function reconcileLegacyReminderRecords(previous: TaskState, next: TaskState, ac
     return ensureCanonicalReminderRecords(next.tasks, reminders);
   }
   return reminders;
+}
+
+/**
+ * A sync snapshot is intentionally portable, so it cannot carry the browser
+ * installation's schedule/version or an in-flight command.  Compare the same
+ * portable representation before carrying that private state forward: a
+ * server-side business edit must win rather than inheriting stale delivery
+ * metadata from this device.
+ */
+function stableSnapshotValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableSnapshotValue).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableSnapshotValue(record[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+// Sync restores portable records, whose optional fields can be present with
+// `undefined` after decoding although JSON omitted them originally. That is
+// the same wire projection, unlike the reminder business comparator above.
+function stableSyncProjectionValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableSyncProjectionValue).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${stableSyncProjectionValue(record[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * A sync acknowledgement can contain an optimistic non-timer mutation made on
+ * this device while an unrelated running timer has advanced locally.  It is
+ * safe to retain that advance only when replaying the incoming timer at the
+ * exact local interval tick produces the current task.  In particular, this
+ * is not a field-ignore comparison: every other task field, every collection,
+ * and task ordering must still match exactly.
+ */
+function isTimerDerivedSyncAcknowledgement(
+  state: TaskState,
+  incomingTasks: readonly Task[],
+  reminders: readonly ReminderRecord[],
+  todos: readonly TodoItem[],
+  workspaceEntries: readonly WorkspaceEntry[],
+): boolean {
+  if (!state.lastTimerTickAt || state.tasks.length !== incomingTasks.length) return false;
+  if (stableSyncProjectionValue({ reminders: state.reminders, todos: state.todos, workspaceEntries: state.workspaceEntries })
+    !== stableSyncProjectionValue({ reminders, todos, workspaceEntries })) return false;
+
+  return incomingTasks.every((incoming, index) => {
+    const current = state.tasks[index];
+    if (!current || current.id !== incoming.id) return false;
+    if (stableSyncProjectionValue(current) === stableSyncProjectionValue(incoming)) return true;
+    const patch = tickTimer(incoming, state.lastTimerTickAt!);
+    return patch !== null && stableSyncProjectionValue({ ...incoming, ...patch }) === stableSyncProjectionValue(current);
+  });
+}
+
+function sameReminderBusiness(left: unknown, right: unknown): boolean {
+  return stableSnapshotValue(left) === stableSnapshotValue(right);
+}
+
+function preserveLocalReminderTransport(
+  previous: readonly ReminderRecord[],
+  previousTasks: readonly Task[],
+  incoming: readonly ReminderRecord[],
+  incomingTasks: readonly Task[],
+): ReminderRecord[] {
+  const previousById = new Map(previous.map((reminder) => [reminder.id, reminder]));
+  // Reuse the canonical portable mapper once per collection. Besides avoiding
+  // a second definition of pending/task-done semantics, passing each full
+  // task collection retains the attached-versus-detached distinction.
+  const previousPortableById = new Map(createPortableTaskSnapshot([...previousTasks], [...previous]).reminders.map((reminder) => [reminder.id, reminder]));
+  const incomingPortableById = new Map(createPortableTaskSnapshot([...incomingTasks], [...incoming]).reminders.map((reminder) => [reminder.id, reminder]));
+  return incoming.map((reminder) => {
+    const local = previousById.get(reminder.id);
+    if (!local || local.kind !== 'scheduled' || reminder.kind !== 'scheduled') return reminder;
+
+    // A portable pull is allowed to retain private transport only when it is
+    // the same business record. This also preserves a pending create echo
+    // (portable pending is canonically active), but a real server edit or a
+    // detached/deleted related task wins rather than being cancelled locally.
+    return sameReminderBusiness(previousPortableById.get(reminder.id), incomingPortableById.get(reminder.id))
+      ? { ...reminder, remote: { ...local.remote } }
+      : reminder;
+  });
 }
 
 function applyReminderLifecycle(previous: TaskState, next: TaskState, action: QueryStampedAction): TaskState {
@@ -883,6 +972,9 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
           timerPhaseBoundaries: action.liveTimerBoundaries,
           durationPauseAtByTask: new Map(),
         } : {}),
+        // A subsequent acknowledgement may only retain timer drift produced
+        // after this accepted projection.
+        lastTimerTickAt: undefined,
         tasks: action.reminders ? projectTaskReminders(action.payload, action.reminders) : action.payload,
         reminders: action.reminders ?? state.reminders,
         todos: action.todos ?? state.todos,
@@ -1189,6 +1281,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         ...state,
         queryNowMs: new Date(action.payload.nowIso).getTime(),
         timerTickRevision: (state.timerTickRevision ?? 0) + 1,
+        lastTimerTickAt: action.payload.nowIso,
         timerPhaseBoundaries,
         durationPauseAtByTask: new Map(),
         tasks: state.tasks.map((t) => {
@@ -1431,12 +1524,25 @@ interface TaskContextValue {
   hasBaseTasks: boolean;
   hasSelection: boolean;
   persistence: TaskPersistenceStatus;
+  isLocalSnapshotHydrated: boolean;
   isTaskPersistenceCurrent: () => boolean;
   retryPersistence: () => void;
   reloadPersistedTasks: () => void;
   recoverPersistedTasks: () => void;
   workspaceEntries: readonly WorkspaceEntry[];
   mutateWorkspaceEntries: (mutation: WorkspaceRegistryMutation) => Promise<WorkspaceRegistryMutationResult>;
+  syncSnapshot: () => SyncSnapshot;
+  applySyncSnapshot: (snapshot: SyncSnapshot, accountId: string) => void;
+  /** UID whose complete remote snapshot currently owns this projection. */
+  remoteProjectionAccountId: string | null;
+  /** Whether an active account projection has retained this guest reminder. */
+  isGuestReminderRetained: (id: string) => boolean;
+  /** A current-account-scoped, explicit guest cancellation displaced by its first projection. */
+  getRetainedGuestCancellation: (id: string, accountId: string) => ScheduledReminderRecord | null;
+  /** Advances only when the active guest reminder retention set changes. */
+  guestReminderRetentionVersion: number;
+  commitGuestCleanup: (acknowledgements: readonly GuestTransferAck[], isCurrent: () => boolean) => Promise<SyncSnapshot>;
+  clearSyncProjection: () => void;
 }
 
 export type WorkspaceRegistryMutation =
@@ -1474,6 +1580,12 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<TaskState>(initialState);
   const taskOrdersRef = useRef(new Map<string, number>());
   const nextTaskOrderRef = useRef(-1);
+  const syncProjectionRef = useRef(false);
+  const applyingSyncProjectionRef = useRef(false);
+  const guestProjectionRef = useRef<SyncSnapshot | null>(null);
+  const guestProjectionAccountRef = useRef<string | null>(null);
+  const remoteProjectionAccountRef = useRef<string | null>(null);
+  const guestReminderRetentionSignatureRef = useRef<string | null>(null);
   const applyExternalRef = useRef<(snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => void>(() => {});
   const applyExternal = useCallback((snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => applyExternalRef.current(snapshot, clearSelection, live), []);
   const {
@@ -1484,12 +1596,25 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     retry: retryPersistence,
     reload: reloadPersistedTasks,
     recover: recoverPersistedTasks,
+    commitGuestCleanup: commitPersistedGuestCleanup,
   } = useTaskPersistence(applyExternal);
 
   // Always initialize with empty tasks to avoid hydration mismatch. stateRef is
   // the synchronous transition owner; React state is its single publication.
   const [state, setState] = useState<TaskState>(initialState);
+  const [isLocalSnapshotHydrated, setLocalSnapshotHydrated] = useState(false);
+  const [guestReminderRetentionVersion, setGuestReminderRetentionVersion] = useState(0);
+  const [remoteProjectionAccountId, setRemoteProjectionAccountId] = useState<string | null>(null);
   const [, setLocalDateRevision] = useState(0);
+  const publishGuestReminderRetention = useCallback((snapshot: SyncSnapshot) => {
+    const signature = JSON.stringify(snapshot.reminders
+      .filter((reminder) => !('deleted' in reminder && reminder.deleted === true))
+      .map((reminder) => reminder.id)
+      .sort());
+    if (guestReminderRetentionSignatureRef.current === signature) return;
+    guestReminderRetentionSignatureRef.current = signature;
+    setGuestReminderRetentionVersion((version) => version + 1);
+  }, []);
   useEffect(() => {
     let timer: number;
     const schedule = () => {
@@ -1525,7 +1650,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       // original order, while the reordered tasks inherit their occupied slots.
       slots.forEach(({ index, token }) => taskOrdersRef.current.set(next.tasks[index].id, token));
     }
-    if (persistTasks && (JSON.stringify(next.tasks) !== JSON.stringify(previous.tasks) || JSON.stringify(next.reminders) !== JSON.stringify(previous.reminders) || JSON.stringify(next.todos) !== JSON.stringify(previous.todos))) {
+    if (persistTasks && !syncProjectionRef.current && (JSON.stringify(next.tasks) !== JSON.stringify(previous.tasks) || JSON.stringify(next.reminders) !== JSON.stringify(previous.reminders) || JSON.stringify(next.todos) !== JSON.stringify(previous.todos))) {
       registerLocalSnapshot(canonicalTaskSnapshot(next.tasks, next.reminders, next.todos));
       persist();
     }
@@ -1546,6 +1671,21 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     };
     applyWorkspaceStorage(true);
     return onPlannerStorageChange((change) => {
+      // Account data is a temporary projection. A guest workspace callback
+      // must not replace it while an authenticated projection is active.
+      if (syncProjectionRef.current) {
+        // Do not overwrite the account projection, but retain the live guest
+        // registry for a later logout rollback.
+        try {
+          const entries = normalizeWorkspaceEntries(readPlannerValue(WORKSPACE_STORAGE_KEY));
+          if (entries && guestProjectionRef.current) {
+            guestProjectionRef.current = { ...guestProjectionRef.current, workspaceEntries: entries };
+          }
+        } catch {
+          // Keep the last known guest registry when storage is unavailable.
+        }
+        return;
+      }
       // An ordinary task write must not reapply workspace state. A committed
       // generation activation replaces every planner value, while other
       // updates are relevant only when they name the workspace registry.
@@ -1567,6 +1707,18 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   // Accept an external snapshot through the same synchronous owner before the
   // persistence layer advances its confirmed raw baseline.
   applyExternalRef.current = (snapshot, clearSelection, live) => {
+    // Local hydration/listeners may finish after an account projection. Only
+    // the explicit projection path below is allowed to replace that state.
+    if (syncProjectionRef.current && !applyingSyncProjectionRef.current) {
+      // Keep the guest rollback baseline live while account data is projected.
+      // It is deliberately not applied until the projection is cleared.
+      guestProjectionRef.current = {
+        ...canonicalTaskSnapshot(snapshot.tasks, snapshot.reminders, snapshot.todos),
+        workspaceEntries: guestProjectionRef.current?.workspaceEntries ?? stateRef.current.workspaceEntries,
+      };
+      publishGuestReminderRetention(guestProjectionRef.current);
+      return;
+    }
     const now = new Date();
     const nowIso = now.toISOString();
     const timerPhaseBoundaries: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> = [];
@@ -1599,6 +1751,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       queryNowMs: now.getTime(),
       ...(live ? { liveTimerBoundaries: timerPhaseBoundaries } : {}),
     }, false);
+    setLocalSnapshotHydrated(true);
   };
 
   const dispatchWithIntent = useCallback((action: QueryStampedAction) => {
@@ -1787,6 +1940,15 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     dispatchQueryAction({ type: 'SET_WORKSPACE', payload: ws })
   ), [dispatchQueryAction]);
   const mutateWorkspaceEntries = useCallback(async (mutation: WorkspaceRegistryMutation): Promise<WorkspaceRegistryMutationResult> => {
+    if (syncProjectionRef.current) {
+      try {
+        const committed = applyWorkspaceRegistryMutation(stateRef.current.workspaceEntries, mutation);
+        dispatchWithIntent({ type: 'SET_WORKSPACE_ENTRIES', payload: committed.entries });
+        return { ok: true, ...committed };
+      } catch (error) {
+        return { ok: false, reason: error instanceof WorkspaceRegistryMutationError ? error.reason : 'storage' };
+      }
+    }
     const committedRef: { current: { entries: readonly WorkspaceEntry[]; createdId?: WorkspaceType } | null } = { current: null };
     let priorRawValue: string | null | undefined;
     const write = updatePlannerValues(
@@ -1815,9 +1977,35 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
     const committed = committedRef.current;
     if (!committed) return { ok: false, reason: 'storage' };
+    // A guest registry write can settle after account projection activates.
+    // The generation-bound writer preserves the guest value (or rejects an
+    // activation race); never dispatch its late continuation into account UI.
+    if (syncProjectionRef.current) return { ok: false, reason: 'storage' };
     dispatchWithIntent({ type: 'SET_WORKSPACE_ENTRIES', payload: committed.entries });
     return { ok: true, ...committed };
   }, [dispatchWithIntent]);
+  const commitGuestCleanup = useCallback(async (acknowledgements: readonly GuestTransferAck[], isCurrent: () => boolean): Promise<SyncSnapshot> => {
+    const stillCurrent = () => syncProjectionRef.current && isCurrent();
+    if (!stillCurrent()) throw new Error('Guest cleanup is no longer current.');
+    const residual = await commitPersistedGuestCleanup(acknowledgements, stillCurrent);
+    // The commit occurred under the shared lock. Do not turn a completed
+    // transfer into a stale guest restore if identity changed while awaiting it.
+    if (!stillCurrent()) throw new Error('Guest cleanup completed for a stale projection.');
+    guestProjectionRef.current = residual;
+    publishGuestReminderRetention(residual);
+    return residual;
+  }, [commitPersistedGuestCleanup, publishGuestReminderRetention]);
+  const isGuestReminderRetained = useCallback((id: string): boolean =>
+    syncProjectionRef.current && Boolean(guestProjectionRef.current?.reminders.some((reminder) => reminder.id === id && !('deleted' in reminder && reminder.deleted === true))),
+  []);
+  const getRetainedGuestCancellation = useCallback((id: string, accountId: string): ScheduledReminderRecord | null => {
+    if (!syncProjectionRef.current || guestProjectionAccountRef.current !== accountId) return null;
+    const reminder = guestProjectionRef.current?.reminders.find((candidate): candidate is ScheduledReminderRecord =>
+      candidate.id === id && candidate.kind === 'scheduled' && candidate.remote.state === 'pending'
+        && (candidate.remote.pendingOperation === 'cancel' || candidate.remote.pendingOperation === 'task-done' || candidate.remote.pendingOperation === 'task-delete'),
+    );
+    return reminder ?? null;
+  }, []);
   const setFilter = useCallback((f: Partial<FilterState>) => {
     return dispatchQueryAction({ type: 'SET_FILTER', payload: f });
   }, [dispatchQueryAction]);
@@ -1957,12 +2145,84 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     hasBaseTasks,
     hasSelection: state.selectedIds.size > 0,
     persistence,
+    isLocalSnapshotHydrated,
     isTaskPersistenceCurrent,
     retryPersistence,
     reloadPersistedTasks,
     recoverPersistedTasks,
     workspaceEntries: state.workspaceEntries,
     mutateWorkspaceEntries,
+    syncSnapshot: () => ({ ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos), workspaceEntries: stateRef.current.workspaceEntries }),
+    isGuestReminderRetained,
+    getRetainedGuestCancellation,
+    guestReminderRetentionVersion,
+    remoteProjectionAccountId,
+    applySyncSnapshot: (snapshot, accountId) => {
+      const retainsCurrentAccount = syncProjectionRef.current && remoteProjectionAccountRef.current === accountId;
+      if (!syncProjectionRef.current) {
+        guestProjectionRef.current = { ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos), workspaceEntries: stateRef.current.workspaceEntries };
+        guestProjectionAccountRef.current = accountId;
+        publishGuestReminderRetention(guestProjectionRef.current);
+      }
+      syncProjectionRef.current = true;
+      remoteProjectionAccountRef.current = accountId;
+      setRemoteProjectionAccountId(accountId);
+      const reminders = retainsCurrentAccount
+        ? preserveLocalReminderTransport(stateRef.current.reminders, stateRef.current.tasks, snapshot.reminders, snapshot.tasks)
+        : snapshot.reminders;
+      const tasks = projectTaskReminders(snapshot.tasks, reminders);
+      // The coordinator advances its durable revisions before publishing this
+      // callback. An acknowledgement can therefore reproduce the local
+      // optimistic projection exactly. Replacing it would unnecessarily clear
+      // a lifecycle undo handle (and selection) even though no peer state won.
+      // Compare canonical values so JSONB object-key order does not turn that
+      // acknowledgement into a false change; array order remains significant.
+      const isOwnedNoOpProjection = retainsCurrentAccount && stableSyncProjectionValue({
+        ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos),
+        workspaceEntries: stateRef.current.workspaceEntries,
+      }) === stableSyncProjectionValue({
+        ...canonicalTaskSnapshot(tasks, reminders, snapshot.todos),
+        workspaceEntries: snapshot.workspaceEntries,
+      });
+      if (isOwnedNoOpProjection) return;
+      // The same acknowledgement may arrive after an interval tick advanced a
+      // different local timer.  Retain it only when the full current state can
+      // be reproduced from the incoming state by that exact tick; otherwise a
+      // changed peer projection must continue through REPLACE_PERSISTED_TASKS.
+      if (retainsCurrentAccount && isTimerDerivedSyncAcknowledgement(
+        stateRef.current,
+        tasks,
+        reminders,
+        snapshot.todos,
+        snapshot.workspaceEntries,
+      )) return;
+      applyingSyncProjectionRef.current = true;
+      try {
+        applyExternal({ tasks, reminders, todos: snapshot.todos, migrated: false }, true, false);
+        applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: [...snapshot.workspaceEntries] }, false);
+      } finally {
+        applyingSyncProjectionRef.current = false;
+      }
+    },
+    commitGuestCleanup,
+    clearSyncProjection: () => {
+      if (!syncProjectionRef.current) return;
+      syncProjectionRef.current = false;
+      remoteProjectionAccountRef.current = null;
+      setRemoteProjectionAccountId(null);
+      const guest = guestProjectionRef.current;
+      guestProjectionRef.current = null;
+      guestProjectionAccountRef.current = null;
+      if (guest) {
+        applyingSyncProjectionRef.current = true;
+        try {
+          applyExternal({ tasks: projectTaskReminders(guest.tasks, guest.reminders), reminders: guest.reminders, todos: guest.todos, migrated: false }, true, false);
+          applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: [...guest.workspaceEntries] }, false);
+        } finally {
+          applyingSyncProjectionRef.current = false;
+        }
+      }
+    },
   };
 
   return <TaskContext.Provider value={value}>{children}</TaskContext.Provider>;

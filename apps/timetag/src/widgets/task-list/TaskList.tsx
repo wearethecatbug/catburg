@@ -444,6 +444,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
         <div className={orderStyles.editorCopy}>
           <strong>{t('plannerText.editingOrder')}</strong>
           <span>{t('plannerText.editingOrderHint')}</span>
+          <span>{t('plannerText.manualOrderScope')}</span>
         </div>
         <button
           type="button"

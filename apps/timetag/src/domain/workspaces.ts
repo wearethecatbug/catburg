@@ -1,4 +1,5 @@
 import type { WorkspaceType } from './task.types';
+import { MAX_ID_LENGTH } from './sync-contract/index.cjs';
 
 export type WorkspaceEntry = { id: WorkspaceType; label: string };
 export type BuiltInWorkspaceLabels = { work: string; home: string };
@@ -15,7 +16,7 @@ export function isBuiltInWorkspaceId(id: WorkspaceType): boolean {
 
 export function createWorkspaceId(label: string, fallbackId: () => string): WorkspaceType {
   const slug = label.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-_]/g, '');
-  return slug || `ws-${fallbackId()}`;
+  return slug && slug.length <= MAX_ID_LENGTH ? slug : `ws-${fallbackId()}`;
 }
 export function getWorkspaceLabel(id: WorkspaceType, entries: readonly WorkspaceEntry[] = DEFAULT_WORKSPACES): string {
   return entries.find((entry) => entry.id === id)?.label ?? DEFAULT_WORKSPACES.find((entry) => entry.id === id)?.label ?? id;

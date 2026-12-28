@@ -49,6 +49,8 @@ type RetiredReminder = SyncedReminder & {
   remoteExists: boolean;
   /** The cancellation fence has been durably recorded but still needs dispatch. */
   pendingRetirement?: boolean;
+  /** Keep an explicit lifecycle cancellation distinct from a manual disable across reload. */
+  retirementOperation?: 'cancel' | 'task-done' | 'task-delete';
 };
 
 type StoredLedger = {
@@ -60,6 +62,20 @@ type InFlightReminder = {
   installationId: string;
   accountId: string;
   idempotencyKey: string;
+};
+
+type SentPreprojectionUpdate = {
+  idempotencyKey: string;
+  /**
+   * A lifecycle cancellation whose N + 2 fence depends on this sent N + 1
+   * update while account projection is unavailable.
+   */
+  dependentCancellationKey?: string;
+  taskId?: string;
+  scheduleId: string;
+  version: number;
+  intentSequence: number;
+  schedule: ReminderSchedule;
 };
 
 export type RemoteReminderSyncState = {
@@ -241,10 +257,21 @@ function isSyncedReminder(value: unknown): value is SyncedReminder {
 }
 
 function isRetiredReminder(value: unknown): value is RetiredReminder {
-  return isSyncedReminder(value)
-    && (value as Record<string, unknown>).retired === true
-    && typeof (value as Record<string, unknown>).remoteExists === 'boolean'
-    && ((value as Record<string, unknown>).pendingRetirement === undefined || typeof (value as Record<string, unknown>).pendingRetirement === 'boolean');
+  if (!isSyncedReminder(value)
+    || (value as Record<string, unknown>).retired !== true
+    || typeof (value as Record<string, unknown>).remoteExists !== 'boolean'
+    || ((value as Record<string, unknown>).pendingRetirement !== undefined && typeof (value as Record<string, unknown>).pendingRetirement !== 'boolean')) return false;
+  const record = value as Record<string, unknown>;
+  const operation = record.retirementOperation;
+  return operation === undefined || operation === 'cancel' || (
+    (operation === 'task-done' || operation === 'task-delete')
+      && typeof record.taskId === 'string'
+      && typeof record.scheduleId === 'string'
+      && Number.isSafeInteger(record.version)
+      && (record.version as number) >= 0
+      && Number.isSafeInteger(record.intentSequence)
+      && (record.intentSequence as number) > 0
+  );
 }
 
 function readSyncedReminders(installationId: string, accountId: string): StoredLedger {
@@ -298,6 +325,106 @@ function hasReconciliationIdentity(reminder: SyncedReminder): reminder is Synced
   return reminder.confirmed && reminder.scheduleId !== undefined && reminder.version !== undefined;
 }
 
+function isExplicitRetainedCancellation(known: SyncedReminder, retained: ScheduledReminderRecord | null): boolean {
+  if (!retained || !known.active || !hasReconciliationIdentity(known)) return false;
+  const operation = retained.remote.pendingOperation;
+  if (operation !== 'cancel' && operation !== 'task-done' && operation !== 'task-delete') return false;
+  if (retained.remote.state !== 'pending' || !retained.remote.idempotencyKey) return false;
+  if (retained.taskId !== known.taskId || retained.remote.scheduleId !== known.scheduleId || retained.remote.version !== known.version) return false;
+  if (retained.remote.intentSequence !== (known.intentSequence ?? 0) + 1) return false;
+  return sameSchedule(known.schedule, retained.schedule);
+}
+
+function isExactLifecycleCancellation(known: SyncedReminder | undefined, command: RemoteCommand, reminder: ScheduledReminderRecord): boolean {
+  return (command.operation === 'task-done' || command.operation === 'task-delete')
+    && known?.active === true
+    && hasReconciliationIdentity(known)
+    && known.taskId !== undefined
+    && reminder.remote.state === 'pending'
+    && reminder.remote.pendingOperation === command.operation
+    && reminder.taskId === known.taskId
+    && reminder.remote.scheduleId === known.scheduleId
+    && reminder.remote.version === known.version
+    && reminder.remote.intentSequence === (known.intentSequence ?? 0) + 1
+    && sameSchedule(known.schedule, reminder.schedule);
+}
+
+function isProvenUpdateThenLifecycleCancellation(known: SyncedReminder | undefined, sentUpdate: SentPreprojectionUpdate | undefined, command: RemoteCommand, reminder: ScheduledReminderRecord): boolean {
+  return (command.operation === 'task-done' || command.operation === 'task-delete')
+    && known?.active === true
+    && hasReconciliationIdentity(known)
+    && known.taskId !== undefined
+    && sentUpdate?.taskId === known.taskId
+    && sentUpdate.scheduleId === known.scheduleId
+    && sentUpdate.version === known.version
+    && sentUpdate.intentSequence === (known.intentSequence ?? 0) + 1
+    && reminder.remote.state === 'pending'
+    && reminder.remote.pendingOperation === command.operation
+    && reminder.taskId === known.taskId
+    && reminder.remote.scheduleId === known.scheduleId
+    && reminder.remote.version === known.version
+    && reminder.remote.intentSequence === sentUpdate.intentSequence + 1
+    && sameSchedule(sentUpdate.schedule, reminder.schedule);
+}
+
+function isExactLifecycleCancellationConflict(reminder: ScheduledReminderRecord, current: ScheduledReminderRecord): boolean {
+  const currentSequence = current.remote.intentSequence;
+  return current.id === reminder.id
+    && reminder.remote.state === 'pending'
+    && (reminder.remote.pendingOperation === 'task-done' || reminder.remote.pendingOperation === 'task-delete')
+    && reminder.taskId !== undefined
+    && reminder.remote.scheduleId !== undefined
+    && current.remote.state === 'active'
+    && current.taskId === reminder.taskId
+    && current.remote.scheduleId === reminder.remote.scheduleId
+    && current.remote.version !== undefined
+    && reminder.remote.version !== undefined
+    && current.remote.version > reminder.remote.version
+    && sameSchedule(reminder.schedule, current.schedule)
+    && reminder.remote.intentSequence !== undefined
+    && (currentSequence === undefined || currentSequence <= reminder.remote.intentSequence);
+}
+
+function isExplicitAcknowledgedUpdate(known: SyncedReminder | undefined, command: RemoteCommand, reminder: ScheduledReminderRecord): boolean {
+  return command.operation === 'update'
+    && known?.active === true
+    && hasReconciliationIdentity(known)
+    && known.taskId === reminder.taskId
+    && reminder.remote.state === 'pending'
+    && reminder.remote.pendingOperation === 'update'
+    && reminder.remote.scheduleId === known.scheduleId
+    && reminder.remote.version === known.version
+    && reminder.remote.intentSequence !== undefined
+    && reminder.remote.intentSequence === (known.intentSequence ?? 0) + 1;
+}
+
+function isExactLifecycleRestoration(known: SyncedReminder | undefined, command: RemoteCommand, reminder: ScheduledReminderRecord): boolean {
+  return (command.operation === 'task-reopen' || command.operation === 'task-undo-delete')
+    && known?.confirmed === true
+    && known.active === false
+    // A completed retirement intentionally stores only its server fence, not
+    // its former task or schedule body. Rejoin that compact receipt to the
+    // current local restore intent; both schedule ID and version must match.
+    && reminder.taskId !== undefined
+    && command.taskId === reminder.taskId
+    && known.scheduleId !== undefined
+    && known.version !== undefined
+    && (known.taskId === undefined || known.taskId === reminder.taskId)
+    && (known.schedule === undefined || sameSchedule(known.schedule, reminder.schedule))
+    && (!isRetiredReminder(known) || known.pendingRetirement !== true)
+    && command.scheduleId === known.scheduleId
+    && command.expectedVersion === known.version
+    && reminder.remote.scheduleId === known.scheduleId
+    && reminder.remote.version === known.version
+    && reminder.remote.intentSequence === (known.intentSequence ?? 0) + 1
+    && reminder.remote.state === 'pending';
+}
+
+function retainedCancellationOperation(retained: ScheduledReminderRecord | null): RetiredReminder['retirementOperation'] {
+  const operation = retained?.remote.pendingOperation;
+  return operation === 'cancel' || operation === 'task-done' || operation === 'task-delete' ? operation : undefined;
+}
+
 function focusQuietUntil(reminders: ReturnType<typeof useTasks>['state']['tasks'], focusMode: boolean): string | null {
   if (!focusMode) return null;
   const task = reminders.find((candidate) => candidate.status === 'active' && candidate.timerMode === 'pomodoro' && candidate.timerStatus === 'running' && candidate.pomodoro?.isBreak === false);
@@ -311,7 +438,8 @@ function focusQuietUntil(reminders: ReturnType<typeof useTasks>['state']['tasks'
  * failure: pending local reminders remain eligible for local delivery.
  */
 export function useRemoteReminderSync(installationId: string | null, accountId: string | null, focusMode: boolean): RemoteReminderSyncState {
-  const { state, reminders, pendingReminderOperations, applyReminderResult, saveReminder, persistence } = useTasks();
+  const { state, reminders, pendingReminderOperations, applyReminderResult, saveReminder, persistence, isGuestReminderRetained, getRetainedGuestCancellation, guestReminderRetentionVersion, remoteProjectionAccountId } = useTasks();
+  const hasCurrentRemoteProjection = accountId !== null && remoteProjectionAccountId === accountId;
   const [confirmedIds, setConfirmedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [inFlightReminders, setInFlightReminders] = useState<ReadonlyMap<string, InFlightReminder>>(() => new Map());
   const mountedRef = useRef(true);
@@ -322,6 +450,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
   const preparedKeyByReminderIdRef = useRef(new Map<string, string>());
   const knownSyncedRemindersRef = useRef(new Map<string, SyncedReminder>());
   const retiredSyncedRemindersRef = useRef(new Map<string, RetiredReminder>());
+  const sentPreprojectionUpdatesRef = useRef(new Map<string, SentPreprojectionUpdate>());
   const retiringReminderIdsRef = useRef(new Set<string>());
   const retirementAttemptsRef = useRef(new Map<string, number>());
   const ledgerWriteAttemptsRef = useRef(new Map<string, number>());
@@ -365,6 +494,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
     retiringReminderIdsRef.current.clear();
     retirementAttemptsRef.current.clear();
     ledgerWriteAttemptsRef.current.clear();
+    sentPreprojectionUpdatesRef.current.clear();
     const ledger = installationId && accountId ? readSyncedReminders(installationId, accountId) : { reminders: new Map<string, SyncedReminder>(), retired: new Map<string, RetiredReminder>() };
     knownSyncedRemindersRef.current = ledger.reminders;
     retiredSyncedRemindersRef.current = ledger.retired;
@@ -380,7 +510,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
   // the restored schedule is still current. This neither subscribes nor asks
   // for permission: it only reconciles an existing opted-in installation.
   useEffect(() => {
-    if (!installationId || !accountId || persistence.kind !== 'ready') return;
+    if (!installationId || !accountId || !hasCurrentRemoteProjection || persistence.kind !== 'ready') return;
     for (const reminder of reminders) {
       // Only portable data has this stripped identity. Do not reinterpret a
       // normal acknowledged cancellation as a fresh cancellation on each
@@ -394,6 +524,12 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       const task = reminder.taskId === undefined ? undefined : state.tasks.find((candidate) => candidate.id === reminder.taskId);
       const manuallyOff = !reminder.enabled || reminder.deleted === true;
       const taskIneligible = reminder.taskId !== undefined && task?.status !== 'active';
+      // A portable reload drops the command result from the reminder itself,
+      // but this installation's ledger still records its acknowledged inactive
+      // schedule. Do not turn that acknowledgement into a new cancellation on
+      // every reload. A later explicit re-enable remains below as an active
+      // record with `known.active === false` and is therefore reconciled.
+      if (known.confirmed && !known.active && (manuallyOff || taskIneligible)) continue;
       if (retired && (manuallyOff || taskIneligible)) continue;
       const sameOwner = known.taskId === reminder.taskId;
       const operation: RemoteOperation | null = manuallyOff
@@ -434,13 +570,13 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       };
       if (saveReminder(pending, reminder)) preparedKeyByReminderIdRef.current.set(reminder.id, pending.remote.idempotencyKey!);
     }
-  }, [accountId, installationId, persistence.kind, reminders, saveReminder, state.tasks]);
+  }, [accountId, hasCurrentRemoteProjection, installationId, persistence.kind, reminders, saveReminder, state.tasks]);
 
   // A backend schedule belongs to exactly one installation. Unsynced active
   // records (or edits restored on a new installation) start with Create even
   // when their snapshot still contains another device's scheduleId/version.
   useEffect(() => {
-    if (!installationId || !accountId) return;
+    if (!installationId || !accountId || !hasCurrentRemoteProjection) return;
     for (const reminder of reminders) {
       if (reminder.kind !== 'scheduled' || !reminder.enabled || CANCELLING_OPERATIONS.has(reminder.remote.pendingOperation ?? '')) continue;
       const task = reminder.taskId === undefined ? undefined : state.tasks.find((candidate) => candidate.id === reminder.taskId);
@@ -497,7 +633,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       };
       if (saveReminder(pending, reminder)) preparedKeyByReminderIdRef.current.set(reminder.id, pending.remote.idempotencyKey!);
     }
-  }, [accountId, installationId, reminders, saveReminder, state.tasks]);
+  }, [accountId, hasCurrentRemoteProjection, installationId, reminders, saveReminder, state.tasks]);
 
   useEffect(() => {
     if (!installationId || !accountId) return;
@@ -511,7 +647,44 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       const command = key && IDEMPOTENCY_KEY.test(key) ? commandFor(installationId, reminder) : null;
       const requestKey = key ? scopedIdempotencyKey(installationId, key) : '';
       if (!key || !command || inFlightRef.current.has(requestKey) || retryBlockedRef.current.has(requestKey)) continue;
-      const knownBeforeDispatch = knownSyncedRemindersRef.current.get(reminder.id);
+      // A completed retirement remains the authoritative suspended identity
+      // until a later exact restore. Consult it as well as an active ledger;
+      // otherwise Undo/Reopen cannot cross a temporary projection outage.
+      const knownBeforeDispatch = knownSyncedRemindersRef.current.get(reminder.id)
+        ?? retiredSyncedRemindersRef.current.get(reminder.id);
+      const sentPreprojectionUpdate = sentPreprojectionUpdatesRef.current.get(reminder.id);
+      // A full account projection normally establishes the baseline before any
+      // remote command leaves this device. Exceptions below are limited to an
+      // already acknowledged identity on this installation: its explicit
+      // cancellation, lifecycle transition, restoration, or one versioned
+      // schedule update. Creates and unrelated records remain projected-only.
+      const knownExplicitManualCancellation = command.operation === 'cancel'
+        && knownBeforeDispatch?.active === true
+        && hasReconciliationIdentity(knownBeforeDispatch)
+        && command.scheduleId === knownBeforeDispatch.scheduleId
+        && command.expectedVersion === knownBeforeDispatch.version;
+      // A completed/deleted task may retire only the exact active schedule
+      // already acknowledged for this UID. The sole edited-schedule exception
+      // is the immediately following command after a proven sent update.
+      const knownExplicitLifecycleCancellation = isExactLifecycleCancellation(knownBeforeDispatch, command, reminder)
+        || isProvenUpdateThenLifecycleCancellation(knownBeforeDispatch, sentPreprojectionUpdate, command, reminder);
+      // Editing an already acknowledged schedule is safe before account
+      // projection only when its identity, owner, version fence and sent
+      // sequence all derive from this installation's confirmed ledger.
+      const knownExplicitUpdate = isExplicitAcknowledgedUpdate(knownBeforeDispatch, command, reminder);
+      const restorationTaskIsActive = command.taskId !== undefined
+        && state.tasks.some((task) => task.id === command.taskId && task.status === 'active');
+      const restorationStillEligible = reminder.enabled
+        && reminder.deleted !== true
+        && (reminder.schedule.cadence !== 'once' || (
+          reminder.remote.state !== 'already-delivered'
+          && Number.isFinite(Date.parse(reminder.schedule.nextOccurrenceAt))
+          && Date.parse(reminder.schedule.nextOccurrenceAt) > Date.now()
+        ));
+      const knownExplicitLifecycleRestoration = restorationTaskIsActive
+        && restorationStillEligible
+        && isExactLifecycleRestoration(knownBeforeDispatch, command, reminder);
+      if (!hasCurrentRemoteProjection && !knownExplicitManualCancellation && !knownExplicitLifecycleCancellation && !knownExplicitLifecycleRestoration && !knownExplicitUpdate) continue;
       if (command.operation === 'create' && knownBeforeDispatch?.confirmed !== true) {
         // Keep a non-confirmed identity before the request leaves this page.
         // If the user clears local data or the page closes before the response,
@@ -519,6 +692,29 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         // local delivery as though remote acknowledgement had happened.
         knownSyncedRemindersRef.current.set(reminder.id, syncedReminder(reminder, false));
         writeSyncedReminders(installationId, accountId, knownSyncedRemindersRef.current, retiredSyncedRemindersRef.current);
+      }
+      if (knownExplicitUpdate && !hasCurrentRemoteProjection) {
+        // This is sent provenance, not an acknowledgement. Keep the last
+        // confirmed ledger untouched so the identical pending update can retry.
+        sentPreprojectionUpdatesRef.current.set(reminder.id, {
+          idempotencyKey: key,
+          ...(reminder.taskId === undefined ? {} : { taskId: reminder.taskId }),
+          scheduleId: reminder.remote.scheduleId!,
+          version: reminder.remote.version!,
+          intentSequence: reminder.remote.intentSequence!,
+          schedule: reminder.schedule,
+        });
+      }
+      if (!hasCurrentRemoteProjection
+        && sentPreprojectionUpdate !== undefined
+        && isProvenUpdateThenLifecycleCancellation(knownBeforeDispatch, sentPreprojectionUpdate, command, reminder)) {
+        // The cancellation's N + 2 fence is valid only because this exact
+        // update supplied N + 1 provenance. Retain that proof through its
+        // retry lifecycle; an update completion may be stale by this point.
+        sentPreprojectionUpdatesRef.current.set(reminder.id, {
+          ...sentPreprojectionUpdate,
+          dependentCancellationKey: key,
+        });
       }
       inFlightRef.current.add(requestKey);
       // Pending UI belongs to this connection and exact operation, not merely this reminder.
@@ -557,9 +753,40 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
             return;
           }
         }
-        const result = rejectedNotFound && CANCELLING_OPERATIONS.has(reminder.remote.pendingOperation ?? '')
+        let result = rejectedNotFound && CANCELLING_OPERATIONS.has(reminder.remote.pendingOperation ?? '')
           ? cancellationWithoutRemote(reminder) : resultFrom(response, body, reminder);
+        if (response.status === 409 && (command.operation === 'task-done' || command.operation === 'task-delete')) {
+          const current = body && typeof body === 'object' ? (body as { current?: unknown }).current : undefined;
+          if (!isServerScheduledReminder(current)
+            || (!hasCurrentRemoteProjection && !knownExplicitLifecycleCancellation)
+            || !isExactLifecycleCancellationConflict(reminder, current)) {
+            // A changed target must not turn this local lifecycle choice into
+            // a rebased command against another schedule or task.
+            result = { kind: 'rejected', code: 'remote-rejected' };
+          } else {
+            const confirmed = syncedReminder(current);
+            const sentSequenceFloor = Math.max(
+              confirmed.intentSequence ?? 0,
+              knownBeforeDispatch?.intentSequence ?? 0,
+              command.intentSequence ?? 0,
+            );
+            knownSyncedRemindersRef.current.set(reminder.id, {
+              ...confirmed,
+              // Keep the server's validated schedule/version and never lower
+              // this installation's sent-sequence floor. The existing reducer
+              // then rebases the exact local cancellation from this baseline.
+              intentSequence: sentSequenceFloor,
+            });
+            writeSyncedReminders(installationId, accountId, knownSyncedRemindersRef.current, retiredSyncedRemindersRef.current);
+          }
+        }
         applyReminderResult(reminder.id, key, result);
+        if (result.kind !== 'retryable'
+          && sentPreprojectionUpdatesRef.current.get(reminder.id)?.dependentCancellationKey === key) {
+          // Acknowledgement, rejection, or a 409 rebase has settled the exact
+          // dependent cancellation. A retry must keep the proof instead.
+          sentPreprojectionUpdatesRef.current.delete(reminder.id);
+        }
         if (result.kind === 'success') {
           if (preparedKeyByReminderIdRef.current.get(reminder.id) === key) preparedKeyByReminderIdRef.current.delete(reminder.id);
           retryAttemptsRef.current.delete(key);
@@ -609,6 +836,18 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         }, RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]);
         retryTimersRef.current.add(timer);
       }).finally(() => {
+        // The update may finish after an N + 2 lifecycle cancellation has
+        // started. Its completion is then stale, so only release proof that
+        // has no exact dependent cancellation.
+        const sentUpdate = sentPreprojectionUpdatesRef.current.get(reminder.id);
+        if (sentUpdate?.idempotencyKey === key
+          && sentUpdate.dependentCancellationKey === undefined
+          // A retryable update remains the exact N + 1 proof while its
+          // backoff is pending. A lifecycle cancellation may be created
+          // before that timer releases the identical update for retry.
+          && !retryBlockedRef.current.has(requestKey)) {
+          sentPreprojectionUpdatesRef.current.delete(reminder.id);
+        }
         commandControllersRef.current.delete(controller);
         inFlightRef.current.delete(requestKey);
         if (currentConnection(installationId, accountId)) {
@@ -622,7 +861,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         }
       });
     }
-  }, [accountId, applyReminderResult, currentConnection, installationId, pendingReminderOperations, retryRevision, saveReminder]);
+  }, [accountId, applyReminderResult, currentConnection, hasCurrentRemoteProjection, installationId, pendingReminderOperations, retryRevision, saveReminder, state.tasks]);
 
   useEffect(() => {
     const retryWhenOnline = () => {
@@ -639,11 +878,12 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
   // acknowledged after the planner snapshot is cleared. Wait until the
   // planner has hydrated a stable snapshot.
   useEffect(() => {
-    if (!installationId || !accountId || persistence.kind !== 'ready') return;
+    if (!installationId || !accountId || !hasCurrentRemoteProjection || persistence.kind !== 'ready') return;
     const currentIds = new Set(reminders.filter((reminder): reminder is ScheduledReminderRecord => reminder.kind === 'scheduled').map((reminder) => reminder.id));
-    const persistRetirementLedger = (retryKey: string): boolean => {
+    const persistRetirementLedger = (retryKey: string, onPersisted?: () => void): boolean => {
       if (writeSyncedReminders(installationId, accountId, knownSyncedRemindersRef.current, retiredSyncedRemindersRef.current)) {
         ledgerWriteAttemptsRef.current.delete(retryKey);
+        onPersisted?.();
         return true;
       }
       const attempt = ledgerWriteAttemptsRef.current.get(retryKey) ?? 0;
@@ -651,7 +891,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       ledgerWriteAttemptsRef.current.set(retryKey, attempt + 1);
       const timer = setTimeout(() => {
         retryTimersRef.current.delete(timer);
-        if (currentConnection(installationId, accountId)) persistRetirementLedger(retryKey);
+        if (currentConnection(installationId, accountId)) persistRetirementLedger(retryKey, onPersisted);
       }, RETRY_DELAYS_MS[attempt]);
       retryTimersRef.current.add(timer);
       return false;
@@ -663,6 +903,16 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
     for (const [reminderId, candidate] of candidates) {
       if (currentIds.has(reminderId) || retiringReminderIdsRef.current.has(reminderId)) continue;
       const resumingRetirement = isRetiredReminder(candidate) && candidate.pendingRetirement === true;
+      const retainedCancellation = !isRetiredReminder(candidate)
+        ? getRetainedGuestCancellation(reminderId, accountId)
+        : null;
+      const explicitRetainedCancellation = !isRetiredReminder(candidate)
+        && isExplicitRetainedCancellation(candidate, retainedCancellation);
+      // An empty account projection may temporarily hide a guest reminder
+      // without a user cancellation, deletion, or task lifecycle transition.
+      // Its existing device schedule must remain intact until an explicit
+      // move/retirement intent makes this absence authoritative.
+      if (isGuestReminderRetained(reminderId) && !resumingRetirement && !explicitRetainedCancellation) continue;
       let known: SyncedReminder | RetiredReminder = candidate;
       if (!resumingRetirement) {
         const sequence = (candidate.intentSequence ?? 0) + 1;
@@ -676,6 +926,9 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
           ...(candidate.scheduleId === undefined ? {} : { scheduleId: candidate.scheduleId }),
           ...(candidate.version === undefined ? {} : { version: candidate.version }),
           ...(candidate.occurrenceId === undefined ? {} : { occurrenceId: candidate.occurrenceId }),
+          ...(candidate.taskId === undefined ? {} : { taskId: candidate.taskId }),
+          ...(candidate.schedule === undefined ? {} : { schedule: { ...candidate.schedule } }),
+          ...(explicitRetainedCancellation ? { retirementOperation: retainedCancellationOperation(retainedCancellation) } : {}),
           intentSequence: sequence,
         };
         const nextKnown = new Map(knownSyncedRemindersRef.current);
@@ -724,10 +977,12 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         retryTimersRef.current.add(timer);
       };
       commandControllersRef.current.add(controller);
+      const operation = isRetiredReminder(known) ? known.retirementOperation ?? 'cancel' : 'cancel';
       const command: RemoteCommand = {
         installationId,
-        operation: 'cancel',
+        operation,
         reminderId,
+        ...(known.taskId === undefined ? {} : { taskId: known.taskId }),
         ...(sequence === undefined ? {} : { intentSequence: sequence }),
         ...(known.scheduleId === undefined ? {} : { scheduleId: known.scheduleId }),
         ...(known.version === undefined ? {} : { expectedVersion: known.version }),
@@ -774,9 +1029,50 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         }
         const current = body && typeof body === 'object' ? (body as { current?: unknown }).current : undefined;
         if (response.status === 409 && isServerScheduledReminder(current) && current.id === reminderId) {
+          const currentSequence = current.remote.intentSequence;
+          const lifecycleFloor: RetiredReminder | null = isRetiredReminder(known)
+            && (known.retirementOperation === 'task-done' || known.retirementOperation === 'task-delete')
+            ? known
+            : null;
+          const manualFloor: RetiredReminder | null = isRetiredReminder(known)
+            && known.retirementOperation === 'cancel'
+            ? known
+            : null;
+          const exactFloor: RetiredReminder | null = lifecycleFloor ?? manualFloor;
+          const canRefreshRetirement = exactFloor !== null
+            && exactFloor.active === false
+            && exactFloor.scheduleId !== undefined
+            && exactFloor.schedule !== undefined
+            && current.remote.state === 'active'
+            && current.taskId === exactFloor.taskId
+            && current.remote.scheduleId === exactFloor.scheduleId
+            && sameSchedule(exactFloor.schedule, current.schedule)
+            && sequence !== undefined
+            && (currentSequence === undefined || currentSequence < sequence);
+          if (exactFloor !== null && !canRefreshRetirement) {
+            // A 409 may expose a reassignment, a new schedule, or a newer
+            // intent. Keep the old floor as a non-dispatching receipt rather
+            // than degrading it into a manual cancellation against that record.
+            retiredSyncedRemindersRef.current.set(reminderId, {
+              ...exactFloor,
+              pendingRetirement: false,
+              remoteExists: true,
+            });
+            knownSyncedRemindersRef.current.delete(reminderId);
+            retirementAttemptsRef.current.delete(knownKey);
+            persistRetirementLedger(`retire-conflict-rejected:${knownKey}`);
+            return;
+          }
           const refreshed = syncedReminder(current);
           retiredSyncedRemindersRef.current.set(reminderId, {
-            ...refreshed,
+            ...(exactFloor !== null ? {
+              ...exactFloor,
+              version: refreshed.version,
+              occurrenceId: refreshed.occurrenceId,
+              // Preserve the operation and original task/schedule identity;
+              // only the server's concurrency token may advance on retry.
+              ...(lifecycleFloor !== null ? { retirementOperation: lifecycleFloor.retirementOperation } : {}),
+            } : refreshed),
             active: false,
             retired: true,
             remoteExists: true,
@@ -784,7 +1080,10 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
             ...(sequence === undefined ? {} : { intentSequence: sequence }),
           });
           knownSyncedRemindersRef.current.delete(reminderId);
-          persistRetirementLedger(`retire-conflict:${knownKey}`);
+          // A retry must observe its refreshed floor after a reload. Do not
+          // issue it until that exact operation and identity are durable.
+          persistRetirementLedger(`retire-conflict:${knownKey}`, retryRetirement);
+          return;
         }
         const retryable = response.status === 409 || response.status === 408 || response.status === 429 || response.status >= 500;
         if (!retryable) return;
@@ -797,7 +1096,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         if (currentConnection(installationId, accountId)) retiringReminderIdsRef.current.delete(reminderId);
       });
     }
-  }, [accountId, currentConnection, installationId, persistence.kind, reminders, retryRevision]);
+  }, [accountId, currentConnection, getRetainedGuestCancellation, guestReminderRetentionVersion, hasCurrentRemoteProjection, installationId, isGuestReminderRetained, persistence.kind, reminders, retryRevision]);
 
   const quietUntil = useMemo(() => focusQuietUntil(state.tasks, focusMode), [focusMode, state.tasks]);
   useEffect(() => {
