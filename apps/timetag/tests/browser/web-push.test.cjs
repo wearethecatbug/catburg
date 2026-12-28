@@ -1248,6 +1248,18 @@ async function assertPreProjectionTaskCompletion({ replayedUpdateUnavailable = f
     }, [account.id, reminderId]);
     assert.ok(await persistedUpdate.jsonValue(), 'the locally persisted update survives the reload without a sync projection');
 
+    const assertPersistedCancellation = async (version) => {
+      await page.waitForFunction(([id, expectedVersion]) => {
+        const generation = localStorage.getItem('timetag-planner-active-generation');
+        const taskKey = generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks';
+        const planner = JSON.parse(localStorage.getItem(taskKey) ?? '{}');
+        const reminder = planner?.reminders?.find((candidate) => candidate.id === id);
+        const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+        return reminder?.remote?.state === 'cancelled'
+          && ledger?.reminders?.some((candidate) => candidate.id === id && candidate.active === false && candidate.version === expectedVersion);
+      }, [reminderId, version]);
+    };
+
     await page.getByRole('button', { name: 'Tasks', exact: true }).click();
     await row.waitFor();
     if (replayedUpdateFailure) {
@@ -1265,6 +1277,7 @@ async function assertPreProjectionTaskCompletion({ replayedUpdateUnavailable = f
         intentSequence: (knownReminder.intentSequence ?? 0) + 2,
       }, 'the acknowledged completion retains the confirmed schedule identity without an update payload');
       assert.match(completions[0].idempotencyKey ?? '', /\S/, 'the acknowledged completion carries a nonempty Idempotency-Key header');
+      await assertPersistedCancellation(2);
       assertMutationsBoundTo(account.id, captures, 'pre-projection unavailable update then acknowledged task completion');
       releaseUpdate();
       return;
@@ -1307,15 +1320,7 @@ async function assertPreProjectionTaskCompletion({ replayedUpdateUnavailable = f
     });
     await rebased;
 
-    await page.waitForFunction((id) => {
-      const generation = localStorage.getItem('timetag-planner-active-generation');
-      const taskKey = generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks';
-      const planner = JSON.parse(localStorage.getItem(taskKey) ?? '{}');
-      const reminder = planner?.reminders?.find((candidate) => candidate.id === id);
-      const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
-      return reminder?.remote?.state === 'cancelled'
-        && ledger?.reminders?.some((candidate) => candidate.id === id && candidate.active === false && candidate.version === 3);
-    }, reminderId);
+    await assertPersistedCancellation(3);
 
     const cancellations = captures.filter((entry) => entry.body?.operation === 'task-done' && entry.body?.reminderId === reminderId);
     assert.equal(cancellations.length, 3, 'the unavailable cancellation retries once before the stale server update can rebase it');
