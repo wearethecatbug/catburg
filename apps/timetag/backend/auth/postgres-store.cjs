@@ -23,7 +23,9 @@ async function migrateAuth(pool) {
     firebase_auth_time timestamptz NOT NULL, expires_at timestamptz NOT NULL,
     revoked_at timestamptz, created_at timestamptz NOT NULL, last_checked_at timestamptz
   );
-  CREATE INDEX IF NOT EXISTS timetag_auth_sessions_active_lookup ON timetag_auth_sessions(token_hash, expires_at) WHERE revoked_at IS NULL;`);
+  CREATE INDEX IF NOT EXISTS timetag_auth_sessions_active_lookup ON timetag_auth_sessions(token_hash, expires_at) WHERE revoked_at IS NULL;
+  CREATE INDEX IF NOT EXISTS timetag_auth_sessions_expired_cleanup ON timetag_auth_sessions(expires_at) WHERE revoked_at IS NULL;
+  CREATE INDEX IF NOT EXISTS timetag_auth_sessions_revoked_cleanup ON timetag_auth_sessions(revoked_at) WHERE revoked_at IS NOT NULL;`);
 }
 
 module.exports = { migrateAuth };

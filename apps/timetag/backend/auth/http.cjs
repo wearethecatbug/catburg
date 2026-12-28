@@ -1,6 +1,7 @@
 const { AuthUnavailableError, createAuthServiceFromEnvironment } = require('./service.cjs');
 const { createFirebaseDevAuthServiceFromEnvironment } = require('./firebase-dev-service.cjs');
 const { createFirebaseProductionAuthServiceFromEnvironment } = require('./firebase-production-service.cjs');
+const crypto = require('node:crypto');
 
 const MAX_JSON_BYTES = 8 * 1024;
 let cachedService;
@@ -18,6 +19,17 @@ function readCookie(request, name) {
   const match = new RegExp(`(?:^|;\\s*)${escaped}=([^;]*)`).exec(request.headers.get('cookie') ?? '');
   if (!match) return null;
   try { return decodeURIComponent(match[1]); } catch { return null; }
+}
+
+function sessionGeneration(value) {
+  return crypto.createHash('sha256')
+    .update('timetag-current-session-generation\0')
+    .update(value)
+    .digest('hex');
+}
+
+function isOpaqueSession(value) {
+  return typeof value === 'string' && value.length >= 32 && value.length <= 128;
 }
 
 function defaultService() {
@@ -229,15 +241,24 @@ async function handleAccountRequest(request, { service: injectedService } = {}) 
       return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
     }
     if (request.method === 'GET' && action === '/current') {
-      const result = await service.current(readCookie(request, sessionName));
+      const negotiated = request.headers.get('x-timetag-session-contract') === '1';
+      const session = readCookie(request, sessionName);
+      const result = await service.current(session);
       const { clearSession, ...response } = result;
       // Existing local/firebase-dev clients retain their byte-for-byte current response until they explicitly negotiate the additive contract.
-      if (request.headers.get('x-timetag-session-contract') === '1' && !response.capabilities?.sessionProof) {
+      if (negotiated && !response.capabilities?.sessionProof) {
         response.capabilities = { ...(response.capabilities ?? { passwordReset: firebaseManaged }), sessionProof: firebaseManaged ? 'firebase-dev-v1' : 'local-v1', sync: response.account?.emailVerified === true };
       }
       // Firebase's fixed cookie name means an old response cannot safely
       // delete it: the browser might already hold a newer opaque session.
-      return json(200, response);
+      // This marker is intentionally derived from the opaque cookie with a
+      // distinct domain label. It lets a negotiated client discard a delayed
+      // response for a replaced same-account session without exposing either
+      // the cookie or its server lookup digest.
+      const headers = negotiated && response.account && isOpaqueSession(session)
+        ? { 'x-timetag-session-generation': sessionGeneration(session) }
+        : {};
+      return json(200, response, headers);
     }
     return json(405, { error: 'method-not-allowed' }, { allow: 'GET, POST' });
   } catch (error) {

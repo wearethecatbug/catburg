@@ -38,6 +38,7 @@ export type CurrentAccountRefresh = 'ready' | 'signed-out' | 'unavailable' | 'su
 
 const ACCOUNT_CURRENT_URL = '/api/account/current';
 const SESSION_CONTRACT_HEADER = { 'X-TimeTag-Session-Contract': '1' };
+const SESSION_GENERATION = /^[a-f0-9]{64}$/;
 
 export type ProfileAccountState =
   | { kind: 'loading' | 'unavailable' | 'signed-out' }
@@ -76,6 +77,11 @@ function readCapabilities(value: unknown): AccountCapabilities {
     sync: capabilities.sync === true,
     sessionProof: proof === 'local-v1' || proof === 'firebase-dev-v1' || proof === 'firebase-production-v1' ? proof : null,
   };
+}
+
+function readSessionGeneration(response: Response): string | null {
+  const value = response.headers.get('x-timetag-session-generation');
+  return value !== null && SESSION_GENERATION.test(value) ? value : null;
 }
 
 function hasVerifiedSyncSession(account: Account, capabilities: AccountCapabilities): boolean {
@@ -261,6 +267,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       }
       const current = (body as { account: unknown; capabilities?: unknown; profile?: unknown }).account;
       const capabilities = readCapabilities((body as { capabilities?: unknown }).capabilities);
+      const sessionGeneration = readSessionGeneration(response);
       if (current === null) {
         return setSignedOut(capabilities);
       }
@@ -291,9 +298,11 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         }
         accountOwnerRef.current = current.id;
         // Do not churn healthy scopes on passive focus refresh. A new UID/proof,
-        // or a confirmation requested after a scoped 401/403 denial, is a new
-        // identity generation (including same-UID reauthentication).
-        const sessionKey = hasVerifiedSyncSession(current, capabilities) ? `${current.id}:${capabilities.sessionProof}` : null;
+        // server-confirmed session, or confirmation requested after a scoped
+        // 401/403 denial is a new identity generation.
+        const sessionKey = hasVerifiedSyncSession(current, capabilities)
+          ? `${current.id}:${capabilities.sessionProof}:${sessionGeneration ?? ''}`
+          : null;
         if (sessionKey !== syncSessionKeyRef.current || syncReauthRequiredRef.current) {
           syncSessionKeyRef.current = sessionKey;
           syncReauthRequiredRef.current = false;

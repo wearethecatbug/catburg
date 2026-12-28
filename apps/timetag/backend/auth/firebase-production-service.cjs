@@ -15,6 +15,7 @@ const { migrateAuth } = require("./postgres-store.cjs");
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8 * 1000;
 const MAX_RESEND_TOKENS = 128;
+const MAX_SESSION_CLEANUP = 64;
 
 function digest(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
@@ -323,9 +324,31 @@ function createFirebaseProductionAuthService({
     const client = await database.connect();
     try {
       await client.query("BEGIN");
+      // Login is the bounded retention owner for sessions that can no longer
+      // authorize. The two partial indexes avoid a full-table cleanup scan
+      // while row locking lets concurrent logins make independent progress.
+      const at = new Date(now());
+      await client.query(
+        `WITH expired AS (
+           SELECT id FROM timetag_auth_sessions
+           WHERE revoked_at IS NULL AND expires_at <= $1
+           ORDER BY expires_at
+           LIMIT $2 FOR UPDATE SKIP LOCKED
+         ), revoked AS (
+           SELECT id FROM timetag_auth_sessions
+           WHERE revoked_at IS NOT NULL
+           ORDER BY revoked_at
+           LIMIT GREATEST($2 - (SELECT count(*) FROM expired), 0)
+           FOR UPDATE SKIP LOCKED
+         ), stale AS (
+           SELECT id FROM expired UNION ALL SELECT id FROM revoked
+         )
+         DELETE FROM timetag_auth_sessions s USING stale
+         WHERE s.id = stale.id`,
+        [at, MAX_SESSION_CLEANUP],
+      );
       const account = await upsertIdentity(client, claims, user);
       const value = token();
-      const at = new Date(now());
       const expires = new Date(
         Math.min(claims.exp * 1000, now() + SESSION_TTL_MS),
       );

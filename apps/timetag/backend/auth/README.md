@@ -133,6 +133,18 @@ responses remain byte-compatible unless callers negotiate
 verified-only `sync` capability. This client-visible capability is advisory:
 sync still authenticates only through server-side `requireVerifiedAccount`.
 
+When a client negotiates `X-TimeTag-Session-Contract: 1`, an authenticated
+`/current` response also carries `X-TimeTag-Session-Generation`. It is a
+domain-separated SHA-256 marker of the current opaque cookie, never the cookie
+or the database lookup digest. It is stable for that cookie and changes on a
+new login, so clients can ignore a delayed response for an older same-account
+session. It is omitted for guests and callers that do not negotiate the
+contract.
+
+Successful production logins also remove at most 64 expired or revoked session
+rows. Indexed, skip-locked cleanup is deliberately bounded, preserves every
+unexpired unrevoked session, and lets concurrent logins continue independently.
+
 The public disposable test seam is
 `createFirebaseProductionAuthService({ environment, pool, now, fetchImpl, auth
 })`; injected `auth` implements Admin `verifyIdToken(idToken, true)` and

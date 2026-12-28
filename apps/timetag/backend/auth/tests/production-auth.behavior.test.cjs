@@ -3,6 +3,7 @@
 // Independent production-auth oracle.  It is intentionally opt-in: the shared
 // fixture refuses anything except the dedicated disposable PostgreSQL target.
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const test = require("node:test");
 const { createSyncPostgresFixture } = require("../../sync/tests/postgres-fixture.cjs");
 const { createFirebaseProductionAuthService } = require("../firebase-production-service.cjs");
@@ -111,6 +112,107 @@ test("production Firebase account boundary verifies claims, persists sessions, s
   assert.equal(logout.status, 204);
   assert.equal((await account(restarted.service, "/current", { cookie: first.cookie })).body.account, null);
   assert.equal((await account(restarted.service, "/current", { cookie: second.cookie })).body.account.id, "uid-ada", "logout revokes only its presented session");
+});
+
+test("negotiated production current identifies only the exact opaque session without exposing its bearer or lookup hash", { skip: enabled ? false : "requires explicit disposable PostgreSQL fixture environment" }, async (t) => {
+  const fixture = await createSyncPostgresFixture(t);
+  const boundary = createBoundary(fixture);
+  t.after(() => boundary.service.close());
+
+  const first = await account(boundary.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+  const firstCurrent = await account(boundary.service, "/current", {
+    cookie: first.cookie,
+    headers: { "x-timetag-session-contract": "1" },
+  });
+  const firstMarker = firstCurrent.response.headers.get("x-timetag-session-generation");
+  assert.match(firstMarker ?? "", /^[a-f0-9]{64}$/, "a negotiated authenticated current response carries an opaque fixed-shape session marker");
+  assert.equal(firstCurrent.body.account.id, "uid-ada");
+  const bearer = /^timetag_firebase_production_session=([^;]+)/.exec(first.cookie)?.[1];
+  assert.ok(bearer, "the fixture login supplies an opaque session cookie");
+  assert.notEqual(firstMarker, bearer, "the marker is never the bearer value");
+  assert.notEqual(firstMarker, crypto.createHash("sha256").update(bearer).digest("hex"), "the marker is never the database lookup hash of the bearer");
+  const markerAsCookie = await account(boundary.service, "/current", {
+    cookie: `timetag_firebase_production_session=${firstMarker}`,
+    headers: { "x-timetag-session-contract": "1" },
+  });
+  assert.equal(markerAsCookie.body.account, null, "the marker cannot authenticate when presented as a bearer cookie");
+  assert.equal(markerAsCookie.response.headers.get("x-timetag-session-generation"), null, "a rejected marker cannot bootstrap another marker");
+
+  const repeated = await account(boundary.service, "/current", {
+    cookie: first.cookie,
+    headers: { "x-timetag-session-contract": "1" },
+  });
+  assert.equal(repeated.response.headers.get("x-timetag-session-generation"), firstMarker, "the exact session keeps its marker across healthy refreshes");
+
+  const second = await account(boundary.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+  const secondCurrent = await account(boundary.service, "/current", {
+    cookie: second.cookie,
+    headers: { "x-timetag-session-contract": "1" },
+  });
+  assert.match(secondCurrent.response.headers.get("x-timetag-session-generation") ?? "", /^[a-f0-9]{64}$/);
+  assert.notEqual(secondCurrent.response.headers.get("x-timetag-session-generation"), firstMarker, "a replacement session for the same UID has a different marker");
+
+  const signedOut = await account(boundary.service, "/current", {
+    headers: { "x-timetag-session-contract": "1" },
+  });
+  assert.equal(signedOut.body.account, null);
+  assert.equal(signedOut.response.headers.get("x-timetag-session-generation"), null, "unauthenticated current responses do not expose session markers");
+});
+
+test("production login retires session rows in bounded batches without deleting live sessions", { skip: enabled ? false : "requires explicit disposable PostgreSQL fixture environment" }, async (t) => {
+  const fixture = await createSyncPostgresFixture(t);
+  const boundary = createBoundary(fixture);
+  t.after(() => boundary.service.close());
+
+  const first = await account(boundary.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+  assert.equal(first.status, 204);
+  const past = new Date(clockMs - 60_000);
+  const future = new Date(clockMs + 60 * 60 * 1000);
+  await fixture.pool.query(
+    `INSERT INTO timetag_auth_identities(uid,email,email_verified,display_name,created_at,updated_at)
+      SELECT 'uid-retired-' || lpad(n::text, 3, '0'), 'retired-' || n || '@example.test', true, NULL, $1::timestamptz, $1::timestamptz
+      FROM generate_series(1, 65) AS n
+      UNION ALL SELECT 'uid-live','live@example.test',true,NULL,$1::timestamptz,$1::timestamptz`,
+    [past],
+  );
+  await fixture.pool.query(
+    `INSERT INTO timetag_auth_sessions(id,token_hash,uid,firebase_auth_time,expires_at,revoked_at,created_at)
+      SELECT ('10000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, lpad(n::text, 64, 'a'),
+        'uid-retired-' || lpad(n::text, 3, '0'), $1::timestamptz, $2::timestamptz, NULL::timestamptz, $2::timestamptz
+      FROM generate_series(1, 65) AS n
+      UNION ALL SELECT '20000000-0000-4000-8000-000000000001'::uuid,repeat('c',64),'uid-live',$1::timestamptz,$3::timestamptz,NULL::timestamptz,$2::timestamptz`,
+    [new Date(clockMs), past, future],
+  );
+
+  const fresh = await account(boundary.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+  assert.equal(fresh.status, 204, "the successful issue path owns bounded retirement cleanup");
+  const afterFirstBatch = await fixture.pool.query(
+    "SELECT count(*)::integer AS count FROM timetag_auth_sessions WHERE expires_at <= $1",
+    [new Date(clockMs)],
+  );
+  assert.equal(afterFirstBatch.rows[0].count, 1, "one expired session remains after the fixed 64-row cleanup batch");
+  const second = await account(boundary.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+  assert.equal(second.status, 204, "a later successful issue drains the next bounded cleanup batch");
+  const expired = await fixture.pool.query(
+    "SELECT uid FROM timetag_auth_sessions WHERE expires_at <= $1 ORDER BY uid",
+    [new Date(clockMs)],
+  );
+  assert.deepEqual(expired.rows, [], "the second cleanup batch retires the final expired row");
+
+  await fixture.pool.query(
+    `INSERT INTO timetag_auth_sessions(id,token_hash,uid,firebase_auth_time,expires_at,revoked_at,created_at)
+      VALUES('30000000-0000-4000-8000-000000000001',repeat('d',64),'uid-retired-001',$1,$2,$1,$1)`,
+    [new Date(clockMs), future],
+  );
+  const afterRevocation = await account(boundary.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+  assert.equal(afterRevocation.status, 204);
+  const revoked = await fixture.pool.query("SELECT uid FROM timetag_auth_sessions WHERE revoked_at IS NOT NULL");
+  assert.deepEqual(revoked.rows, [], "a bounded issue cleanup also retires revoked rows across UIDs");
+  const live = await fixture.pool.query(
+    "SELECT uid FROM timetag_auth_sessions WHERE revoked_at IS NULL AND expires_at > $1 ORDER BY uid",
+    [new Date(clockMs)],
+  );
+  assert.deepEqual(live.rows.map((row) => row.uid), ["uid-ada", "uid-ada", "uid-ada", "uid-ada", "uid-live"], "cleanup preserves existing live sessions and every newly issued session");
 });
 
 test("production current rejects an expired or revoked session even when identity lookup races logout", { skip: enabled ? false : "requires explicit disposable PostgreSQL fixture environment" }, async (t) => {

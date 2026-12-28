@@ -61,6 +61,9 @@ function currentBody(account, sessionProof, sync = true) {
     capabilities: { passwordReset: false, sessionProof, sync },
   };
 }
+function sessionGeneration(character) {
+  return character.repeat(64);
+}
 function success(request, { changes = [] } = {}) {
   return {
     protocolVersion: 1,
@@ -144,6 +147,7 @@ async function withPage(
   {
     language = "en",
     initial = currentBody(accountA, "firebase-production-v1"),
+    initialSessionGeneration = sessionGeneration("a"),
     reply: initialReply = (request) => ({
       status: 200,
       body: success(request),
@@ -171,6 +175,7 @@ async function withPage(
     consoleErrors = [],
     failedRequests = [];
   let current = initial;
+  let currentSessionGeneration = initialSessionGeneration;
   let reply = initialReply;
   let expectedConsoleFailureStatus = null;
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -235,10 +240,14 @@ async function withPage(
     if (path === "/api/account/current") {
       currentCalls.push({
         header: await request.headerValue("X-TimeTag-Session-Contract"),
+        sessionGeneration: currentSessionGeneration,
       });
       await route.fulfill({
         status: 200,
         contentType: "application/json",
+        headers: currentSessionGeneration === null
+          ? {}
+          : { "X-TimeTag-Session-Generation": currentSessionGeneration },
         body: JSON.stringify(current),
       });
       return;
@@ -284,6 +293,9 @@ async function withPage(
       httpFailures,
       setCurrent: (value) => {
         current = value;
+      },
+      setCurrentSessionGeneration: (value) => {
+        currentSessionGeneration = value;
       },
       setExpectedConsoleFailureStatus: (status) => {
         expectedConsoleFailureStatus = status;
@@ -491,6 +503,176 @@ test("an online event retries an active account's failed durable edit without ex
       },
     },
   );
+});
+
+test("a replacement session for the same UID fences a delayed old denial without another account refresh", async () => {
+  const remote = task("same-uid-remote-a", "Account A same-UID remote task");
+  const sentinel = task("same-uid-sentinel-a", "Account A same-UID sentinel");
+  const oldDenial = deferred("same UID replaced session denial");
+  let signalOldRequestArrived;
+  const oldRequestArrived = new Promise((resolve) => {
+    signalOldRequestArrived = resolve;
+  });
+  let phase = "bootstrap";
+  try {
+    await withPage(
+    async ({
+      page,
+      currentCalls,
+      setCurrentSessionGeneration,
+      setExpectedConsoleFailureStatus,
+      syncCalls,
+    }) => {
+      await transfer(page, "en", "later");
+      await page.getByText(remote.title, { exact: true }).waitFor();
+      await page.getByText(sentinel.title, { exact: true }).waitFor();
+      assert.deepEqual(
+        currentCalls.map((call) => call.sessionGeneration),
+        [sessionGeneration("a")],
+        "the initial verified session exposes its opaque generation marker",
+      );
+
+      const row = page
+        .getByText(remote.title, { exact: true })
+        .locator("xpath=ancestor::div[@data-timer-mode][1]");
+      const oldRequest = page.waitForRequest(
+        (request) =>
+          new URL(request.url()).pathname === "/api/account/sync" &&
+          request
+            .postDataJSON()
+            .operations.some(
+              (operation) =>
+                operation.entityId === remote.id &&
+                operation.payload?.status === "done",
+            ),
+      );
+      await row
+        .getByRole("button", { name: "Mark as done", exact: true })
+        .click();
+      await oldRequest;
+      await oldRequestArrived;
+
+      const unchangedCurrent = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/account/current",
+      );
+      const syncCallsBeforePassiveRefresh = syncCalls.length;
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await unchangedCurrent;
+      await page.evaluate(() => new Promise((resolve) => queueMicrotask(resolve)));
+      assert.equal(
+        syncCalls.length,
+        syncCallsBeforePassiveRefresh,
+        "an unchanged marker keeps the held operation in its existing sync scope",
+      );
+      assert.equal(
+        currentCalls.at(-1).sessionGeneration,
+        sessionGeneration("a"),
+        "the passive refresh retains the old session marker while its request is held",
+      );
+
+      phase = "replacement";
+      setCurrentSessionGeneration(sessionGeneration("b"));
+      const replacementCurrent = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/account/current",
+      );
+      const replacementSync = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/account/sync" &&
+          response.status() === 200 &&
+          response
+            .request()
+            .postDataJSON()
+            .operations.some((operation) => operation.entityId === remote.id),
+      );
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await replacementCurrent;
+      await replacementSync;
+      assert.equal(
+        currentCalls.at(-1).sessionGeneration,
+        sessionGeneration("b"),
+        "a same-UID replacement session changes the in-memory generation marker",
+      );
+      await page.getByText(sentinel.title, { exact: true }).waitFor();
+
+      const denied = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/account/sync" &&
+          response.status() === 401,
+      );
+      oldDenial.resolve({ status: 401, body: { code: "UNAUTHENTICATED" } });
+      await denied;
+      setExpectedConsoleFailureStatus(401);
+      await page.getByText(sentinel.title, { exact: true }).waitFor();
+
+      const currentCallsBeforeFollowUp = currentCalls.length;
+      phase = "follow-up";
+      const sentinelRow = page
+        .getByText(sentinel.title, { exact: true })
+        .locator("xpath=ancestor::div[@data-timer-mode][1]");
+      const followUp = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/account/sync" &&
+          response.status() === 200 &&
+          response
+            .request()
+            .postDataJSON()
+            .operations.some(
+              (operation) =>
+                operation.entityId === sentinel.id &&
+                operation.payload?.status === "done",
+            ),
+      );
+      await sentinelRow
+        .getByRole("button", { name: "Mark as done", exact: true })
+        .click();
+      await followUp;
+      assert.equal(
+        currentCalls.length,
+        currentCallsBeforeFollowUp,
+        "the replacement scope stays usable after the stale denial without another current-account read",
+      );
+    },
+    {
+      reply(request) {
+        if (phase === "bootstrap") {
+          assert.deepEqual(request.operations, [], "the initial pull has no local mutation");
+          phase = "edit";
+          return {
+            status: 200,
+            body: success(request, {
+              changes: [
+                {
+                  entity: "task",
+                  entityId: remote.id,
+                  revision: 1,
+                  deleted: false,
+                  payload: remoteTask(remote),
+                },
+                {
+                  entity: "task",
+                  entityId: sentinel.id,
+                  revision: 2,
+                  deleted: false,
+                  payload: remoteTask(sentinel),
+                },
+              ],
+            }),
+          };
+        }
+        if (phase === "edit") {
+          signalOldRequestArrived();
+          return oldDenial.arrive();
+        }
+        if (phase === "replacement" || phase === "follow-up") {
+          return { status: 200, body: success(request) };
+        }
+        throw new Error(`unexpected same-UID sync phase ${phase}`);
+      },
+    },
+    );
+  } finally {
+    oldDenial.dispose();
+  }
 });
 
 test("missing, unknown, unverified, empty-UID, and sync-disabled contracts deny before the transfer dialog or private request", async (t) => {
