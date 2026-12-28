@@ -33,7 +33,7 @@ function responseFor(request, revision) {
   };
 }
 
-async function withAccountPage(run, seed) {
+async function withAccountPage(run, seed, handleSync) {
   const launch = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
     ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true }
     : { channel: 'chrome', headless: true };
@@ -42,6 +42,7 @@ async function withAccountPage(run, seed) {
   const page = await context.newPage();
   page.setDefaultTimeout(6_000);
   const calls = [];
+  const acknowledgements = [];
   const failures = [];
   const pageErrors = [];
   let revision = 0;
@@ -63,7 +64,10 @@ async function withAccountPage(run, seed) {
       const body = request.postDataJSON();
       calls.push(body);
       revision += 1;
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(responseFor(body, revision)) });
+      const response = responseFor(body, revision);
+      if (handleSync && await handleSync({ route, request: body, response, revision })) return;
+      acknowledgements.push({ request: body, response });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(response) });
       return;
     }
     await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
@@ -71,7 +75,7 @@ async function withAccountPage(run, seed) {
   await page.addInitScript((snapshot) => {
     localStorage.setItem('timetag-language', 'en');
     localStorage.setItem('timetag-tasks', JSON.stringify(snapshot));
-  }, { formatVersion: 2, tasks: [seed], reminders: [], todos: [] });
+  }, { formatVersion: 2, tasks: Array.isArray(seed) ? seed : [seed], reminders: [], todos: [] });
   try {
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await page.getByRole('textbox', { name: 'Add task', exact: true }).waitFor();
@@ -80,7 +84,7 @@ async function withAccountPage(run, seed) {
     await transfer.getByRole('button', { name: /Move data/, exact: false }).click();
     // The account fixture has now received the transfer ACK.  The dialog may
     // remain open for receipt cleanup; that UI must not block later sync work.
-    await run({ page, calls });
+    await run({ page, calls, acknowledgements });
     assert.deepEqual(failures, [], 'the isolated browser has no failed requests');
     assert.deepEqual(pageErrors, [], 'the isolated browser has no page errors');
   } finally {
@@ -101,16 +105,33 @@ async function markDoneFromRow(page, title) {
   await row.getByRole('button', { name: 'Mark as done', exact: true }).click();
 }
 
-async function durableRevision(page, taskId) {
-  await page.waitForFunction(({ uid, taskId: id }) => {
+async function durableAcknowledgement(page, taskId, operationId, revision) {
+  const state = await page.waitForFunction(({ uid, taskId: id, operationId: pendingOperationId, revision: expectedRevision }) => {
     const stored = localStorage.getItem(`timetag-sync-v1:${encodeURIComponent(uid)}`);
     if (!stored) return false;
     try {
-      const revision = JSON.parse(stored).revisions?.[`task:${id}`];
-      return Number.isSafeInteger(revision) && revision > 0;
+      const durable = JSON.parse(stored);
+      return durable.revisions?.[`task:${id}`] === expectedRevision
+        && !durable.pending?.some((candidate) => candidate.operationId === pendingOperationId)
+        && durable;
     } catch { return false; }
-  }, { uid: account.id, taskId });
-  return page.evaluate(({ uid, taskId: id }) => JSON.parse(localStorage.getItem(`timetag-sync-v1:${encodeURIComponent(uid)}`)).revisions[`task:${id}`], { uid: account.id, taskId });
+  }, { uid: account.id, taskId, operationId, revision }).then((handle) => handle.jsonValue());
+  assert.equal(state.revisions[`task:${taskId}`], revision, 'the matching ACK revision is durably committed before Undo is offered');
+  assert.equal(state.pending.some((candidate) => candidate.operationId === operationId), false,
+    'the acknowledged original operation is no longer pending before Undo');
+  return state;
+}
+
+async function waitWithin(promise, message) {
+  let timeout;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error(message)), 6_000); }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 test('ACKed deletion and ACKed lifecycle update retain a usable Undo with the acknowledged base revision', async (t) => {
@@ -120,7 +141,7 @@ test('ACKed deletion and ACKed lifecycle update retain a usable Undo with the ac
   ]) {
     await t.test(scenario.name, async () => {
       const fixture = task(`task-${scenario.expectedKind}`, scenario.title);
-      await withAccountPage(async ({ page, calls }) => {
+      await withAccountPage(async ({ page, calls, acknowledgements }) => {
         const ack = page.waitForResponse((response) => {
           if (new URL(response.url()).pathname !== '/api/account/sync' || response.status() !== 200) return false;
           return response.request().postDataJSON().operations.some((operation) => operation.entity === 'task' && operation.entityId === fixture.id && operation.kind === scenario.expectedKind && (scenario.expectedKind !== 'upsert' || operation.payload?.status === 'done'));
@@ -131,8 +152,12 @@ test('ACKed deletion and ACKed lifecycle update retain a usable Undo with the ac
         assert.ok(acknowledged, 'the original local mutation reached the public sync API before Undo');
         const operation = acknowledged.operations.find((candidate) => candidate.entity === 'task' && candidate.entityId === fixture.id && candidate.kind === scenario.expectedKind);
         assert.ok(operation, 'the original local mutation reached the public sync API before Undo');
-        const acknowledgementRevision = await durableRevision(page, fixture.id);
-        assert.equal(acknowledgementRevision, calls.indexOf(acknowledged) + 1, 'the ACK revision is durably committed before Undo is offered');
+        const receipt = acknowledgements.find((candidate) => candidate.request === acknowledged);
+        const acknowledgement = receipt?.response.acknowledgements.find((candidate) => candidate.operationId === operation.operationId
+          && candidate.entityId === fixture.id);
+        assert.ok(acknowledgement, 'the server response ACKs this exact original operation');
+        const acknowledgementRevision = acknowledgement.revision;
+        await durableAcknowledgement(page, fixture.id, operation.operationId, acknowledgementRevision);
         const undo = page.getByRole('button', { name: 'Undo', exact: true });
         await undo.waitFor();
         assert.equal(await undo.isDisabled(), false, 'the ACK-only projection must not invalidate Undo before its window expires');
@@ -144,4 +169,70 @@ test('ACKed deletion and ACKed lifecycle update retain a usable Undo with the ac
       }, fixture);
     });
   }
+});
+
+test('a running unrelated timer cannot invalidate Undo while the original deletion ACK is held', async () => {
+  const original = task('task-held-delete', 'Held ACK delete');
+  const unrelated = task('task-running-unrelated', 'Unrelated running timer');
+  let releaseHeldAck;
+  const release = new Promise((resolve) => { releaseHeldAck = resolve; });
+  let held;
+  let heldResolved;
+  const heldRequest = new Promise((resolve) => { heldResolved = resolve; });
+  let releaseResolved;
+  const released = new Promise((resolve) => { releaseResolved = resolve; });
+
+  await withAccountPage(async ({ page }) => {
+    const unrelatedRow = page.getByText(unrelated.title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+    await unrelatedRow.getByRole('button', { name: 'Start timer', exact: true }).click();
+    await unrelatedRow.getByRole('button', { name: 'Pause timer', exact: true }).waitFor();
+    const clock = unrelatedRow.locator('[class*="clock"]');
+    const initialClock = await clock.textContent();
+    await deleteFromRow(page, original.title);
+    held = await waitWithin(heldRequest, 'the original deletion request did not reach the held ACK route');
+    const originalOperation = held.request.operations.find((candidate) => candidate.entity === 'task'
+      && candidate.entityId === original.id && candidate.kind === 'delete');
+    assert.ok(originalOperation, 'the held request contains the original deletion');
+    await page.waitForFunction(({ uid, operationId }) => {
+      const stored = localStorage.getItem(`timetag-sync-v1:${encodeURIComponent(uid)}`);
+      return Boolean(stored && JSON.parse(stored).pending?.some((candidate) => candidate.operationId === operationId));
+    }, { uid: account.id, operationId: originalOperation.operationId });
+    await page.waitForFunction(({ title, before }) => {
+      const taskTitle = [...document.querySelectorAll('span')].find((element) => element.textContent === title);
+      const timerRow = taskTitle?.closest('[data-timer-mode]');
+      const clock = timerRow?.querySelector('[class*="clock"]');
+      return Boolean(clock?.textContent && clock.textContent !== before);
+    }, { title: unrelated.title, before: initialClock });
+
+    releaseHeldAck();
+    await waitWithin(released, 'the held deletion ACK was not released');
+    const acknowledgement = held.response.acknowledgements.find((ack) => ack.operationId === originalOperation.operationId);
+    assert.ok(acknowledgement, 'the delayed response ACKs the exact original deletion');
+    await durableAcknowledgement(page, original.id, originalOperation.operationId, acknowledgement.revision);
+    const undo = page.getByRole('button', { name: 'Undo', exact: true });
+    await undo.waitFor();
+    assert.equal(await undo.isDisabled(), false, 'unrelated running-timer ticks do not invalidate Undo');
+    const undoAck = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/sync' && response.status() === 200
+      && response.request().postDataJSON().operations.some((candidate) => candidate.entity === 'task' && candidate.entityId === original.id
+        && candidate.kind === 'upsert' && candidate.baseRevision === acknowledgement.revision));
+    await undo.click();
+    await page.getByText(original.title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]')
+      .getByRole('button', { name: 'Mark as done', exact: true }).waitFor();
+    await undoAck;
+    const afterUndoClock = await clock.textContent();
+    await unrelatedRow.getByRole('button', { name: 'Pause timer', exact: true }).waitFor();
+    await page.waitForFunction(({ title, before }) => {
+      const taskTitle = [...document.querySelectorAll('span')].find((element) => element.textContent === title);
+      const timerRow = taskTitle?.closest('[data-timer-mode]');
+      const timerClock = timerRow?.querySelector('[class*="clock"]');
+      return Boolean(timerClock?.textContent && timerClock.textContent !== before);
+    }, { title: unrelated.title, before: afterUndoClock });
+  }, [original, unrelated], async ({ route, request, response }) => {
+    if (!request.operations.some((candidate) => candidate.entity === 'task' && candidate.entityId === original.id && candidate.kind === 'delete')) return false;
+    heldResolved({ request, response });
+    await waitWithin(release, 'the test did not release the held deletion ACK');
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(response) });
+    releaseResolved();
+    return true;
+  });
 });

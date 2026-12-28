@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { localizeBuiltInWorkspaceLabel } from '@/domain/workspaces';
 import type { WorkspaceType } from '@/domain/task.types';
@@ -24,6 +24,7 @@ export function WorkspaceSwitch() {
   const addTriggerRef = useRef<HTMLButtonElement>(null);
   const newWorkspaceInputRef = useRef<HTMLInputElement>(null);
   const restoreAddFocusRef = useRef(false);
+  const pendingCreatedWorkspaceFocusRef = useRef<WorkspaceType | null>(null);
 
   // State for the creation row
   const [isAdding, setIsAdding] = useState(false);
@@ -57,6 +58,23 @@ export function WorkspaceSwitch() {
   // Combined tabs for rendering: user tabs (order preserved) + All tab
   const visibleUserWorkspaces = userWorkspaces.filter((workspace) => workspace.id !== ALL_TAB.id);
   const tabs = [ALL_TAB, ...visibleUserWorkspaces];
+
+  useLayoutEffect(() => {
+    const createdId = pendingCreatedWorkspaceFocusRef.current;
+    if (!createdId || isAdding) return;
+
+    // A newer selection won before this create committed, so do not restore a
+    // stale focus target over the user's current control.
+    pendingCreatedWorkspaceFocusRef.current = null;
+    if (state.workspace !== createdId) return;
+
+    const activeElement = document.activeElement;
+    if (activeElement !== document.body && activeElement?.isConnected) return;
+
+    tabListRef.current
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.focus({ preventScroll: true });
+  }, [isAdding, state.workspace, tabs.length]);
 
   const keepActiveTabVisible = useCallback(() => {
     const scroller = tabListRef.current;
@@ -126,14 +144,12 @@ export function WorkspaceSwitch() {
       requestAnimationFrame(() => newWorkspaceInputRef.current?.focus());
       return;
     }
+    pendingCreatedWorkspaceFocusRef.current = result.createdId!;
     setWorkspace(result.createdId!);
     setIsAdding(false);
     setNewWorkspaceName('');
     setValidationError(null);
     setCanRetryCreate(false);
-    requestAnimationFrame(() => {
-      tabListRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
-    });
   }, [isSaving, mutateWorkspaceEntries, newWorkspaceName, setWorkspace, t, workspaceError]);
 
   const selectWorkspace = useCallback((id: WorkspaceType) => {

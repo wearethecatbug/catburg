@@ -22,7 +22,8 @@ function validAcknowledgements(value: unknown): boolean {
 function validCreationAcknowledgements(value: unknown): boolean {
   return Array.isArray(value) && value.length <= 500 && value.every((acknowledgement) => isRecord(acknowledgement) &&
     typeof acknowledgement.entity === 'string' && syncEntities.has(acknowledgement.entity) &&
-    typeof acknowledgement.entityId === 'string' && typeof acknowledgement.operationId === 'string' && Number.isSafeInteger(acknowledgement.revision));
+    typeof acknowledgement.entityId === 'string' && typeof acknowledgement.operationId === 'string' && Number.isSafeInteger(acknowledgement.revision) &&
+    (acknowledgement.materializedDeleteOperationId === undefined || typeof acknowledgement.materializedDeleteOperationId === 'string'));
 }
 
 function validCleanupDigests(value: unknown): boolean {

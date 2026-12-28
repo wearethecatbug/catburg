@@ -42,6 +42,30 @@ function createHarness({ durable, transport }) {
   });
 }
 
+function lockedHarness({ durable, transport }) {
+  const { createSyncCoordinator } = loadTypeScriptModule(clientPath);
+  let tail = Promise.resolve();
+  return createSyncCoordinator({
+    deviceId: 'locked-interrupted-device', transport,
+    withGuestTransferLock: async (_uid, callback) => {
+      const previous = tail;
+      let release;
+      tail = new Promise((resolve) => { release = resolve; });
+      await previous;
+      try { return await callback(); } finally { release(); }
+    },
+    load: async (uid) => structuredClone(durable.get(uid) ?? null),
+    save: async (uid, incoming, base) => {
+      const { reconcileSyncDurableState } = loadTypeScriptModule(clientPath);
+      const current = structuredClone(durable.get(uid) ?? incoming);
+      const merged = reconcileSyncDurableState(base, current, incoming);
+      durable.set(uid, structuredClone(merged));
+      return structuredClone(merged);
+    },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+}
+
 async function bootstrap(coordinator) {
   coordinator.observeIdentity({ uid: 'account-a', generation: 1, verified: true });
   await eventually(() => coordinator.getStatus().uid === 'account-a' && coordinator.getStatus().kind === 'idle', 'account bootstrap must settle before the user chooses Resume');
@@ -522,4 +546,51 @@ test('a generation-rebound account may explicitly move unrelated guest work besi
     current.dispose();
   }
   assert.ok(locks.includes('account-a') && locks.includes('account-b'), 'the test exercises the production guest-transfer lock for both accepted and rejected identities');
+});
+
+test('a lock-refreshed peer reset automatically pulls again after a failed Resume', async (t) => {
+  const durable = new Map();
+  const requests = [];
+  let phase = 'bootstrap';
+  const coordinator = lockedHarness({ durable, transport: { async sync(request) {
+    requests.push(structuredClone(request));
+    if (!request.transferId) return response(request);
+    if (phase === 'bootstrap') {
+      phase = 'interrupted';
+      throw Object.assign(new Error('lost reply'), { code: 'UNAVAILABLE', retryable: true });
+    }
+    if (phase === 'resume') throw Object.assign(new Error('history expired'), { code: 'RESYNC_REQUIRED', status: 409, retryable: false });
+    throw new Error(`unexpected transfer phase ${phase}`);
+  } } });
+  t.after(() => coordinator.dispose());
+  await bootstrap(coordinator);
+
+  const guest = snapshot([task('guest-a', 'Keep the explicit guest work')]);
+  await assert.rejects(
+    coordinator.transferGuestSnapshot(guest, { uid: 'account-a', generation: 1, transferId: 'locked-reset-root' }),
+    (error) => error?.code === 'UNAVAILABLE',
+    'the first explicitly consented batch is interrupted before its reply',
+  );
+  const interrupted = structuredClone(durable.get('account-a'));
+  durable.set('account-a', {
+    ...interrupted,
+    cursor: null,
+    snapshot: null,
+    revisions: {},
+    needsResync: true,
+    cleanResync: { id: 'peer-clean-reset', phase: 'pending' },
+  });
+  const ordinaryBeforeResume = requests.filter((request) => !request.transferId).length;
+  phase = 'resume';
+
+  await assert.rejects(
+    coordinator.resumeGuestTransfer(guest, { uid: 'account-a', generation: 1, transferId: 'locked-reset-root' }),
+    (error) => error?.code === 'RESYNC_REQUIRED',
+    'the explicit Resume observes the peer clean-reset gate instead of sending its stale batch',
+  );
+  await eventually(
+    () => requests.filter((request) => !request.transferId && request.cursor === null).length > ordinaryBeforeResume,
+    'after the lock sees a pending peer reset, its failed Resume starts the required fresh null-cursor pull without a second user action',
+  );
+  assert.equal(requests.filter((request) => request.transferId === 'locked-reset-root-1').length, 1, 'the stale root was not re-sent while the clean-reset gate was active');
 });

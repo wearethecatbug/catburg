@@ -12,7 +12,7 @@ export type SyncStatus = { kind: 'idle' | 'bootstrapping' | 'syncing' | 'paused'
 export type GuestTransferAck = { entity: SyncEntity; entityId: string; operationId: string; revision: number; transferredValue: unknown };
 type GuestCleanupDigest = { entity: SyncEntity; entityId: string; operationId: string; digest: string };
 type GuestTransferReceipt = { rootTransferId: string; generation: number; sourceDigest?: string; acknowledgements: readonly Omit<GuestTransferAck, 'transferredValue'>[]; cleanupDigests?: readonly GuestCleanupDigest[] };
-type CreationAcknowledgement = { operationId: string; entity: SyncEntity; entityId: string; revision: number };
+type CreationAcknowledgement = { operationId: string; entity: SyncEntity; entityId: string; revision: number; materializedDeleteOperationId?: string };
 type CleanResync = { id: string; phase: 'pending' | 'completed' };
 
 function sameCleanResync(left: CleanResync | undefined, right: CleanResync | undefined): boolean {
@@ -274,6 +274,16 @@ function reconcileEntries<T>(base: readonly T[] | undefined, current: readonly T
   return [...values.values()];
 }
 
+function reconcileCreationAcknowledgements(base: readonly CreationAcknowledgement[] | undefined, current: readonly CreationAcknowledgement[] | undefined, incoming: readonly CreationAcknowledgement[] | undefined): CreationAcknowledgement[] {
+  const currentById = new Map((current ?? []).map((entry) => [entry.operationId, entry]));
+  const incomingById = new Map((incoming ?? []).map((entry) => [entry.operationId, entry]));
+  return reconcileEntries(base, current, incoming, (entry) => entry.operationId).map((entry) => {
+    const materializedDeleteOperationId = currentById.get(entry.operationId)?.materializedDeleteOperationId
+      ?? incomingById.get(entry.operationId)?.materializedDeleteOperationId;
+    return materializedDeleteOperationId ? { ...entry, materializedDeleteOperationId } : entry;
+  });
+}
+
 function provenGuestTransferProgress(transfer: NonNullable<SyncDurableState['guestTransfer']>): NonNullable<SyncDurableState['guestTransfer']> {
   const expected = new Map(transfer.batches.flatMap((batch) => batch.operations.map((operation) => [operation.operationId, operation] as const)));
   const acknowledgements = new Map<string, Omit<GuestTransferAck, 'transferredValue'>>();
@@ -415,7 +425,7 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   addedDeferred.forEach((entry) => {
     if (!deferredIds.has(entry.creationOperationId)) deferredDeletes.push(structuredClone(entry));
   });
-  const creationAcknowledgements = reconcileEntries(base?.creationAcknowledgements, current.creationAcknowledgements, incoming.creationAcknowledgements, (entry) => entry.operationId)
+  const creationAcknowledgements = reconcileCreationAcknowledgements(base?.creationAcknowledgements, current.creationAcknowledgements, incoming.creationAcknowledgements)
     .slice(-500);
   // A delete synthesized from a just-observed create receipt is not the same
   // as an explicit delete at that revision. If the other writer independently
@@ -430,8 +440,8 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   ): void => {
     deleteBranch.forEach((operation) => {
       if (operation.kind !== 'delete' || basePending.has(operation.operationId) || peerBranch.some((candidate) => candidate.operationId === operation.operationId)) return;
-      const acknowledgement = deleteBranchAcknowledgements?.find((entry) => entry.entity === operation.entity
-        && entry.entityId === operation.entityId && entry.revision === operation.baseRevision);
+      const acknowledgement = deleteBranchAcknowledgements?.find((entry) => entry.materializedDeleteOperationId === operation.operationId
+        && entry.entity === operation.entity && entry.entityId === operation.entityId && entry.revision === operation.baseRevision);
       const originalCreate = acknowledgement ? basePending.get(acknowledgement.operationId) : undefined;
       const originalDeferred = acknowledgement ? baseDeferred.get(acknowledgement.operationId) : undefined;
       const deferredIntent = acknowledgement
@@ -584,7 +594,10 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
     const hasLaterUpsert = pending.some((operation) => operation.operationId !== deferred.creationOperationId
       && operation.entity === deferred.entity && operation.entityId === deferred.entityId && operation.kind === 'upsert');
     if (exactCreation && !alreadyDeleted && !hasLaterUpsert) {
-      materializedDeletes.push({ operationId: operationId(), entity: deferred.entity, kind: 'delete', entityId: deferred.entityId, baseRevision: revision, occurredAt: deferred.occurredAt });
+      const materializedDelete = { operationId: operationId(), entity: deferred.entity, kind: 'delete' as const, entityId: deferred.entityId, baseRevision: revision, occurredAt: deferred.occurredAt };
+      materializedDeletes.push(materializedDelete);
+      const acknowledgementIndex = creationAcknowledgements.findIndex((entry) => entry.operationId === deferred.creationOperationId);
+      if (acknowledgementIndex >= 0) creationAcknowledgements[acknowledgementIndex] = { ...creationAcknowledgements[acknowledgementIndex], materializedDeleteOperationId: materializedDelete.operationId };
       deferredDeletes.splice(index, 1);
     }
   }
@@ -1035,6 +1048,8 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           if (!values?.some((value) => value.id === deferred.entityId)) {
             const operation: SyncDeleteOperation = { operationId: operationId(), entity: deferred.entity, kind: 'delete', entityId: deferred.entityId, baseRevision: ack.revision, occurredAt: deferred.occurredAt };
             stillPending.push(operation);
+            const acknowledgementIndex = creationAcknowledgements.findIndex((entry) => entry.operationId === ack.operationId);
+            if (acknowledgementIndex >= 0) creationAcknowledgements[acknowledgementIndex] = { ...creationAcknowledgements[acknowledgementIndex], materializedDeleteOperationId: operation.operationId };
             deferredDeletes.splice(deferredDeletes.indexOf(deferred), 1);
           }
           if (values?.some((value) => value.id === deferred.entityId)) deferredDeletes.splice(deferredDeletes.indexOf(deferred), 1);
@@ -1232,9 +1247,18 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
       try {
         const outgoingRequestId = options.requestId?.() ?? requestId();
         const outgoing = { protocolVersion: 1 as const, requestId: outgoingRequestId, expectedUid: active.uid, deviceId: durable.deviceId, cursor: durable.cursor, transferId: batch.transferId, operations: [...batch.operations] };
+        const requestCleanResync = durable.cleanResync;
         if (!requestFits(outgoing)) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
         const response = await options.transport.sync(outgoing);
         if (!activeFor(active) || !durable || response.requestId !== outgoingRequestId || response.expectedUid !== active.uid || response.deviceId !== durable.deviceId) throw Object.assign(new Error('ACTOR_MISMATCH'), { code: 'ACTOR_MISMATCH' });
+        // A peer may have installed a clean baseline while this explicitly
+        // consented batch was in flight. Its reply belongs to the old baseline:
+        // retain the original operation IDs for an idempotent retry, but never
+        // turn its ACK or rows into a partial post-reset publication.
+        if (!sameCleanResync(requestCleanResync, durable.cleanResync)) {
+          projectionReady = false;
+          throw Object.assign(new Error('RESYNC_REQUIRED'), { code: 'RESYNC_REQUIRED' });
+        }
         if (response.conflicts.length || response.rejected.length) {
           const conflicts = response.conflicts.flatMap((conflict) => {
             const operation = batch.operations.find((item) => item.operationId === conflict.operationId);
@@ -1265,16 +1289,28 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           await saveOrPause(active, blocked);
           throw Object.assign(new Error('INCOMPLETE_TRANSFER_ACK'), { code: 'UNAVAILABLE' });
         }
-        const revisions: Record<string, number> = { ...durable.revisions };
+        const knownRevisions = { ...durable.revisions };
+        const revisions: Record<string, number> = { ...knownRevisions };
         response.changes.forEach((change) => { revisions[key(change.entity, change.entityId)] = Math.max(revisions[key(change.entity, change.entityId)] ?? 0, change.revision); });
         const pendingEntities = new Set(durable.pending.map((operation) => key(operation.entity, operation.entityId)));
+        const acknowledgedRevisions = new Map<string, number>();
+        acknowledgedOperations.forEach((revision, operationId) => {
+          const operation = batch.operations.find((item) => item.operationId === operationId);
+          if (operation) acknowledgedRevisions.set(key(operation.entity, operation.entityId), revision);
+        });
         const acknowledgedChanges: SyncChange[] = batch.operations.flatMap((operation) => {
           const revision = acknowledgedOperations.get(operation.operationId)!;
           revisions[key(operation.entity, operation.entityId)] = Math.max(revisions[key(operation.entity, operation.entityId)] ?? 0, revision);
           const entityKey = key(operation.entity, operation.entityId);
           return revisions[entityKey] > revision || pendingEntities.has(entityKey) ? [] : [acknowledgedChange(operation, revision)];
         });
-        const snapshot = applyChanges(durable.snapshot, [...response.changes.filter((change) => !pendingEntities.has(key(change.entity, change.entityId))), ...acknowledgedChanges]);
+        const snapshot = applyChanges(durable.snapshot, [...response.changes.filter((change) => {
+          const entityKey = key(change.entity, change.entityId);
+          const acknowledgedRevision = acknowledgedRevisions.get(entityKey);
+          return !pendingEntities.has(entityKey)
+            && (acknowledgedRevision === undefined || change.revision >= acknowledgedRevision)
+            && change.revision >= (knownRevisions[entityKey] ?? 0);
+        }), ...acknowledgedChanges]);
         const acknowledgementEvidence = batch.operations.map((operation) => ({
           entity: operation.entity,
           entityId: operation.entityId,
@@ -1283,13 +1319,23 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         }));
         const next: SyncDurableState = {
           ...durable,
-          cursor: response.cursor,
+          // Cursors are opaque. A peer save that advanced this coordinator
+          // while the request was held is authoritative; accepting the older
+          // reply cursor would make a later pull replay that obsolete page.
+          cursor: durable.cursor === outgoing.cursor ? response.cursor : durable.cursor,
           snapshot,
           revisions,
           guestTransfer: { ...transfer, nextBatch: transfer.nextBatch + 1, acknowledgements: [...(transfer.acknowledgements ?? []), ...acknowledgementEvidence] },
         };
         durable = next;
         if (!await saveOrPause(active, next)) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
+        // save() may reconcile with a peer which started a clean reset during
+        // the write. Keep the accepted evidence durable, but do not project a
+        // mixed baseline or clean guest data until an explicit retry resumes.
+        if (durable?.needsResync || durable?.cleanResync?.phase === 'pending') {
+          projectionReady = false;
+          throw Object.assign(new Error('RESYNC_REQUIRED'), { code: 'RESYNC_REQUIRED' });
+        }
         applyPublishedProjection(durable.snapshot ?? snapshot, durable.revisions);
       } catch (error) {
         const code = (error as { code?: SyncErrorCode }).code ?? 'UNAVAILABLE';
@@ -1332,23 +1378,28 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
     });
   };
 
+  const finalizeGuestTransfer = (active: SyncIdentity, promise: Promise<void>, succeeded: boolean): void => {
+    if (activeTransfer?.promise !== promise) return;
+    activeTransfer = null;
+    if (!current() || !activeFor(active) || !durable) return;
+    const requiresFreshPull = durable.needsResync === true || durable.cleanResync?.phase === 'pending';
+    const hasNormalWork = succeeded && !durable.guestTransfer && durable.conflicts.length === 0 && durable.pending.length > 0;
+    // A failed guest request must not automatically retry guest data.  It may
+    // only release the fenced normal coordinator for the peer's pull-only reset.
+    if (requiresFreshPull || hasNormalWork) void run();
+  };
+
   const transferGuestSnapshot = (guest: SyncSnapshot, consent: { uid: string; generation: number; transferId?: string }): Promise<void> => {
     const requestedTransferId = consent.transferId ?? durable?.guestTransfer?.rootTransferId;
     if (activeTransfer) {
       if (activeTransfer.uid === consent.uid && activeTransfer.generation === consent.generation && requestedTransferId === activeTransfer.transferId) return activeTransfer.promise;
       return Promise.reject(Object.assign(new Error('TRANSFER_IN_PROGRESS'), { code: 'CONFLICT' }));
     }
+    const active = identity;
     const promise = transferGuestSnapshotInternal(guest, consent);
     const transferId = durable?.guestTransfer?.rootTransferId ?? consent.transferId ?? '';
     activeTransfer = { uid: consent.uid, generation: consent.generation, transferId, promise };
-    void promise.then(() => {
-      if (activeTransfer?.promise === promise) {
-        activeTransfer = null;
-        if (activeFor(identity) && durable && !durable.guestTransfer && durable.conflicts.length === 0 && durable.pending.length > 0) void run();
-      }
-    }, () => {
-      if (activeTransfer?.promise === promise) activeTransfer = null;
-    });
+    void promise.then(() => finalizeGuestTransfer(active, promise, true), () => finalizeGuestTransfer(active, promise, false));
     return promise;
   };
 
@@ -1357,16 +1408,13 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
       if (activeTransfer.uid === consent.uid && activeTransfer.generation === consent.generation && activeTransfer.transferId === consent.transferId) return activeTransfer.promise;
       return Promise.reject(Object.assign(new Error('TRANSFER_IN_PROGRESS'), { code: 'CONFLICT' }));
     }
+    const active = identity;
     const promise = transferGuestSnapshotInternal(guest, consent, true);
     activeTransfer = { uid: consent.uid, generation: consent.generation, transferId: consent.transferId, promise };
     void promise.catch((error: unknown) => {
       if ((error as { code?: string }).code === 'RESYNC_REQUIRED') terminalGuestTransferResumes.add(transferResumeKey(consent.uid, consent.generation, consent.transferId));
     });
-    void promise.then(() => {
-      if (activeTransfer?.promise !== promise) return;
-      activeTransfer = null;
-      if (activeFor(identity) && durable && !durable.guestTransfer && durable.conflicts.length === 0 && durable.pending.length > 0) void run();
-    }, () => { if (activeTransfer?.promise === promise) activeTransfer = null; });
+    void promise.then(() => finalizeGuestTransfer(active, promise, true), () => finalizeGuestTransfer(active, promise, false));
     return promise;
   };
 

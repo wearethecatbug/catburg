@@ -440,7 +440,9 @@ test("a peer's post-ACK edit cannot materialize a pre-ACK deferred delete in eit
 test("an ACK-materialized delete cannot hide a peer edit from the same create receipt", () => {
   const originalCreate = create("create-x", "X", wireTask("X", "Original"));
   const editAfterReceipt = { ...create("edit-x-after-r9", "X", wireTask("X", "Edited")), baseRevision: 9 };
-  const receipt = [{ operationId: originalCreate.operationId, entity: "task", entityId: "X", revision: 9 }];
+  // This identity is durable proof that this exact delete was synthesized by
+  // the create ACK.  Matching entity/revision alone is not that proof.
+  const receipt = [{ operationId: originalCreate.operationId, entity: "task", entityId: "X", revision: 9, materializedDeleteOperationId: "delete-x-from-ack" }];
   const base = state({
     cursor: "before-ack",
     snapshot: snapshot(),
@@ -630,4 +632,177 @@ test("a locked guest transfer cannot synthesize a delete for a peer item reveale
 
   assert.equal(requests.some((request) => request.operations.some((operation) => operation.kind === "delete" && operation.entityId === "Y")), false, "the actual guest-transfer path never manufactures a delete for peer Y");
   assert.equal(applied.at(-1).tasks.some((entry) => entry.id === "Y"), true, "the canonical peer item remains visible after release");
+});
+
+test("a delayed locked guest reply cannot regress a peer revision or resurrect its tombstone", async (t) => {
+  let canonical = state({
+    deviceId: "guest-import-device",
+    cursor: "account-r1",
+    snapshot: snapshot([task("X", "Account revision 1")]),
+    revisions: { "task:X": 1 },
+  });
+  const applied = [];
+  const requests = [];
+  const transferReply = deferred();
+  let lockTail = Promise.resolve();
+  const withGuestTransferLock = async (_uid, callback) => {
+    const previous = lockTail;
+    let release;
+    lockTail = new Promise((resolve) => { release = resolve; });
+    await previous;
+    try { return await callback(); } finally { release(); }
+  };
+  const coordinator = createSyncCoordinator({
+    deviceId: "guest-import-device",
+    withGuestTransferLock,
+    load: async () => structuredClone(canonical),
+    save: async (_uid, incoming, base) => {
+      canonical = reconcileSyncDurableState(base, canonical, incoming);
+      return structuredClone(canonical);
+    },
+    transport: { async sync(request) {
+      requests.push(structuredClone(request));
+      if (request.transferId === "guest-race-root-1") return transferReply.promise;
+      if (requests.length === 1) {
+        return response(request, { cursor: "account-r1", changes: [{ entity: "task", entityId: "X", revision: 1, deleted: false, payload: wireTask("X", "Account revision 1") }] });
+      }
+      if (request.operations.some((operation) => operation.entityId === "local-edit")) {
+        return response(request, { acknowledgements: request.operations.map((operation) => ({ operationId: operation.operationId, entityId: operation.entityId, revision: 5 })) });
+      }
+      throw new Error("unexpected request");
+    } },
+    applyRemote: (value) => applied.push(structuredClone(value)), clearRemote: () => {}, now: () => AT,
+  });
+  t.after(() => coordinator.dispose());
+
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => coordinator.getStatus().kind === "idle" && applied.at(-1)?.tasks.some((entry) => entry.id === "X"), "the account baseline is rendered before consent");
+
+  const transfer = coordinator.transferGuestSnapshot(snapshot([task("guest-consented", "Explicitly consented guest record")]), { uid: "account-a", generation: 1, transferId: "guest-race-root" });
+  await eventually(() => requests.some((request) => request.transferId === "guest-race-root-1"), "the user-consented guest delivery is held behind the production lock seam");
+
+  // B writes revision 3 and a tombstone while A's distinct consent batch is in flight.
+  canonical = state({
+    deviceId: "guest-import-device",
+    cursor: "peer-r3",
+    snapshot: snapshot([task("X", "Peer revision 3")]),
+    revisions: { "task:X": 3, "task:removed-by-peer": 3 },
+  });
+  const renderedBeforeEdit = structuredClone(applied.at(-1));
+  coordinator.observeLocalSnapshot({ ...renderedBeforeEdit, tasks: [...renderedBeforeEdit.tasks, task("local-edit", "Unrelated local edit")] }, "local");
+  await eventually(() => {
+    const durable = coordinator.getDurableState();
+    return durable?.snapshot.tasks.some((entry) => entry.id === "X" && entry.title === "Peer revision 3")
+      && durable.snapshot.tasks.some((entry) => entry.id === "local-edit")
+      && durable.revisions["task:removed-by-peer"] === 3;
+  }, "A's unrelated save adopts B's canonical revision and tombstone before the delayed reply arrives");
+
+  const held = requests.find((request) => request.transferId === "guest-race-root-1");
+  transferReply.resolve(response(held, {
+    transferId: held.transferId,
+    changes: [
+      { entity: "task", entityId: "X", revision: 2, deleted: false, payload: wireTask("X", "Stale revision 2") },
+      { entity: "task", entityId: "removed-by-peer", revision: 2, deleted: false, payload: wireTask("removed-by-peer", "Stale resurrection") },
+      { entity: "task", entityId: "fresh-after-reply", revision: 4, deleted: false, payload: wireTask("fresh-after-reply", "Fresh independent change") },
+    ],
+    acknowledgements: held.operations.map((operation) => ({ operationId: operation.operationId, entityId: operation.entityId, revision: 4 })),
+  }));
+  await transfer;
+  await eventually(() => coordinator.getStatus().kind === "idle" && coordinator.getDurableState()?.pending.length === 0, "the unrelated edit is genuinely acknowledged after the delayed transfer reply");
+
+  const durable = coordinator.getDurableState();
+  const visible = applied.at(-1);
+  for (const projection of [durable.snapshot, visible]) {
+    assert.equal(projection.tasks.find((entry) => entry.id === "X")?.title, "Peer revision 3", "a stale transfer change cannot replace B's revision 3 payload");
+    assert.equal(projection.tasks.some((entry) => entry.id === "local-edit"), true, "the unrelated local edit remains visible after its acknowledgement");
+    assert.equal(projection.tasks.some((entry) => entry.id === "removed-by-peer"), false, "a stale live change cannot resurrect B's newer tombstone");
+    assert.equal(projection.tasks.find((entry) => entry.id === "fresh-after-reply")?.title, "Fresh independent change", "a newer independent change in the same delayed reply still applies");
+  }
+  assert.equal(durable.revisions["task:X"], 3, "the durable revision remains at B's newer value");
+  assert.equal(durable.revisions["task:removed-by-peer"], 3, "the durable tombstone revision remains authoritative");
+  assert.equal(durable.revisions["task:fresh-after-reply"], 4, "the fresh change advances independently");
+  assert.equal(requests.some((request) => request.operations.some((operation) => operation.entityId === "local-edit")), true, "the unrelated edit reaches the real wire shape for acknowledgement");
+});
+
+test("a local revision-9 delete survives an ACK save racing a peer revision-9 upsert", async (t) => {
+  const originalCreate = create("create-x", "X", wireTask("X", "Original"));
+  const directDelete = { entity: "task", kind: "delete", operationId: "delete-x-after-r9", entityId: "X", baseRevision: 9, occurredAt: AT };
+  const peerEdit = { ...create("peer-edit-x-r9", "X", wireTask("X", "Peer revision 9")), baseRevision: 9 };
+  const persistedBeforeAck = state({
+    deviceId: "delete-race-device",
+    snapshot: snapshot([task("X", "Original")]),
+    revisions: {},
+    pending: [originalCreate],
+  });
+  const deleteAfterActualAck = state({
+    deviceId: "delete-race-device",
+    cursor: "r9",
+    snapshot: snapshot(),
+    revisions: { "task:X": 9 },
+    pending: [directDelete],
+    creationAcknowledgements: [{ operationId: originalCreate.operationId, entity: "task", entityId: "X", revision: 9 }],
+    settledOperationIds: [originalCreate.operationId],
+  });
+  const peerSavedAtSameRevision = state({
+    deviceId: "delete-race-device",
+    cursor: "r9",
+    snapshot: snapshot([task("X", "Peer revision 9")]),
+    revisions: { "task:X": 9 },
+    pending: [peerEdit],
+  });
+
+  // A direct delete must not be mistaken for a deferred pre-ACK intent just
+  // because the storage base predates the ACK.  The two serialized merge
+  // orders model whichever tab acquires the durable-store lock first.
+  for (const [left, right] of [[deleteAfterActualAck, peerSavedAtSameRevision], [peerSavedAtSameRevision, deleteAfterActualAck]]) {
+    const merged = reconcileSyncDurableState(persistedBeforeAck, left, right);
+    assert.equal(merged.pending.some((entry) => entry.operationId === directDelete.operationId), true, "the explicit revision-9 delete remains a live operation");
+    assert.equal(merged.pending.some((entry) => entry.operationId === peerEdit.operationId), true, "the peer's independent revision-9 upsert remains a live operation");
+    assert.equal(merged.deferredDeletes?.some((entry) => entry.creationOperationId === originalCreate.operationId), false, "a direct delete is never retroactively suppressed as deferred");
+    assert.equal(merged.creationAcknowledgements?.find((entry) => entry.operationId === originalCreate.operationId)?.materializedDeleteOperationId, undefined, "an ordinary ACK cannot acquire stale materialized-delete provenance");
+  }
+
+  let canonical = structuredClone(persistedBeforeAck);
+  const requests = [];
+  const heldAckSave = deferred();
+  let saveCount = 0;
+  const coordinator = createSyncCoordinator({
+    deviceId: "delete-race-device",
+    load: async () => structuredClone(canonical),
+    save: async (_uid, incoming, base) => {
+      saveCount += 1;
+      canonical = reconcileSyncDurableState(base, canonical ?? incoming, incoming);
+      // Restoring a durable envelope is itself saved once before the first
+      // request; hold the second save, which is the create ACK commit.
+      if (saveCount === 2) await heldAckSave.promise;
+      return structuredClone(canonical);
+    },
+    transport: { async sync(request) {
+      requests.push(structuredClone(request));
+      assert.equal(request.operations.some((operation) => operation.operationId === originalCreate.operationId), true, "the first wire request carries the durable unacknowledged create");
+      return response(request, { acknowledgements: [{ operationId: originalCreate.operationId, entityId: "X", revision: 9 }] });
+    } },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+  t.after(() => coordinator.dispose());
+
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => saveCount === 2 && coordinator.getDurableState()?.revisions["task:X"] === 9, "the real create ACK reaches its held durable save while the coordinator knows revision 9");
+
+  // Another tab commits its own revision-9 operation while the ACK save is
+  // held.  The coordinator still supplies the old persisted base to the user
+  // delete save, exercising the storage reconciliation boundary rather than a
+  // synthetic request ordering.
+  canonical = peerSavedAtSameRevision;
+  coordinator.observeLocalSnapshot(snapshot(), "local");
+  await eventually(() => saveCount === 2 && coordinator.getDurableState()?.pending.some((entry) => entry.kind === "delete" && entry.entityId === "X" && entry.baseRevision === 9), "the public local delete produces a direct revision-9 operation while the ACK save remains held");
+  heldAckSave.resolve();
+  await eventually(() => {
+    const durable = coordinator.getDurableState();
+    return saveCount >= 3 && durable?.pending.some((entry) => entry.kind === "delete" && entry.entityId === "X" && entry.baseRevision === 9)
+      && durable.pending.some((entry) => entry.operationId === peerEdit.operationId);
+  }, "the held ACK completion cannot erase either concurrent operation");
+  const durable = coordinator.getDurableState();
+  assert.equal(durable.deferredDeletes?.some((entry) => entry.creationOperationId === originalCreate.operationId), false, "the live path does not invent deferred suppression");
+  assert.equal(durable.creationAcknowledgements?.find((entry) => entry.operationId === originalCreate.operationId)?.materializedDeleteOperationId, undefined, "the live path never reuses an ACK as delete provenance");
 });

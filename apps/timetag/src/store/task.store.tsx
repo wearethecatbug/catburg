@@ -90,6 +90,8 @@ interface TaskState {
   queryNowMs?: number;
   /** Transient marker for each timer advance, including live peer reconciliation. */
   timerTickRevision?: number;
+  /** Exact wall-clock sample of the latest local interval tick. */
+  lastTimerTickAt?: string;
   timerPhaseBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }>;
   durationPauseAtByTask?: ReadonlyMap<string, string>;
 }
@@ -498,6 +500,34 @@ function stableSyncProjectionValue(value: unknown): string {
     return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${stableSyncProjectionValue(record[key])}`).join(',')}}`;
   }
   return JSON.stringify(value);
+}
+
+/**
+ * A sync acknowledgement can contain an optimistic non-timer mutation made on
+ * this device while an unrelated running timer has advanced locally.  It is
+ * safe to retain that advance only when replaying the incoming timer at the
+ * exact local interval tick produces the current task.  In particular, this
+ * is not a field-ignore comparison: every other task field, every collection,
+ * and task ordering must still match exactly.
+ */
+function isTimerDerivedSyncAcknowledgement(
+  state: TaskState,
+  incomingTasks: readonly Task[],
+  reminders: readonly ReminderRecord[],
+  todos: readonly TodoItem[],
+  workspaceEntries: readonly WorkspaceEntry[],
+): boolean {
+  if (!state.lastTimerTickAt || state.tasks.length !== incomingTasks.length) return false;
+  if (stableSyncProjectionValue({ reminders: state.reminders, todos: state.todos, workspaceEntries: state.workspaceEntries })
+    !== stableSyncProjectionValue({ reminders, todos, workspaceEntries })) return false;
+
+  return incomingTasks.every((incoming, index) => {
+    const current = state.tasks[index];
+    if (!current || current.id !== incoming.id) return false;
+    if (stableSyncProjectionValue(current) === stableSyncProjectionValue(incoming)) return true;
+    const patch = tickTimer(incoming, state.lastTimerTickAt!);
+    return patch !== null && stableSyncProjectionValue({ ...incoming, ...patch }) === stableSyncProjectionValue(current);
+  });
 }
 
 function sameReminderBusiness(left: unknown, right: unknown): boolean {
@@ -942,6 +972,9 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
           timerPhaseBoundaries: action.liveTimerBoundaries,
           durationPauseAtByTask: new Map(),
         } : {}),
+        // A subsequent acknowledgement may only retain timer drift produced
+        // after this accepted projection.
+        lastTimerTickAt: undefined,
         tasks: action.reminders ? projectTaskReminders(action.payload, action.reminders) : action.payload,
         reminders: action.reminders ?? state.reminders,
         todos: action.todos ?? state.todos,
@@ -1248,6 +1281,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         ...state,
         queryNowMs: new Date(action.payload.nowIso).getTime(),
         timerTickRevision: (state.timerTickRevision ?? 0) + 1,
+        lastTimerTickAt: action.payload.nowIso,
         timerPhaseBoundaries,
         durationPauseAtByTask: new Map(),
         tasks: state.tasks.map((t) => {
@@ -2151,6 +2185,17 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         workspaceEntries: snapshot.workspaceEntries,
       });
       if (isOwnedNoOpProjection) return;
+      // The same acknowledgement may arrive after an interval tick advanced a
+      // different local timer.  Retain it only when the full current state can
+      // be reproduced from the incoming state by that exact tick; otherwise a
+      // changed peer projection must continue through REPLACE_PERSISTED_TASKS.
+      if (retainsCurrentAccount && isTimerDerivedSyncAcknowledgement(
+        stateRef.current,
+        tasks,
+        reminders,
+        snapshot.todos,
+        snapshot.workspaceEntries,
+      )) return;
       applyingSyncProjectionRef.current = true;
       try {
         applyExternal({ tasks, reminders, todos: snapshot.todos, migrated: false }, true, false);
