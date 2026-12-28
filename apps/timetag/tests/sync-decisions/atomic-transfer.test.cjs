@@ -50,13 +50,21 @@ function decodedResponse(request, extra = {}) {
   return loadTypeScriptModule(contractPath).decodeSyncResponse(response);
 }
 
-function makeCoordinator(transport, durable = new Map()) {
-  const { createSyncCoordinator } = loadTypeScriptModule(clientPath);
+function makeCoordinator(transport, durable = new Map(), reconcile = false) {
+  const { createSyncCoordinator, reconcileSyncDurableState } = loadTypeScriptModule(clientPath);
   const coordinator = createSyncCoordinator({
     deviceId: "atomic-device",
     transport,
     load: async (uid) => durable.get(uid) ?? null,
-    save: async (uid, state) => durable.set(uid, structuredClone(state)),
+    save: async (uid, state, base) => {
+      const current = durable.get(uid) ?? null;
+      const next = reconcile && JSON.stringify(base) !== JSON.stringify(current)
+        ? reconcileSyncDurableState(base, current, state)
+        : state;
+      const stored = structuredClone(next);
+      durable.set(uid, stored);
+      return structuredClone(stored);
+    },
     applyRemote: () => {},
     clearRemote: () => {},
     now: () => AT,
@@ -68,6 +76,40 @@ async function bootstrap(coordinator) {
   coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
   await eventually(() => coordinator.getStatus().kind === "idle", "verified account baseline must settle before a confirmed transfer");
 }
+
+test("a peer outbox save before keep-server resumes once without resending the discarded guest conflict", async () => {
+  const sent = [];
+  let phase = "bootstrap";
+  let conflictOperation;
+  const transport = { async sync(request) {
+    sent.push(structuredClone(request));
+    if (phase === "bootstrap") { phase = "conflict"; return decodedResponse(request); }
+    if (phase === "conflict") {
+      conflictOperation = request.operations.find((operation) => operation.entityId === "conflicted");
+      phase = "resume";
+      return decodedResponse(request, { acknowledgements: [], conflicts: [{ operationId: conflictOperation.operationId, entityId: "conflicted", baseRevision: null, serverRecord: { entity: "task", entityId: "conflicted", revision: 9, deleted: false, payload: task("conflicted", "Server version") } }], rejected: [] });
+    }
+    return decodedResponse(request);
+  } };
+  const { coordinator, durable } = makeCoordinator(transport, new Map(), true);
+  await bootstrap(coordinator);
+  await assert.rejects(coordinator.transferGuestSnapshot(guestSnapshot(), { uid: "account-a", generation: 1, transferId: "delayed-peer" }), (error) => error?.code === "CONFLICT");
+  const beforeChoice = durable.get("account-a");
+  const independent = { operationId: "peer-before-choice", entity: "task", kind: "upsert", entityId: "outside-transfer", baseRevision: null, occurredAt: AT, payload: task("outside-transfer", "Saved by peer tab") };
+  const { reconcileSyncDurableState } = loadTypeScriptModule(clientPath);
+  const peerSave = { ...structuredClone(beforeChoice), pending: [...beforeChoice.pending, independent], snapshot: { ...beforeChoice.snapshot, tasks: [...beforeChoice.snapshot.tasks, independent.payload] } };
+  durable.set("account-a", reconcileSyncDurableState(beforeChoice, beforeChoice, peerSave));
+
+  await coordinator.resolveConflict({ operationId: conflictOperation.operationId, strategy: "server", uid: "account-a", generation: 1, serverRevision: 9 });
+  await coordinator.resumeGuestTransfer(guestSnapshot(), { uid: "account-a", generation: 1, transferId: "delayed-peer" });
+  const resumed = sent.slice(2).flatMap((request) => request.operations);
+  assert.equal(resumed.filter((operation) => operation.operationId === conflictOperation.operationId).length, 0, "keep-server must never resend the discarded conflict row");
+  const peerDeliveries = resumed.filter((operation) => operation.operationId === independent.operationId);
+  const independentlyRetained = coordinator.getDurableState()?.pending.some((operation) => operation.operationId === independent.operationId) ?? false;
+  assert.ok(peerDeliveries.length === 1 || independentlyRetained, "the unrelated peer row is either delivered once or durably retained for its normal retry");
+  assert.ok(peerDeliveries.length <= 1, "the unrelated peer row is never sent more than once by the resumed transfer");
+  coordinator.dispose();
+});
 
 test("a conflict rolls back the whole transfer and keep-server resumes every uncommitted peer", async () => {
   const sent = [];

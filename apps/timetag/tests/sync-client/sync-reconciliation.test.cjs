@@ -173,3 +173,56 @@ test("a reverse stale create ACK materializes deletion only for its unchanged or
   assert.equal(retained.pending.some((entry) => entry.entity === "task" && entry.entityId === "x" && entry.kind === "delete"), false, "the unresolved local deletion is not turned into an unsafe delete");
   assert.equal(retained.deferredDeletes?.length, 1, "the local deletion intent remains available for explicit resolution");
 });
+
+test("a peer save racing an explicit conflict choice retains the peer outbox and the selected projection", () => {
+  const conflicted = operation("conflicted-edit", "conflicted", task("conflicted", "Local value"), 1);
+  const peer = operation("peer-unrelated-save", "peer", task("peer", "Peer payload"), 4);
+  const serverRecord = { entity: "task", entityId: "conflicted", revision: 2, deleted: false, payload: task("conflicted", "Server value") };
+  const base = state({
+    snapshot: snapshot([task("conflicted", "Local value")]), revisions: { "task:conflicted": 1 }, pending: [conflicted],
+    conflicts: [{ operation: conflicted, serverRecord }],
+  });
+  // Tab B saves after tab A opened the dialog but before A's choice commits.
+  const peerCurrent = state({
+    snapshot: snapshot([task("conflicted", "Local value"), task("peer", "Peer payload")]), revisions: { "task:conflicted": 1, "task:peer": 4 },
+    pending: [conflicted, peer], conflicts: [{ operation: conflicted, serverRecord }],
+  });
+
+  const cases = [
+    ["local", state({ snapshot: snapshot([task("conflicted", "Local value")]), revisions: { "task:conflicted": 2 }, pending: [operation("replacement-local", "conflicted", task("conflicted", "Local value"), 2)], conflicts: [] })],
+    ["server", state({ snapshot: snapshot([task("conflicted", "Server value")]), revisions: { "task:conflicted": 2 }, pending: [], conflicts: [] })],
+    ["both", state({ snapshot: snapshot([task("conflicted", "Server value"), task("local-copy", "Local value")]), revisions: { "task:conflicted": 2 }, pending: [operation("replacement-copy", "local-copy", task("local-copy", "Local value"))], conflicts: [] })],
+  ];
+
+  for (const [strategy, choice] of cases) {
+    const merged = reconcileSyncDurableState(base, peerCurrent, choice);
+    assert.equal(merged.snapshot.tasks.find((entry) => entry.id === "peer")?.title, "Peer payload", `${strategy} does not erase tab B's unrelated durable payload`);
+    assert.equal(merged.pending.some((entry) => entry.operationId === peer.operationId), true, `${strategy} retains tab B's unrelated outbox entry`);
+    assert.equal(merged.snapshot.tasks.find((entry) => entry.id === "conflicted")?.title, strategy === "local" ? "Local value" : "Server value", `${strategy} keeps the choice authoritative for the conflicted original`);
+    if (strategy === "local") {
+      const replacement = merged.pending.find((entry) => entry.operationId === "replacement-local");
+      assert.equal(replacement?.payload?.title, "Local value", "keep-local still publishes its selected value when the ordinary follow-up is offline");
+      assert.equal(replacement?.baseRevision, 2, "keep-local is fenced by the chosen server revision");
+    }
+    if (strategy === "both") {
+      assert.equal(merged.snapshot.tasks.find((entry) => entry.id === "local-copy")?.title, "Local value", "keep-both preserves a separately addressable fresh local copy");
+      assert.equal(merged.pending.find((entry) => entry.operationId === "replacement-copy")?.entityId, "local-copy", "only the fresh copy is queued after keep-both");
+    }
+  }
+
+  const conflictedDelete = deleted("conflicted-delete", "conflicted", 1);
+  const deleteBase = state({
+    snapshot: snapshot(), revisions: { "task:conflicted": 1 }, pending: [conflictedDelete],
+    conflicts: [{ operation: conflictedDelete, serverRecord }],
+  });
+  const deletePeerCurrent = state({
+    snapshot: snapshot([task("peer", "Peer payload")]), revisions: { "task:conflicted": 1, "task:peer": 4 }, pending: [conflictedDelete, peer],
+    conflicts: [{ operation: conflictedDelete, serverRecord }],
+  });
+  const keepLocalDelete = state({ snapshot: snapshot(), revisions: { "task:conflicted": 2 }, pending: [deleted("replacement-delete", "conflicted", 2)], conflicts: [] });
+  const mergedDelete = reconcileSyncDurableState(deleteBase, deletePeerCurrent, keepLocalDelete);
+  assert.equal(mergedDelete.snapshot.tasks.some((entry) => entry.id === "conflicted"), false, "a selected local delete remains authoritative instead of restoring the server record");
+  assert.equal(mergedDelete.pending.some((entry) => entry.operationId === "replacement-delete"), true, "the selected delete remains queued for its ordinary follow-up");
+  assert.equal(mergedDelete.snapshot.tasks.find((entry) => entry.id === "peer")?.title, "Peer payload", "the peer save survives the delete choice");
+  assert.equal(mergedDelete.pending.some((entry) => entry.operationId === peer.operationId), true, "the peer outbox also survives the delete choice");
+});

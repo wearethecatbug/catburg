@@ -684,6 +684,7 @@ export function DataSettings({ isOpen }: { isOpen: boolean }) {
           </dl>
           <p>{text('deleteAlso')}</p>
           <p className={styles.warning}>{text('deleteWarning')}</p>
+          <p className={styles.note}>{text('deleteAccountScope')}</p>
           <p className={styles.note}>{t('settingsText.dataScope.portableBackup')}</p>
           <p className={styles.status} role="status" aria-atomic="true">{renderMessage(deletionFeedback)}</p>
           <p className={styles.error} role="alert" aria-atomic="true">{renderMessage(deletionError)}</p>

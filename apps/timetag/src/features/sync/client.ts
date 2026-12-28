@@ -302,11 +302,34 @@ function provenGuestTransferProgress(transfer: NonNullable<SyncDurableState['gue
   return { ...transfer, nextBatch, acknowledgements: [...acknowledgements.values()] };
 }
 
-function reconcileGuestTransferProgress(current: NonNullable<SyncDurableState['guestTransfer']>, incoming: NonNullable<SyncDurableState['guestTransfer']>): NonNullable<SyncDurableState['guestTransfer']> {
-  // A root's batches are immutable.  Reconcile only operation-specific ACK
-  // proof; a peer's nextBatch is a derived hint and cannot prove delivery.
-  const acknowledgements = [...(current.acknowledgements ?? []), ...(incoming.acknowledgements ?? [])];
-  return provenGuestTransferProgress({ ...current, acknowledgements });
+function reconcileGuestTransferProgress(base: SyncDurableState['guestTransfer'], current: NonNullable<SyncDurableState['guestTransfer']>, incoming: NonNullable<SyncDurableState['guestTransfer']>, resolvedConflictIds: ReadonlySet<string>): NonNullable<SyncDurableState['guestTransfer']> {
+  // ACKs are the only delivery proof, but an explicit conflict decision is
+  // also authoritative: a stale Resume must not put its removed guest row
+  // back into the immutable root batch.
+  const baseOperationIds = new Set(base?.batches.flatMap((batch) => batch.operations.map((operation) => operation.operationId)) ?? []);
+  const incomingOperationIds = new Set(incoming.batches.flatMap((batch) => batch.operations.map((operation) => operation.operationId)));
+  const removedOperationIds = new Set([...resolvedConflictIds].filter((operationId) => baseOperationIds.has(operationId) && !incomingOperationIds.has(operationId)));
+  const batches = current.batches
+    .map((batch) => ({ ...batch, operations: batch.operations.filter((operation) => !removedOperationIds.has(operation.operationId)) }))
+    .filter((batch) => batch.operations.length > 0);
+  const liveOperationIds = new Set(batches.flatMap((batch) => batch.operations.map((operation) => operation.operationId)));
+  const acknowledgements = [...(current.acknowledgements ?? []), ...(incoming.acknowledgements ?? [])]
+    .filter((acknowledgement) => liveOperationIds.has(acknowledgement.operationId));
+  return provenGuestTransferProgress({ ...current, batches, acknowledgements, cleanupDigests: current.cleanupDigests?.filter((entry) => liveOperationIds.has(entry.operationId)) });
+}
+
+function liveConflicts(conflicts: readonly { operation: SyncOperation; serverRecord: SyncChange }[], pending: readonly SyncOperation[], guestTransfer?: SyncDurableState['guestTransfer']): readonly { operation: SyncOperation; serverRecord: SyncChange }[] {
+  const liveOperationIds = new Set([
+    ...pending.map((operation) => operation.operationId),
+    ...(guestTransfer?.batches.flatMap((batch) => batch.operations.map((operation) => operation.operationId)) ?? []),
+  ]);
+  const newestByOperationId = new Map<string, { operation: SyncOperation; serverRecord: SyncChange }>();
+  conflicts.forEach((conflict) => {
+    if (!liveOperationIds.has(conflict.operation.operationId)) return;
+    const existing = newestByOperationId.get(conflict.operation.operationId);
+    if (!existing || conflict.serverRecord.revision > existing.serverRecord.revision) newestByOperationId.set(conflict.operation.operationId, conflict);
+  });
+  return [...newestByOperationId.values()];
 }
 
 function sameGuestTransferDefinition(left: NonNullable<SyncDurableState['guestTransfer']>, right: NonNullable<SyncDurableState['guestTransfer']>): boolean {
@@ -535,7 +558,15 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
         const acceptedRevision = incoming.revisions[serverKey];
         const baseRevision = base.revisions[serverKey] ?? 0;
         const currentRevision = current.revisions[serverKey] ?? 0;
-        if (acceptedRevision === undefined || acceptedRevision < conflict.serverRecord.revision || acceptedRevision <= baseRevision || currentRevision > conflict.serverRecord.revision) return;
+        // A local decision removes the rejected operation and adds one fresh
+        // same-record operation rebased to the displayed server revision. When
+        // that decision arrives from the other tab, its snapshot already
+        // contains the chosen local value; replaying the older server record
+        // would overwrite it merely because this tab saved an unrelated peer.
+        const incomingKeptLocal = pendingDelta.added.some((operation) => operation.entity === conflict.operation.entity
+          && operation.entityId === conflict.operation.entityId
+          && operation.baseRevision === conflict.serverRecord.revision);
+        if (acceptedRevision === undefined || acceptedRevision < conflict.serverRecord.revision || acceptedRevision <= baseRevision || currentRevision > conflict.serverRecord.revision || incomingKeptLocal) return;
         snapshot = applyChanges(snapshot!, [conflict.serverRecord]);
       });
   }
@@ -632,9 +663,12 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
   const transferChanged = JSON.stringify(base?.guestTransfer ?? null) !== JSON.stringify(incoming.guestTransfer ?? null);
   const incomingTransfer = incoming.guestTransfer && !abandonedTransferIds.includes(incoming.guestTransfer.rootTransferId) ? incoming.guestTransfer : undefined;
   const currentLiveTransfer = currentTransfer && !abandonedTransferIds.includes(currentTransfer.rootTransferId) ? currentTransfer : undefined;
+  const resolvedConflictIds = new Set((base?.conflicts ?? [])
+    .filter((conflict) => !(incoming.conflicts ?? []).some((entry) => entry.operation.operationId === conflict.operation.operationId))
+    .map((conflict) => conflict.operation.operationId));
   const guestTransferRoot = currentLiveTransfer?.rootTransferId ?? incomingTransfer?.rootTransferId;
   const guestTransfer = guestTransferRoot && completedTransferIds.includes(guestTransferRoot) ? undefined : !transferChanged ? currentLiveTransfer : incomingTransfer === undefined && currentLiveTransfer?.rootTransferId === base?.guestTransfer?.rootTransferId ? undefined : !currentLiveTransfer ? (incomingTransfer ? provenGuestTransferProgress(incomingTransfer) : undefined) : currentLiveTransfer.rootTransferId === incomingTransfer?.rootTransferId
-    ? reconcileGuestTransferProgress(currentLiveTransfer, incomingTransfer)
+    ? reconcileGuestTransferProgress(baseTransfer, currentLiveTransfer, incomingTransfer, resolvedConflictIds)
     : currentLiveTransfer;
   let completedTransfers = reconcileEntries(base?.completedTransfers, current.completedTransfers, incoming.completedTransfers, (entry) => entry.rootTransferId)
     .filter((entry) => !((current.completedTransferIds ?? []).includes(entry.rootTransferId) && !current.guestTransfer && !(current.completedTransfers ?? []).some((currentEntry) => currentEntry.rootTransferId === entry.rootTransferId)))
@@ -656,6 +690,7 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
       const existingRecovery = currentExpiredCopies.get(entry.originalOperationId);
       return existingRecovery ? [structuredClone(existingRecovery)] : [];
     });
+  const conflicts = liveConflicts([...(current.conflicts ?? []), ...(incoming.conflicts ?? [])], pending, guestTransfer);
   return {
     ...current,
     generation: incoming.generation,
@@ -669,7 +704,7 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
     cleanResync,
     blockedOperationIds,
     resyncOperationIds,
-    conflicts: reconcileEntries(base?.conflicts, current.conflicts, incoming.conflicts, (entry) => entry.operation.operationId),
+    conflicts,
     expiredTaskCopies: reconciledExpiredCopies,
     guestTransfer,
     completedTransferIds,
@@ -1106,7 +1141,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           const operation: SyncOperation | undefined = after.pending.find((pending) => pending.operationId === conflict.operationId);
           return operation ? [{ operation, serverRecord: conflict.serverRecord }] : [];
         });
-        const conflicts = [...after.conflicts, ...receivedConflicts].filter((conflict, index, all) => all.findIndex((candidate) => candidate.operation.operationId === conflict.operation.operationId && candidate.serverRecord.revision === conflict.serverRecord.revision) === index);
+        const conflicts = liveConflicts([...(after.conflicts ?? []), ...receivedConflicts], stillPending, after.guestTransfer);
         const recordlessBlockedIds = response.rejected
           .filter((rejection) => rejection.code === 'CONFLICT' && !rejection.retryable && !response.conflicts.some((conflict) => conflict.operationId === rejection.operationId))
           .map((rejection) => flightById.get(rejection.operationId))
@@ -1134,7 +1169,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         applyPublishedProjection(durable.snapshot ?? snapshot, durable.revisions);
         projectionReady = true;
         if (recordlessBlockedIds.length) { rerun = true; continue; }
-        if (response.conflicts.length || response.rejected.some((rejection) => !rejection.retryable && !recordlessSettledIds.includes(rejection.operationId))) { publish({ kind: 'conflict', uid: activeUid, generation: active.generation, reason: response.rejected[0]?.code ?? 'CONFLICT' }); return; }
+        if (durable?.conflicts.length || response.rejected.some((rejection) => !rejection.retryable && !recordlessSettledIds.includes(rejection.operationId))) { publish({ kind: 'conflict', uid: activeUid, generation: active.generation, reason: response.rejected[0]?.code ?? 'CONFLICT' }); return; }
         if (!pullOnly && flight.length > 0 && response.acknowledgements.length === 0 && response.changes.length === 0 && response.conflicts.length === 0 && response.rejected.length === 0) {
           publish({ kind: 'paused', uid: activeUid, generation: active.generation, reason: 'UNAVAILABLE' }); return;
         }
@@ -1569,7 +1604,15 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
       const blockedNonTaskKeys = new Set(beforeLocal.pending
         .filter((operation) => operation.entity !== 'task' && beforeLocal.blockedOperationIds?.includes(operation.operationId))
         .map((operation) => key(operation.entity, operation.entityId)));
-      const visibleOperations = localOperations(localBase, next, localRevisions, beforeLocal.pending, options.now?.() ?? new Date().toISOString());
+      const unresolvedConflictBases = new Map((beforeLocal.conflicts ?? [])
+        .filter((conflict) => beforeLocal.pending.some((operation) => operation.operationId === conflict.operation.operationId))
+        .map((conflict) => [key(conflict.operation.entity, conflict.operation.entityId), conflict.operation.baseRevision]));
+      const visibleOperations = localOperations(localBase, next, localRevisions, beforeLocal.pending, options.now?.() ?? new Date().toISOString())
+        .map((operation) => {
+          const baseRevision = unresolvedConflictBases.get(key(operation.entity, operation.entityId));
+          if (baseRevision === undefined || (operation.kind === 'delete' && baseRevision === null)) return operation;
+          return { ...operation, baseRevision } as SyncOperation;
+        });
       const additions = visibleOperations
         .filter((operation) => !expiredTaskKeys.has(key(operation.entity, operation.entityId)) && !blockedNonTaskKeys.has(key(operation.entity, operation.entityId)) && !isInvalidWireOperation(operation));
       const contains = (entity: SyncEntity, entityId: string): boolean => {

@@ -1118,6 +1118,221 @@ test('a delayed accepted update cannot override a same-schedule task completion 
   });
 });
 
+test('a pre-projection task completion preserves its cancellation identity across a retryable failure before rebasing a stale update', async () => {
+  const captures = [];
+  let releaseUpdate;
+  const updateReleased = new Promise((resolve) => { releaseUpdate = resolve; });
+  let taskId;
+  let reminderId;
+  let initialSchedule;
+  let updatedSchedule;
+  let knownReminder;
+  let syncStatus = 200;
+  const scheduleId = 'pre-projection-held-update-schedule';
+  let cancellationAttempts = 0;
+
+  const remoteReminder = (command, { state, enabled, version, schedule }) => ({
+    kind: 'success',
+    reminder: {
+      id: command.reminderId,
+      taskId,
+      kind: 'scheduled',
+      enabled,
+      deleted: false,
+      schedule,
+      remote: {
+        state,
+        scheduleId,
+        version,
+        occurrenceId: `${scheduleId}:${schedule.nextOccurrenceAt}`,
+        intentSequence: command.intentSequence,
+        issuedAt: new Date().toISOString(),
+      },
+    },
+  });
+
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+
+    const taskTitle = 'Complete before projection during held update';
+    const reminderTitle = 'Pre-projection held update schedule';
+    const taskInput = page.getByRole('textbox', { name: 'Add task', exact: true });
+    await taskInput.fill(taskTitle);
+    await taskInput.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
+    const row = page.getByText(taskTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+    await row.getByRole('button', { name: 'New reminder', exact: true }).click();
+    const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+    await editor.getByLabel('What would you like to remember?', { exact: true }).fill(reminderTitle);
+    await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+    await editor.getByLabel('Time', { exact: true }).fill('09:01');
+    await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+    await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+    await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+    const linked = await page.waitForFunction(([expectedTask, expectedReminder, accountId]) => {
+      const snapshot = JSON.parse(localStorage.getItem(`timetag-sync-v1:${accountId}`) ?? '{}').snapshot;
+      const task = snapshot?.tasks?.find((candidate) => candidate.title === expectedTask);
+      const reminder = snapshot?.reminders?.find((candidate) => candidate.title === expectedReminder);
+      return task && reminder?.taskId === task.id && reminder.remote?.state === 'active' ? { task, reminder } : false;
+    }, [taskTitle, reminderTitle, account.id]);
+    const saved = await linked.jsonValue();
+    taskId = saved.task.id;
+    reminderId = saved.reminder.id;
+    knownReminder = await page.evaluate((id) => {
+      const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+      return ledger?.reminders?.find((candidate) => candidate.id === id) ?? null;
+    }, reminderId);
+    assert.ok(knownReminder?.active && knownReminder.scheduleId && Number.isInteger(knownReminder.version) && knownReminder.occurrenceId,
+      'the opted-in account installation has a confirmed linked schedule before the projection gap');
+    syncStatus = 503;
+
+    await page.getByRole('button', { name: 'Reminders', exact: true }).click();
+    const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: reminderTitle, exact: true }) });
+    await card.getByRole('button', { name: `Edit reminder: ${reminderTitle}`, exact: true }).click();
+    const edit = page.getByRole('form', { name: 'Edit reminder', exact: true });
+    await edit.getByLabel('Time', { exact: true }).fill('09:12');
+    const heldUpdate = page.waitForRequest((request) => request.url().endsWith('/api/account/push/reminders/commands')
+      && request.postDataJSON()?.operation === 'update' && request.postDataJSON()?.reminderId === reminderId);
+    await edit.getByRole('button', { name: 'Save reminder', exact: true }).click();
+    await heldUpdate;
+
+    // The update is durable locally, but its response is still in flight. Reload
+    // while sync is unavailable so the completion is genuinely pre-projection.
+    const replayedUpdate = page.waitForRequest((request) => request.url().endsWith('/api/account/push/reminders/commands')
+      && request.postDataJSON()?.operation === 'update' && request.postDataJSON()?.reminderId === reminderId);
+    await page.evaluate(([accountId, id, known]) => {
+      const snapshot = JSON.parse(localStorage.getItem(`timetag-sync-v1:${accountId}`) ?? '{}').snapshot;
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const taskKey = generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks';
+      localStorage.setItem(taskKey, JSON.stringify({
+        formatVersion: 2,
+        tasks: snapshot.tasks,
+        reminders: snapshot.reminders.map((reminder) => reminder.id === id ? {
+          ...reminder,
+          remote: {
+            ...reminder.remote,
+            state: 'pending',
+            pendingOperation: 'update',
+            scheduleId: known.scheduleId,
+            version: known.version,
+            occurrenceId: known.occurrenceId,
+            intentSequence: (known.intentSequence ?? 0) + 1,
+            idempotencyKey: `update:${reminder.id}:${known.scheduleId}:${(known.intentSequence ?? 0) + 1}`,
+            issuedAt: '2035-01-01T09:02:00.000Z',
+          },
+        } : reminder),
+        todos: [],
+      }));
+      localStorage.removeItem(`timetag-sync-v1:${accountId}`);
+    }, [account.id, reminderId, knownReminder]);
+    await page.reload();
+    await replayedUpdate;
+    await page.getByText(taskTitle, { exact: true }).waitFor();
+    const persistedUpdate = await page.waitForFunction(([accountId, id]) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const taskKey = generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks';
+      const planner = JSON.parse(localStorage.getItem(taskKey) ?? '{}');
+      const reminder = planner?.reminders?.find((candidate) => candidate.id === id);
+      return reminder?.schedule?.localTime === '09:12' ? reminder : false;
+    }, [account.id, reminderId]);
+    assert.ok(await persistedUpdate.jsonValue(), 'the locally persisted update survives the reload without a sync projection');
+
+    await page.getByRole('button', { name: 'Tasks', exact: true }).click();
+    await row.waitFor();
+    const retryableFailure = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'task-done' && response.request().postDataJSON()?.reminderId === reminderId
+      && response.status() === 503);
+    await row.getByRole('button', { name: 'Mark as done', exact: true }).click();
+    await retryableFailure;
+    const acceptedUpdate = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'update'
+      && response.request().postDataJSON()?.reminderId === reminderId
+      && response.status() === 200);
+    releaseUpdate();
+    const acceptedUpdateResponse = await acceptedUpdate;
+    assert.equal(await acceptedUpdateResponse.finished(), null, 'the replayed update finishes before the cancellation retry is activated');
+    const retainedFloor = await page.waitForFunction((id) => {
+      const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+      return ledger?.reminders?.some((candidate) => candidate.id === id && candidate.active === true && candidate.version === 1);
+    }, reminderId);
+    assert.equal(await retainedFloor.jsonValue(), true, 'the missing sync projection must not adopt the accepted stale update');
+
+    const conflict = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'task-done'
+      && response.request().postDataJSON()?.reminderId === reminderId
+      && response.status() === 409);
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await conflict;
+
+    const rebased = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'task-done'
+      && response.request().postDataJSON()?.reminderId === reminderId
+      && response.status() === 200);
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await rebased;
+
+    await page.waitForFunction((id) => {
+      const generation = localStorage.getItem('timetag-planner-active-generation');
+      const taskKey = generation ? `timetag-planner:${generation}:timetag-tasks` : 'timetag-tasks';
+      const planner = JSON.parse(localStorage.getItem(taskKey) ?? '{}');
+      const reminder = planner?.reminders?.find((candidate) => candidate.id === id);
+      const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+      return reminder?.remote?.state === 'cancelled'
+        && ledger?.reminders?.some((candidate) => candidate.id === id && candidate.active === false && candidate.version === 3);
+    }, reminderId);
+
+    const cancellations = captures.filter((entry) => entry.body?.operation === 'task-done' && entry.body?.reminderId === reminderId);
+    assert.equal(cancellations.length, 3, 'the unavailable cancellation retries once before the stale server update can rebase it');
+    assert.deepEqual(cancellations.map((entry) => entry.body.expectedVersion), [1, 1, 2], 'a retryable result never advances the cancellation version; only the conflict may rebase it');
+    assert.equal(cancellations[0].idempotencyKey, cancellations[1].idempotencyKey, 'the unavailable cancellation retries with its exact original idempotency key');
+    assert.equal(cancellations.every((entry) => entry.body.scheduleId === scheduleId && entry.body.taskId === taskId && entry.body.schedule === undefined), true, 'all cancellations retain the exact linked schedule identity and never upload a schedule body');
+    assertMutationsBoundTo(account.id, captures, 'pre-projection held update cancellation retry');
+  }, {
+    captures,
+    initialState: 'active',
+    syncStatus: () => syncStatus,
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    allowHttpError: ({ responseLabel }) => responseLabel.endsWith(' 503') || responseLabel.endsWith(' 409'),
+    allowConsoleError: (message) => message === 'Failed to load resource: net::ERR_FAILED' || message.includes('503 (Service Unavailable)') || message.includes('409 (Conflict)'),
+    allowRequestFailure: ({ request }) => request.url().endsWith('/api/account/push/reminders/commands')
+      && request.postDataJSON()?.operation === 'update',
+    expectedRequestFailureCount: 1,
+    async reminderCommandResponse(command) {
+      if (command.operation === 'create') {
+        initialSchedule = command.schedule;
+        return remoteReminder(command, { state: 'active', enabled: true, version: 1, schedule: initialSchedule });
+      }
+      if (command.operation === 'update') {
+        updatedSchedule = command.schedule;
+        await updateReleased;
+        return remoteReminder(command, { state: 'active', enabled: true, version: 2, schedule: updatedSchedule });
+      }
+      assert.equal(command.operation, 'task-done', 'only task completion may replace the held update');
+      assert.equal(command.reminderId, reminderId, 'the lifecycle command keeps the edited reminder identity');
+      if (cancellationAttempts++ === 0) {
+        assert.equal(command.expectedVersion, 1, 'the first cancellation begins from the last confirmed schedule version');
+        return { status: 503, body: { error: 'push-unavailable' } };
+      }
+      if (cancellationAttempts === 2) {
+        assert.equal(command.expectedVersion, 1, 'the first retry must retain the original cancellation version while projection is unavailable');
+        return { status: 409, body: { current: remoteReminder(command, { state: 'active', enabled: true, version: 2, schedule: updatedSchedule }).reminder } };
+      }
+      assert.equal(command.expectedVersion, 2, 'the post-conflict retry advances to the server-supplied version');
+      return remoteReminder(command, { state: 'cancelled', enabled: false, version: 3, schedule: updatedSchedule });
+    },
+  });
+});
+
 test('archiving a linked task suspends its remote schedule and unarchiving resumes it without duplicate commands', async () => {
   const captures = [];
   const taskTitle = 'Archive a linked remote reminder';

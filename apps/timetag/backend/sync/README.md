@@ -42,3 +42,11 @@ main().catch(() => {
 ```
 
 The scheduler must use the same production database and runtime configuration as the API. Do not run it against a local or fixture database. `purge()` is transactional and safe to invoke repeatedly; it removes expired change history, tombstones, receipts, and transfer records according to the 30-day retention policy.
+
+## Guest-transfer recovery
+
+Before enabling guest transfer, keep a tested compatible application version and its sync service available under the same origin. A pre-sync application is not a recovery client: it cannot read the account sync envelope or contact this API. Do not roll transferred accounts back to it.
+
+Keep daily PostgreSQL backups for at least seven days. The pilot recovery goals are recovery within four hours and loss of at most 24 hours of data; they are goals, not automated guarantees. Test restores periodically using an isolated copy. A restored database may be older than transfer acknowledgements, so reconcile the gap with the compatible forward service before allowing writes; do not blindly replay local, transfer, or receipt operations into it.
+
+Guest data is device-local until a confirmed transfer. It has no account download or server recovery path. After a transfer starts, preserve the signed-in account's UID-scoped pending state and let the compatible client resume or complete that transfer. Only remove guest records after its acknowledged cleanup completes. For an expired cursor or retention boundary, use the client's normal clean resync/bootstrap flow rather than importing or replaying old operations.

@@ -359,3 +359,43 @@ test("concurrent expired-task confirmations create one copy and never resurrect 
   assert.equal(resolved.pending.some((entry) => entry.operationId === original.operationId), false, "the blocked original cannot return to the queue");
   assert.equal(resolved.snapshot.tasks.some((entry) => entry.id === "expired-race-task"), false, "the blocked original cannot return to the visible projection");
 });
+
+test("a delayed stale conflict save cannot revive a settled conflict or fence the next edit", () => {
+  const original = upsert("conflict-p", "p", task("p", "Local v1"), 1);
+  const serverRecord = { entity: "task", entityId: "p", revision: 2, deleted: false, payload: task("p", "Server v2") };
+  const base = state({ snapshot: snapshot([task("p", "Local v1")]), revisions: { "task:p": 1 }, pending: [original], conflicts: [] });
+  const settled = state({ snapshot: snapshot([task("p", "Server v2")]), revisions: { "task:p": 2 }, pending: [], conflicts: [], settledOperationIds: [original.operationId] });
+  const delayed = state({ ...structuredClone(base), pending: [...base.pending, upsert("peer-q", "q", task("q", "Independent peer save"))], conflicts: [{ operation: original, serverRecord }], snapshot: snapshot([task("p", "Local v1"), task("q", "Independent peer save")]) });
+
+  const afterDelayedSave = reconcileSyncDurableState(base, settled, delayed);
+  assert.deepEqual(afterDelayedSave.conflicts, [], "a delayed reply must not reinsert the conflict already consumed by another tab");
+  assert.deepEqual(afterDelayedSave.pending.map((entry) => entry.operationId), ["peer-q"], "the unrelated peer write survives while the dead operation remains settled");
+  assert.ok(afterDelayedSave.settledOperationIds.includes(original.operationId), "the settlement receipt fences the obsolete operation");
+
+  const nextEdit = upsert("p-v3", "p", task("p", "Fresh edit after server choice"), 2);
+  const afterNextEdit = reconcileSyncDurableState(settled, afterDelayedSave, state({ ...afterDelayedSave, pending: [...afterDelayedSave.pending, nextEdit], snapshot: snapshot([task("p", "Fresh edit after server choice"), task("q", "Independent peer save")]) }));
+  assert.deepEqual(afterNextEdit.pending.map((entry) => entry.operationId).sort(), ["p-v3", "peer-q"], "a post-settlement edit is independently uploadable instead of blocked behind the dead conflict");
+});
+
+test("a local edit after a peer v2 pull remains the selected latest intent", async (t) => {
+  for (const strategy of ["server", "local", "both"]) {
+    const original = upsert(`p-v1-${strategy}`, "p", task("p", "Original local v1"), 1);
+    const serverRecord = { entity: "task", entityId: "p", revision: 2, deleted: false, payload: task("p", "Server v2") };
+    const peer = upsert(`q-peer-${strategy}`, "q", task("q", "Independent peer save"));
+    const initial = state({ snapshot: snapshot([task("p", "Server v2")]), revisions: { "task:p": 2 }, pending: [original, peer], conflicts: [{ operation: original, serverRecord }] });
+    const harness = coordinatorFor({ durable: initial, reconcile: true, transport: { sync: async (request) => response(request) } });
+    t.after(() => harness.coordinator.dispose());
+    harness.coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+    await eventually(() => harness.coordinator.getStatus().kind === "conflict", `${strategy}: the displayed conflict must remain actionable`);
+    harness.coordinator.observeLocalSnapshot(snapshot([task("p", "Latest local v3"), task("q", "Independent peer save")]), "local");
+    await eventually(() => harness.read().pending.some((entry) => entry.entityId === "p" && entry.operationId !== original.operationId), `${strategy}: the newer local edit must become a durable operation`);
+    const latest = harness.read().pending.find((entry) => entry.entityId === "p" && entry.operationId !== original.operationId);
+    await harness.coordinator.resolveConflict({ operationId: original.operationId, latestOperationId: latest.operationId, strategy, uid: "account-a", generation: 1, serverRevision: 2 });
+    const resolved = harness.read();
+    assert.equal(resolved.pending.some((entry) => entry.operationId === original.operationId), false, `${strategy}: the v1 operation is discarded despite the newer local edit`);
+    assert.equal(resolved.pending.some((entry) => entry.operationId === peer.operationId), true, `${strategy}: the independent peer write is retained`);
+    if (strategy === "server") assert.equal(resolved.pending.some((entry) => entry.entityId === "p"), false, "server choice discards every local p operation");
+    else if (strategy === "local") assert.equal(resolved.pending.some((entry) => entry.entityId === "p" && entry.operationId !== original.operationId), true, "local choice rebases the latest p edit");
+    else assert.equal(resolved.pending.some((entry) => entry.entityId !== "p" && entry.payload.title === "Latest local v3"), true, "both choice queues the latest local edit as a distinct copy");
+  }
+});

@@ -66,6 +66,11 @@ type InFlightReminder = {
 
 type SentPreprojectionUpdate = {
   idempotencyKey: string;
+  /**
+   * A lifecycle cancellation whose N + 2 fence depends on this sent N + 1
+   * update while account projection is unavailable.
+   */
+  dependentCancellationKey?: string;
   taskId?: string;
   scheduleId: string;
   version: number;
@@ -700,6 +705,17 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
           schedule: reminder.schedule,
         });
       }
+      if (!hasCurrentRemoteProjection
+        && sentPreprojectionUpdate !== undefined
+        && isProvenUpdateThenLifecycleCancellation(knownBeforeDispatch, sentPreprojectionUpdate, command, reminder)) {
+        // The cancellation's N + 2 fence is valid only because this exact
+        // update supplied N + 1 provenance. Retain that proof through its
+        // retry lifecycle; an update completion may be stale by this point.
+        sentPreprojectionUpdatesRef.current.set(reminder.id, {
+          ...sentPreprojectionUpdate,
+          dependentCancellationKey: key,
+        });
+      }
       inFlightRef.current.add(requestKey);
       // Pending UI belongs to this connection and exact operation, not merely this reminder.
       setInFlightReminders((current) => new Map(current).set(reminder.id, { installationId, accountId, idempotencyKey: key }));
@@ -765,6 +781,12 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
           }
         }
         applyReminderResult(reminder.id, key, result);
+        if (result.kind !== 'retryable'
+          && sentPreprojectionUpdatesRef.current.get(reminder.id)?.dependentCancellationKey === key) {
+          // Acknowledgement, rejection, or a 409 rebase has settled the exact
+          // dependent cancellation. A retry must keep the proof instead.
+          sentPreprojectionUpdatesRef.current.delete(reminder.id);
+        }
         if (result.kind === 'success') {
           if (preparedKeyByReminderIdRef.current.get(reminder.id) === key) preparedKeyByReminderIdRef.current.delete(reminder.id);
           retryAttemptsRef.current.delete(key);
@@ -814,9 +836,11 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         }, RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]);
         retryTimersRef.current.add(timer);
       }).finally(() => {
-        // This proof is only valid while the exact update request is pending.
-        // A retry will establish a fresh proof from the unchanged confirmed ledger.
-        if (sentPreprojectionUpdatesRef.current.get(reminder.id)?.idempotencyKey === key) {
+        // The update may finish after an N + 2 lifecycle cancellation has
+        // started. Its completion is then stale, so only release proof that
+        // has no exact dependent cancellation.
+        const sentUpdate = sentPreprojectionUpdatesRef.current.get(reminder.id);
+        if (sentUpdate?.idempotencyKey === key && sentUpdate.dependentCancellationKey === undefined) {
           sentPreprojectionUpdatesRef.current.delete(reminder.id);
         }
         commandControllersRef.current.delete(controller);
