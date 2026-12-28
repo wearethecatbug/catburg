@@ -81,18 +81,44 @@ function success(request, { changes = [] } = {}) {
 }
 function deferred(label, timeoutMs = 6_000) {
   let resolve;
-  let timeout;
+  let timeout = null;
+  let settled = false;
+  let arrived = false;
+  let promiseReject;
   const promise = new Promise((done, fail) => {
-    timeout = setTimeout(
-      () => fail(new Error(`fixture response timed out: ${label}`)),
-      timeoutMs,
-    );
     resolve = (value) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timeout);
       done(value);
     };
+    const reject = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      fail(error);
+    };
+    promiseReject = reject;
   });
-  return { promise, resolve };
+  promise.catch(() => {});
+  return {
+    arrive() {
+      if (!arrived && !settled) {
+        arrived = true;
+        timeout = setTimeout(
+          () => promiseReject(new Error(`fixture response timed out: ${label}`)),
+          timeoutMs,
+        );
+      }
+      return promise;
+    },
+    resolve,
+    dispose() {
+      clearTimeout(timeout);
+      timeout = null;
+      if (arrived && !settled) resolve({ status: 503, body: {} });
+    },
+  };
 }
 async function transfer(page, language, action = "move") {
   const dialog = page.locator(
@@ -359,6 +385,114 @@ test("explicit verified local, Firebase dev, and Firebase production contracts a
     });
 });
 
+test("an online event retries an active account's failed durable edit without exposing it outside that account", async () => {
+  const remote = task("online-retry-a", "Account A online durability retry");
+  let phase = "bootstrap";
+  await withPage(
+    async ({ page, syncCalls, setSyncStorageFailure }) => {
+      await transfer(page, "en", "later");
+      await page.getByText(remote.title, { exact: true }).waitFor();
+      const row = page
+        .getByText(remote.title, { exact: true })
+        .locator("xpath=ancestor::div[@data-timer-mode][1]");
+      await setSyncStorageFailure(true);
+      await row
+        .getByRole("button", { name: "Mark as done", exact: true })
+        .click();
+      const warning = page
+        .getByRole("alert")
+        .filter({
+          hasText:
+            "Changes could not be saved. Keep this tab open and try again.",
+        });
+      await warning.waitFor({ state: "visible" });
+      assert.equal(
+        syncCalls.length,
+        1,
+        "a failed durable edit cannot reach the account transport before it is saved",
+      );
+      await setSyncStorageFailure(false);
+      const recovered = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/account/sync" &&
+          response.status() === 200 &&
+          response
+            .request()
+            .postDataJSON()
+            .operations.some(
+              (operation) =>
+                operation.entityId === remote.id &&
+                operation.payload?.status === "done",
+            ),
+      );
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await recovered;
+      await warning.waitFor({ state: "hidden" });
+      const localResult = await page.evaluate(({ uid, taskId, otherUid }) => {
+        const read = (accountId) => {
+          const raw = localStorage.getItem(
+            `timetag-sync-v1:${encodeURIComponent(accountId)}`,
+          );
+          return raw ? JSON.parse(raw) : null;
+        };
+        const account = read(uid);
+        return {
+          recovered:
+            account?.snapshot?.tasks?.some(
+              (item) => item.id === taskId && item.status === "done",
+            ) || false,
+          otherAccount: read(otherUid),
+          guest: JSON.parse(localStorage.getItem("timetag-tasks")),
+        };
+      }, { uid: accountA.id, taskId: remote.id, otherUid: accountB.id });
+      assert.equal(
+        localResult.recovered,
+        true,
+        "the online event durably saves the latest edit in Account A's envelope",
+      );
+      assert.equal(
+        localResult.otherAccount,
+        null,
+        "the retry never creates an Account B envelope",
+      );
+      assert.equal(
+        localResult.guest.tasks.some((item) => item.id === "guest-f1"),
+        true,
+        "the retry keeps the independent guest snapshot intact",
+      );
+    },
+    {
+      reply(request) {
+        if (phase === "bootstrap") {
+          assert.deepEqual(
+            request.operations,
+            [],
+            "the active-account baseline is pulled before the local edit",
+          );
+          phase = "edit";
+          return {
+            status: 200,
+            body: success(request, {
+              changes: [
+                {
+                  entity: "task",
+                  entityId: remote.id,
+                  revision: 1,
+                  deleted: false,
+                  payload: remoteTask(remote),
+                },
+              ],
+            }),
+          };
+        }
+        assert.equal(phase, "edit", "only the online retry may send the edit");
+        phase = "complete";
+        return { status: 200, body: success(request) };
+      },
+    },
+  );
+});
+
 test("missing, unknown, unverified, empty-UID, and sync-disabled contracts deny before the transfer dialog or private request", async (t) => {
   for (const [name, initial] of [
     [
@@ -490,12 +624,13 @@ test("a successful production projection then 401/403 mutation rejection clears 
           );
           rejectedOperationId = operation.operationId;
           phase = "reauth";
-          return deniedResponse.promise;
+          return deniedResponse.arrive();
         }
         if (phase === "reauth") return { status: 200, body: success(request) };
         throw new Error(`unexpected sync phase ${phase}`);
       };
-      await withPage(
+      try {
+        await withPage(
         async ({
           page,
           syncCalls,
@@ -543,6 +678,20 @@ test("a successful production projection then 401/403 mutation rejection clears 
               exact: true,
             })
             .click();
+          const storageWarningText =
+            language === "ru"
+              ? "Не удалось сохранить изменения. Не закрывайте вкладку и повторите попытку."
+              : "Changes could not be saved. Keep this tab open and try again.";
+          const storageWarning = page
+            .getByRole("alert")
+            .filter({ hasText: storageWarningText });
+          const storageWarningParagraph = storageWarning.locator("p");
+          await storageWarning.waitFor();
+          assert.equal(
+            (await storageWarningParagraph.innerText()).trim(),
+            storageWarningText,
+            "the failed durable write exposes the exact localized warning before the held authorization denial is released",
+          );
           deniedResponse.resolve({ status: scenario.status, body: scenario.body });
           await rejected;
           await page
@@ -554,21 +703,51 @@ test("a successful production projection then 401/403 mutation rejection clears 
           await page
             .getByText(storageEdit.title, { exact: true })
             .waitFor({ state: "hidden" });
-          const storageWarningText =
-            language === "ru"
-              ? "Не удалось сохранить изменения. Не закрывайте вкладку и повторите попытку."
-              : "Changes could not be saved. Keep this tab open and try again.";
-          const storageWarning = page
-            .getByRole("alert")
-            .filter({ hasText: storageWarningText });
-          await storageWarning.waitFor();
           assert.equal(
-            (await storageWarning.textContent())?.trim(),
+            (await storageWarningParagraph.innerText()).trim(),
             storageWarningText,
-            "the storage-recovery warning remains exact and visible after the authorization denial clears every private projection row",
+            "the exact localized warning remains after the untouched private sentinel disappears",
           );
           await setSyncStorageFailure(false);
           setExpectedConsoleFailureStatus(scenario.status);
+          const syncCallsBeforeDurabilityRetry = syncCalls.length;
+          const durabilityRetry = storageWarning.getByRole("button", {
+            name: language === "ru" ? "Повторить" : "Try again",
+            exact: true,
+          });
+          await durabilityRetry.click();
+          const recoveredOnlyInA = await page
+            .waitForFunction(
+              ({ uid, taskId }) => {
+                const raw = localStorage.getItem(
+                  `timetag-sync-v1:${encodeURIComponent(uid)}`,
+                );
+                if (!raw) return false;
+                try {
+                  return JSON.parse(raw).snapshot?.tasks?.some(
+                    (item) => item.id === taskId && item.status === "done",
+                  ) || false;
+                } catch {
+                  return false;
+                }
+              },
+              { uid: accountA.id, taskId: storageEdit.id },
+            )
+            .then((handle) => handle.jsonValue());
+          assert.equal(
+            recoveredOnlyInA,
+            true,
+            "the localized warning retry durably recovers the latest A-only edit before reauthentication",
+          );
+          await storageWarning.waitFor({ state: "hidden" });
+          await page.getByText(remote.title, { exact: true }).waitFor({ state: "hidden" });
+          await page.getByText(sentinel.title, { exact: true }).waitFor({ state: "hidden" });
+          await page.getByText(storageEdit.title, { exact: true }).waitFor({ state: "hidden" });
+          assert.equal(
+            syncCalls.length,
+            syncCallsBeforeDurabilityRetry,
+            "local durability recovery after denial cannot issue an unauthorized sync request",
+          );
           const durable = await page
             .waitForFunction(
               ({ uid, operationId }) => {
@@ -640,10 +819,13 @@ test("a successful production projection then 401/403 mutation rejection clears 
           );
           assert.equal(
             bState.snapshot.tasks.some(
-              (item) => item.id === remote.id || item.id === sentinel.id,
+              (item) =>
+                item.id === remote.id ||
+                item.id === sentinel.id ||
+                item.id === storageEdit.id,
             ),
             false,
-            "Account B receives no Account A private projection",
+            "Account B receives no Account A private projection or recovered local edit",
           );
           setCurrent(currentBody(accountA, "firebase-production-v1", true));
           const retried = page.waitForResponse(
@@ -686,5 +868,8 @@ test("a successful production projection then 401/403 mutation rejection clears 
         },
         { language: scenario.language, reply },
       );
+      } finally {
+        deniedResponse.dispose();
+      }
     });
 });

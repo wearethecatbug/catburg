@@ -10,7 +10,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { createBackupService, TABLES } = require("../backup/index.cjs");
-const { runScheduler } = require("../backup/cli.cjs");
+const { runOnce, runScheduler } = require("../backup/cli.cjs");
 const { migrateAuth } = require("../postgres-store.cjs");
 const { createSyncService } = require("../../sync/service.cjs");
 const { createSyncPostgresFixture } = require("../../sync/tests/postgres-fixture.cjs");
@@ -209,6 +209,65 @@ test("backup retains seven-day owned artifacts, preserves unrelated files, and r
     "retention preserves both in-window receipt artifacts and leaves the damaged artifact for inspection",
   );
   assert.equal((await fs.readdir(directory)).includes(path.basename(artifactPath(directory, expired.artifactId))), false, "the expired receipt artifact is absent");
+});
+
+test("backup scheduler and single run publish a durable receipt and redacted retention warning when unlinking an expired artifact fails", async (t) => {
+  const unlink = fs.unlink;
+  const failedUnlinkPaths = new Set();
+  t.after(() => t.mock.restoreAll());
+
+  // This scoped external-boundary fault proves cleanup cannot erase a published
+  // receipt or turn a retention-only failure into a stale-backup alarm.
+  t.mock.method(fs, "unlink", async (file, ...args) => {
+    if (failedUnlinkPaths.delete(path.resolve(file))) {
+      const error = new Error(`operator-only unlink detail for ${file}`);
+      error.code = "EACCES";
+      throw error;
+    }
+    return unlink.call(fs, file, ...args);
+  });
+
+  for (const runner of ["scheduler", "single run"]) {
+    const source = await createSyncPostgresFixture(t);
+    await seedRecoverableSource(source.pool);
+    const directory = await privateArtifactDirectory(t);
+    let now = FIXTURE_NOW - (7 * DAY) - 1;
+    const expired = await createBackupService({ pool: source.pool, directory, key: KEY, now: () => now }).runScheduled();
+    const expiredPath = artifactPath(directory, expired.artifactId);
+    failedUnlinkPaths.add(path.resolve(expiredPath));
+    now = FIXTURE_NOW;
+    const service = createBackupService({ pool: source.pool, directory, key: KEY, now: () => now });
+    const reports = [];
+    let attempts = 0;
+    let completed = false;
+    const countedService = { async runScheduled() { attempts += 1; return service.runScheduled(); } };
+    const report = (event) => { reports.push(event); if (event.kind === "success") completed = true; };
+
+    if (runner === "scheduler") {
+      await runScheduler({
+        service: countedService,
+        now: () => now,
+        sleep: async (delay) => { now += delay; },
+        report,
+        keepRunning: () => !completed && attempts < 2,
+      });
+    } else {
+      await runOnce({ service: countedService, report });
+    }
+
+    assert.equal(attempts, 1, `${runner}: a cleanup-only failure does not retry the already-published snapshot`);
+    assert.deepEqual(reports.map((event) => event.kind), ["retention_warning", "success"], `${runner}: operator warning precedes the real success receipt without failure or stale noise`);
+    assert.equal(reports[0].code, "BACKUP_ARTIFACT_CLEANUP_FAILED", `${runner}: expired-unlink failure emits the actionable cleanup code before success`);
+    const receipt = reports[1];
+    assert.equal(receipt.createdAt, FIXTURE_NOW, `${runner}: reports the normal-cadence receipt that was actually published`);
+    assert.equal(receipt.recovery, undefined, `${runner}: a retention-only failure does not mislabel healthy cadence as recovery`);
+    assert.equal(await fs.readFile(artifactPath(directory, receipt.artifactId), "utf8").then((artifact) => artifact.length > 0), true, `${runner}: the published encrypted artifact remains durable`);
+    assert.equal(await fs.readFile(expiredPath, "utf8").then((artifact) => artifact.length > 0), true, `${runner}: the expired artifact remains available for operator recovery when unlink fails`);
+    const reportText = JSON.stringify(reports);
+    assert.equal(reportText.includes(directory), false, `${runner}: operator reports never expose the backup directory`);
+    assert.equal(reportText.includes(path.basename(expiredPath)), false, `${runner}: operator reports never expose an artifact path`);
+    assert.equal(reportText.includes("operator-only unlink detail"), false, `${runner}: operator reports never expose filesystem error detail`);
+  }
 });
 
 test("backup rejects a real PostgreSQL ACCESS EXCLUSIVE conflict in bounded time, rolls back, and retries into a durable artifact", async (t) => {

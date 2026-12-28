@@ -178,7 +178,12 @@ async function readArtifact(directory, key, artifactId) {
   const match = /^([0-9]{13})-([a-f0-9-]{36})$/.exec(artifactId);
   const safeFile = path.join(directory, `backup-${match[1]}-${match[2]}.ttb`);
   let encoded;
-  try { encoded = await fsp.readFile(safeFile); } catch { throw backupError("artifact is unavailable"); }
+  try { encoded = await fsp.readFile(safeFile); }
+  catch (error) {
+    const refusal = backupError("artifact is unavailable");
+    refusal.ioCode = error?.code;
+    throw refusal;
+  }
   let payload;
   try { payload = JSON.parse(decrypt(key, encoded).toString("utf8")); } catch (error) { if (error.code === "TIMETAG_BACKUP_REFUSED") throw error; throw backupError("artifact payload is invalid"); }
   const valid = validatePayload(payload);
@@ -243,9 +248,12 @@ async function ensureEmptyFixtureTarget(targetPool, source, expectedTables) {
 }
 
 async function pruneOwnedArtifacts(directory, key, now) {
-  const names = await fsp.readdir(directory);
   let deleted = 0;
-  let warnings = 0;
+  let retentionWarnings = 0;
+  let cleanupWarnings = 0;
+  let names;
+  try { names = await fsp.readdir(directory); }
+  catch { return Object.freeze({ deleted, retentionWarnings, cleanupWarnings: cleanupWarnings + 1 }); }
   for (const name of names) {
     const match = ARTIFACT.exec(name);
     if (!match) continue;
@@ -255,16 +263,29 @@ async function pruneOwnedArtifacts(directory, key, now) {
       ({ payload } = await readArtifact(directory, key, artifactId));
       if (payload.createdAt !== Number(match[1]) || payload.artifactId !== artifactId) throw backupError("artifact identity does not match retention name");
     } catch (error) {
-      if (error?.code !== "TIMETAG_BACKUP_REFUSED") throw error;
-      warnings += 1;
+      if (error?.code !== "TIMETAG_BACKUP_REFUSED") {
+        cleanupWarnings += 1;
+      } else if (error.ioCode === "ENOENT") {
+        // Another owner removed it after readdir; it was not pruned here.
+      } else if (error.ioCode) {
+        cleanupWarnings += 1;
+      } else {
+        retentionWarnings += 1;
+      }
       continue;
     }
     if (now - payload.createdAt > RETENTION_MS) {
-      await fsp.unlink(path.join(directory, name));
-      deleted += 1;
+      try {
+        await fsp.unlink(path.join(directory, name));
+        deleted += 1;
+      } catch (error) {
+        // A concurrent removal needs no operator action; all other cleanup I/O
+        // failures are reported without invalidating the newly published backup.
+        if (error?.code !== "ENOENT") cleanupWarnings += 1;
+      }
     }
   }
-  return Object.freeze({ deleted, warnings });
+  return Object.freeze({ deleted, retentionWarnings, cleanupWarnings });
 }
 
 function createBackupService({ pool, directory, key, now = () => Date.now() } = {}) {
@@ -283,7 +304,7 @@ function createBackupService({ pool, directory, key, now = () => Date.now() } = 
     payload.artifactId = artifactId;
     await writeArtifact(targetDirectory, cipherKey, payload, artifactId);
     const retention = await pruneOwnedArtifacts(targetDirectory, cipherKey, createdAt);
-    return Object.freeze({ artifactId, createdAt, retainedDays: 7, pruned: retention.deleted, retentionWarnings: retention.warnings });
+    return Object.freeze({ artifactId, createdAt, retainedDays: 7, pruned: retention.deleted, retentionWarnings: retention.retentionWarnings, cleanupWarnings: retention.cleanupWarnings });
   }
 
   async function restoreDrill({ artifactId, targetPool } = {}) {

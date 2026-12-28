@@ -98,7 +98,8 @@ test("a stale A 401 cannot revoke or clear the newer B session", async () => {
 });
 
 for (const status of [401, 403]) {
-  test(`HTTP ${status} fences a denied unsaved A edit until the same UID can durably recover it`, async () => {
+  for (const retryBeforeReauthentication of [false, true]) {
+    test(`HTTP ${status} fences a denied unsaved A edit until the same UID can durably recover it${retryBeforeReauthentication ? " after a local-only retry" : " after fresh verification"}`, async () => {
     const durable = new Map();
     const requests = [];
     const deniedReply = deferred();
@@ -148,17 +149,25 @@ for (const status of [401, 403]) {
     assert.equal(applied.at(-1)?.tasks.some((entry) => entry.id === "private-a"), true, "the test observed a private A projection before its mandatory clear");
     await tick(); await tick();
     assert.equal(requests.length, requestsAtDenial, "the denied A request cannot resend while its verification is fenced");
+    failLatestSave = false;
+    if (retryBeforeReauthentication) {
+      await coordinator.retry();
+      await eventually(() => durable.get("account-a")?.snapshot?.tasks.some((entry) => entry.id === "private-a" && entry.title === "latest-a"), "a local-only retry after denial must recover the newest unsaved A edit before reauthentication");
+      assert.equal(requests.length, requestsAtDenial, "local-only recovery after denial must not send an unauthorized A request");
+      assert.equal(currentProjection, null, "recovering A durable storage after denial must not re-expose its private projection");
+      assert.equal(durable.get("guest")?.snapshot?.tasks.some((entry) => entry.id === "private-a") ?? false, false, "local-only A recovery must not fall back into a guest envelope");
+    }
     coordinator.observeIdentity({ uid: "account-b", generation: 2, verified: true });
     await eventually(() => coordinator.getStatus().uid === "account-b" && coordinator.getStatus().kind === "idle", "B must bootstrap independently after A denial");
     assert.equal(durable.get("account-b")?.snapshot?.tasks.some((entry) => entry.id === "private-a"), false, "B durable state must never receive denied A data");
     assert.equal(applied.at(-1)?.tasks.some((entry) => entry.id === "private-a"), false, "B projection must never receive denied A data");
     assert.equal(durable.get("guest")?.snapshot?.tasks.some((entry) => entry.id === "private-a") ?? false, false, "denied A data must never fall back into a guest envelope");
-    failLatestSave = false;
     coordinator.observeIdentity({ uid: "account-a", generation: 3, verified: true });
-    await eventually(() => durable.get("account-a")?.snapshot?.tasks.some((entry) => entry.id === "private-a" && entry.title === "latest-a"), "after same-UID re-verification and storage recovery, the latest unsaved A edit must be durably recoverable");
+    await eventually(() => durable.get("account-a")?.snapshot?.tasks.some((entry) => entry.id === "private-a" && entry.title === "latest-a"), retryBeforeReauthentication ? "after same-UID re-verification, the locally recovered newest A edit remains durable" : "fresh same-UID verification without a prior storage retry must durably recover the latest unsaved A edit");
     assert.equal(durable.get("account-b")?.pending?.some((operation) => operation.entityId === "private-a") ?? false, false, "A recovery must not create a B outbox operation");
     coordinator.dispose();
-  });
+    });
+  }
 }
 
 test("a denied consented guest transfer stays recoverable, fences its rejected generation, and resumes only after fresh verification", async () => {

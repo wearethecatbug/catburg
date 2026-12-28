@@ -19,12 +19,18 @@ function configuredService() {
   return { pool, service: createBackupService({ pool, directory: path.resolve(directory), key }) };
 }
 
-async function once(service) {
-  return service.runScheduled();
-}
-
 function redactedError(error) {
   return error && error.code === "TIMETAG_BACKUP_REFUSED" ? "BACKUP_REFUSED" : "BACKUP_FAILED";
+}
+
+async function runOnce({ service, report = () => {}, recovery = false } = {}) {
+  if (!service || typeof service.runScheduled !== "function") throw new TypeError("service.runScheduled is required");
+  if (typeof report !== "function") throw new TypeError("report is required");
+  const receipt = await service.runScheduled();
+  if (receipt.retentionWarnings > 0) report({ kind: "retention_warning", code: "BACKUP_ARTIFACT_SKIPPED", count: receipt.retentionWarnings });
+  if (receipt.cleanupWarnings > 0) report({ kind: "retention_warning", code: "BACKUP_ARTIFACT_CLEANUP_FAILED", count: receipt.cleanupWarnings });
+  report({ kind: "success", ...receipt, ...(recovery ? { recovery: true } : {}) });
+  return receipt;
 }
 
 async function runScheduler({ service, now = () => Date.now(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), report = () => {}, keepRunning = () => true } = {}) {
@@ -32,9 +38,7 @@ async function runScheduler({ service, now = () => Date.now(), sleep = (ms) => n
   if (typeof now !== "function" || typeof sleep !== "function" || typeof report !== "function" || typeof keepRunning !== "function") throw new TypeError("scheduler hooks must be functions");
   async function attempt(recovery) {
     try {
-      const receipt = await once(service);
-      if (receipt.retentionWarnings > 0) report({ kind: "retention_warning", code: "BACKUP_ARTIFACT_SKIPPED", count: receipt.retentionWarnings });
-      report({ kind: "success", artifactId: receipt.artifactId, createdAt: receipt.createdAt, pruned: receipt.pruned, ...(recovery ? { recovery: true } : {}) });
+      await runOnce({ service, report, recovery });
       return true;
     } catch (error) {
       report({ kind: "failure", code: redactedError(error) });
@@ -69,7 +73,8 @@ async function main() {
   const { pool, service } = configuredService();
   const report = (event) => process[event.kind === "success" ? "stdout" : "stderr"].write(`${JSON.stringify(event)}\n`);
   try {
-    if (command === "run") report({ kind: "success", ...(await once(service)) });
+    if (process.platform === "win32") report({ kind: "durability_warning", code: "BACKUP_WINDOWS_DIRECTORY_SYNC_UNAVAILABLE" });
+    if (command === "run") await runOnce({ service, report });
     else await runScheduler({ service, report });
   }
   finally { if (command === "run") await pool.end(); }
@@ -77,4 +82,4 @@ async function main() {
 
 if (require.main === module) main().catch((error) => { process.stderr.write(`TimeTag backup refused: ${redactedError(error)}\n`); process.exitCode = 1; });
 
-module.exports = { runScheduler, redactedError, RETRIES_MS, OUTAGE_RETRY_MS, DAY_WINDOW_MS };
+module.exports = { runOnce, runScheduler, redactedError, RETRIES_MS, OUTAGE_RETRY_MS, DAY_WINDOW_MS };

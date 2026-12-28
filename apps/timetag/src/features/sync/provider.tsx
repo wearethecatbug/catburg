@@ -241,7 +241,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     if (durabilityWarnings.size === 0) return;
     const retry = () => {
       const uid = coordinator.getStatus().uid;
-      if (uid && durabilityWarnings.has(uid)) void coordinator.retry();
+      if (uid === null || durabilityWarnings.has(uid)) void coordinator.retry();
     };
     const retryWhenVisible = () => { if (document.visibilityState === 'visible') retry(); };
     window.addEventListener('focus', retry);
@@ -264,7 +264,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const copy = profileSyncMessages[language];
   const activeDurabilityWarning = coordinatorStatus.uid !== null && durabilityWarnings.has(coordinatorStatus.uid);
   const showDurabilityWarning = activeDurabilityWarning || (coordinatorStatus.uid === null && durabilityWarnings.size > 0);
-  const canRetryDurabilitySave = activeDurabilityWarning && (coordinatorStatus.kind === 'paused' || coordinatorStatus.kind === 'offline');
+  const canRetryDurabilitySave = (activeDurabilityWarning && (coordinatorStatus.kind === 'paused' || coordinatorStatus.kind === 'offline'))
+    || (coordinatorStatus.uid === null && durabilityWarnings.size > 0);
   return <Context.Provider value={coordinator}><GuestCaptureContext.Provider value={guestCapture}>{children}{showDurabilityWarning && <div className={styles.syncDurabilityWarning} role="alert"><p className={`${styles.note} ${styles.alertNote}`}>{profileSyncStorageMessages[language]}</p>{canRetryDurabilitySave && <button type="button" className="timetag-settings-inline-button" onClick={() => void coordinator.retry()}>{copy.retry}</button>}</div>}</GuestCaptureContext.Provider></Context.Provider>;
 }
 

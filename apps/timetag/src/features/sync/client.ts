@@ -991,6 +991,27 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
     if (!canonical.needsResync && canonical.snapshot && JSON.stringify(canonical.snapshot) !== JSON.stringify(value.snapshot)) applyPublishedProjection(canonical.snapshot, canonical.revisions);
     return true;
   };
+  const retryRetainedUnsaved = async (): Promise<void> => {
+    // An authorization denial deliberately leaves no active account.  Its
+    // private envelope may nevertheless be retried into local storage; this
+    // path never restores it into a projection or starts a remote request.
+    if (disposed || identity.verified) return;
+    const retained = [...retainedUnsaved.entries()];
+    await Promise.all(retained.map(async ([uid, candidate]) => {
+      const write = saveChain.then(async () => {
+        if (disposed || identity.verified || retainedUnsaved.get(uid) !== candidate) return;
+        const deviceId = typeof options.deviceId === 'function' ? options.deviceId() : options.deviceId;
+        if (candidate.state.uid !== uid || candidate.state.deviceId !== deviceId) return;
+        await options.save(uid, structuredClone(candidate.state), candidate.base ? structuredClone(candidate.base) : null);
+        // The identity may have changed while the already-authorized local
+        // write was in flight. Clear only this exact generation/device-bound
+        // candidate; a newer retained record must remain recoverable.
+        if (retainedUnsaved.get(uid) === candidate) retainedUnsaved.delete(uid);
+      });
+      saveChain = write.then(() => undefined, () => undefined);
+      try { await write; } catch { /* Retain the exact private envelope for another local retry. */ }
+    }));
+  };
   const runKey = (active: SyncIdentity) => `${active.uid ?? 'guest'}:${active.generation}`;
   const activeFor = (active: SyncIdentity) => current() && identity.uid === active.uid && identity.generation === active.generation;
   const identityFor = (active: SyncIdentity) => !disposed && identity.uid === active.uid && identity.generation === active.generation && identity.verified === active.verified;
@@ -1890,7 +1911,13 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
     isIdentityRejected(candidate) {
       return candidate.verified && rejectedScope === runKey(candidate);
     },
-    retry: run,
+    retry: async () => {
+      if (!current() || !durable) {
+        await retryRetainedUnsaved();
+        return;
+      }
+      await run();
+    },
     dispose() { disposed = true; listeners.clear(); },
   };
 }
