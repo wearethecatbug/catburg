@@ -724,6 +724,119 @@ test("a delayed locked guest reply cannot regress a peer revision or resurrect i
   assert.equal(requests.some((request) => request.operations.some((operation) => operation.entityId === "local-edit")), true, "the unrelated edit reaches the real wire shape for acknowledgement");
 });
 
+test("a delayed guest reply cannot outlive a completed peer reset adopted by an unrelated local save", async (t) => {
+  let canonical = state({
+    deviceId: "completed-reset-device",
+    cursor: "before-peer-reset",
+    snapshot: snapshot([task("old-account", "Old account projection")]),
+    revisions: { "task:old-account": 1 },
+  });
+  const requests = [];
+  const applied = [];
+  const delayedGuestReply = deferred();
+  const followUpReply = deferred();
+  const coordinator = createSyncCoordinator({
+    deviceId: "completed-reset-device",
+    load: async () => structuredClone(canonical),
+    save: async (_uid, incoming, base) => {
+      canonical = reconcileSyncDurableState(base, canonical, incoming);
+      return structuredClone(canonical);
+    },
+    transport: { async sync(request) {
+      requests.push(structuredClone(request));
+      if (request.transferId === "completed-reset-guest-1") return delayedGuestReply.promise;
+      if (request.operations.some((operation) => operation.entityId === "later-local-edit" || operation.entityId === "post-rejection-edit")) {
+        return followUpReply.promise;
+      }
+      if (requests.length === 1) {
+        return response(request, {
+          cursor: "before-peer-reset",
+          changes: [{ entity: "task", entityId: "old-account", revision: 1, deleted: false, payload: wireTask("old-account", "Old account projection") }],
+        });
+      }
+      if (request.operations.length === 0) {
+        return response(request, {
+          cursor: "peer-complete-cursor",
+          changes: [{ entity: "task", entityId: "peer-after-reset", revision: 7, deleted: false, payload: wireTask("peer-after-reset", "Peer complete baseline") }],
+        });
+      }
+      throw new Error("unexpected request");
+    } },
+    applyRemote: (value) => applied.push(structuredClone(value)), clearRemote: () => {}, now: () => AT,
+  });
+  t.after(() => coordinator.dispose());
+
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => coordinator.getStatus().kind === "idle" && applied.at(-1)?.tasks.some((entry) => entry.id === "old-account"), "the account projection is ready before guest consent");
+
+  const transfer = coordinator.transferGuestSnapshot(snapshot([task("guest-before-reset", "Explicit guest data")]), { uid: "account-a", generation: 1, transferId: "completed-reset-guest" });
+  await eventually(() => requests.some((request) => request.transferId === "completed-reset-guest-1"), "the guest response is held in flight");
+
+  // B already completed its clean reset. A learns that completed marker only
+  // through this unrelated local save, rather than through the held request.
+  canonical = state({
+    deviceId: "completed-reset-device",
+    cursor: "peer-complete-cursor",
+    snapshot: snapshot([task("peer-after-reset", "Peer complete baseline")]),
+    revisions: { "task:peer-after-reset": 7 },
+    cleanResync: { id: "peer-reset-complete", phase: "completed" },
+  });
+  const displayed = structuredClone(applied.at(-1));
+  coordinator.observeLocalSnapshot({ ...displayed, tasks: [...displayed.tasks, task("later-local-edit", "Later durable local edit")] }, "local");
+  await eventually(() => {
+    const durable = coordinator.getDurableState();
+    return durable?.cleanResync?.id === "peer-reset-complete"
+      && durable.cleanResync.phase === "completed"
+      && durable.pending.some((operation) => operation.entityId === "later-local-edit")
+      && durable.snapshot.tasks.some((entry) => entry.id === "later-local-edit");
+  }, "the unrelated save adopts B's completed marker without discarding the later edit");
+
+  const held = requests.find((request) => request.transferId === "completed-reset-guest-1");
+  delayedGuestReply.resolve(response(held, {
+    transferId: held.transferId,
+    changes: [{ entity: "task", entityId: "ghost-from-stale-guest", revision: 8, deleted: false, payload: wireTask("ghost-from-stale-guest", "Must not replay") }],
+    acknowledgements: held.operations.map((operation) => ({ operationId: operation.operationId, entityId: operation.entityId, revision: 8 })),
+  }));
+  await assert.rejects(transfer, (error) => error?.code === "RESYNC_REQUIRED", "the reply for the old clean baseline is rejected");
+
+  const afterRejectedReply = coordinator.getDurableState();
+  assert.equal(afterRejectedReply.snapshot.tasks.some((entry) => entry.id === "ghost-from-stale-guest"), false, "the rejected response cannot publish or durably replay its stale row");
+  assert.equal(afterRejectedReply.pending.some((operation) => operation.entityId === "later-local-edit"), true, "rejecting the stale guest response cannot turn off the later local edit");
+
+  // This must be possible before an explicit retry.  Build the next edit from
+  // the rendered canonical projection, so an old guest reply cannot silently
+  // restore its ghost or cause its transfer to be replayed while saving it.
+  const renderedAfterRejectedReply = structuredClone(applied.at(-1));
+  coordinator.observeLocalSnapshot({
+    ...renderedAfterRejectedReply,
+    tasks: [...renderedAfterRejectedReply.tasks, task("post-rejection-edit", "Saved before retry")],
+  }, "local");
+  await eventually(() => {
+    const durable = coordinator.getDurableState();
+    return durable?.snapshot.tasks.some((entry) => entry.id === "post-rejection-edit")
+      && durable.pending.some((operation) => operation.entityId === "post-rejection-edit")
+      && durable.pending.some((operation) => operation.entityId === "later-local-edit");
+  }, "a distinct edit after rejection is durably retained before any manual retry");
+  const beforeRetry = coordinator.getDurableState();
+  assert.equal(beforeRetry.snapshot.tasks.some((entry) => entry.id === "ghost-from-stale-guest"), false, "saving after rejection cannot revive the stale guest ghost");
+  assert.equal(requests.filter((request) => request.transferId === "completed-reset-guest-1").length, 1, "saving after rejection never implicitly replays the rejected guest transfer");
+
+  await coordinator.retry();
+  await eventually(() => requests.some((request) => request.operations.some((operation) => operation.entityId === "later-local-edit" || operation.entityId === "post-rejection-edit")), "the retained edits reach their ordinary follow-up request only after retry");
+  const followUpRequest = requests.findLast((request) => request.operations.some((operation) => operation.entityId === "later-local-edit" || operation.entityId === "post-rejection-edit"));
+  followUpReply.resolve(response(followUpRequest, {
+    cursor: "after-local-edit",
+    acknowledgements: followUpRequest.operations.map((operation) => ({ operationId: operation.operationId, entityId: operation.entityId, revision: 9 })),
+  }));
+  await eventually(() => coordinator.getStatus().kind === "idle" && coordinator.getDurableState()?.pending.every((operation) => operation.entityId !== "later-local-edit" && operation.entityId !== "post-rejection-edit"), "both durable edits remain eligible for their own normal acknowledgement");
+  const durable = coordinator.getDurableState();
+  assert.equal(durable.snapshot.tasks.some((entry) => entry.id === "later-local-edit"), true, "the later edit survives its independent acknowledgement");
+  assert.equal(durable.snapshot.tasks.some((entry) => entry.id === "post-rejection-edit"), true, "the edit made before retry survives its independent acknowledgement");
+  assert.equal(durable.snapshot.tasks.some((entry) => entry.id === "ghost-from-stale-guest"), false, "the stale guest reply never reappears after the local edit settles");
+  assert.equal(requests.some((request) => request.operations.some((operation) => operation.entityId === "later-local-edit")), true, "the later edit reaches the normal coordinator API after the rejected guest response");
+  assert.equal(requests.some((request) => request.operations.some((operation) => operation.entityId === "post-rejection-edit")), true, "the edit made before retry reaches the normal coordinator API without replaying guest consent");
+});
+
 test("a local revision-9 delete survives an ACK save racing a peer revision-9 upsert", async (t) => {
   const originalCreate = create("create-x", "X", wireTask("X", "Original"));
   const directDelete = { entity: "task", kind: "delete", operationId: "delete-x-after-r9", entityId: "X", baseRevision: 9, occurredAt: AT };

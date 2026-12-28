@@ -933,6 +933,191 @@ test('a retained manual cancellation does not retarget after an empty account pr
   await assertPendingTaskDoneRebase({ projectBeforeRetry: true, operation: 'cancel', changedTargetConflict: true });
 });
 
+test('a delayed accepted update cannot override a same-schedule task completion rebase', async () => {
+  const captures = [];
+  let releaseUpdate;
+  const updateReleased = new Promise((resolve) => { releaseUpdate = resolve; });
+  let updateReleaseRequested = false;
+  const releaseHeldUpdate = () => {
+    if (updateReleaseRequested) return;
+    updateReleaseRequested = true;
+    releaseUpdate();
+  };
+  let updateWasHeld = false;
+  let taskId;
+  let reminderId;
+  let schedule;
+  let updatedSchedule;
+  let taskDoneAttempts = 0;
+  const scheduleId = 'held-update-schedule';
+
+  const remoteReminder = (command, { state, enabled, version, currentSchedule }) => ({
+    kind: 'success',
+    reminder: {
+      id: command.reminderId,
+      taskId,
+      kind: 'scheduled',
+      enabled,
+      deleted: false,
+      schedule: currentSchedule,
+      remote: {
+        state,
+        scheduleId,
+        version,
+        occurrenceId: `${scheduleId}:${currentSchedule.nextOccurrenceAt}`,
+        intentSequence: command.intentSequence,
+        issuedAt: new Date().toISOString(),
+      },
+    },
+  });
+
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+
+    const taskTitle = 'Complete during a held reminder update';
+    const reminderTitle = 'Held update linked schedule';
+    const taskInput = page.getByRole('textbox', { name: 'Add task', exact: true });
+    await taskInput.fill(taskTitle);
+    await taskInput.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
+    const row = page.getByText(taskTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+    await row.getByRole('button', { name: 'New reminder', exact: true }).click();
+    const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+    await editor.getByLabel('What would you like to remember?', { exact: true }).fill(reminderTitle);
+    await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+    await editor.getByLabel('Time', { exact: true }).fill('09:01');
+    await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+    await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+    await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+    const linked = await page.waitForFunction(([expectedTask, expectedReminder, accountId]) => {
+      const snapshot = JSON.parse(localStorage.getItem(`timetag-sync-v1:${accountId}`) ?? '{}').snapshot;
+      const task = snapshot?.tasks?.find((candidate) => candidate.title === expectedTask);
+      const reminder = snapshot?.reminders?.find((candidate) => candidate.title === expectedReminder);
+      return task && reminder?.taskId === task.id && reminder.remote?.state === 'active' ? { task, reminder } : false;
+    }, [taskTitle, reminderTitle, account.id]);
+    const saved = await linked.jsonValue();
+    reminderId = saved.reminder.id;
+    const initialLedger = await page.waitForFunction(([accountId, id]) => {
+      const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+      return ledger?.accountId === accountId
+        ? ledger.reminders?.find((candidate) => candidate.id === id && candidate.active === true) ?? false
+        : false;
+    }, [account.id, reminderId]);
+    const initialRemote = await initialLedger.jsonValue();
+    assert.equal(initialRemote.scheduleId, scheduleId, 'the projected account reminder starts with the fixture schedule identity');
+    assert.equal(initialRemote.version, 1, 'the projected account reminder starts at the acknowledged version');
+
+    await page.getByRole('button', { name: 'Reminders', exact: true }).click();
+    await page.getByRole('heading', { name: 'Reminders', exact: true }).waitFor();
+    const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: reminderTitle, exact: true }) });
+    await card.getByRole('button', { name: `Edit reminder: ${reminderTitle}`, exact: true }).click();
+    const edit = page.getByRole('form', { name: 'Edit reminder', exact: true });
+    await edit.getByLabel('Time', { exact: true }).fill('09:12');
+    const heldUpdate = page.waitForRequest((request) => request.url().endsWith('/api/account/push/reminders/commands')
+      && request.postDataJSON()?.operation === 'update' && request.postDataJSON()?.reminderId === reminderId);
+    await edit.getByRole('button', { name: 'Save reminder', exact: true }).click();
+    await heldUpdate;
+
+    const conflict = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'task-done'
+      && response.request().postDataJSON()?.reminderId === reminderId
+      && response.status() === 409);
+    const retry = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'task-done'
+      && response.request().postDataJSON()?.reminderId === reminderId
+      && response.status() === 200).catch((error) => error);
+    await page.getByRole('button', { name: 'Tasks', exact: true }).click();
+    await row.waitFor();
+    const delayedUpdateResponse = page.waitForResponse((response) => response.url().endsWith('/api/account/push/reminders/commands')
+      && response.request().postDataJSON()?.operation === 'update'
+      && response.request().postDataJSON()?.reminderId === reminderId
+      && response.status() === 200);
+    try {
+      await row.getByRole('button', { name: 'Mark as done', exact: true }).click();
+      await conflict;
+      const retryResponse = await retry;
+      if (retryResponse instanceof Error) throw retryResponse;
+      releaseHeldUpdate();
+      await delayedUpdateResponse;
+    } finally {
+      releaseHeldUpdate();
+    }
+
+    await page.waitForFunction(([accountId, id]) => {
+      const snapshot = JSON.parse(localStorage.getItem(`timetag-sync-v1:${accountId}`) ?? '{}').snapshot;
+      const reminder = snapshot?.reminders?.find((candidate) => candidate.id === id);
+      const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+      return reminder?.remote?.state === 'cancelled'
+        && ledger?.reminders?.some((candidate) => candidate.id === id
+          && candidate.active === false
+          && candidate.confirmed === true
+          && candidate.version === 3)
+        && !ledger?.retired?.some((candidate) => candidate.id === id);
+    }, [account.id, reminderId]);
+
+    const update = captures.filter((entry) => entry.body?.operation === 'update' && entry.body?.reminderId === reminderId);
+    const cancellations = captures.filter((entry) => entry.body?.operation === 'task-done' && entry.body?.reminderId === reminderId);
+    assert.equal(update.length, 1, 'the fixture held one server-accepted reminder update');
+    assert.equal(updateWasHeld, true, 'the update response stayed delayed until task completion was requested');
+    assert.equal(cancellations.length, 2, 'one same-target conflict produces exactly one cancellation retry');
+    assert.deepEqual(cancellations.map((entry) => entry.body.expectedVersion), [1, 2], 'the retry cancels the server-updated version, not the stale acknowledged version');
+    assert.equal(cancellations.every((entry) => entry.body.scheduleId === scheduleId), true, 'both cancellations remain bound to the same active schedule identity');
+    assert.equal(cancellations.every((entry) => entry.body.taskId === taskId && entry.body.schedule === undefined), true, 'the lifecycle retry retains task ownership and never turns into an update');
+    assertMutationsBoundTo(account.id, captures, 'held update then task completion rebase');
+  }, {
+    captures,
+    initialState: 'active',
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    expectedErrors: ['POST /api/account/push/reminders/commands 409'],
+    expectedErrorUrls: [`${target.origin}/api/account/push/reminders/commands`],
+    allowConsoleError: (message) => message.includes('409 (Conflict)'),
+    async reminderCommandResponse(command) {
+      if (command.operation === 'create') {
+        taskId = command.taskId;
+        schedule = command.schedule;
+        return remoteReminder(command, { state: 'active', enabled: true, version: 1, currentSchedule: schedule });
+      }
+      if (command.operation === 'update') {
+        updatedSchedule = command.schedule;
+        updateWasHeld = true;
+        await updateReleased;
+        return remoteReminder(command, { state: 'active', enabled: true, version: 2, currentSchedule: updatedSchedule });
+      }
+      assert.equal(command.operation, 'task-done', 'only task completion may follow the held update');
+      assert.equal(command.reminderId, reminderId, 'task completion targets the updated reminder');
+      if (taskDoneAttempts++ === 0) {
+        assert.equal(command.expectedVersion, 1, 'the first cancellation uses the version known before the held update reply');
+        return {
+          status: 409,
+          body: {
+            kind: 'conflict',
+            current: {
+              id: reminderId,
+              taskId,
+              kind: 'scheduled',
+              enabled: true,
+              deleted: false,
+              schedule: updatedSchedule,
+              remote: {
+                state: 'active', scheduleId, version: 2,
+                occurrenceId: `${scheduleId}:${updatedSchedule.nextOccurrenceAt}`,
+                intentSequence: Math.max(0, (command.intentSequence ?? 1) - 1),
+                issuedAt: new Date().toISOString(),
+              },
+            },
+          },
+        };
+      }
+      assert.equal(command.expectedVersion, 2, 'the valid retry must use the newer active version supplied by the conflict');
+      return remoteReminder(command, { state: 'cancelled', enabled: false, version: 3, currentSchedule: updatedSchedule });
+    },
+  });
+});
+
 test('archiving a linked task suspends its remote schedule and unarchiving resumes it without duplicate commands', async () => {
   const captures = [];
   const taskTitle = 'Archive a linked remote reminder';

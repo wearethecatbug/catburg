@@ -1256,6 +1256,13 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         // retain the original operation IDs for an idempotent retry, but never
         // turn its ACK or rows into a partial post-reset publication.
         if (!sameCleanResync(requestCleanResync, durable.cleanResync)) {
+          // A completed peer baseline is whole and authoritative. Refresh the
+          // visible comparison baseline before fencing the old reply, so an
+          // immediate local action is retained even if the phase-only pull
+          // below is delayed or offline.
+          if (!durable.needsResync && durable.cleanResync?.phase === 'completed' && durable.snapshot) {
+            applyPublishedProjection(durable.snapshot, durable.revisions);
+          }
           projectionReady = false;
           throw Object.assign(new Error('RESYNC_REQUIRED'), { code: 'RESYNC_REQUIRED' });
         }
@@ -1332,7 +1339,13 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         // save() may reconcile with a peer which started a clean reset during
         // the write. Keep the accepted evidence durable, but do not project a
         // mixed baseline or clean guest data until an explicit retry resumes.
-        if (durable?.needsResync || durable?.cleanResync?.phase === 'pending') {
+        if (!durable
+          || !sameCleanResync(requestCleanResync, durable.cleanResync)
+          || durable.needsResync
+          || durable.cleanResync?.phase === 'pending') {
+          if (!durable?.needsResync && durable?.cleanResync?.phase === 'completed' && durable.snapshot) {
+            applyPublishedProjection(durable.snapshot, durable.revisions);
+          }
           projectionReady = false;
           throw Object.assign(new Error('RESYNC_REQUIRED'), { code: 'RESYNC_REQUIRED' });
         }
@@ -1382,7 +1395,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
     if (activeTransfer?.promise !== promise) return;
     activeTransfer = null;
     if (!current() || !activeFor(active) || !durable) return;
-    const requiresFreshPull = durable.needsResync === true || durable.cleanResync?.phase === 'pending';
+    const requiresFreshPull = !projectionReady || durable.needsResync === true || durable.cleanResync?.phase === 'pending';
     const hasNormalWork = succeeded && !durable.guestTransfer && durable.conflicts.length === 0 && durable.pending.length > 0;
     // A failed guest request must not automatically retry guest data.  It may
     // only release the fenced normal coordinator for the peer's pull-only reset.
@@ -1505,7 +1518,10 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
       // A full page fence prevents sending against an incomplete remote view,
       // but a previously rendered account may still be edited. Diff only that
       // rendered baseline; unobserved page records are never inferred deleted.
-      if (!projectionReady && (!beforeLocal.needsResync || !visible)) return;
+      // A completed peer baseline is safe to edit while a stale guest reply is
+      // fenced: `visible` is refreshed from that canonical baseline above.
+      // Pending/no-baseline resets remain non-editable until their full pull.
+      if (!projectionReady && (!visible || (!beforeLocal.needsResync && beforeLocal.cleanResync?.phase !== 'completed'))) return;
       const localBase = projectionReady ? beforeLocal.snapshot : visible!.snapshot;
       const localRevisions = projectionReady ? beforeLocal.revisions : visible!.revisions;
       const next = businessSnapshot(snapshot);

@@ -33,7 +33,7 @@ function responseFor(request, revision) {
   };
 }
 
-async function withAccountPage(run, seed, handleSync) {
+async function withAccountPage(run, seed, handleSync, { deferGuestTransfer = false } = {}) {
   const launch = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
     ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true }
     : { channel: 'chrome', headless: true };
@@ -81,9 +81,10 @@ async function withAccountPage(run, seed, handleSync) {
     await page.getByRole('textbox', { name: 'Add task', exact: true }).waitFor();
     const transfer = page.locator('dialog[aria-labelledby="timetag-sync-transfer-title"]');
     await transfer.waitFor({ state: 'visible' });
-    await transfer.getByRole('button', { name: /Move data/, exact: false }).click();
-    // The account fixture has now received the transfer ACK.  The dialog may
-    // remain open for receipt cleanup; that UI must not block later sync work.
+    await transfer.getByRole('button', { name: deferGuestTransfer ? /Later/ : /Move data/, exact: false }).click();
+    // The account fixture has either received the transfer ACK or retained its
+    // guest copy after an explicit Later choice.  Neither surface may block
+    // later account work.
     await run({ page, calls, acknowledgements });
     assert.deepEqual(failures, [], 'the isolated browser has no failed requests');
     assert.deepEqual(pageErrors, [], 'the isolated browser has no page errors');
@@ -235,4 +236,63 @@ test('a running unrelated timer cannot invalidate Undo while the original deleti
     releaseResolved();
     return true;
   });
+});
+
+test('a signed-in account describes guest-only backup scope and keeps manual ordering local', async () => {
+  const guestOnlyTask = task('guest-only-backup-task', 'Guest-only backup task');
+  const accountTasks = [
+    task('account-backup-task-a', 'Account task excluded from guest backup'),
+    task('account-backup-task-b', 'Second account task for local ordering'),
+  ];
+  await withAccountPage(async ({ page }) => {
+    const composer = page.getByRole('textbox', { name: 'Add task', exact: true });
+    for (const entry of accountTasks) {
+      await composer.fill(entry.title);
+      await composer.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
+      await page.getByText(entry.title, { exact: true }).waitFor();
+    }
+    assert.equal(await page.getByText(guestOnlyTask.title, { exact: true }).count(), 0,
+      'Later opens the account projection without displaying the retained guest task as an account task');
+
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.locator('section#timetag-settings-panel[aria-label="Settings"]');
+    await settings.waitFor({ state: 'visible' });
+    await settings.getByRole('navigation', { name: 'Settings sections', exact: true })
+      .getByRole('button', { name: 'Data & backup', exact: true }).click();
+    await settings.getByRole('tab', { name: 'Backup', exact: true }).click();
+    const backup = settings.getByRole('tabpanel', { name: 'Backup', exact: true });
+    const backupDisclosure = await backup.innerText();
+    assert.match(backupDisclosure,
+      /Account data is not included in portable files\. A file contains only the separate local guest copy, device settings, and sounds in this browser\./,
+      'before download, Backup says that this retained guest copy excludes account data');
+
+    const download = backup.getByRole('button', { name: 'Download TimeTag backup (.json)', exact: true });
+    assert.equal(await download.isDisabled(), false,
+      'a retained guest copy always offers an available portable backup download');
+    const pendingDownload = page.waitForEvent('download');
+    await download.click();
+    const stream = await (await pendingDownload).createReadStream();
+    assert.ok(stream, 'an enabled guest backup produces a readable local download');
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    const exported = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    assert.deepEqual(exported.planner.tasks.tasks.map((entry) => entry.id), [guestOnlyTask.id],
+      'a portable guest backup retains exactly the deferred guest task and no account task');
+
+    await settings.getByRole('tab', { name: 'Sync', exact: true }).click();
+    assert.doesNotMatch(await settings.getByRole('tabpanel', { name: 'Sync', exact: true }).innerText(), /on this device only/i,
+      'a signed-in account is not presented as account-wide device-only storage');
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+
+    const sort = page.getByRole('button', { name: /^Sort(?: tasks)?:/ });
+    await sort.click();
+    const sortMenu = page.getByRole('menu');
+    await sortMenu.waitFor();
+    await sortMenu.getByRole('menuitemradio', { name: 'My order', exact: true }).click();
+    await sort.click();
+    await sortMenu.waitFor();
+    await sortMenu.getByRole('menuitem', { name: 'Edit order…', exact: true }).click();
+    await assert.doesNotReject(page.getByText(/(?:manual.*(?:order|sort).*(?:this (?:browser|device)|local only)|(?:this (?:browser|device)|local only).*manual.*(?:order|sort))/i).waitFor(),
+      'the account-visible manual-order editor explains that its order is local to this browser or device');
+  }, guestOnlyTask, undefined, { deferGuestTransfer: true });
 });
