@@ -198,6 +198,141 @@ test("production Firebase rejects absent or empty REST localId while retaining a
   assert.equal(control.status, 204, "a matching nonempty REST localId remains accepted");
 });
 
+test("production Firebase distinguishes an unavailable Admin verifier from invalid, expired, and revoked login tokens without issuing cookies", { skip: enabled ? false : "requires explicit disposable PostgreSQL fixture environment" }, async (t) => {
+  const fixture = await createSyncPostgresFixture(t);
+  const networkFailure = new Error("synthetic Admin verifier transport outage");
+  const outageClaims = new Proxy({ good: claim("uid-ada") }, {
+    get(target, name) {
+      if (name === "unavailable") throw networkFailure;
+      return target[name];
+    },
+  });
+  const unavailable = createBoundary(fixture, { claims: outageClaims });
+  t.after(() => unavailable.service.close());
+  unavailable.setIssuedToken("unavailable", "uid-ada");
+  const unavailableLogin = await account(unavailable.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+  assert.equal(unavailableLogin.status, 503, "an operational Admin verifier failure is unavailable, not an authentication denial");
+  assert.equal(unavailableLogin.cookie, null, "an unavailable verifier cannot issue a bearer session");
+
+  const rejected = createBoundary(fixture, {
+    claims: {
+      invalid: claim("uid-ada", { aud: "another-project" }),
+      expired: claim("uid-ada", { exp: authTime }),
+      revoked: claim("uid-revoked", { auth_time: authTime - 10 }),
+    },
+    users: {
+      "uid-ada": { uid: "uid-ada", email: "ada@example.test", emailVerified: true },
+      "uid-revoked": { uid: "uid-revoked", email: "revoked@example.test", emailVerified: true, tokensValidAfterTime: new Date(authTime * 1000).toISOString() },
+    },
+  });
+  t.after(() => rejected.service.close());
+  for (const token of ["invalid", "expired", "revoked"]) {
+    rejected.setIssuedToken(token);
+    const result = await account(rejected.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+    assert.equal(result.status, 401, `${token} token is a definitive authentication failure`);
+    assert.equal(result.cookie, null, `${token} token cannot issue a bearer session`);
+  }
+});
+
+test("production profile CAS retains an existing preset avatar when the valid update omits that optional field", { skip: enabled ? false : "requires explicit disposable PostgreSQL fixture environment" }, async (t) => {
+  const fixture = await createSyncPostgresFixture(t);
+  const boundary = createBoundary(fixture);
+  t.after(() => boundary.service.close());
+
+  const login = await account(boundary.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+  const initial = await account(boundary.service, "/current", { cookie: login.cookie });
+  const preset = await account(boundary.service, "/profile", {
+    cookie: login.cookie,
+    body: { expectedAccountId: "uid-ada", profile: { displayName: "Ada", avatar: { kind: "preset", id: "moon" } } },
+    headers: { "if-match": initial.body.profile.revision },
+  });
+  assert.equal(preset.status, 200, "the valid control establishes a stored preset avatar");
+
+  const omittedAvatar = await account(boundary.service, "/profile", {
+    cookie: login.cookie,
+    body: { expectedAccountId: "uid-ada", profile: { displayName: "Ada Updated", nickname: "ada" } },
+    headers: { "if-match": preset.body.profile.revision },
+  });
+  assert.equal(omittedAvatar.status, 200, "a valid CAS update may omit an optional profile field");
+  assert.deepEqual(omittedAvatar.body.profile.avatar, { kind: "preset", id: "moon" }, "omission preserves the existing preset instead of resetting it");
+  assert.equal(omittedAvatar.body.profile.displayName, "Ada Updated");
+});
+
+test("production current durably invalidates a deleted Firebase identity but keeps a transient Admin outage recoverable", { skip: enabled ? false : "requires explicit disposable PostgreSQL fixture environment" }, async (t) => {
+  const fixture = await createSyncPostgresFixture(t);
+  const users = { "uid-ada": { uid: "uid-ada", email: "ada@example.test", emailVerified: true, displayName: "Ada" } };
+  let lookupFailure = null;
+  const boundary = createBoundary(fixture, {
+    users,
+    getUser: async (uid) => {
+      if (lookupFailure) throw lookupFailure;
+      return users[uid];
+    },
+  });
+  t.after(() => boundary.service.close());
+
+  const outageLogin = await account(boundary.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+  assert.equal(outageLogin.status, 204);
+  lookupFailure = new Error("synthetic Admin transport outage");
+  const unavailable = await account(boundary.service, "/current", { cookie: outageLogin.cookie });
+  assert.equal(unavailable.status, 503, "a genuine Admin outage remains unavailable rather than revoking the session");
+  lookupFailure = null;
+  const recovered = await account(boundary.service, "/current", { cookie: outageLogin.cookie });
+  assert.equal(recovered.body.account.id, "uid-ada", "the same session recovers when Admin becomes available");
+
+  const deletedLogin = await account(boundary.service, "/login", { body: { email: "ada@example.test", password: "correct-password" } });
+  assert.equal(deletedLogin.status, 204);
+  lookupFailure = Object.assign(new Error("synthetic Firebase user deletion"), { code: "auth/user-not-found" });
+  const deleted = await account(boundary.service, "/current", { cookie: deletedLogin.cookie });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.account, null, "a definitive Firebase deletion invalidates the current account");
+
+  boundary.service.close();
+  const restarted = createBoundary(fixture, { users });
+  t.after(() => restarted.service.close());
+  const afterRestart = await account(restarted.service, "/current", { cookie: deletedLogin.cookie });
+  assert.equal(afterRestart.status, 200);
+  assert.equal(afterRestart.body.account, null, "a deleted identity's session remains invalid after process restart");
+});
+
+test("production Firebase isolates profiles by UID when an email is reassigned", { skip: enabled ? false : "requires explicit disposable PostgreSQL fixture environment" }, async (t) => {
+  const fixture = await createSyncPostgresFixture(t);
+  const reassignedEmail = "reassigned@example.test";
+  const claims = {
+    former: claim("uid-former", { email: reassignedEmail }),
+    replacement: claim("uid-replacement", { email: reassignedEmail }),
+  };
+  const users = {
+    "uid-former": { uid: "uid-former", email: reassignedEmail, emailVerified: true, displayName: "Former Owner" },
+    "uid-replacement": { uid: "uid-replacement", email: reassignedEmail, emailVerified: true, displayName: "Replacement Owner" },
+  };
+  const boundary = createBoundary(fixture, { claims, users });
+  t.after(() => boundary.service.close());
+
+  boundary.setIssuedToken("former");
+  const formerLogin = await account(boundary.service, "/login", { body: { email: reassignedEmail, password: "correct-password" } });
+  assert.equal(formerLogin.status, 204);
+  const formerCurrent = await account(boundary.service, "/current", { cookie: formerLogin.cookie });
+  const formerProfile = await account(boundary.service, "/profile", {
+    cookie: formerLogin.cookie,
+    body: { expectedAccountId: "uid-former", profile: { displayName: "Former Profile", avatar: { kind: "preset", id: "star" } } },
+    headers: { "if-match": formerCurrent.body.profile.revision },
+  });
+  assert.equal(formerProfile.status, 200);
+
+  boundary.setIssuedToken("replacement");
+  const replacementLogin = await account(boundary.service, "/login", { body: { email: reassignedEmail, password: "correct-password" } });
+  assert.equal(replacementLogin.status, 204, "a new Firebase UID may sign in after the email is reassigned");
+  const replacementCurrent = await account(boundary.service, "/current", { cookie: replacementLogin.cookie });
+  assert.equal(replacementCurrent.body.account.id, "uid-replacement");
+  assert.equal(replacementCurrent.body.profile.displayName, "Replacement Owner");
+  assert.deepEqual(replacementCurrent.body.profile.avatar, { kind: "initials" }, "the new UID receives a fresh profile rather than the former account's preset");
+
+  const formerAfterReassignment = await account(boundary.service, "/current", { cookie: formerLogin.cookie });
+  assert.equal(formerAfterReassignment.body.account.id, "uid-former");
+  assert.deepEqual(formerAfterReassignment.body.profile.avatar, { kind: "preset", id: "star" }, "the former UID keeps its own profile and is never rebound by email");
+});
+
 test("production configuration fails closed for emulator and hostile origin values", () => {
   const base = { pool: { query() { throw new Error("must not connect"); } }, auth: {} };
   assert.throws(() => createFirebaseProductionAuthService({ ...base, environment: environment({ FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099" }) }));

@@ -79,6 +79,21 @@ function success(request, { changes = [] } = {}) {
     ...(request.transferId ? { transferId: request.transferId } : {}),
   };
 }
+function deferred(label, timeoutMs = 6_000) {
+  let resolve;
+  let timeout;
+  const promise = new Promise((done, fail) => {
+    timeout = setTimeout(
+      () => fail(new Error(`fixture response timed out: ${label}`)),
+      timeoutMs,
+    );
+    resolve = (value) => {
+      clearTimeout(timeout);
+      done(value);
+    };
+  });
+  return { promise, resolve };
+}
 async function transfer(page, language, action = "move") {
   const dialog = page.locator(
     'dialog[aria-labelledby="timetag-sync-transfer-title"]',
@@ -176,6 +191,18 @@ async function withPage(
       },
     },
   );
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function setSessionBoundaryStorageItem(key, value) {
+      if (
+        window.__timetagSessionBoundaryFailSyncStorage === true &&
+        typeof key === "string" &&
+        key.startsWith("timetag-sync-v1:")
+      )
+        throw new DOMException("fixture sync storage failure", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+  });
   await page.route("**/api/**", async (route) => {
     const request = route.request(),
       path = new URL(request.url()).pathname;
@@ -235,6 +262,10 @@ async function withPage(
       setExpectedConsoleFailureStatus: (status) => {
         expectedConsoleFailureStatus = status;
       },
+      setSyncStorageFailure: (enabled) =>
+        page.evaluate((value) => {
+          window.__timetagSessionBoundaryFailSyncStorage = value;
+        }, enabled),
       language,
     });
     assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join("\n")}`);
@@ -258,7 +289,7 @@ async function withPage(
       );
       assert.equal(
         consoleErrors[0].location.url,
-        `${baseUrl}/api/account/sync`,
+        new URL("/api/account/sync", baseUrl).toString(),
         "the sole Chrome failed-resource diagnostic identifies the exact rejected sync URL",
       );
     }
@@ -402,8 +433,13 @@ test("a successful production projection then 401/403 mutation rejection clears 
         "private-sentinel-a",
         "Account A untouched private sentinel",
       );
+      const storageEdit = task(
+        "private-storage-edit-a",
+        "Account A independent storage edit",
+      );
       let phase = "bootstrap";
       let rejectedOperationId;
+      const deniedResponse = deferred(`Account A ${scenario.status} denial`);
       const reply = (request) => {
         if (
           phase === "bootstrap" &&
@@ -429,6 +465,13 @@ test("a successful production projection then 401/403 mutation rejection clears 
                   deleted: false,
                   payload: remoteTask(sentinel),
                 },
+                {
+                  entity: "task",
+                  entityId: storageEdit.id,
+                  revision: 11,
+                  deleted: false,
+                  payload: remoteTask(storageEdit),
+                },
               ],
             }),
           };
@@ -447,7 +490,7 @@ test("a successful production projection then 401/403 mutation rejection clears 
           );
           rejectedOperationId = operation.operationId;
           phase = "reauth";
-          return { status: scenario.status, body: scenario.body };
+          return deniedResponse.promise;
         }
         if (phase === "reauth") return { status: 200, body: success(request) };
         throw new Error(`unexpected sync phase ${phase}`);
@@ -459,11 +502,13 @@ test("a successful production projection then 401/403 mutation rejection clears 
           httpFailures,
           setCurrent,
           setExpectedConsoleFailureStatus,
+          setSyncStorageFailure,
           language,
         }) => {
           await transfer(page, language, "later");
           await page.getByText(remote.title, { exact: true }).waitFor();
           await page.getByText(sentinel.title, { exact: true }).waitFor();
+          await page.getByText(storageEdit.title, { exact: true }).waitFor();
           const row = page
             .getByText(remote.title, { exact: true })
             .locator("xpath=ancestor::div[@data-timer-mode][1]");
@@ -472,12 +517,33 @@ test("a successful production projection then 401/403 mutation rejection clears 
               new URL(response.url()).pathname === "/api/account/sync" &&
               response.status() === scenario.status,
           );
+          const deniedRequest = page.waitForRequest(
+            (request) =>
+              new URL(request.url()).pathname === "/api/account/sync" &&
+              request
+                .postDataJSON()
+                .operations.some(
+                  (operation) => operation.entityId === remote.id,
+                ),
+          );
           await row
             .getByRole("button", {
               name: language === "ru" ? "Отметить выполненной" : "Mark as done",
               exact: true,
             })
             .click();
+          await deniedRequest;
+          await setSyncStorageFailure(true);
+          const storageEditRow = page
+            .getByText(storageEdit.title, { exact: true })
+            .locator("xpath=ancestor::div[@data-timer-mode][1]");
+          await storageEditRow
+            .getByRole("button", {
+              name: language === "ru" ? "Отметить выполненной" : "Mark as done",
+              exact: true,
+            })
+            .click();
+          deniedResponse.resolve({ status: scenario.status, body: scenario.body });
           await rejected;
           await page
             .getByText(remote.title, { exact: true })
@@ -485,6 +551,23 @@ test("a successful production projection then 401/403 mutation rejection clears 
           await page
             .getByText(sentinel.title, { exact: true })
             .waitFor({ state: "hidden" });
+          await page
+            .getByText(storageEdit.title, { exact: true })
+            .waitFor({ state: "hidden" });
+          const storageWarningText =
+            language === "ru"
+              ? "Не удалось сохранить изменения. Не закрывайте вкладку и повторите попытку."
+              : "Changes could not be saved. Keep this tab open and try again.";
+          const storageWarning = page
+            .getByRole("alert")
+            .filter({ hasText: storageWarningText });
+          await storageWarning.waitFor();
+          assert.equal(
+            (await storageWarning.textContent())?.trim(),
+            storageWarningText,
+            "the storage-recovery warning remains exact and visible after the authorization denial clears every private projection row",
+          );
+          await setSyncStorageFailure(false);
           setExpectedConsoleFailureStatus(scenario.status);
           const durable = await page
             .waitForFunction(

@@ -167,6 +167,18 @@ function isInvalidCredential(code) {
     "USER_NOT_FOUND",
   ].includes(code);
 }
+function isInvalidIdTokenError(error) {
+  // Firebase Admin 13.10.0 can determine these credential states locally or
+  // through its checkRevoked lookup. Other verifier failures are operational.
+  return [
+    "auth/argument-error",
+    "auth/invalid-id-token",
+    "auth/id-token-expired",
+    "auth/id-token-revoked",
+    "auth/user-disabled",
+    "auth/user-not-found",
+  ].includes(error?.code);
+}
 
 /**
  * Public test seam. auth implements Firebase Admin's verifyIdToken(idToken,true)
@@ -224,8 +236,10 @@ function createFirebaseProductionAuthService({
     let claims;
     try {
       claims = await admin.verifyIdToken(idToken, true);
-    } catch {
-      throw new FirebaseRequestError("INVALID_ID_TOKEN");
+    } catch (error) {
+      if (isInvalidIdTokenError(error))
+        throw new FirebaseRequestError("INVALID_ID_TOKEN");
+      throw new AuthUnavailableError("Firebase Authentication is unavailable");
     }
     const seconds = Math.floor(now() / 1000);
     if (
@@ -260,7 +274,13 @@ function createFirebaseProductionAuthService({
     let user;
     try {
       user = await admin.getUser(uid);
-    } catch {
+    } catch (error) {
+      // A definitive Admin absence means this Firebase subject can no longer
+      // authorize its persisted opaque session.  Transport and other unknown
+      // Admin failures remain unavailable so a transient outage cannot revoke
+      // otherwise valid sessions.
+      if (error?.code === "auth/user-not-found")
+        throw new FirebaseRequestError("USER_NOT_FOUND");
       throw new AuthUnavailableError("Firebase Authentication is unavailable");
     }
     if (
@@ -607,14 +627,14 @@ function createFirebaseProductionAuthService({
         return { state: "unauthenticated" };
       }
       const changed = await client.query(
-        `UPDATE timetag_auth_profiles SET display_name=$1,nickname=$2,first_name=$3,last_name=$4,avatar_kind=$5,avatar_id=$6,revision=$7,updated_at=$8 WHERE uid=$9 AND revision=$10`,
+        `UPDATE timetag_auth_profiles SET display_name=$1,nickname=$2,first_name=$3,last_name=$4,avatar_kind=COALESCE($5,avatar_kind),avatar_id=CASE WHEN $5 IS NULL THEN avatar_id WHEN $5='preset' THEN $6 ELSE NULL END,revision=$7,updated_at=$8 WHERE uid=$9 AND revision=$10`,
         [
           profile.displayName,
           profile.nickname ?? null,
           profile.firstName ?? null,
           profile.lastName ?? null,
-          profile.avatar.kind,
-          profile.avatar.kind === "preset" ? profile.avatar.id : null,
+          profile.avatar?.kind ?? null,
+          profile.avatar?.kind === "preset" ? profile.avatar.id : null,
           token(),
           at,
           expectedUid,

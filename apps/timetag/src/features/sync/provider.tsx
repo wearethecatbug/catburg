@@ -86,20 +86,27 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const guestCaptureListeners = useRef(new Set<() => void>());
   const guestCaptureVersion = useRef(0);
   const lifecycle = useMemo(() => ({ generation: 0 }), []);
-  const durabilityAttempt = useRef(0);
+  const durabilityAttempt = useRef(new Map<string, number>());
   const visibleRefreshQueued = useRef(false);
-  const [durabilityWarning, setDurabilityWarning] = useState<{ uid: string; attempt: number } | null>(null);
+  const [durabilityWarnings, setDurabilityWarnings] = useState<ReadonlySet<string>>(() => new Set());
   const coordinatorRef = useRef<SyncCoordinator | null>(null);
   if (!coordinatorRef.current) coordinatorRef.current = createSyncCoordinator({
     transport: createAccountSyncTransport(), deviceId: getDeviceId, load: readSyncState, withGuestTransferLock,
     save: async (uid, state, base) => {
-      const attempt = ++durabilityAttempt.current;
+      const attempt = (durabilityAttempt.current.get(uid) ?? 0) + 1;
+      durabilityAttempt.current.set(uid, attempt);
       try {
         const committed = await writeSyncState(uid, state, base);
-        if (attempt === durabilityAttempt.current) setDurabilityWarning(null);
+        if (attempt === durabilityAttempt.current.get(uid)) setDurabilityWarnings((current) => {
+          if (!current.has(uid)) return current;
+          const next = new Set(current); next.delete(uid); return next;
+        });
         return committed;
       } catch (error) {
-        if (attempt === durabilityAttempt.current) setDurabilityWarning({ uid, attempt });
+        if (attempt === durabilityAttempt.current.get(uid)) setDurabilityWarnings((current) => {
+          if (current.has(uid)) return current;
+          return new Set(current).add(uid);
+        });
         throw error;
       }
     },
@@ -117,8 +124,6 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     },
     clearRemote: () => {
       remoteProjectionActive.current = false;
-      durabilityAttempt.current += 1;
-      setDurabilityWarning(null);
       if (!mounted.current) return;
       tasksRef.current.clearSyncProjection();
       const projection = portableSyncSnapshot(tasksRef.current.syncSnapshot());
@@ -127,6 +132,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     },
   });
   const coordinator = coordinatorRef.current;
+  const coordinatorStatus = useSyncExternalStore(coordinator.subscribe, coordinator.getStatus, coordinator.getStatus);
   const guestCapture = useMemo<GuestCaptureControl>(() => {
     const publishCapture = (captured: GuestCapture) => {
       guestCaptureRef.current = captured;
@@ -232,8 +238,11 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     };
   }, [coordinator]);
   useEffect(() => {
-    if (!durabilityWarning) return;
-    const retry = () => { void coordinator.retry(); };
+    if (durabilityWarnings.size === 0) return;
+    const retry = () => {
+      const uid = coordinator.getStatus().uid;
+      if (uid && durabilityWarnings.has(uid)) void coordinator.retry();
+    };
     const retryWhenVisible = () => { if (document.visibilityState === 'visible') retry(); };
     window.addEventListener('focus', retry);
     document.addEventListener('visibilitychange', retryWhenVisible);
@@ -241,19 +250,22 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('focus', retry);
       document.removeEventListener('visibilitychange', retryWhenVisible);
     };
-  }, [coordinator, durabilityWarning]);
+  }, [coordinator, durabilityWarnings]);
   useEffect(() => {
-    if (!durabilityWarning) return;
+    if (durabilityWarnings.size === 0) return;
     const preventUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', preventUnload);
     return () => window.removeEventListener('beforeunload', preventUnload);
-  }, [durabilityWarning]);
+  }, [durabilityWarnings]);
   const language = i18n.resolvedLanguage?.startsWith('ru') ? 'ru' : 'en';
   const copy = profileSyncMessages[language];
-  return <Context.Provider value={coordinator}><GuestCaptureContext.Provider value={guestCapture}>{children}{durabilityWarning && <div className={styles.syncDurabilityWarning} role="alert"><p className={`${styles.note} ${styles.alertNote}`}>{profileSyncStorageMessages[language]}</p><button type="button" className="timetag-settings-inline-button" onClick={() => void coordinator.retry()}>{copy.retry}</button></div>}</GuestCaptureContext.Provider></Context.Provider>;
+  const activeDurabilityWarning = coordinatorStatus.uid !== null && durabilityWarnings.has(coordinatorStatus.uid);
+  const showDurabilityWarning = activeDurabilityWarning || (coordinatorStatus.uid === null && durabilityWarnings.size > 0);
+  const canRetryDurabilitySave = activeDurabilityWarning && (coordinatorStatus.kind === 'paused' || coordinatorStatus.kind === 'offline');
+  return <Context.Provider value={coordinator}><GuestCaptureContext.Provider value={guestCapture}>{children}{showDurabilityWarning && <div className={styles.syncDurabilityWarning} role="alert"><p className={`${styles.note} ${styles.alertNote}`}>{profileSyncStorageMessages[language]}</p>{canRetryDurabilitySave && <button type="button" className="timetag-settings-inline-button" onClick={() => void coordinator.retry()}>{copy.retry}</button>}</div>}</GuestCaptureContext.Provider></Context.Provider>;
 }
 
 export function useSyncCoordinator(): SyncCoordinator {

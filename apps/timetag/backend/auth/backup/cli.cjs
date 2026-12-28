@@ -7,6 +7,7 @@ const { createBackupService } = require("./index.cjs");
 const DAY_WINDOW_MS = 23 * 60 * 60 * 1000;
 const RETRIES_MS = Object.freeze([5 * 60 * 1000, 10 * 60 * 1000, 15 * 60 * 1000]);
 const OUTAGE_RETRY_MS = 15 * 60 * 1000;
+const CONNECTION_TIMEOUT_MS = 2 * 1000;
 
 function configuredService() {
   const databaseUrl = process.env.TIMETAG_SYNC_DATABASE_URL;
@@ -14,7 +15,7 @@ function configuredService() {
   const encodedKey = process.env.TIMETAG_BACKUP_KEY_BASE64;
   if (!databaseUrl || !directory || !encodedKey) throw new Error("TIMETAG_SYNC_DATABASE_URL, TIMETAG_BACKUP_DIRECTORY and TIMETAG_BACKUP_KEY_BASE64 are required");
   const key = Buffer.from(encodedKey, "base64");
-  const pool = new Pool({ connectionString: databaseUrl });
+  const pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: CONNECTION_TIMEOUT_MS });
   return { pool, service: createBackupService({ pool, directory: path.resolve(directory), key }) };
 }
 

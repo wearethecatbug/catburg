@@ -211,6 +211,45 @@ test("backup retains seven-day owned artifacts, preserves unrelated files, and r
   assert.equal((await fs.readdir(directory)).includes(path.basename(artifactPath(directory, expired.artifactId))), false, "the expired receipt artifact is absent");
 });
 
+test("backup rejects a real PostgreSQL ACCESS EXCLUSIVE conflict in bounded time, rolls back, and retries into a durable artifact", async (t) => {
+  const source = await createSyncPostgresFixture(t);
+  await seedRecoverableSource(source.pool);
+  const directory = await privateArtifactDirectory(t);
+  const service = createBackupService({ pool: source.pool, directory, key: KEY, now: () => FIXTURE_NOW });
+  const locker = await source.pool.connect();
+  let released = false;
+  async function releaseLock() {
+    if (released) return;
+    released = true;
+    await locker.query("ROLLBACK").catch(() => {});
+    locker.release();
+  }
+  t.after(releaseLock);
+  await locker.query("BEGIN");
+  await locker.query("LOCK TABLE timetag_sync_accounts IN ACCESS EXCLUSIVE MODE");
+
+  // A broken implementation previously waited forever here.  The safety release
+  // prevents an infrastructure defect from stranding the disposable fixture.
+  const safetyRelease = setTimeout(() => { void releaseLock(); }, 12_000);
+  const blockedStartedAt = Date.now();
+  try {
+    await assert.rejects(service.runScheduled(), (error) => {
+      assert.ok(error, "the blocked snapshot reports a failure rather than succeeding after an unbounded wait");
+      return true;
+    });
+  } finally {
+    clearTimeout(safetyRelease);
+    await releaseLock();
+  }
+  const blockedElapsedMs = Date.now() - blockedStartedAt;
+  assert.ok(blockedElapsedMs <= 5_000, `observed ${blockedElapsedMs}ms lock rejection stays within the five-second scheduler bound`);
+
+  const recovered = await service.runScheduled();
+  const artifact = await fs.readFile(artifactPath(directory, recovered.artifactId), "utf8");
+  assert.ok(artifact.length > 0, "after rollback, the next scheduled attempt creates a durable encrypted artifact");
+  t.diagnostic(`Observed ACCESS EXCLUSIVE backup rejection after ${blockedElapsedMs}ms, followed by artifact ${recovered.artifactId}.`);
+});
+
 test("backup refuses wrong keys, corrupted artifacts, the source pool, and nonempty restore targets without writing them", async (t) => {
   const source = await createSyncPostgresFixture(t);
   await seedRecoverableSource(source.pool);

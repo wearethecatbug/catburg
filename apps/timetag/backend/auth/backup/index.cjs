@@ -7,6 +7,8 @@ const path = require("node:path");
 
 const FORMAT = 1;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const SNAPSHOT_LOCK_TIMEOUT_MS = 2 * 1000;
+const SNAPSHOT_STATEMENT_TIMEOUT_MS = 30 * 1000;
 const FIXTURE_SCHEMA = /^timetag_sync_fixture_[a-f0-9]{24}$/;
 const ARTIFACT = /^backup-(\d{13})-([a-f0-9-]{36})\.ttb$/;
 
@@ -108,6 +110,10 @@ async function sourceSnapshot(pool, createdAt) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    // These are transaction-local so a cancelled snapshot cannot leave a
+    // pooled connection with a relaxed timeout for later work.
+    await client.query(`SET LOCAL lock_timeout = '${SNAPSHOT_LOCK_TIMEOUT_MS}ms'`);
+    await client.query(`SET LOCAL statement_timeout = '${SNAPSHOT_STATEMENT_TIMEOUT_MS}ms'`);
     const identity = await currentIdentity(client);
     const tables = {};
     for (const table of TABLES) {
@@ -137,6 +143,18 @@ async function sourceSnapshot(pool, createdAt) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
   } finally { client.release(); }
+}
+
+async function syncDirectory(directory) {
+  // Windows does not support opening a directory for FileHandle.sync(). Do not
+  // claim directory-entry durability there; the artifact file itself is synced.
+  if (process.platform === "win32") return;
+  const handle = await fsp.open(directory, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
 }
 
 function validatePayload(payload) {
@@ -178,8 +196,15 @@ async function writeArtifact(directory, key, payload, artifactId) {
   }
   const temporary = path.join(directory, `.backup-${crypto.randomUUID()}.tmp`);
   try {
-    await fsp.writeFile(temporary, encrypt(key, Buffer.from(JSON.stringify(payload), "utf8")), { flag: "wx", mode: 0o600 });
+    const handle = await fsp.open(temporary, "wx", 0o600);
+    try {
+      await handle.writeFile(encrypt(key, Buffer.from(JSON.stringify(payload), "utf8")));
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await fsp.rename(temporary, finalPath);
+    await syncDirectory(directory);
   } catch (error) {
     await fsp.unlink(temporary).catch(() => {});
     throw error;

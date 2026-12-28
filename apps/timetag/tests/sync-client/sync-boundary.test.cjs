@@ -97,6 +97,70 @@ test("a stale A 401 cannot revoke or clear the newer B session", async () => {
   coordinator.dispose();
 });
 
+for (const status of [401, 403]) {
+  test(`HTTP ${status} fences a denied unsaved A edit until the same UID can durably recover it`, async () => {
+    const durable = new Map();
+    const requests = [];
+    const deniedReply = deferred();
+    const applied = [];
+    let currentProjection = null;
+    let clearCount = 0;
+    let failLatestSave = false;
+    const accountA = { uid: "account-a", generation: 1, verified: true };
+    const coordinator = createSyncCoordinator({
+      deviceId: "device-boundary",
+      transport: {
+        sync(request) {
+          requests.push(structuredClone(request));
+          if (request.expectedUid === "account-a" && request.operations.some((operation) => operation.payload?.title === "earlier-a")) return deniedReply.promise;
+          if (request.expectedUid === "account-b") return Promise.resolve(ok(request, { changes: [{ entity: "task", entityId: "b-only", revision: 1, deleted: false, payload: task("b-only") }] }));
+          return Promise.resolve(ok(request, { changes: request.operations.length === 0 && request.expectedUid === "account-a" ? [{ entity: "task", entityId: "private-a", revision: 1, deleted: false, payload: task("private-a", "remote-a") }] : [] }));
+        },
+      },
+      load: async (uid) => durable.get(uid) ?? null,
+      save: async (uid, state) => {
+        if (uid === "account-a" && failLatestSave && state.snapshot?.tasks.some((entry) => entry.id === "private-a" && entry.title === "latest-a")) throw new Error("storage temporarily unavailable");
+        durable.set(uid, structuredClone(state));
+      },
+      applyRemote: (value) => {
+        currentProjection = structuredClone(value);
+        applied.push(currentProjection);
+      },
+      clearRemote: () => {
+        clearCount += 1;
+        currentProjection = null;
+      },
+      now: () => AT,
+    });
+    coordinator.observeIdentity(accountA);
+    await eventually(() => applied.some((value) => value.tasks.some((entry) => entry.id === "private-a" && entry.title === "remote-a")), "A bootstrap must publish its private projection before local edits");
+    coordinator.observeLocalSnapshot(snapshot([task("private-a", "earlier-a")]), "local");
+    await eventually(() => requests.some((request) => request.expectedUid === "account-a" && request.operations.some((operation) => operation.payload?.title === "earlier-a")), "the earlier A edit must be the only request held for denial");
+    failLatestSave = true;
+    coordinator.observeLocalSnapshot(snapshot([task("private-a", "latest-a")]), "local");
+    await eventually(() => coordinator.getStatus().kind === "paused" && coordinator.getStatus().reason === "UNAVAILABLE", "the newer local edit must expose its failed durable save before the older denial arrives");
+    const requestsAtDenial = requests.length;
+    const clearsBeforeDenial = clearCount;
+    deniedReply.resolve(Promise.reject(Object.assign(new Error("expired session"), { status })));
+    await eventually(() => coordinator.getStatus().uid === null && coordinator.getStatus().reason === "ACTOR_MISMATCH", `HTTP ${status} must revoke the denied A scope`);
+    assert.equal(clearCount, clearsBeforeDenial + 1, "denial instantly clears the denied projection exactly once");
+    assert.equal(currentProjection, null, "the denied A projection is cleared before another identity may bind");
+    assert.equal(applied.at(-1)?.tasks.some((entry) => entry.id === "private-a"), true, "the test observed a private A projection before its mandatory clear");
+    await tick(); await tick();
+    assert.equal(requests.length, requestsAtDenial, "the denied A request cannot resend while its verification is fenced");
+    coordinator.observeIdentity({ uid: "account-b", generation: 2, verified: true });
+    await eventually(() => coordinator.getStatus().uid === "account-b" && coordinator.getStatus().kind === "idle", "B must bootstrap independently after A denial");
+    assert.equal(durable.get("account-b")?.snapshot?.tasks.some((entry) => entry.id === "private-a"), false, "B durable state must never receive denied A data");
+    assert.equal(applied.at(-1)?.tasks.some((entry) => entry.id === "private-a"), false, "B projection must never receive denied A data");
+    assert.equal(durable.get("guest")?.snapshot?.tasks.some((entry) => entry.id === "private-a") ?? false, false, "denied A data must never fall back into a guest envelope");
+    failLatestSave = false;
+    coordinator.observeIdentity({ uid: "account-a", generation: 3, verified: true });
+    await eventually(() => durable.get("account-a")?.snapshot?.tasks.some((entry) => entry.id === "private-a" && entry.title === "latest-a"), "after same-UID re-verification and storage recovery, the latest unsaved A edit must be durably recoverable");
+    assert.equal(durable.get("account-b")?.pending?.some((operation) => operation.entityId === "private-a") ?? false, false, "A recovery must not create a B outbox operation");
+    coordinator.dispose();
+  });
+}
+
 test("a denied consented guest transfer stays recoverable, fences its rejected generation, and resumes only after fresh verification", async () => {
   const durable = new Map();
   const requests = [];

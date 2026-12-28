@@ -10,7 +10,7 @@ async function migrateAuth(pool) {
     uid text PRIMARY KEY, email text NOT NULL, email_verified boolean NOT NULL DEFAULT false,
     display_name text, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL
   );
-  CREATE UNIQUE INDEX IF NOT EXISTS timetag_auth_identities_email ON timetag_auth_identities(email);
+  DROP INDEX IF EXISTS timetag_auth_identities_email;
   CREATE TABLE IF NOT EXISTS timetag_auth_profiles (
     uid text PRIMARY KEY REFERENCES timetag_auth_identities(uid) ON DELETE CASCADE,
     display_name text NOT NULL, nickname text, first_name text, last_name text,
