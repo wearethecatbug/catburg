@@ -57,7 +57,10 @@ async function withAccountPage(run, seed, handleSync, { deferGuestTransfer = fal
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (path === '/api/account/current') {
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account }) });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        account,
+        capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: account.emailVerified === true },
+      }) });
       return;
     }
     if (path === '/api/account/sync') {

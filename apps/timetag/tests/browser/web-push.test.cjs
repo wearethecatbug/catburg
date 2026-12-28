@@ -307,7 +307,12 @@ async function installAccountAndPushRoutes(page, { signedIn = true, currentStatu
     return route.fulfill({
       status,
       contentType: 'application/json',
-      body: JSON.stringify(status === 200 ? { account: signedIn ? account : null } : { error: 'unavailable' }),
+      body: JSON.stringify(status === 200 ? {
+        account: signedIn ? account : null,
+        // The browser client now explicitly negotiates session capabilities;
+        // this existing local fixture remains an allowed verified dev mode.
+        capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: signedIn && account.emailVerified === true },
+      } : { error: 'unavailable' }),
     });
   });
   await page.route('**/api/account/push/config', (route) => {

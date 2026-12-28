@@ -51,3 +51,59 @@ jobs:
           node node_modules/next/dist/bin/next lint --no-cache
           node node_modules/typescript/bin/tsc --noEmit --incremental false
           node node_modules/next/dist/bin/next build
+
+      - name: Run TimeTag PostgreSQL sync and auth checks
+        working-directory: apps/timetag
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$pg_password"
+          export POSTGRES_PASSWORD="$pg_password"
+          container_id=""
+          cleanup() {
+            if [[ -n "$container_id" ]]; then
+              docker rm -f "$container_id" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+
+          container_id="$(docker run --detach --rm \
+            --publish 127.0.0.1::5432 \
+            --env POSTGRES_USER=timetag_fixture \
+            --env POSTGRES_DB=timetag_disposable \
+            --env POSTGRES_PASSWORD \
+            postgres@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777)"
+          port_binding="$(docker inspect "$container_id" --format '{{range (index .NetworkSettings.Ports "5432/tcp")}}{{.HostIp}}:{{.HostPort}}{{end}}')"
+          if [[ ! "$port_binding" =~ ^127\.0\.0\.1:([1-9][0-9]{1,4})$ ]]; then
+            echo "PostgreSQL did not publish an explicit IPv4 loopback port: $port_binding" >&2
+            exit 1
+          fi
+          pg_port="${BASH_REMATCH[1]}"
+
+          ready=""
+          for attempt in {1..30}; do
+            if docker exec "$container_id" pg_isready --host 127.0.0.1 --port 5432 --username timetag_fixture --dbname timetag_disposable >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [[ -z "$ready" ]]; then
+            docker logs "$container_id" >&2 || true
+            exit 1
+          fi
+
+          unset DATABASE_URL PGURL PGSERVICE PGSERVICEFILE PGPASSFILE PGHOSTADDR
+          export TIMETAG_SYNC_TEST_POSTGRES=1
+          export PGHOST=127.0.0.1
+          export PGPORT="$pg_port"
+          export PGUSER=timetag_fixture
+          export PGDATABASE=timetag_disposable
+          export PGPASSWORD="$pg_password"
+          node --test --test-concurrency=2 --test-timeout=90000 \
+            backend/auth/tests/*.test.cjs \
+            backend/sync/tests/*.test.cjs \
+            tests/sync-client/*.test.cjs \
+            tests/sync-contract/*.test.cjs \
+            tests/sync-decisions/*.test.cjs

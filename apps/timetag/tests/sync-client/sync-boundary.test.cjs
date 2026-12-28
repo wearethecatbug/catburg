@@ -72,6 +72,77 @@ test("A response received before its save settles cannot project state into B", 
   coordinator.dispose();
 });
 
+test("a stale A 401 cannot revoke or clear the newer B session", async () => {
+  const aReply = deferred();
+  const requests = [];
+  let clears = 0;
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-boundary",
+    transport: { sync(request) {
+      requests.push(structuredClone(request));
+      return request.expectedUid === "account-a" ? aReply.promise : Promise.resolve(ok(request));
+    } },
+    load: async () => null, save: async () => {}, applyRemote: () => {},
+    clearRemote: () => { clears += 1; }, now: () => AT,
+  });
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => requests.length === 1, "A bootstrap must be in flight before the account switch");
+  coordinator.observeIdentity({ uid: "account-b", generation: 2, verified: true });
+  await eventually(() => coordinator.getStatus().uid === "account-b", "B must become the current session");
+  const clearsAfterB = clears;
+  aReply.resolve(Promise.reject(Object.assign(new Error("expired A session"), { status: 401 })));
+  await tick(); await tick(); await tick();
+  assert.deepEqual(coordinator.getStatus(), { kind: "idle", uid: "account-b", generation: 2 }, "a late A denial must not replace B's current session");
+  assert.equal(clears, clearsAfterB, "a late A denial must not clear B's remote projection");
+  coordinator.dispose();
+});
+
+test("a denied consented guest transfer stays recoverable, fences its rejected generation, and resumes only after fresh verification", async () => {
+  const durable = new Map();
+  const requests = [];
+  let clears = 0;
+  let denyTransfer = true;
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-boundary",
+    transport: { sync(request) {
+      requests.push(structuredClone(request));
+      if (request.transferId && denyTransfer) {
+        denyTransfer = false;
+        return Promise.reject(Object.assign(new Error("forbidden transfer"), { status: 403 }));
+      }
+      return Promise.resolve(ok(request, request.transferId ? { transferId: request.transferId } : {}));
+    } },
+    load: async (uid) => durable.get(uid) ?? null,
+    save: async (uid, state) => durable.set(uid, structuredClone(state)),
+    applyRemote: () => {}, clearRemote: () => { clears += 1; }, now: () => AT,
+  });
+  const guest = snapshot([task("consented-guest")]);
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await eventually(() => coordinator.getStatus().kind === "idle", "the account baseline must finish before transfer consent");
+  await coordinator.transferGuestSnapshot(guest, { uid: "account-a", generation: 1, transferId: "consent-root" }).catch(() => {});
+  assert.deepEqual(coordinator.getStatus(), { kind: "paused", uid: null, generation: 1, reason: "ACTOR_MISMATCH" }, "the 403 must revoke only its active identity scope");
+  const retained = durable.get("account-a")?.guestTransfer;
+  assert.equal(retained?.rootTransferId, "consent-root", "the consent root must remain durable after denial");
+  assert.equal(retained?.nextBatch, 0, "the unacknowledged guest batch must remain retryable, not be cleaned up");
+  assert.ok(retained?.batches?.[0]?.operations?.length > 0, "the recoverable batch must retain its immutable operations");
+  const retainedBatch = retained.batches[0];
+  const requestsAtDenial = requests.length;
+  const clearsAtDenial = clears;
+  coordinator.observeIdentity({ uid: "account-a", generation: 1, verified: true });
+  await tick(); await tick();
+  assert.equal(requests.length, requestsAtDenial, "rerendering the rejected generation must not retry its transfer");
+  assert.equal(clears, clearsAtDenial, "rerendering the rejected generation must not clear the remote projection again");
+  coordinator.observeIdentity({ uid: "account-a", generation: 2, verified: true });
+  await eventually(() => coordinator.getStatus().kind === "idle" && coordinator.getStatus().uid === "account-a" && coordinator.getStatus().generation === 2, "fresh verification must finish its new baseline before resuming");
+  await coordinator.resumeGuestTransfer(guest, { uid: "account-a", generation: 2, transferId: "consent-root" });
+  await eventually(() => durable.get("account-a")?.completedTransferIds?.includes("consent-root"), "only fresh verification may finish the retained transfer");
+  const transferAttempts = requests.filter((request) => request.transferId);
+  assert.equal(transferAttempts.length, 2, "the transfer must send once when denied and once when explicitly resumed");
+  assert.deepEqual(transferAttempts.map((request) => request.transferId), [retainedBatch.transferId, retainedBatch.transferId], "both attempts must use the immutable batch id, not the consent root");
+  assert.deepEqual(transferAttempts.map((request) => request.operations.map((operation) => operation.operationId)), [retainedBatch.operations.map((operation) => operation.operationId), retainedBatch.operations.map((operation) => operation.operationId)], "both attempts must preserve exactly the retained guest operation");
+  coordinator.dispose();
+});
+
 for (const status of [401, 403]) {
   test(`HTTP ${status} pauses and retains a pending tombstone`, async () => {
     const durable = new Map(); let call = 0;

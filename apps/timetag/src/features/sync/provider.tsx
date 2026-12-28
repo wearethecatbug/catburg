@@ -263,7 +263,7 @@ export function useSyncCoordinator(): SyncCoordinator {
 }
 
 /** Calls are accepted only for the confirmed profile identity; no polling is involved. */
-export function SyncIdentityBridge({ identity }: { identity: SyncIdentity }): null {
+export function SyncIdentityBridge({ identity, onIdentityRejected }: { identity: SyncIdentity; onIdentityRejected?: () => void }): null {
   const coordinator = useSyncCoordinator();
   const guestCapture = useContext(GuestCaptureContext);
   const tasks = useTasks();
@@ -274,6 +274,10 @@ export function SyncIdentityBridge({ identity }: { identity: SyncIdentity }): nu
       : { uid: null, generation: identity.generation, verified: false },
     [identity.generation, identity.uid, identity.verified, locallyHydrated],
   );
+  const status = useSyncExternalStore(coordinator.subscribe, coordinator.getStatus, coordinator.getStatus);
+  useEffect(() => {
+    if (observedIdentity.verified && status.uid === null && status.generation === observedIdentity.generation && coordinator.isIdentityRejected(observedIdentity)) onIdentityRejected?.();
+  }, [coordinator, observedIdentity, onIdentityRejected, status]);
   const lifecycle = useMemo(() => ({ generation: 0 }), []);
   useLayoutEffect(() => {
     // A verified session must not race the first guest snapshot read. Sending

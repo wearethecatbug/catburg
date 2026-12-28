@@ -17,6 +17,21 @@ function deferred() {
   const promise = new Promise((finish) => { resolve = finish; });
   return { promise, resolve };
 }
+async function waitForResumedTransport(reached, resuming) {
+  let timeout;
+  const timedOut = new Promise((_, reject) => {
+    timeout = setTimeout(() => reject(new Error("resumed transfer did not reach the held transport within 5000ms")), 5000);
+  });
+  const completedEarly = resuming.then(
+    () => Promise.reject(new Error("resumed transfer completed before reaching the held transport")),
+    (error) => Promise.reject(new Error(`resumed transfer rejected before reaching the held transport: ${error?.code ?? error?.message ?? String(error)}`)),
+  );
+  try {
+    await Promise.race([reached, completedEarly, timedOut]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 async function eventually(predicate, message) {
   for (let attempt = 0; attempt < 80; attempt += 1) {
     if (predicate()) return;
@@ -125,8 +140,8 @@ test("an edit made while a resumed transfer is held syncs after its acknowledgem
   const durable = new Map();
   const requests = [];
   const releaseResume = deferred();
+  const resumeTransportReached = deferred();
   let loseFirstAcknowledgement = true;
-  let resumeTransferStarted = false;
   const transport = {
     async sync(request) {
       requests.push(structuredClone(request));
@@ -135,7 +150,7 @@ test("an edit made while a resumed transfer is held syncs after its acknowledgem
         throw Object.assign(new Error("response lost after service acceptance"), { code: "UNAVAILABLE", retryable: true });
       }
       if (request.transferId && request.operations.length) {
-        resumeTransferStarted = true;
+        resumeTransportReached.resolve();
         await releaseResume.promise;
       }
       return response(request);
@@ -158,7 +173,7 @@ test("an edit made while a resumed transfer is held syncs after its acknowledgem
   const reloaded = createHarness({ durable, transport });
   await bootstrap(reloaded, 2);
   const resuming = reloaded.resumeGuestTransfer(original, { uid: "account-a", generation: 2, transferId: consentId });
-  await eventually(() => resumeTransferStarted, "the retained consent must reach the resumed transport before the edit is made");
+  await waitForResumedTransport(resumeTransportReached.promise, resuming);
   reloaded.observeLocalSnapshot(editedDuringResume, "local");
   releaseResume.resolve();
   await resuming;
