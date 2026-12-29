@@ -1862,6 +1862,305 @@ test('a linked one-off still arbitrates its due occurrence after Create is rejec
   await assertLinkedReminderWaitsForTaskAck({ dueBeforeAck: false, dueDuringCreate: true, createNotAdmitted: true, rejectionBeforeTick: true });
 });
 
+test('a late linked Once Create confirms the unchanged schedule after a live portable title edit', async () => {
+  const taskTitle = 'Task with a linked Once Create in flight';
+  const originalTitle = 'Original linked Once title';
+  const peerTitle = 'Linked Once title from another device';
+  const occurredAt = '2035-01-01T09:01:00.000Z';
+  const scheduleId = 'linked-once-portable-edit-schedule';
+  const occurrenceId = `${scheduleId}:${occurredAt}`;
+  const commandPath = '/api/account/push/reminders/commands';
+  const fallbackPath = '/api/account/push/reminders/fallback';
+  const syncKey = `timetag-sync-v1:${encodeURIComponent(account.id)}`;
+  const captures = [];
+  const syncServer = createSyncServer();
+  let releaseCreate;
+  const heldCreate = new Promise((resolve) => { releaseCreate = resolve; });
+  let originalCommand;
+
+  await withPage(async (page) => {
+    try {
+      const settings = await openNotificationSettings(page);
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+      await settings.getByRole('checkbox', { name: 'Reminder due: System notification', exact: true }).check();
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+      await settings.waitFor({ state: 'hidden' });
+
+      const input = page.getByRole('textbox', { name: 'Add task', exact: true });
+      const addTask = input.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add');
+      await input.fill(taskTitle);
+      await addTask.click();
+      const row = page.getByText(taskTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+      await row.getByRole('button', { name: 'New reminder', exact: true }).click();
+      const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+      await editor.getByLabel('What would you like to remember?', { exact: true }).fill(originalTitle);
+      await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+      await editor.getByLabel('Time', { exact: true }).fill('09:01');
+      await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+      await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+      const createRequest = page.waitForRequest((request) => new URL(request.url()).pathname === commandPath
+        && request.method() === 'POST' && request.postDataJSON()?.operation === 'create');
+      await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+      const create = await createRequest;
+      const { installationId, reminderId, taskId, taskRevision, schedule } = create.postDataJSON();
+      assert.ok(installationId && reminderId && taskId && Number.isInteger(taskRevision) && taskRevision > 0);
+      assert.equal(taskRevision, syncServer.revisions.get(`task:${taskId}`));
+      assert.equal(schedule.cadence, 'once');
+      assert.equal(schedule.nextOccurrenceAt, occurredAt);
+
+      const panelButton = row.getByRole('button', { name: `Inspect reminders for ${taskTitle}`, exact: true });
+      await panelButton.click();
+      const panel = page.getByRole('group', { name: `Reminders for ${taskTitle}`, exact: true });
+      await panel.getByText(/Waiting for server confirmation\./).waitFor();
+      const originalRevision = await page.waitForFunction(({ key, id }) => {
+        const state = JSON.parse(localStorage.getItem(key) ?? 'null');
+        return !state?.pending?.some((entry) => entry.entity === 'reminder' && entry.entityId === id)
+          && state?.revisions?.[`reminder:${id}`];
+      }, { key: syncKey, id: reminderId }).then((handle) => handle.jsonValue());
+
+      // The sync feed represents a title-only edit from a device without Web Push consent.
+      // The portable edit carries no installation receipt or pending Push command.
+      const peerRevision = originalRevision + 1;
+      publishRemoteReminder(syncServer, {
+        id: reminderId, taskId, title: peerTitle, kind: 'scheduled', enabled: true, deleted: false,
+        schedule, remote: { state: 'active' },
+      }, peerRevision);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      const projected = await page.waitForFunction(({ key, id, revision, title }) => {
+        const state = JSON.parse(localStorage.getItem(key) ?? 'null');
+        const reminder = state?.snapshot?.reminders?.find((entry) => entry.id === id);
+        return state?.revisions?.[`reminder:${id}`] === revision && reminder?.title === title && reminder;
+      }, { key: syncKey, id: reminderId, revision: peerRevision, title: peerTitle }).then((handle) => handle.jsonValue());
+      assert.equal(projected.taskId, taskId);
+      assert.equal(projected.enabled, true);
+      assert.deepEqual(projected.schedule, schedule);
+      assert.equal(projected.remote?.scheduleId, undefined, 'the live projection has no confirmed installation receipt');
+      await panel.getByRole('button', { name: `Edit reminder: ${peerTitle}`, exact: true }).waitFor();
+      const commands = () => captures.filter(({ path, body }) => path === commandPath && body?.reminderId === reminderId);
+      assert.equal(commands().length, 1, 'the portable edit must not start another command while Create is held');
+
+      const response = page.waitForResponse((candidate) => candidate.request() === create);
+      releaseCreate();
+      const accepted = await response;
+      assert.equal(accepted.status(), 200);
+      const receipt = await accepted.json();
+      assert.deepEqual(receipt.reminder.schedule, schedule);
+      assert.equal(receipt.reminder.remote.version, 1);
+      assert.equal(await accepted.finished(), null);
+
+      // Exercise the reconciler again before the due tick.
+      const unrelatedTitle = 'Unrelated task added after Create acknowledgement';
+      await input.fill(unrelatedTitle);
+      await addTask.click();
+      await page.getByText(unrelatedTitle, { exact: true }).waitFor();
+      await page.waitForFunction(({ uid, iid, id, tid, sid, oid, due }) => {
+        const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+        const reminder = ledger?.reminders?.find((entry) => entry.id === id);
+        return ledger?.accountId === uid && ledger.installationId === iid
+          && reminder?.taskId === tid && reminder.active === true && reminder.confirmed === true
+          && reminder.version === 1 && reminder.scheduleId === sid && reminder.occurrenceId === oid
+          && reminder.schedule?.cadence === 'once' && reminder.schedule?.nextOccurrenceAt === due;
+      }, { uid: account.id, iid: installationId, id: reminderId, tid: taskId, sid: scheduleId, oid: occurrenceId, due: occurredAt });
+      if (!(await panel.isVisible())) await panelButton.click();
+      await panel.getByRole('button', { name: `Edit reminder: ${peerTitle}`, exact: true }).waitFor();
+      await panel.getByText(/ · Confirmed$/).waitFor();
+      assert.ok(await page.evaluate((instant) => Date.now() < Date.parse(instant), occurredAt), 'the confirmation and unrelated render both occur before the due tick');
+      assert.equal(captures.filter(({ path }) => path === fallbackPath).length, 0);
+
+      const fallbackResponse = page.waitForResponse((candidate) => new URL(candidate.url()).pathname === fallbackPath
+        && candidate.request().method() === 'POST');
+      await page.clock.fastForward(60_000);
+      const fallback = await fallbackResponse;
+      assert.equal(fallback.status(), 200);
+      assert.deepEqual(fallback.request().postDataJSON(), { installationId, reminderId, occurredAt });
+      assert.deepEqual(await fallback.json(), { state: 'remote' });
+      assert.equal(await fallback.finished(), null);
+      await page.clock.fastForward(5_000);
+      assert.deepEqual(await page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications()), [],
+        'remote ownership of the due occurrence prevents a local system notification');
+      assert.equal(captures.filter(({ path }) => path === fallbackPath).length, 1, 'the occurrence is arbitrated once');
+      assert.equal(commands().length, 1, 'the original Create remains the only command for this reminder');
+      assertMutationsBoundTo(account.id, captures, 'late linked Once Create after portable title edit');
+    } finally {
+      releaseCreate();
+    }
+  }, {
+    captures,
+    syncServer,
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    async reminderCommandResponse(command) {
+      if (command.operation !== 'create' || originalCommand) return;
+      originalCommand = command;
+      await waitForFixtureSignal(heldCreate, 'release linked Once Create after the portable title edit', 15_000);
+      return {
+        kind: 'success',
+        reminder: {
+          id: command.reminderId, taskId: command.taskId, kind: 'scheduled', enabled: true, deleted: false,
+          schedule: command.schedule,
+          remote: {
+            state: 'active', scheduleId, version: 1, occurrenceId,
+            intentSequence: command.intentSequence, issuedAt: '2035-01-01T09:00:30.000Z',
+          },
+        },
+      };
+    },
+    fallbackResponse(body) {
+      const matches = originalCommand?.installationId === body.installationId && originalCommand.reminderId === body.reminderId
+        && originalCommand.schedule.nextOccurrenceAt === body.occurredAt;
+      return { state: matches ? 'remote' : 'pending' };
+    },
+  });
+});
+
+test('a reloaded portable linked Once reminder retains its pending Create proof and alerts locally once', async () => {
+  const taskTitle = 'Task with a durable pending Create';
+  const title = 'Portable linked Once reminder';
+  const occurredAt = '2035-01-01T09:01:00.000Z';
+  const commandPath = '/api/account/push/reminders/commands';
+  const fallbackPath = '/api/account/push/reminders/fallback';
+  const captures = [];
+  const syncServer = createSyncServer();
+  let command;
+  let releaseCreate;
+  let releaseRetry;
+  let releaseFallback;
+  const createGate = new Promise((resolve) => { releaseCreate = resolve; });
+  const retryGate = new Promise((resolve) => { releaseRetry = resolve; });
+  const fallbackGate = new Promise((resolve) => { releaseFallback = resolve; });
+
+  await withPage(async (page) => {
+    try {
+      const settings = await openNotificationSettings(page);
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+      await settings.getByRole('checkbox', { name: 'Reminder due: System notification', exact: true }).check();
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+      await settings.waitFor({ state: 'hidden' });
+
+      const input = page.getByRole('textbox', { name: 'Add task', exact: true });
+      await input.fill(taskTitle);
+      await input.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
+      const row = page.getByText(taskTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+      await row.getByRole('button', { name: 'New reminder', exact: true }).click();
+      const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+      await editor.getByLabel('What would you like to remember?', { exact: true }).fill(title);
+      await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+      await editor.getByLabel('Time', { exact: true }).fill('09:01');
+      await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+      await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+      const createRequest = page.waitForRequest((request) => new URL(request.url()).pathname === commandPath
+        && request.method() === 'POST' && request.postDataJSON()?.operation === 'create');
+      await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+      const create = await createRequest;
+      const { installationId, taskId, taskRevision, reminderId, schedule } = create.postDataJSON();
+      assert.ok(installationId && taskId && reminderId && Number.isInteger(taskRevision) && taskRevision > 0);
+      assert.ok(captures.some(({ method, path }) => method === 'PUT' && path === `/api/account/push/subscriptions/${installationId}`),
+        'the original Create belongs to the installation enabled in this browser');
+      assert.equal(taskRevision, syncServer.revisions.get(`task:${taskId}`));
+      assert.equal(schedule.cadence, 'once');
+      assert.equal(schedule.nextOccurrenceAt, occurredAt);
+      const syncKey = `timetag-sync-v1:${encodeURIComponent(account.id)}`;
+      await page.waitForFunction(([key, id, tid]) => {
+        const snapshot = JSON.parse(localStorage.getItem(key) ?? 'null')?.snapshot;
+        return snapshot?.reminders?.some((record) => record.id === id && record.taskId === tid && record.enabled);
+      }, [syncKey, reminderId, taskId]);
+
+      // Model a portable account snapshot on document startup. Only its
+      // private reminder metadata is stripped. The installation ledger is real.
+      await page.addInitScript(([key, id]) => {
+        const envelope = JSON.parse(localStorage.getItem(key) ?? 'null');
+        const reminder = envelope?.snapshot?.reminders?.find((record) => record.id === id);
+        if (!reminder) return;
+        reminder.remote = { state: 'active' };
+        localStorage.setItem(key, JSON.stringify(envelope));
+        window.__portableOnceStartupReminder = JSON.parse(localStorage.getItem(key)).snapshot.reminders.find((record) => record.id === id);
+      }, [syncKey, reminderId]);
+      const unavailable = page.waitForResponse((response) => response.request() === create);
+      releaseCreate();
+      const failedCreate = await unavailable;
+      assert.equal(failedCreate.status(), 503);
+      assert.deepEqual(await failedCreate.json(), { error: 'push-unavailable' });
+      assert.equal(await failedCreate.finished(), null);
+      const [retry] = await Promise.all([
+        page.waitForRequest((request) => new URL(request.url()).pathname === commandPath && request.method() === 'POST'),
+        page.reload({ waitUntil: 'domcontentloaded' }),
+      ]);
+      assert.ok(await page.evaluate((instant) => Date.now() < Date.parse(instant), occurredAt), 'the reloaded document is ready before the occurrence is due');
+      const projected = await page.evaluate(() => window.__portableOnceStartupReminder);
+      assert.equal(projected?.id, reminderId);
+      assert.equal(projected.taskId, taskId);
+      assert.deepEqual(projected.remote, { state: 'active' }, 'the startup projection has no installation receipt or pending command');
+
+      const notifications = () => page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications());
+      assert.deepEqual(await notifications(), [], 'the reloaded reminder does not notify before it is due');
+      assert.equal(captures.filter(({ path }) => path === fallbackPath).length, 0, 'the reloaded reminder does not request fallback before it is due');
+      const fallbackRequest = page.waitForRequest((request) => new URL(request.url()).pathname === fallbackPath && request.method() === 'POST');
+      await page.clock.fastForward(60_000);
+      const fallback = await fallbackRequest;
+      assert.deepEqual(fallback.postDataJSON(), { installationId, reminderId, occurredAt });
+      assert.equal(await fallback.headerValue('X-TimeTag-Account'), encodeURIComponent(account.id));
+      assert.equal(await fallback.headerValue('X-TimeTag-Pending-Task'), encodeURIComponent(taskId));
+      assert.equal(await fallback.headerValue('X-TimeTag-Task-Revision'), String(taskRevision));
+      assert.deepEqual(await notifications(), [], 'the account-bound fallback decision precedes the local system alert');
+      const localGrant = page.waitForResponse((response) => response.request() === fallback);
+      releaseFallback();
+      const granted = await localGrant;
+      assert.equal(granted.status(), 200);
+      assert.deepEqual(await granted.json(), { state: 'local' });
+      await page.waitForFunction(() => window.__timetagPushBrowserFixture.systemNotifications().length > 0);
+      const retryResponse = page.waitForResponse((response) => response.request() === retry);
+      releaseRetry();
+      const rejectedRetry = await retryResponse;
+      assert.equal(rejectedRetry.status(), 422);
+      assert.deepEqual(await rejectedRetry.json(), { kind: 'rejected', code: 'invalid-schedule' });
+      assert.equal(await rejectedRetry.finished(), null);
+      await page.clock.fastForward(5_000);
+      assert.deepEqual((await notifications()).map(({ body }) => body), [`Reminder: ${title}`]);
+      assert.equal(captures.filter(({ path }) => path === fallbackPath).length, 1, 'later ticks do not arbitrate this occurrence again');
+      const commands = captures.filter(({ path }) => path === commandPath);
+      assert.equal(commands.length, 2, 'only the initial Create and one retry reach the command endpoint');
+      assert.match(commands[0].idempotencyKey ?? '', /\S/, 'the original Create has a nonempty idempotency key');
+      assert.equal(commands[1].idempotencyKey, commands[0].idempotencyKey, 'reload retries the original Create with the same idempotency key');
+      assert.deepEqual(commands[1].body, commands[0].body, 'reload retries the original Create with the same request body');
+      assertMutationsBoundTo(account.id, captures, 'portable linked Once fallback');
+    } finally {
+      releaseCreate();
+      releaseRetry();
+      releaseFallback();
+    }
+  }, {
+    captures,
+    syncServer,
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    expectedErrors: [`POST ${commandPath} 503`, `POST ${commandPath} 422`],
+    expectedErrorUrls: [`${target.origin}${commandPath}`, `${target.origin}${commandPath}`],
+    expectedConsoleErrors: [
+      'Failed to load resource: the server responded with a status of 503 (Service Unavailable)',
+      'Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)',
+    ],
+    async reminderCommandResponse(request) {
+      if (!command) {
+        command = request;
+        await waitForFixtureSignal(createGate, 'release unadmitted linked Once Create', 15_000);
+        return { status: 503, body: { error: 'push-unavailable' } };
+      }
+      // Admission remains blocked until the Once occurrence is due and fallback owns it.
+      await waitForFixtureSignal(retryGate, 'reject the now-due linked Once Create retry', 15_000);
+      return { status: 422, body: { kind: 'rejected', code: 'invalid-schedule' } };
+    },
+    async fallbackResponse(body, headers) {
+      await waitForFixtureSignal(fallbackGate, 'release the restored Once fallback decision', 15_000);
+      const matches = command?.installationId === body.installationId && command.reminderId === body.reminderId
+        && command.schedule.nextOccurrenceAt === body.occurredAt
+        && encodeURIComponent(command.taskId) === headers.pendingTask && String(command.taskRevision) === headers.taskRevision;
+      return { state: matches ? 'local' : 'remote' };
+    },
+  });
+});
+
 async function assertLinkedDailyGrantSurvivesCreate({ dueDate, nextDate, advanceToDue, order, holdStaleSync = false }) {
   const captures = [];
   const taskTitle = 'Task with a daily reminder awaiting admission';
@@ -4213,6 +4512,145 @@ for (const scenario of ['committed', 'missing retry', 'missing disable']) {
     });
   });
 }
+
+test('two tabs finish disabling the same pending Web Push creation after the first response clears shared storage', async () => {
+  const prefix = '/api/account/push/subscriptions/';
+  const fixtureKey = 'timetag-test-push-browser-fixture';
+  const expectedAccount = encodeURIComponent(account.id);
+  const calls = [];
+  const errors = [];
+  const held = new Map();
+  const release = new Map();
+  for (const name of ['A', 'B']) {
+    held.set(name, new Promise((resolve) => release.set(`seen${name}`, resolve)));
+    release.set(name, new Promise((resolve) => release.set(`done${name}`, resolve)));
+  }
+  let inactive = false;
+  const installSubscriptionRoute = (page, name) => page.route(`**${prefix}**`, async (route) => {
+    const request = route.request();
+    const call = {
+      name, method: request.method(), path: new URL(request.url()).pathname,
+      accountHeader: await request.headerValue('X-TimeTag-Account'),
+      key: await request.headerValue('Idempotency-Key'),
+      pending: await request.headerValue('X-TimeTag-Pending-Create'),
+    };
+    calls.push(call);
+    if (call.accountHeader !== expectedAccount) return route.fulfill({ status: 401 });
+    if (call.method === 'GET') return route.fulfill({ json: {
+      state: inactive ? 'inactive' : 'missing', subscriptionVersion: inactive ? 1 : null, expiresAt: null, quietUntil: null,
+    } });
+    if (call.method === 'PUT') return route.fulfill({ status: 503, json: { error: 'push-unavailable' } });
+    if (call.method !== 'DELETE' || call.pending !== '1' || !call.key) return route.fulfill({ status: 400 });
+    release.get(`seen${name}`)(call);
+    await waitForFixtureSignal(release.get(name), `release tab ${name} withdrawal`, 15_000);
+    inactive = true;
+    return route.fulfill({ status: 204 });
+  });
+
+  await withPage(async (tabA) => {
+    await installSubscriptionRoute(tabA, 'A');
+    const settingsA = await openNotificationSettings(tabA);
+    const firstPut = tabA.waitForResponse((response) => response.request().method() === 'PUT'
+      && new URL(response.url()).pathname.startsWith(prefix) && response.status() === 503);
+    await settingsA.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    assert.equal(await (await firstPut).finished(), null);
+    const pending = await tabA.evaluate((key) => ({
+      keys: Object.keys(localStorage).filter((entry) => entry.startsWith('timetag-web-push-pending:')),
+      subscription: sessionStorage.getItem(key),
+    }), fixtureKey);
+    assert.equal(pending.keys.length, 1);
+    assert.ok(pending.subscription, 'the first explicit Enable created a browser subscription');
+    const [pendingKey] = pending.keys;
+    const puts = () => calls.filter(({ method }) => method === 'PUT');
+    assert.equal(puts().length, 1);
+    const initial = puts()[0];
+    assert.match(initial.path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
+    assert.ok(initial.key);
+
+    const tabB = await tabA.context().newPage();
+    tabB.setDefaultTimeout(5_000);
+    const tabBErrors = [];
+    tabB.on('pageerror', (error) => tabBErrors.push(error.message));
+    tabB.on('console', (message) => { if (message.type() === 'error') tabBErrors.push(message.text()); });
+    tabB.on('response', (response) => {
+      if (response.status() >= 400 && new URL(response.url()).pathname !== '/favicon.ico') {
+        tabBErrors.push(`${response.request().method()} ${response.url()} ${response.status()}`);
+      }
+    });
+    tabB.on('requestfailed', (request) => tabBErrors.push(`${request.method()} ${request.url()} ${request.failure()?.errorText}`));
+    try {
+      await tabB.route('**/*', (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin === target.origin) return route.fallback();
+        tabBErrors.push(`off-origin request: ${url.href}`);
+        return route.abort();
+      });
+      // localStorage is shared by Chromium. Seed only the mocked browser subscription.
+      const seedUrl = `${target.origin}/__timetag_test_pending_push_tab`;
+      await tabB.route(seedUrl, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }), { times: 1 });
+      await tabB.goto(seedUrl);
+      await tabB.evaluate(([key, value]) => sessionStorage.setItem(key, value), [fixtureKey, pending.subscription]);
+      await tabB.addInitScript(installPushBrowserFixture);
+      await installAccountAndPushRoutes(tabB);
+      await installSubscriptionRoute(tabB, 'B');
+      await tabB.goto(baseUrl, { waitUntil: 'networkidle' });
+      const settingsB = await openNotificationSettings(tabB);
+
+      await tabB.evaluate((key) => {
+        window.addEventListener('storage', ({ key: changedKey, oldValue, newValue }) => {
+          if (changedKey === key && oldValue !== null && newValue === null) {
+            document.documentElement.dataset.observedPendingRemoval = 'true';
+          }
+        });
+      }, pendingKey);
+      const disable = (settings) => settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+      await Promise.all([disable(settingsA).click(), disable(settingsB).click()]);
+      const withdrawals = await Promise.all([...held].map(([name, signal]) => waitForFixtureSignal(signal, `tab ${name} withdrawal reached`)));
+      for (const withdrawal of withdrawals) {
+        assert.equal(withdrawal.path, initial.path);
+        assert.equal(withdrawal.accountHeader, expectedAccount);
+        assert.equal(withdrawal.pending, '1');
+        assert.notEqual(withdrawal.key, initial.key);
+      }
+      assert.equal(await tabB.evaluate((key) => localStorage.getItem(key) !== null, pendingKey), true, 'pending identity still exists while both responses are held');
+      const isWithdrawal = (response) => response.url() === `${target.origin}${initial.path}`
+        && response.request().method() === 'DELETE' && response.status() === 204;
+      const finishedA = tabA.waitForResponse(isWithdrawal);
+      release.get('doneA')();
+      assert.equal(await (await finishedA).finished(), null);
+      await tabB.waitForFunction(() => document.documentElement.dataset.observedPendingRemoval === 'true');
+
+      const finishedB = tabB.waitForResponse(isWithdrawal);
+      release.get('doneB')();
+      assert.equal(await (await finishedB).finished(), null);
+      for (const [tab, settings] of [[tabA, settingsA], [tabB, settingsB]]) {
+        await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true });
+        await enable.waitFor();
+        assert.equal(await enable.isEnabled(), true, 'withdrawal settles and a fresh user opt-in is available');
+        assert.equal(await disable(settings).count(), 0);
+        assert.equal(await settings.getByText('Web Push is enabled on this device.', { exact: true }).count(), 0);
+        assert.deepEqual(await tab.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('timetag-web-push-pending:'))), []);
+        assert.equal(await tab.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null);
+      }
+      assert.equal(calls.filter(({ method }) => method === 'DELETE').length, 2);
+      assert.equal(puts().length, 1, 'neither tab automatically opts back in');
+      assert.deepEqual(errors, [`PUT ${target.origin}${initial.path} 503`]);
+      assert.deepEqual(tabBErrors, []);
+    } finally {
+      release.get('doneA')();
+      release.get('doneB')();
+      await tabB.close();
+    }
+  }, {
+    allowHttpError: ({ responseLabel, url }) => {
+      if (!/^PUT \/api\/account\/push\/subscriptions\/[0-9a-f-]{36} 503$/i.test(responseLabel)) return false;
+      errors.push(`PUT ${url} 503`);
+      return true;
+    },
+    expectedConsoleErrors: ['Failed to load resource: the server responded with a status of 503 (Service Unavailable)'],
+  });
+});
 
 for (const scenario of ['pending storage failure', 'withdrawal response lost']) {
   test(`uncertain first Web Push opt-in: ${scenario}`, async () => {

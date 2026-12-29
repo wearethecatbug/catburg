@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { createPushRuntimeFromEnvironment, operationalErrorCode } = require('../runtime.cjs');
+const { createPushRuntimeFromEnvironment } = require('../runtime.cjs');
 const { createPushWorker } = require('../worker.cjs');
 
 async function withVapidValidationStub(t, work) {
@@ -33,19 +33,37 @@ test('production runtime refuses missing PostgreSQL rather than silently selecti
   });
 });
 
-test('worker supervisor exposes only the operational code when its service fails', async () => {
-  const reports = [];
+test('worker supervisor writes only the operational code when heartbeat fails', async (t) => {
+  const output = [];
+  let heartbeats = 0;
   const worker = createPushWorker({
-    service: { async heartbeat() { throw new Error('postgres://user:secret@example.test/private'); } },
+    service: {
+      async claimDueDeliveries() { return []; },
+      async heartbeat() {
+        heartbeats += 1;
+        throw new Error('heartbeat failed');
+      },
+    },
     clock: () => Date.parse('2026-12-26T12:00:00.000Z'),
-    onError: async (error) => { reports.push(operationalErrorCode(error)); },
   });
 
-  const result = await worker.start();
-  await worker.stop();
-  assert.deepEqual(reports, ['PUSH_RUNTIME_UNAVAILABLE']);
+  const stderr = t.mock.method(process.stderr, 'write', (chunk) => {
+    output.push(String(chunk));
+    return true;
+  });
+  let result;
+  try {
+    result = await worker.start();
+  } finally {
+    try {
+      await worker.stop();
+    } finally {
+      stderr.mock.restore();
+    }
+  }
+  assert.equal(heartbeats, 1, 'the supervised poll actually reached the failing heartbeat');
   assert.equal(result.failed, true);
-  assert.equal(JSON.stringify(reports).includes('secret'), false);
+  assert.equal(output.join('').trim(), '[timetag-push-worker] PUSH_RUNTIME_UNAVAILABLE');
 });
 
 test('stopping a worker waits for its active controlled sender and claims no later row', async () => {

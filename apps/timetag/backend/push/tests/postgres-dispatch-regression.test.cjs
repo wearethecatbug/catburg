@@ -62,7 +62,7 @@ async function fixture(t, sendPush = async () => ({ statusCode: 201 })) {
   return { admin, clock, now, pool, schema, sent, service, uid: schema };
 }
 
-async function queueAndClaim(f) {
+async function queueAndClaim(f, intentSequence) {
   await f.service.heartbeat();
   const enabled = await f.service.putSubscription(f.uid, installationId, {
     consent: true, subscription: { endpoint, expirationTime: null, keys },
@@ -71,44 +71,130 @@ async function queueAndClaim(f) {
   assert.equal(enabled.body.state, 'active');
   const created = await f.service.executeReminderCommand(f.uid, {
     installationId, operation: 'create', reminderId, taskId: 'task',
+    ...(intentSequence === undefined ? {} : { intentSequence }),
     schedule: { cadence: 'once', localDate: '2026-12-26', localTime: '12:01', timeZone: 'UTC', nextOccurrenceAt: occurredAt },
   }, 'create');
   assert.equal(created.status, 200);
-  const occurrenceId = created.body.reminder.remote.occurrenceId;
+  const { occurrenceId, version, scheduleId } = created.body.reminder.remote;
   assert.ok(occurrenceId);
   f.clock.advance(60_000);
   await f.service.heartbeat();
   const rows = await f.service.claimDueDeliveries(1);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].occurrence_id, occurrenceId);
-  return { row: rows[0], occurrenceId, subscription: enabled.body };
+  return { row: rows[0], occurrenceId, version, scheduleId, subscription: enabled.body };
 }
 
-test('explicit HTTP 400/403/413 rejection permits timely local delivery on the same active subscription', postgresOnly, async (t) => {
+test('a schedule-less edit preserves the in-flight occurrence for HTTP 400/403/413 fallback', postgresOnly, async (t) => {
   for (const statusCode of [400, 403, 413]) {
     for (const thrown of [false, true]) {
       await t.test(`${statusCode} ${thrown ? 'thrown' : 'returned'}`, async (t) => {
+        const { promise: senderEntered, resolve: markSenderEntered } = Promise.withResolvers();
+        const { promise: releaseSender, resolve: settleSender } = Promise.withResolvers();
         const f = await fixture(t, async () => {
+          markSenderEntered();
+          await releaseSender;
           if (thrown) throw Object.assign(new Error('fixture provider rejected the request'), { statusCode });
           return { statusCode };
         });
-        const { row, occurrenceId, subscription } = await queueAndClaim(f);
+        const { row, occurrenceId, version, scheduleId, subscription } = await queueAndClaim(f, 1);
         const input = { installationId, reminderId, occurredAt };
         assert.deepEqual(await f.service.fallbackForLocalDelivery(f.uid, input), {
           status: 200, body: { state: 'pending' },
-        }, 'the live lease owns delivery before the provider result');
-        await f.service.recordDeliveryResult(row);
+        }, 'the live lease owns delivery before the provider starts');
+
+        const dispatch = f.service.recordDeliveryResult(row);
+        let timeout;
+        try {
+          await Promise.race([
+            senderEntered,
+            dispatch.then(() => assert.fail('delivery finished before entering the fake sender')),
+            new Promise((_, reject) => {
+              timeout = setTimeout(() => reject(new Error('the claimed occurrence never reached the fake sender')), 5_000);
+            }),
+          ]);
+          assert.deepEqual(f.sent, [{ endpoint, occurrenceId }]);
+          const updated = await f.service.executeReminderCommand(f.uid, {
+            installationId, operation: 'update', reminderId, taskId: 'task', expectedVersion: version, intentSequence: 2,
+          }, 'save-without-replacing-schedule');
+          assert.equal(updated.status, 200, 'the editor can save while the provider response is pending');
+          assert.ok(Number.isSafeInteger(version) && version > 0);
+          assert.ok(updated.body.reminder.remote.version > version);
+          assert.equal(updated.body.reminder.remote.intentSequence, 2);
+          assert.equal(updated.body.reminder.remote.scheduleId, scheduleId);
+          assert.equal(updated.body.reminder.remote.occurrenceId, occurrenceId);
+          assert.equal(updated.body.nextOccurrenceAt, occurredAt);
+          assert.deepEqual(await f.service.fallbackForLocalDelivery(f.uid, input), {
+            status: 200, body: { state: 'pending' },
+          }, 'the same in-flight lease retains delivery ownership after the save');
+          assert.deepEqual(await f.service.claimDueDeliveries(1), [], 'the edit cannot requeue an in-flight occurrence');
+        } finally {
+          clearTimeout(timeout);
+          settleSender();
+          await dispatch;
+        }
+
         assert.deepEqual(f.sent, [{ endpoint, occurrenceId }]);
-        const delivery = await f.pool.query('SELECT state FROM timetag_push_deliveries WHERE occurrence_id=$1', [occurrenceId]);
-        assert.deepEqual(delivery.rows, [{ state: 'failed' }]);
+        const deliveries = () => f.pool.query('SELECT occurrence_id, state FROM timetag_push_deliveries WHERE uid=$1 AND reminder_id=$2',
+          [f.uid, reminderId]);
+        assert.deepEqual((await deliveries()).rows, [{ occurrence_id: occurrenceId, state: 'failed' }]);
         assert.deepEqual(await f.service.getSubscription(f.uid, installationId), subscription);
-        assert.deepEqual(await f.service.fallbackForLocalDelivery(f.uid, input), {
-          status: 200, body: { state: 'local' },
-        });
+        assert.deepEqual(await f.service.fallbackForLocalDelivery(f.uid, {
+          ...input, occurredAt: new Date(Date.parse(occurredAt) - 1_000).toISOString(),
+        }), { status: 200, body: { state: 'remote' } }, 'a neighboring instant cannot consume the exact fallback');
+        const local = { status: 200, body: { state: 'local' } };
+        assert.deepEqual(await f.service.fallbackForLocalDelivery(f.uid, input), local);
+        assert.deepEqual(await f.service.fallbackForLocalDelivery(f.uid, input), local, 'an exact replay reports the recorded handoff');
+        assert.deepEqual((await deliveries()).rows, [{ occurrence_id: occurrenceId, state: 'failed' }], 'the terminal provider refusal remains recorded');
         assert.deepEqual(await f.service.claimDueDeliveries(1), [], 'a rejected occurrence is never replayed remotely');
+        await f.service.recordDeliveryResult(row);
+        assert.deepEqual(f.sent, [{ endpoint, occurrenceId }], 'the original lease cannot start another send');
       });
     }
   }
+});
+
+test('a late 429 cannot requeue an occurrence after a newer schedule-less intent', postgresOnly, async (t) => {
+  const { promise: senderEntered, resolve: markSenderEntered } = Promise.withResolvers();
+  const { promise: releaseSender, resolve: settleSender } = Promise.withResolvers();
+  const f = await fixture(t, async () => {
+    markSenderEntered();
+    await releaseSender;
+    return { statusCode: 429 };
+  });
+  const { row, occurrenceId, version, scheduleId } = await queueAndClaim(f, 1);
+  const dispatch = f.service.recordDeliveryResult(row);
+  let timeout;
+  try {
+    await Promise.race([
+      senderEntered,
+      dispatch.then(() => assert.fail('delivery finished before entering the fake sender')),
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('the claimed occurrence never reached the fake sender')), 5_000);
+      }),
+    ]);
+    assert.deepEqual(f.sent, [{ endpoint, occurrenceId }]);
+    const updated = await f.service.executeReminderCommand(f.uid, {
+      installationId, operation: 'update', reminderId, taskId: 'task', expectedVersion: version, intentSequence: 2,
+    }, 'save-before-late-throttle');
+    assert.equal(updated.status, 200);
+    assert.ok(Number.isSafeInteger(version) && version > 0);
+    assert.ok(updated.body.reminder.remote.version > version);
+    assert.equal(updated.body.reminder.remote.intentSequence, 2);
+    assert.equal(updated.body.reminder.remote.scheduleId, scheduleId);
+    assert.equal(updated.body.reminder.remote.occurrenceId, occurrenceId);
+    assert.equal(updated.body.nextOccurrenceAt, occurredAt);
+    assert.deepEqual(await f.service.claimDueDeliveries(1), []);
+  } finally {
+    clearTimeout(timeout);
+    settleSender();
+    await dispatch;
+  }
+  f.clock.advance(11_000); // The first 429 retry delay is ten seconds.
+  await f.service.heartbeat();
+  assert.deepEqual(await f.service.claimDueDeliveries(1), [], 'the older intent cannot acquire a retry lease');
+  await f.service.recordDeliveryResult(row);
+  assert.deepEqual(f.sent, [{ endpoint, occurrenceId }], 'the stale attempt cannot be sent again');
 });
 
 async function waitForAdvisoryBlock(f, holderPid) {

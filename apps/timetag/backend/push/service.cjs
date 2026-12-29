@@ -829,6 +829,17 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
           // A real reschedule cancels only prior occurrences before enqueueing.
           await cancelPending(client, uid, installationId, reminderId, occurrenceId);
           await enqueue(client, uid, installationId, { reminder_id: reminderId, schedule_id: scheduleId, record: nextRecord, version, intent_sequence: nextRecord.remote.intentSequence ?? null });
+          if (command.operation === 'update' && command.schedule === undefined &&
+            existing.task_id === (nextRecord.taskId ?? null) && existing.record.remote?.occurrenceId === occurrenceId) {
+            // Give fallback the new intent for this occurrence. Leave the
+            // started send, its lease and any already-settled outcome alone.
+            await client.query(`UPDATE timetag_push_deliveries
+              SET reminder_version=$5,intent_sequence=$6
+              WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND occurrence_id=$4
+                AND state='in_flight' AND reminder_version=$7`, [
+              uid, installationId, reminderId, occurrenceId, version, nextRecord.remote.intentSequence ?? null, existing.version,
+            ]);
+          }
           if (skippedFirstDueAt && await usesTaskAuthority(client)) {
             // This occurrence was skipped before it could be queued. Keep its
             // exact ownership alongside the future schedule and bind a local

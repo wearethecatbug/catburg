@@ -208,6 +208,8 @@ function createOutbox({
     ]);
     if (!marked.rowCount) return null;
     return {
+      intentSequence: live.intent_sequence,
+      taskId: live.task_id,
       request: {
         endpoint: live.endpoint,
         keys: { auth: live.auth_key, p256dh: live.p256dh_key },
@@ -271,7 +273,7 @@ function createOutbox({
         transactionOpen = false;
         return null;
       }
-      return { dispatch: dispatch.request, providerStatus: sendWithinLease(dispatch.request, remainingMs) };
+      return { dispatch, providerStatus: sendWithinLease(dispatch.request, remainingMs) };
     } catch (error) {
       if (transactionOpen) {
         // If the transaction could not be cleared, close the session with
@@ -296,7 +298,7 @@ function createOutbox({
   async function finishProviderResult(row, dispatch, status) {
     return withTransaction(async (client) => {
       await lockAccount(client, row.uid);
-      const currentState = await client.query(`SELECT d.state, d.lease_token, d.intent_sequence, r.record, r.task_id, r.task_revision,
+      const currentState = await client.query(`SELECT r.record, r.task_id, r.task_revision,
           r.active AS reminder_active, r.intent_sequence AS current_intent, s.version AS subscription_version
         FROM timetag_push_deliveries AS d
         LEFT JOIN timetag_push_reminders AS r
@@ -316,7 +318,7 @@ function createOutbox({
           await client.query(`UPDATE timetag_push_installations
             SET active=false, version=version+1, updated_at=$4
             WHERE uid=$1 AND installation_id=$2 AND version=$3 AND active=true`, [
-            row.uid, row.installation_id, dispatch.subscriptionVersion, current,
+            row.uid, row.installation_id, dispatch.request.subscriptionVersion, current,
           ]);
           lastError = 'PUSH_DELIVERY_FAILED';
         }
@@ -328,8 +330,8 @@ function createOutbox({
         // must never resurrect cancelled or rotated work.
         const canonical = live.record?.schedule ? `${row.schedule_id}:${live.record.schedule.nextOccurrenceAt}` : null;
         const retryCurrent = live.reminder_active && canonical === row.occurrence_id &&
-          (live.intent_sequence === null || same(live.intent_sequence, live.current_intent)) &&
-          same(live.subscription_version, dispatch.subscriptionVersion) &&
+          live.current_intent === dispatch.intentSequence && live.task_id === dispatch.taskId &&
+          same(live.subscription_version, dispatch.request.subscriptionVersion) &&
           await canDeliverForTask(client, row.uid, live.task_id, live.task_revision);
         const nextAttempt = Number(row.attempt) + 1;
         if (retryCurrent && nextAttempt < MAX_ATTEMPTS) {

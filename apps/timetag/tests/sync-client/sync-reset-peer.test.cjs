@@ -54,6 +54,70 @@ const deferredDelete = (operationId, entityId = "draft") => ({ entity: "task", e
 const state = (overrides = {}) => ({ version: 1, uid: "account-a", deviceId: "device-reset", generation: 1, cursor: "old-cursor", snapshot: snapshot([task("purged", "Old server row")]), revisions: { "task:purged": 1 }, pending: [], conflicts: [], ...overrides });
 const response = (request, extra = {}) => ({ protocolVersion: 1, requestId: request.requestId, expectedUid: request.expectedUid, deviceId: request.deviceId, cursor: "cursor", changes: [], acknowledgements: [], conflicts: [], rejected: [], ...extra });
 
+test("linked Push waits for the restored task revision to be saved even when the previous revision was live", async (t) => {
+  const uid = "account-a";
+  const taskId = "restored-task";
+  const revisionKey = `task:${taskId}`;
+  const original = task(taskId, "Live before deletion");
+  const restored = wireTask(taskId, "Restored on another device");
+  const other = create("unrelated-create", "unrelated-task", wireTask("unrelated-task"));
+  let persisted = state({ snapshot: snapshot([original, task(other.entityId)]), revisions: { [revisionKey]: 1 }, pending: [other] });
+  const pull = deferred();
+  const save = deferred();
+  const requests = [];
+  let saving;
+
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-reset",
+    load: async () => structuredClone(persisted),
+    save: async (saveUid, incoming) => {
+      assert.equal(saveUid, uid);
+      if (incoming.revisions[revisionKey] === 3 && !saving) {
+        saving = structuredClone(incoming);
+        await save.promise;
+      }
+      persisted = structuredClone(incoming);
+      return structuredClone(persisted);
+    },
+    transport: { async sync(request) {
+      requests.push(structuredClone(request));
+      if (requests.length === 1) return pull.promise;
+      return response(request, { cursor: request.cursor ?? "after-restore" });
+    } },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+  t.after(() => {
+    coordinator.dispose();
+    save.resolve();
+  });
+
+  coordinator.observeIdentity({ uid, generation: 1, verified: true });
+  await eventually(() => requests.length === 1, "the established account reaches its first pull");
+  assert.equal(requests[0].cursor, "old-cursor");
+  assert.deepEqual(requests[0].operations.map(({ operationId }) => operationId), [other.operationId]);
+  assert.equal(coordinator.getConfirmedTaskRevision(uid, taskId), 1, "an unrelated pending create does not block the saved linked task");
+
+  // The peer deletes at revision 2 and restores at revision 3 before the pull.
+  // The feed carries the latest row, so both the old and new snapshots look live.
+  pull.resolve(response(requests[0], {
+    cursor: "after-restore",
+    changes: [{ entity: "task", entityId: taskId, revision: 3, deleted: false, payload: restored }],
+  }));
+  await eventually(() => saving && coordinator.getDurableState()?.revisions[revisionKey] === 3,
+    "the restored row reaches the held save while the coordinator knows revision 3");
+  assert.equal(saving.snapshot.tasks.find(({ id }) => id === taskId)?.title, restored.title);
+  assert.equal(persisted.revisions[revisionKey], 1);
+  assert.deepEqual(persisted.snapshot.tasks.find(({ id }) => id === taskId), original);
+  assert.equal(coordinator.getConfirmedTaskRevision(uid, taskId), undefined,
+    "neither an obsolete saved revision nor the unsaved current revision can authorize linked Push");
+
+  save.resolve();
+  await eventually(() => persisted.revisions[revisionKey] === 3, "the restored live task reaches durable storage");
+  await tick();
+  assert.deepEqual(persisted.pending.map(({ operationId }) => operationId), [other.operationId]);
+  assert.equal(coordinator.getConfirmedTaskRevision(uid, taskId), 3, "the saved restored revision authorizes linked Push despite unrelated pending work");
+});
+
 test("a settled create id alone cannot materialize a deferred delete after a clean reset", () => {
   const draft = create("create-draft", "draft", wireTask("draft", "Draft"));
   const blocked = create("blocked-local", "kept", wireTask("kept", "Keep locally"));

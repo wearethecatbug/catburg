@@ -1768,8 +1768,9 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
       // could be the tombstone preceding an unacknowledged restore.
       if (durable.pending.some((operation) => operation.entity === 'task' && operation.entityId === taskId)
         || persisted.pending.some((operation) => operation.entity === 'task' && operation.entityId === taskId)) return undefined;
-      const revision = persisted.revisions[key('task', taskId)];
-      return Number.isSafeInteger(revision) && revision > 0 ? revision : undefined;
+      const taskKey = key('task', taskId);
+      const revision = persisted.revisions[taskKey];
+      return Number.isSafeInteger(revision) && revision > 0 && durable.revisions[taskKey] === revision ? revision : undefined;
     },
     getGuestTransferCompletion({ uid, generation, transferId }) {
       if (!current() || !durable || durable.uid !== uid || durable.generation !== generation) return null;

@@ -57,7 +57,11 @@ function acknowledgedRevision(result, operation) {
   return ack.revision;
 }
 
-async function fixture(t, { wrapPushPool = (pool) => pool, onSend = async () => ({ statusCode: 201 }) } = {}) {
+async function fixture(t, {
+  wrapPushPool = (pool) => pool,
+  onSend = async () => ({ statusCode: 201 }),
+  beforePushMigration = async () => {},
+} = {}) {
   const { clock, pool, service: syncService } = await createSyncPostgresFixture(t, { at: START });
   const { handleSyncRequest } = require('../../sync/http.cjs');
   const { createPushHttpHandler } = require('../http.cjs');
@@ -72,7 +76,6 @@ async function fixture(t, { wrapPushPool = (pool) => pool, onSend = async () => 
       return onSend();
     },
   });
-  await pushService.migrate();
   const worker = createPushWorker({ service: pushService, clock: now });
   const keyPair = crypto.createECDH('prime256v1');
   keyPair.generateKeys();
@@ -99,6 +102,17 @@ async function fixture(t, { wrapPushPool = (pool) => pool, onSend = async () => 
     return { status: response.status, body: await response.json() };
   }
 
+  function sync(uid, deviceId, requestId, operations = [], cursor = null) {
+    return request((incoming) => handleSyncRequest(incoming, { service: syncService, requireVerifiedAccount: identity }),
+      uid, 'POST', '/sync', { protocolVersion: 1, expectedUid: uid, deviceId, requestId, operations, cursor });
+  }
+  function moveTo(instant) {
+    clock.advance(Date.parse(instant) - now());
+  }
+  const purge = () => syncService.purge();
+  await beforePushMigration({ sync, moveTo, purge });
+  await pushService.migrate();
+
   async function poll() {
     const result = await worker.runOnce();
     assert.notEqual(result.failed, true, 'the real worker must complete the poll');
@@ -107,13 +121,7 @@ async function fixture(t, { wrapPushPool = (pool) => pool, onSend = async () => 
   assert.equal((await poll()).claimed, 0, 'the fresh fixture starts with a healthy worker and empty queue');
 
   return {
-    sent, pushService, poll, pool,
-    moveTo(instant) { clock.advance(Date.parse(instant) - now()); },
-    purge: () => syncService.purge(),
-    sync(uid, deviceId, requestId, operations = [], cursor = null) {
-      return request((incoming) => handleSyncRequest(incoming, { service: syncService, requireVerifiedAccount: identity }),
-        uid, 'POST', '/sync', { protocolVersion: 1, expectedUid: uid, deviceId, requestId, operations, cursor });
-    },
+    sent, pushService, poll, pool, moveTo, purge, sync,
     async subscribe(uid, installationId, token, expirationTime = null, version = null) {
       const result = await request(handlePush, uid, 'PUT', `/push/subscriptions/${installationId}`, {
         consent: true, subscription: { endpoint: endpoint(token), expirationTime, keys },
@@ -150,6 +158,77 @@ function assertTaskNotConfirmed(result) {
   assert.equal(result.status, 422);
   assert.deepEqual(result.body, { kind: 'rejected', code: 'task_not_confirmed' });
 }
+
+test('Push admission after migration uses only the proven retained lifetime of an existing Sync task', postgresOnly, async (t) => {
+  const day = 24 * 60;
+  const migratedAt = 31 * day;
+  for (const history of ['ordinary edit', 'delete and restore', 'unknown gap']) {
+    await t.test(history, async (t) => {
+      let revision = null;
+      async function writeTask(f, label, occurredAt, kind = 'upsert') {
+        const change = taskOperation(label, { baseRevision: revision, occurredAt, kind });
+        if (change.payload) change.payload.title = label;
+        const result = await f.sync(ALICE, DEVICE_A, label, [change]);
+        revision = acknowledgedRevision(result, change);
+        return revision;
+      }
+
+      const f = await fixture(t, {
+        async beforePushMigration(syncOnly) {
+          for (const expected of [1, 2, 3]) {
+            assert.equal(await writeTask(syncOnly, `legacy-task-v${expected}`, START), expected);
+          }
+          if (history !== 'unknown gap') syncOnly.moveTo(at(migratedAt));
+          assert.equal(await writeTask(syncOnly, 'device-b-last-confirmation', history === 'unknown gap' ? START : at(migratedAt)), 4);
+          const read = await syncOnly.sync(ALICE, DEVICE_B, 'device-b-read-v4');
+          assert.equal(read.status, 200);
+          assert.deepEqual(read.body.changes.filter((change) => change.entityId === TASK_ID)
+            .map(({ revision, deleted }) => ({ revision, deleted })), [{ revision: 4, deleted: false }]);
+
+          syncOnly.moveTo(at(migratedAt));
+          if (history === 'delete and restore') {
+            assert.equal(await writeTask(syncOnly, 'legacy-delete', at(migratedAt), 'delete'), 5);
+            assert.equal(await writeTask(syncOnly, 'legacy-restore', at(migratedAt)), 6);
+          } else {
+            assert.equal(await writeTask(syncOnly, 'legacy-ordinary-edit', at(migratedAt)), 5);
+          }
+          assert.equal((await syncOnly.purge()).changes, history === 'unknown gap' ? 4 : 3,
+            'the migration fixture retains only the intended segment of Sync history');
+        },
+      });
+      await f.subscribe(ALICE, INSTALL_B, 'B');
+
+      const due = at(migratedAt + 1);
+      const create = (name, taskRevision, instant = due) => f.command(ALICE, name, createCommand(INSTALL_B, name, instant, {
+        taskId: TASK_ID, taskRevision,
+      }));
+      const current = assertScheduled(await create('current-proof-control', revision), 'current-proof-control', due);
+      const stale = await create('device-b-proof', 4);
+      const allowed = [delivery('B', 'current-proof-control', current)];
+      if (history === 'ordinary edit') {
+        assertTaskNotConfirmed(await create('unknown-prefix', 3));
+        allowed.push(delivery('B', 'device-b-proof', assertScheduled(stale, 'device-b-proof', due)));
+        assert.equal(await writeTask(f, 'ordinary-edit-after-migration', at(migratedAt)), 6);
+        assertScheduled(await create('old-proof-after-edit', 4, at(migratedAt + 2)), 'old-proof-after-edit', at(migratedAt + 2));
+      } else {
+        assertTaskNotConfirmed(stale);
+      }
+
+      f.moveTo(due);
+      assert.equal((await f.poll()).claimed, allowed.length);
+      assert.deepEqual(f.sent.toSorted((a, b) => a.reminderId.localeCompare(b.reminderId)), allowed,
+        'only proven receipts lead to a provider call at the occurrence time');
+
+      if (history === 'ordinary edit') {
+        const afterRetention = migratedAt + 31 * day;
+        f.moveTo(at(afterRetention));
+        assert.equal((await f.purge()).changes, 3, 'the per-task history that proved revision 4 has now expired');
+        const futureDue = at(afterRetention + 1);
+        assertScheduled(await create('old-proof-after-purge', 4, futureDue), 'old-proof-after-purge', futureDue);
+      }
+    });
+  }
+});
 
 function assertSafeReplay(replayed, original) {
   if (replayed.status === 200) assert.deepEqual(replayed, original);

@@ -412,6 +412,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     }
     const attempt: DisableAttempt = { id, owner, replacementObserved: false };
     settlingDisable.current = attempt;
+    let reconcileAfterSettlement = false;
     try {
       if (pending) {
         const withdrawn: PendingCreation = { ...pending, withdrawn: true };
@@ -427,7 +428,10 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
           deleteRemote(withdrawn, owner, withdrawn),
           clearOwned(withdrawn.fingerprint, () => ownsWithdrawal() && sameStored(read(), consent)),
         ]);
-        if (!ownsWithdrawal()) return;
+        if (!ownsWithdrawal()) {
+          reconcileAfterSettlement = current(id, owner);
+          return;
+        }
         const revoked = remote === 'revoked'
           && (!sameInstallation(read(), withdrawn) || (sameStored(read(), consent) && remove()))
           && removePending(owned);
@@ -449,7 +453,14 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         }
       }
     } finally {
-      if (settlingDisable.current?.id === id) settlingDisable.current = null;
+      if (settlingDisable.current === attempt) {
+        settlingDisable.current = null;
+        if (reconcileAfterSettlement && owner !== null) {
+          // A peer may have removed the pending record while reconciliation was blocked.
+          readOnlyReconcile.current = owner;
+          setRevision((value) => value + 1);
+        }
+      }
     }
   }, [clearOwned, current, deleteRemote, disableRecovery, revokeKnown]);
 
