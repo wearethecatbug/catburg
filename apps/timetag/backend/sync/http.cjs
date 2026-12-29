@@ -43,7 +43,8 @@ async function handleSyncRequest(request, { service, requireVerifiedAccount: acc
     // Fail actor/envelope binding before any default database initialization.
     validateVerifiedActor(envelope, actor);
     const resolvedService = service ?? await environmentService();
-    const result = await resolvedService.sync(actor, envelope);
+    const includeTaskLifetime = request.headers.get('x-timetag-task-lifetime') === '1';
+    const result = await resolvedService.sync(actor, envelope, { includeTaskLifetime });
     return json(result.status, result.body);
   } catch (cause) {
     if (cause instanceof UnauthenticatedError) return json(401, createSyncError('ACTOR_MISMATCH'));

@@ -42,7 +42,7 @@ export interface SyncDurableState {
   /** The last verified account projection; it is never written into guest storage. */
   snapshot: SyncSnapshot | null;
   revisions: Record<string, number>;
-  /** Latest observed deletion boundary per task, retained across partial pulls. */
+  /** Highest superseded revision per task, from a deletion or a verified live lifetime. */
   taskDeletionRevisions?: Record<string, number>;
   pending: readonly SyncOperation[];
   deferredDeletes?: readonly { entity: SyncEntity; entityId: string; creationOperationId: string; occurredAt: string }[];
@@ -168,14 +168,21 @@ function businessSnapshot(snapshot: SyncSnapshot): SyncSnapshot {
   return { ...restored, workspaceEntries: snapshot.workspaceEntries.map((workspace) => ({ id: workspace.id, label: workspace.label })) };
 }
 
-function observedTaskDeletions(changes: readonly SyncChange[]): Record<string, number> {
-  const deletions: Record<string, number> = {};
+function observedSupersededTaskRevisions(changes: readonly SyncChange[]): Record<string, number> {
+  const boundaries: Record<string, number> = {};
   for (const change of changes) {
-    if (change.entity !== 'task' || !change.deleted) continue;
+    if (change.entity !== 'task') continue;
+    let supersededThrough = change.revision;
+    if (!change.deleted) {
+      const first = change.firstLiveRevision;
+      if (first === undefined || !Number.isSafeInteger(first) || first <= 1 || first > change.revision) continue;
+      // A live lifetime starts at this revision, so only lower proofs are stale.
+      supersededThrough = first - 1;
+    }
     const taskKey = key('task', change.entityId);
-    deletions[taskKey] = Math.max(deletions[taskKey] ?? 0, change.revision);
+    boundaries[taskKey] = Math.max(boundaries[taskKey] ?? 0, supersededThrough);
   }
-  return deletions;
+  return boundaries;
 }
 
 function correlateSyncConflicts(conflicts: readonly SyncConflict[], sent: ReadonlyMap<string, SyncOperation>): RecordedSyncConflict[] {
@@ -196,7 +203,7 @@ function taskConflictTombstone(conflict: RecordedSyncConflict): TombstoneSyncCha
 }
 
 function observedTaskConflictDeletions(conflicts: readonly RecordedSyncConflict[] | null | undefined): Record<string, number> {
-  return observedTaskDeletions((conflicts ?? []).flatMap((conflict) => {
+  return observedSupersededTaskRevisions((conflicts ?? []).flatMap((conflict) => {
     const tombstone = taskConflictTombstone(conflict);
     return tombstone ? [tombstone] : [];
   }));
@@ -988,6 +995,7 @@ export function createAccountSyncTransport(fetcher: typeof fetch = fetch): SyncT
       const response = await fetcher('/api/account/sync', {
         method: 'POST', credentials: 'same-origin', headers: {
           'content-type': 'application/json', 'x-timetag-account': encodeURIComponent(request.expectedUid),
+          'x-timetag-task-lifetime': '1',
         }, body: JSON.stringify(encodeSyncRequest(request)),
       });
       if (response.status === 401 || response.status === 403) {
@@ -1201,9 +1209,9 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         }
         const knownRevisions = { ...after.revisions };
         const revisions: Record<string, number> = { ...after.revisions };
-        // The final projection can contain the restored task even when this
-        // ordered delta contains its deletion. Preserve that boundary first.
-        const taskDeletions = observedTaskDeletions(response.changes);
+        // Capture both deletion and live-lifetime proof before reducing the page
+        // to a final projection, which can contain only the restored task.
+        const supersededTaskRevisions = observedSupersededTaskRevisions(response.changes);
         response.changes.forEach((change) => {
           const entityKey = key(change.entity, change.entityId);
           revisions[entityKey] = Math.max(revisions[entityKey] ?? 0, change.revision);
@@ -1222,7 +1230,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
             const entityKey = key(operation.entity, operation.entityId);
             revisions[entityKey] = Math.max(revisions[entityKey] ?? 0, ack.revision);
             if (operation.entity === 'task' && operation.kind === 'delete') {
-              taskDeletions[entityKey] = Math.max(taskDeletions[entityKey] ?? 0, ack.revision);
+              supersededTaskRevisions[entityKey] = Math.max(supersededTaskRevisions[entityKey] ?? 0, ack.revision);
             }
           }
         });
@@ -1322,7 +1330,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           : after.cleanResync;
         const merged: SyncDurableState = { ...after, cursor: response.cursor, snapshot, revisions, pending: stillPending, deferredDeletes, creationAcknowledgements: creationAcknowledgements.slice(-500), needsResync: hasMorePages || undefined, cleanResync, resyncOperationIds: after.resyncOperationIds?.filter((operationId) => stillPending.some((operation) => operation.operationId === operationId)), blockedOperationIds: [...new Set([...(after.blockedOperationIds ?? []), ...recordlessBlockedIds])], settledOperationIds: [...new Set([...(after.settledOperationIds ?? []), ...settledIds])].slice(-500), conflicts,
           taskDeletionRevisions: retainTaskDeletionRevisions(
-            hasMorePages ? undefined : [snapshot, publishedProjection?.snapshot], after.taskDeletionRevisions, taskDeletions,
+            hasMorePages ? undefined : [snapshot, publishedProjection?.snapshot], after.taskDeletionRevisions, supersededTaskRevisions,
             // A conflict can prove deletion even though the server rolled back
             // this request and sent neither a delta nor an acknowledgement.
             observedTaskConflictDeletions(after.conflicts), observedTaskConflictDeletions(receivedConflicts),
@@ -1594,7 +1602,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           revisions,
           taskDeletionRevisions: retainTaskDeletionRevisions(
             response.changes.length === 1000 || durable.needsResync ? undefined : [snapshot, publishedProjection?.snapshot],
-            durable.taskDeletionRevisions, observedTaskDeletions(response.changes),
+            durable.taskDeletionRevisions, observedSupersededTaskRevisions(response.changes),
           ),
           guestTransfer: { ...transfer, nextBatch: transfer.nextBatch + 1, acknowledgements: [...(transfer.acknowledgements ?? []), ...acknowledgementEvidence] },
         };

@@ -2,7 +2,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
-const { MAX_TERMINAL_DELIVERIES_PER_ACCOUNT, pruneTerminalDeliveries } = require('./pg-delivery-retention.cjs');
+const {
+  FRESHNESS_MS, LEGACY_IMPORT_ADVANCED, LEGACY_IMPORT_QUEUED, MAX_TERMINAL_DELIVERIES_PER_ACCOUNT,
+  pruneTerminalDeliveries: pruneStoredTerminalDeliveries,
+} = require('./pg-delivery-retention.cjs');
 const { createOutbox } = require('./pg-outbox.cjs');
 const { migratePushSchema } = require('./pg-schema.cjs');
 const { admitsTaskRevision, getLiveTask, hasTable } = require('./pg-task-lifecycle.cjs');
@@ -12,10 +15,10 @@ const { hasCoherentSchedule, nextFutureOccurrence } = require('../../src/domain/
 const MAX_ATTEMPTS = 3;
 const RETRIES_MS = [10_000, 30_000];
 const LEASE_MS = 60_000;
-const FRESHNESS_MS = 75_000;
 const HEALTHY_HEARTBEAT_MS = 45_000;
 const LOCAL_HANDOFF_MS = 70_000;
 const FIRST_CREATE_ADVANCED = 'FIRST_CREATE_ADVANCED';
+const LEGACY_IMPORT_RETRY = 'LEGACY_IMPORT_RETRY';
 const MAX_ACTIVE_REMINDERS_PER_ACCOUNT = 256;
 const MAX_RECEIPTS_PER_ACCOUNT = 1_024;
 const MAX_STORED_INSTALLATIONS_PER_ACCOUNT = 256;
@@ -24,11 +27,25 @@ const OPERATIONS = new Set(['create', 'update', 'cancel', 'task-done', 'task-del
 const CANCELLING = new Set(['cancel', 'task-done', 'task-delete']);
 const RESTORING = new Set(['task-undo-delete', 'task-reopen']);
 const TASK_LIFECYCLE = new Set(['task-done', 'task-delete', 'task-undo-delete', 'task-reopen']);
+const NON_REPLAYABLE_DELIVERY_STATES = new Set(['in_flight', 'unknown', 'sent', 'failed', 'local']);
 
 function iso(value) { return new Date(value).toISOString(); }
 function validId(value) { return typeof value === 'string' && /^[A-Za-z0-9:._-]{1,160}$/.test(value); }
 function validInstallationId(value) { return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
 function validSubscriptionVersion(value) { return Number.isSafeInteger(value) && value > 0; }
+function matchesLegacyDeliveryGeneration(reminder, delivery) {
+  const { record } = reminder;
+  const remote = record?.remote;
+  return validId(reminder.task_id) && record?.taskId === reminder.task_id
+    && record.id === reminder.reminder_id && record.enabled === true && !record.deleted
+    && remote?.state === 'active' && !remote.manualDisabled && !reminder.account_task_deleted
+    && remote.scheduleId === reminder.schedule_id && delivery.schedule_id === reminder.schedule_id
+    && remote.version === reminder.version && Number(delivery.reminder_version) === reminder.version
+    && String(remote.intentSequence ?? null) === String(reminder.intent_sequence)
+    && String(delivery.intent_sequence) === String(reminder.intent_sequence)
+    && hasCoherentSchedule(record.schedule)
+    && remote.occurrenceId === `${reminder.schedule_id}:${record.schedule.nextOccurrenceAt}`;
+}
 function fingerprint(value) { return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 function encodedKey(value, bytes) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
@@ -476,6 +493,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
   if (!pool || typeof pool.connect !== 'function') throw new TypeError('pool is required');
   if (typeof sendPush !== 'function') throw new TypeError('sendPush is required');
   const now = () => new Date(clock());
+  const pruneTerminalDeliveries = (client, uid) => pruneStoredTerminalDeliveries(client, uid, now());
   const withTransaction = async (work) => {
     const client = await pool.connect();
     try { await client.query('BEGIN'); const result = await work(client); await client.query('COMMIT'); return result; }
@@ -491,6 +509,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
   };
   const usesTaskAuthority = async (client) => requireSyncedTasks || await hasTable(client, 'timetag_sync_objects');
   const taskNotConfirmed = () => ({ status: 422, body: { kind: 'rejected', code: 'task_not_confirmed' } });
+  const restoreIneligible = () => ({ status: 422, body: { kind: 'rejected', code: 'restore_ineligible' } });
   const canDeliverForTask = async (client, uid, taskId, revision) => taskId == null ||
     !(await usesTaskAuthority(client)) || admitsTaskRevision(await getLiveTask(client, uid, taskId), Number(revision));
   const receipt = async (client, uid, key, input, work, authorize) => {
@@ -499,7 +518,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
     const digest = fingerprint(input);
     const old = await client.query('SELECT fingerprint,status,body FROM timetag_push_receipts WHERE uid=$1 AND idem_key=$2 FOR UPDATE', [uid, key]);
     if (old.rowCount && old.rows[0].fingerprint !== digest) return { status: 409, body: { error: 'idempotency-key-reused' } };
-    const rejection = await authorize?.();
+    const rejection = await authorize?.(Boolean(old.rowCount));
     if (rejection) return rejection;
     if (old.rowCount) return { status: old.rows[0].status, body: old.rows[0].body };
     const result = await work();
@@ -520,6 +539,24 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND state IN ('queued','leased')${suffix}`, values);
     await pruneTerminalDeliveries(client, uid);
   };
+  async function nextQueueableOccurrence(client, target, schedule, at) {
+    const linked = target.task_id != null;
+    let next = schedule;
+    while (next) {
+      const result = await client.query(`SELECT state,attempt,last_error FROM timetag_push_deliveries
+        WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND occurrence_id=$4`, [
+        target.uid, target.installation_id, target.reminder_id, `${target.schedule_id}:${next.nextOccurrenceAt}`,
+      ]);
+      const row = result.rows[0];
+      // Older imports kept the attempt count without recording the retry's
+      // provenance. PostgreSQL records its definite 429 retries separately.
+      const oldImportedRetry = linked && row?.state === 'cancelled' && row.attempt > 0 && row.last_error === null;
+      if (row?.last_error !== LEGACY_IMPORT_RETRY && !oldImportedRetry
+        && !(linked && NON_REPLAYABLE_DELIVERY_STATES.has(row?.state))) return next;
+      next = nextFutureOccurrence(next, iso(Math.max(at.valueOf(), Date.parse(next.nextOccurrenceAt))));
+    }
+    return null;
+  }
   const enqueue = async (client, uid, installationId, reminder) => {
     const schedule = reminder.record.schedule;
     const occurrenceId = `${reminder.schedule_id}:${schedule.nextOccurrenceAt}`;
@@ -534,9 +571,15 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
         lease_token=CASE WHEN timetag_push_deliveries.state='leased' THEN timetag_push_deliveries.lease_token ELSE NULL END,
         lease_until=CASE WHEN timetag_push_deliveries.state='leased' THEN timetag_push_deliveries.lease_until ELSE NULL END,
         next_attempt_at=CASE WHEN timetag_push_deliveries.state IN ('queued','leased') THEN timetag_push_deliveries.next_attempt_at ELSE EXCLUDED.next_attempt_at END,
+        last_error=NULLIF(NULLIF(timetag_push_deliveries.last_error,$9),$10),
         state=CASE WHEN timetag_push_deliveries.state IN ('queued','leased') THEN timetag_push_deliveries.state ELSE 'queued' END
-      WHERE timetag_push_deliveries.state IN ('cancelled','queued','leased','missed','suppressed')`,
-    [uid, installationId, reminder.reminder_id, occurrenceId, reminder.schedule_id, asDate(schedule.nextOccurrenceAt), reminder.version, reminder.intent_sequence]);
+      WHERE timetag_push_deliveries.state IN ('cancelled','queued','leased','missed','suppressed')
+        AND timetag_push_deliveries.last_error IS DISTINCT FROM $11
+        AND NOT ($12::boolean AND timetag_push_deliveries.state='cancelled'
+          AND timetag_push_deliveries.attempt>0 AND timetag_push_deliveries.last_error IS NULL)`, [
+      uid, installationId, reminder.reminder_id, occurrenceId, reminder.schedule_id, asDate(schedule.nextOccurrenceAt),
+      reminder.version, reminder.intent_sequence, LEGACY_IMPORT_QUEUED, LEGACY_IMPORT_ADVANCED, LEGACY_IMPORT_RETRY, reminder.task_id != null,
+    ]);
   };
   const getReminder = async (client, uid, installationId, reminderId, lock = '') => {
     const result = await client.query(`SELECT * FROM timetag_push_reminders WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 ${lock}`, [uid, installationId, reminderId]);
@@ -579,10 +622,11 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       return;
     }
 
-    const next = nextFutureOccurrence(
+    const successor = nextFutureOccurrence(
       reminder.record.schedule,
       iso(Math.max(at.valueOf(), Date.parse(reminder.record.schedule.nextOccurrenceAt)) + 1),
     );
+    const next = await nextQueueableOccurrence(client, reminder, successor, at);
     if (!next) return;
 
     const record = {
@@ -685,30 +729,61 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       return { status: 200, body: { quietUntil } };
     }));
   }
+  async function retainImportedHandoffAfterActivation(client, uid, existing, nextRecord, at) {
+    if (existing.active || existing.account_task_deleted || existing.task_revision !== null || existing.task_id !== nextRecord.taskId) return;
+    const previousAt = new Date(existing.record.schedule.nextOccurrenceAt);
+    const elapsed = at.valueOf() - previousAt.valueOf();
+    if (!(elapsed >= 0 && elapsed <= FRESHNESS_MS) || new Date(nextRecord.schedule.nextOccurrenceAt) <= previousAt) return;
+
+    // Only a confirmed activation advancing this imported target may carry its
+    // exact due occurrence into the new generation, including a lost grant.
+    await client.query(`UPDATE timetag_push_deliveries SET reminder_version=$9,intent_sequence=$10,last_error=$11
+      WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND occurrence_id=$4 AND schedule_id=$5 AND due_at=$6
+        AND reminder_version=$7 AND intent_sequence IS NOT DISTINCT FROM $8
+        AND state IN ('cancelled','local') AND last_error=$12`, [
+      uid, existing.installation_id, existing.reminder_id, existing.record.remote.occurrenceId, existing.schedule_id, previousAt,
+      existing.version, existing.intent_sequence, nextRecord.remote.version, nextRecord.remote.intentSequence ?? null,
+      LEGACY_IMPORT_ADVANCED, LEGACY_IMPORT_QUEUED,
+    ]);
+  }
   async function executeReminderCommand(uid, command, key) {
     if (!command || !validInstallationId(command.installationId) || !validId(command.reminderId) || !OPERATIONS.has(command.operation) || (command.taskId !== undefined && !validId(command.taskId)) || (command.expectedVersion !== undefined && !Number.isSafeInteger(command.expectedVersion)) || (command.intentSequence !== undefined && !Number.isSafeInteger(command.intentSequence)) || (command.taskRevision !== undefined && !validSubscriptionVersion(command.taskRevision))) return { status: 400, body: { error: 'invalid-command' } };
     const { installationId, reminderId } = command;
     const cancelling = CANCELLING.has(command.operation);
+    const explicitSchedule = (command.operation === 'create' || command.operation === 'update') && command.schedule !== undefined;
+    const restoresDeletedTask = command.operation === 'task-undo-delete' || explicitSchedule;
     return withTransaction((client) => {
       let existing;
-      async function authorize() {
+      let accountTaskDeleted;
+      async function authorize(replaying) {
         existing = hydrateReminder(await getReminder(client, uid, installationId, reminderId, 'FOR UPDATE'));
+        accountTaskDeleted = existing?.account_task_deleted === true;
         if (cancelling) return;
         const taskId = command.taskId ?? existing?.task_id;
         if (taskId == null || !await usesTaskAuthority(client)) return;
+        let task;
+        if (!accountTaskDeleted && existing?.task_id != null && existing.task_revision === null) {
+          // An older import may have missed a prior deletion. A new link must
+          // still establish that the original task is in its first lifetime.
+          const previousTask = await getLiveTask(client, uid, existing.task_id);
+          if (!previousTask) return taskNotConfirmed();
+          accountTaskDeleted = Number(previousTask.first_revision) > 1;
+          if (taskId === existing.task_id) task = previousTask;
+        }
         // Removing or changing the link cannot turn old work from a deleted
         // task into eligible work on a different task or a standalone reminder.
-        if (existing?.account_task_deleted && command.taskId !== existing.task_id) return taskNotConfirmed();
+        if (accountTaskDeleted && command.taskId !== existing.task_id) return taskNotConfirmed();
         if (existing?.task_id && command.operation === 'update' && command.taskId !== existing.task_id
           && command.expectedVersion !== existing.version) {
           return { status: 409, body: { kind: 'conflict', current: existing.record } };
         }
-        const task = await getLiveTask(client, uid, taskId);
+        task ??= await getLiveTask(client, uid, taskId);
         if (command.taskId === undefined && command.operation === 'update' && existing?.task_id) {
           if (!task) return taskNotConfirmed();
           return;
         }
         if (!admitsTaskRevision(task, command.taskRevision)) return taskNotConfirmed();
+        if (replaying && accountTaskDeleted && !restoresDeletedTask) return restoreIneligible();
       }
       async function apply() {
         const fence = await client.query('SELECT intent_sequence FROM timetag_push_fences WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 FOR UPDATE', [uid, installationId, reminderId]);
@@ -756,20 +831,19 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
         const version = (existing?.version ?? 0) + 1;
         const restoring = RESTORING.has(command.operation);
         const manualDisabled = record.remote?.manualDisabled === true;
-        const afterAccountDelete = existing?.account_task_deleted === true && !cancelling;
+        const afterAccountDelete = accountTaskDeleted && !cancelling;
         const consumedOneTimeUpdate = existing && !existing.active && record.schedule?.cadence === 'once' && command.operation === 'update' && command.schedule === undefined;
-        const explicitSchedule = (command.operation === 'create' || command.operation === 'update') && command.schedule !== undefined;
-        if (afterAccountDelete && command.operation !== 'task-undo-delete' && !explicitSchedule) {
-          return { status: 422, body: { kind: 'rejected', code: 'restore_ineligible' } };
-        }
+        if (afterAccountDelete && !restoresDeletedTask) return restoreIneligible();
         if (cancelling) {
           record = { ...record, enabled: false, deleted: command.operation === 'task-delete' };
           await cancelPending(client, uid, installationId, reminderId);
           if (requested !== undefined) await client.query(`INSERT INTO timetag_push_fences(uid,installation_id,reminder_id,intent_sequence) VALUES($1,$2,$3,$4) ON CONFLICT(uid,installation_id,reminder_id) DO UPDATE SET intent_sequence=GREATEST(timetag_push_fences.intent_sequence,EXCLUDED.intent_sequence)`, [uid, installationId, reminderId, requested]);
         }
+        let restoredAt;
         if (restoring) {
-          if (record.enabled === false && command.operation === 'task-undo-delete' && !record.deleted) return { status: 422, body: { kind: 'rejected', code: 'restore_ineligible' } };
-          const next = nextFutureOccurrence(record.schedule, iso(now()));
+          if (record.enabled === false && command.operation === 'task-undo-delete' && !record.deleted) return restoreIneligible();
+          restoredAt = now();
+          const next = nextFutureOccurrence(record.schedule, iso(restoredAt));
           if (!next) return { status: 422, body: { kind: 'rejected', code: 'no-future-occurrence' } };
           record = { ...record, schedule: next };
           if (!manualDisabled && (command.operation === 'task-undo-delete' || record.remote?.cancelledBy === 'task-done')) {
@@ -783,19 +857,18 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
         }
         const reactivating = afterAccountDelete && record.enabled;
         const scheduleId = existing?.schedule_id ?? crypto.randomUUID();
-        if (reactivating) {
-          // A future cancelled row is safe to queue again with a fresh lease,
-          // but an already-started or consumed occurrence cannot be replayed.
-          const at = Date.parse(record.schedule.nextOccurrenceAt);
-          const unavailable = await client.query(`SELECT 1 FROM timetag_push_deliveries
-            WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND occurrence_id=$4
-              AND state IN ('in_flight','unknown','sent','failed','local')`,
-          [uid, installationId, reminderId, `${scheduleId}:${record.schedule.nextOccurrenceAt}`]);
-          if (unavailable.rowCount || at <= now().valueOf()) {
-            const next = nextFutureOccurrence(record.schedule, iso(Math.max(at, now().valueOf())));
-            if (!next) return { status: 422, body: { kind: 'rejected', code: 'no-future-occurrence' } };
-            record = { ...record, schedule: next };
-          }
+        const linkedTaskId = existing?.task_id ?? record.taskId;
+        let activationAt;
+        if (existing && record.enabled && (command.schedule !== undefined || (!existing.active && linkedTaskId != null))) {
+          // Every linked reactivation needs a future occurrence. An existing
+          // active schedule-less edit keeps its current occurrence and lease.
+          activationAt = restoredAt ?? now();
+          const candidate = linkedTaskId == null ? record.schedule : nextFutureOccurrence(record.schedule, iso(activationAt));
+          const next = await nextQueueableOccurrence(client, {
+            uid, installation_id: installationId, reminder_id: reminderId, schedule_id: scheduleId, task_id: linkedTaskId,
+          }, candidate, activationAt);
+          if (!next) return { status: 422, body: { kind: 'rejected', code: 'no-future-occurrence' } };
+          record = { ...record, schedule: next };
         }
         if (record.enabled) {
           const sub = await client.query('SELECT * FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2 FOR UPDATE', [uid, installationId]);
@@ -822,13 +895,31 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
         };
         const taskRevision = nextRecord.taskId == null ? null
           : cancelling ? existing?.task_revision ?? null : command.taskRevision ?? null;
+        if (existing?.task_id != null && nextRecord.taskId == null) {
+          // Preserve evidence left by older imports before unlinking makes
+          // these rows indistinguishable from standalone delivery history.
+          await client.query(`UPDATE timetag_push_deliveries SET last_error=$4
+            WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND state='cancelled' AND attempt>0 AND last_error IS NULL`,
+          [uid, installationId, reminderId, LEGACY_IMPORT_RETRY]);
+        }
         await client.query(`INSERT INTO timetag_push_reminders(uid,installation_id,reminder_id,task_id,schedule_id,record,version,active,intent_sequence,updated_at,task_revision,account_task_deleted)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(uid,installation_id,reminder_id) DO UPDATE SET task_id=EXCLUDED.task_id,schedule_id=EXCLUDED.schedule_id,record=EXCLUDED.record,version=EXCLUDED.version,active=EXCLUDED.active,intent_sequence=EXCLUDED.intent_sequence,updated_at=EXCLUDED.updated_at,task_revision=EXCLUDED.task_revision,account_task_deleted=EXCLUDED.account_task_deleted`, [uid, installationId, reminderId, nextRecord.taskId ?? null, scheduleId, nextRecord, version, Boolean(record.enabled), nextRecord.remote.intentSequence ?? null, now(), taskRevision, Boolean(existing?.account_task_deleted && !reactivating)]);
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(uid,installation_id,reminder_id) DO UPDATE SET task_id=EXCLUDED.task_id,schedule_id=EXCLUDED.schedule_id,record=EXCLUDED.record,version=EXCLUDED.version,active=EXCLUDED.active,intent_sequence=EXCLUDED.intent_sequence,updated_at=EXCLUDED.updated_at,task_revision=EXCLUDED.task_revision,account_task_deleted=EXCLUDED.account_task_deleted`, [
+          uid, installationId, reminderId, nextRecord.taskId ?? null, scheduleId, nextRecord, version,
+          Boolean(record.enabled), nextRecord.remote.intentSequence ?? null, now(), taskRevision,
+          Boolean(accountTaskDeleted && !reactivating),
+        ]);
         if (record.enabled) {
+          // Match the handoff to its new generation before pruning history.
+          if (!afterAccountDelete && activationAt && command.schedule === undefined && taskRevision !== null) {
+            await retainImportedHandoffAfterActivation(client, uid, existing, nextRecord, activationAt);
+          }
           // An unchanged save must retain a currently leased same occurrence.
           // A real reschedule cancels only prior occurrences before enqueueing.
           await cancelPending(client, uid, installationId, reminderId, occurrenceId);
-          await enqueue(client, uid, installationId, { reminder_id: reminderId, schedule_id: scheduleId, record: nextRecord, version, intent_sequence: nextRecord.remote.intentSequence ?? null });
+          await enqueue(client, uid, installationId, {
+            reminder_id: reminderId, schedule_id: scheduleId, task_id: nextRecord.taskId, record: nextRecord, version,
+            intent_sequence: nextRecord.remote.intentSequence ?? null,
+          });
           if (command.operation === 'update' && command.schedule === undefined &&
             existing.task_id === (nextRecord.taskId ?? null) && existing.record.remote?.occurrenceId === occurrenceId) {
             // Give fallback the new intent for this occurrence. Leave the
@@ -886,6 +977,30 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
     // future schedule. It cannot queue this occurrence after a local grant.
     return { status: 200, body: { state: waitingForRevision || elapsed < 0 ? 'pending' : 'local' } };
   }
+  async function fallbackForImportedDelivery(client, uid, reminder, row, at) {
+    const remote = { status: 200, body: { state: 'remote' } };
+    if (!matchesLegacyDeliveryGeneration(reminder, row)) return remote;
+    const advanced = row.last_error === LEGACY_IMPORT_ADVANCED;
+    if (advanced) {
+      if (!reminder.active || new Date(reminder.record.schedule.nextOccurrenceAt) <= new Date(row.due_at)) return remote;
+    } else if (reminder.active || reminder.task_revision !== null || reminder.record.remote.occurrenceId !== row.occurrence_id) {
+      return remote;
+    }
+    const task = await getLiveTask(client, uid, reminder.task_id);
+    if (task?.status !== 'active' || Number(task.first_revision) !== 1
+      || (advanced && !admitsTaskRevision(task, Number(reminder.task_revision)))) return remote;
+    const sub = await client.query('SELECT active,expires_at,version FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2', [uid, reminder.installation_id]);
+    if (rowSubscription(sub.rows[0], at).state !== 'active') return remote;
+
+    // The row is locked and stays terminal. Keeping the provenance allows a
+    // retry after a lost response without reopening this occurrence for Push.
+    if (row.state === 'cancelled') {
+      await client.query(`UPDATE timetag_push_deliveries SET state='local'
+        WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND occurrence_id=$4`,
+      [uid, reminder.installation_id, reminder.reminder_id, row.occurrence_id]);
+    }
+    return { status: 200, body: { state: 'local' } };
+  }
   async function fallbackForLocalDelivery(uid, input, taskProof) {
     if (!input || !validInstallationId(input.installationId) || !validId(input.reminderId) || typeof input.occurredAt !== 'string') return { status: 400, body: { error: 'invalid-fallback' } };
     if (taskProof !== undefined && (!validId(taskProof?.taskId) || !validSubscriptionVersion(taskProof.taskRevision))) return { status: 400, body: { error: 'invalid-fallback' } };
@@ -903,18 +1018,22 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
 
       const at = now();
       const dueAt = new Date(row.due_at);
+      if (row.state === 'unknown' && row.last_error === LEGACY_IMPORT_RETRY) return { status: 200, body: { state: 'remote' } };
       // Once dispatch began its outcome may be unknown indefinitely. Neither
       // freshness expiry nor a later edit permits a second local delivery.
       if (row.state === 'unknown' || row.state === 'in_flight') return { status: 200, body: { state: 'pending' } };
-      if (['sent', 'cancelled', 'suppressed', 'missed'].includes(row.state)) return { status: 200, body: { state: 'remote' } };
+      const importedHandoff = (row.state === 'cancelled' || row.state === 'local')
+        && (row.last_error === LEGACY_IMPORT_QUEUED || row.last_error === LEGACY_IMPORT_ADVANCED);
+      if (['sent', 'suppressed', 'missed'].includes(row.state) || (row.state === 'cancelled' && !importedHandoff)) return { status: 200, body: { state: 'remote' } };
       if (dueAt.valueOf() !== occurredAt.valueOf() || dueAt > at || dueAt < new Date(at.valueOf() - FRESHNESS_MS)) return { status: 200, body: { state: 'remote' } };
       const record = reminder.record;
       const intentMatches = row.intent_sequence === null || String(row.intent_sequence) === String(reminder.intent_sequence);
       if (!record || record.enabled === false || record.deleted || record.remote?.state === 'cancelled' || !intentMatches) return { status: 200, body: { state: 'remote' } };
-      if (!await canDeliverForTask(client, uid, reminder.task_id, reminder.task_revision)) return { status: 200, body: { state: 'remote' } };
+      if (!importedHandoff && !await canDeliverForTask(client, uid, reminder.task_id, reminder.task_revision)) return { status: 200, body: { state: 'remote' } };
       const focus = await client.query('SELECT quiet_until FROM timetag_push_focus WHERE uid=$1 AND installation_id=$2', [uid, input.installationId]);
       const quietUntil = focus.rows[0]?.quiet_until && new Date(focus.rows[0].quiet_until);
       if (quietUntil && (quietUntil > dueAt || quietUntil > at)) return { status: 200, body: { state: 'remote' } };
+      if (importedHandoff) return fallbackForImportedDelivery(client, uid, reminder, row, at);
       if (row.state === 'local' && row.last_error === FIRST_CREATE_ADVANCED) {
         if (!reminder.active || reminder.account_task_deleted || Number(row.reminder_version) !== reminder.version ||
           taskProof?.taskId !== reminder.task_id || taskProof?.taskRevision !== Number(reminder.task_revision)) {
@@ -924,7 +1043,11 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
         const sub = await client.query('SELECT * FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2', [uid, input.installationId]);
         if (task?.status !== 'active' || rowSubscription(sub.rows[0], at).state !== 'active') return { status: 200, body: { state: 'remote' } };
       }
-      if (row.state === 'failed' || row.state === 'local') return { status: 200, body: { state: 'local' } };
+      if (row.state === 'failed' || row.state === 'local') {
+        // A terminal grant stays with its reminder version after recurrence advancement.
+        const state = Number(row.reminder_version) === reminder.version ? 'local' : 'remote';
+        return { status: 200, body: { state } };
+      }
       if (row.state !== 'queued' && row.state !== 'leased') return { status: 200, body: { state: 'remote' } };
       const canonical = record.schedule && `${reminder.schedule_id}:${record.schedule.nextOccurrenceAt}`;
       if (!reminder.active || canonical !== row.occurrence_id) return { status: 200, body: { state: 'remote' } };
@@ -988,7 +1111,8 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       // SQLite never recorded proof of a linked task's current Sync lifetime.
       // Import its history, leaving pending linked work for explicit renewal.
       const requireTaskProof = await usesTaskAuthority(client);
-      const unconfirmed = new Set();
+      const importedAt = now().valueOf();
+      const unconfirmed = new Map();
       for (const r of sourceRows.subscriptions) {
         const trusted = validSubscription({ endpoint: r.endpoint, keys: { auth: r.auth_key, p256dh: r.p256dh_key } });
         await client.query(`INSERT INTO timetag_push_installations(uid,installation_id,endpoint,expires_at,auth_key,p256dh_key,version,active,updated_at)
@@ -1007,19 +1131,39 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       for (const r of sourceRows.focus) await client.query('INSERT INTO timetag_push_focus(uid,installation_id,quiet_until) VALUES($1,$2,$3)', [r.account_id,r.installation_id,r.quiet_until === null ? null : new Date(r.quiet_until)]);
       for (const r of sourceRows.reminders) {
         const needsProof = requireTaskProof && r.task_id !== null;
-        if (needsProof) unconfirmed.add(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]));
-        await client.query(`INSERT INTO timetag_push_reminders(uid,installation_id,reminder_id,task_id,schedule_id,record,version,active,intent_sequence,updated_at)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [r.account_id,r.installation_id,r.reminder_id,r.task_id,r.schedule_id,JSON.parse(r.record),r.version,Boolean(r.active) && !needsProof,r.intent_sequence,new Date(r.updated_at)]);
+        const record = JSON.parse(r.record);
+        const task = needsProof ? await getLiveTask(client, r.account_id, r.task_id) : null;
+        const accountTaskDeleted = Number(task?.first_revision) > 1;
+        if (needsProof) {
+          const firstLifetimeActive = task?.status === 'active' && Number(task.first_revision) === 1;
+          unconfirmed.set(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]), { ...r, record, firstLifetimeActive });
+        }
+        await client.query(`INSERT INTO timetag_push_reminders(uid,installation_id,reminder_id,task_id,schedule_id,record,version,active,intent_sequence,updated_at,account_task_deleted)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [r.account_id,r.installation_id,r.reminder_id,r.task_id,r.schedule_id,record,r.version,Boolean(r.active) && !needsProof,r.intent_sequence,new Date(r.updated_at),accountTaskDeleted]);
       }
       for (const r of sourceRows.fences) await client.query('INSERT INTO timetag_push_fences(uid,installation_id,reminder_id,intent_sequence) VALUES($1,$2,$3,$4)', [r.account_id,r.installation_id,r.reminder_id,r.intent_sequence]);
       for (const r of sourceRows.receipts) await client.query('INSERT INTO timetag_push_receipts(uid,idem_key,fingerprint,status,body,created_at) VALUES($1,$2,$3,$4,$5,$6)', [r.account_id,r.idem_key,r.fingerprint,r.status,r.body === null ? null : JSON.parse(r.body),now()]);
       const ambiguousLeases = [];
       const cancelledAccounts = new Set();
       for (const r of sourceRows.deliveries) {
-        const needsProof = unconfirmed.has(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]));
-        const cancelled = needsProof && r.state === 'queued';
-        const state = r.state === 'leased' ? 'unknown' : (cancelled ? 'cancelled' : r.state);
+        const reminder = unconfirmed.get(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]));
+        const cancelled = reminder !== undefined && r.state === 'queued';
+        const ambiguousRetry = r.attempt > 0 && (cancelled || (reminder !== undefined && r.state === 'cancelled'));
+        const state = r.state === 'leased' || ambiguousRetry ? 'unknown' : (cancelled ? 'cancelled' : r.state);
         if (cancelled) cancelledAccounts.add(r.account_id);
+        let provenance = state === 'unknown' ? 'LEGACY_AMBIGUOUS_LEASE' : null;
+        if (ambiguousRetry) {
+          // Later cancellation does not resolve SQLite's ambiguous retry.
+          // Keep its occurrence outside ordinary terminal history pruning.
+          provenance = LEGACY_IMPORT_RETRY;
+        } else if (cancelled && reminder.firstLifetimeActive && reminder.active === 1 && r.due_at > importedAt && r.attempt === 0
+          && r.next_attempt_at === r.due_at && r.lease_token === null && r.lease_until === null
+          && matchesLegacyDeliveryGeneration(reminder, r) && reminder.record.remote.occurrenceId === r.occurrence_id
+          && Date.parse(reminder.record.schedule.nextOccurrenceAt) === r.due_at) {
+          // SQLite retained the task link but no revision. A provable first
+          // Sync lifetime supplies the link for this one local handoff only.
+          provenance = LEGACY_IMPORT_QUEUED;
+        }
         await client.query(`INSERT INTO timetag_push_deliveries(uid,installation_id,reminder_id,occurrence_id,schedule_id,due_at,reminder_version,intent_sequence,attempt,next_attempt_at,state,last_error)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [
           r.account_id,
@@ -1033,7 +1177,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
           r.attempt,
           new Date(r.next_attempt_at),
           state,
-          state === 'unknown' ? 'LEGACY_AMBIGUOUS_LEASE' : null,
+          provenance,
         ]);
         if (r.state === 'leased') ambiguousLeases.push({
           uid: r.account_id,

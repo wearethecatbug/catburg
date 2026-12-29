@@ -771,6 +771,74 @@ test('sync undo needs a fresh linked intent and explicit push undo only requeues
 });
 
 
+for (const { label, createIntent, undoIntent, claimLocal } of [
+  { label: 'failed history with undo sequence omitted', createIntent: { intentSequence: 1 }, undoIntent: {}, claimLocal: false },
+  { label: 'local grant with undo sequence omitted', createIntent: { intentSequence: 1 }, undoIntent: {}, claimLocal: true },
+  { label: 'original and undo sequences omitted', createIntent: {}, undoIntent: {}, claimLocal: false },
+  { label: 'local grant with a fresh undo sequence', createIntent: { intentSequence: 1 }, undoIntent: { intentSequence: 2 }, claimLocal: true },
+]) {
+  test(`future-only Sync undo denies previous-lifetime Daily fallback: ${label}`, postgresOnly, async (t) => {
+    let statusCode = 400;
+    const f = await fixture(t, { onSend: async () => ({ statusCode }) });
+    await f.subscribe(ALICE, INSTALL_A, 'A');
+    const create = taskOperation('create-daily-task');
+    const seeded = await f.sync(ALICE, DEVICE_A, 'daily-task-seed', [create]);
+    const priorRevision = acknowledgedRevision(seeded, create);
+    const task = { taskId: create.entityId, taskRevision: priorRevision };
+    const due = at(1);
+    const futureDue = at(24 * 60 + 1);
+    const reminderId = 'daily-provider-refusal';
+    const input = { installationId: INSTALL_A, reminderId, occurredAt: due };
+    const original = assertScheduled(await f.command(ALICE, 'schedule-daily', {
+      ...createCommand(INSTALL_A, reminderId, due, task, 'daily'), ...createIntent,
+    }), reminderId, due);
+    assert.equal(original.intentSequence ?? null, createIntent.intentSequence ?? null);
+
+    f.moveTo(due);
+    assert.equal((await f.poll()).claimed, 1);
+    assert.deepEqual(f.sent, [delivery('A', reminderId, original)]);
+    assert.equal(await deliveryState(f.pool, original.occurrenceId), 'failed', 'the provider refused the original occurrence');
+    if (claimLocal) {
+      assert.deepEqual(await f.fallback(ALICE, input), ownership('local'), 'the same live task lifetime can hand off the exact failure');
+    }
+    const originalState = await deliveryState(f.pool, original.occurrenceId);
+    assert.ok(originalState === 'failed' || (claimLocal && originalState === 'local'));
+
+    f.moveTo(at(1.25));
+    const remove = taskOperation('delete-daily-task', { kind: 'delete', baseRevision: priorRevision, occurredAt: at(1.25) });
+    const deleted = await f.sync(ALICE, DEVICE_A, 'daily-task-delete', [remove], seeded.body.cursor);
+    const deletedRevision = acknowledgedRevision(deleted, remove);
+    assert.ok(deletedRevision > priorRevision);
+    f.moveTo(at(1.5));
+    const restore = taskOperation('restore-daily-task', { baseRevision: deletedRevision, occurredAt: at(1.5) });
+    const restored = await f.sync(ALICE, DEVICE_A, 'daily-task-restore', [restore], deleted.body.cursor);
+    const restoredRevision = acknowledgedRevision(restored, restore);
+    assert.ok(restoredRevision > deletedRevision);
+
+    const { rows } = await f.pool.query(`SELECT active, version::int FROM timetag_push_reminders
+      WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3`, [ALICE, INSTALL_A, reminderId]);
+    assert.equal(rows.length, 1, 'Sync deletion retains the reminder for explicit undo');
+    assert.equal(rows[0].active, false, 'Sync restore alone leaves the reminder inactive');
+    const successor = assertScheduled(await f.command(ALICE, 'undo-daily-delete', {
+      installationId: INSTALL_A, operation: 'task-undo-delete', reminderId, taskId: task.taskId,
+      taskRevision: restoredRevision, expectedVersion: rows[0].version, ...undoIntent,
+    }), reminderId, futureDue);
+    assert.notEqual(successor.occurrenceId, original.occurrenceId);
+    assert.equal(await deliveryState(f.pool, original.occurrenceId), originalState, 'undo preserves the settled delivery history');
+    assert.deepEqual(await f.fallback(ALICE, input), ownership('remote'), 'the newly active series cannot grant local fallback for the still-fresh previous lifetime');
+    assert.equal(await deliveryState(f.pool, original.occurrenceId), originalState, 'denied fallback leaves the original history intact');
+    assert.equal((await f.poll()).claimed, 0, 'undo schedules only future work');
+    assert.deepEqual(f.sent, [delivery('A', reminderId, original)]);
+
+    statusCode = 201;
+    f.moveTo(futureDue);
+    assert.equal((await f.poll()).claimed, 1);
+    assert.deepEqual(f.sent, [delivery('A', reminderId, original), delivery('A', reminderId, successor)]);
+    assert.equal(await deliveryState(f.pool, successor.occurrenceId), 'sent');
+    assert.equal((await f.poll()).claimed, 0, 'the successor sends only once');
+  });
+}
+
 test('sync cancellation keeps terminal delivery history bounded without deleting unrelated or unknown work', postgresOnly, async (t) => {
   const f = await fixture(t);
   await f.subscribe(ALICE, INSTALL_A, 'A');

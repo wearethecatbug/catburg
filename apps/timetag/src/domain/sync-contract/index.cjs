@@ -507,13 +507,14 @@ function decodeSyncRequest(value) {
   }
   return out;
 }
-function decodeChange(value) {
+function decodeChange(value, { allowTaskLifetime = false } = {}) {
   const v = onlyKeys(value, [
     "entity",
     "entityId",
     "revision",
     "deleted",
     "payload",
+    ...(allowTaskLifetime ? ["firstLiveRevision"] : []),
   ]);
   const entity = enumValue(required(v, "entity"), ENTITY_VALUES);
   const deleted = bool(required(v, "deleted"));
@@ -525,6 +526,12 @@ function decodeChange(value) {
     revision: safePositiveInteger(required(v, "revision")),
     deleted,
   };
+  if (Object.prototype.hasOwnProperty.call(v, "firstLiveRevision")) {
+    if (!allowTaskLifetime || entity !== "task" || deleted) fail("UNKNOWN_FIELD");
+    const firstLiveRevision = safePositiveInteger(v.firstLiveRevision);
+    if (firstLiveRevision > out.revision) fail("INVALID_FIELD");
+    out.firstLiveRevision = firstLiveRevision;
+  }
   if (deleted) {
     if (v.payload !== undefined) fail("INVALID_FIELD");
   } else {
@@ -556,7 +563,7 @@ function decodeSyncResponse(value) {
     expectedUid: id(required(v, "expectedUid")),
     deviceId: id(required(v, "deviceId")),
     cursor: nullableCursor(required(v, "cursor")),
-    changes: v.changes.map(decodeChange),
+    changes: v.changes.map((change) => decodeChange(change, { allowTaskLifetime: true })),
     acknowledgements: v.acknowledgements.map((x) => {
       const a = onlyKeys(x, ["operationId", "entityId", "revision"]);
       return {

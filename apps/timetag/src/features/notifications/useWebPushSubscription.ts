@@ -6,6 +6,7 @@ import type { ProfileAccountState } from '@/features/profile/ProfileSettings';
 const KEY = 'timetag-web-push-installation';
 const CLEANUP_KEY = 'timetag-web-push-cleanup';
 const PENDING_PREFIX = 'timetag-web-push-pending:';
+const BROWSER_ATTEMPT_KEY = 'timetag-web-push-browser-attempt';
 const WORKER = '/timetag-push-sw.js';
 type Stored = {
   accountId: string;
@@ -23,6 +24,14 @@ type ServerRevocation = 'revoked' | 'missing' | 'unconfirmed';
 type PendingCreation = Pick<Stored, 'accountId' | 'installationId' | 'fingerprint'> & {
   idempotencyKey: string;
   withdrawn?: true;
+};
+type StartupPending = {
+  browserAttempt: string | null;
+  records: PendingCreation[];
+};
+type ForeignConsentCleanup = {
+  consent: Stored;
+  browserAttempt: string | null;
 };
 type EnableAttempt = {
   id: number;
@@ -109,18 +118,51 @@ function removePending(value: PendingCreation) {
   }
 }
 
-function pendingReplacementUsesEndpoint(target: PendingCreation) {
+function* pendingCreations() {
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (!key?.startsWith(PENDING_PREFIX)) continue;
+    const pending = readPending(decodeURIComponent(key.slice(PENDING_PREFIX.length)));
+    if (pending) yield pending;
+  }
+}
+
+function pendingUsesEndpoint(fingerprint: string, except?: PendingCreation) {
   try {
-    const targetKey = pendingKey(target.accountId);
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index);
-      if (!key?.startsWith(PENDING_PREFIX) || key === targetKey) continue;
-      const pending = readPending(decodeURIComponent(key.slice(PENDING_PREFIX.length)));
-      if (pending?.fingerprint === target.fingerprint && !pending.withdrawn) return true;
+    for (const pending of pendingCreations()) {
+      if (pending.fingerprint === fingerprint && !pending.withdrawn && (!except || !samePending(pending, except))) return true;
     }
     return false;
   } catch {
     return true;
+  }
+}
+
+function ownsBrowserAttempt(token: string | null) {
+  try {
+    return localStorage.getItem(BROWSER_ATTEMPT_KEY) === token;
+  } catch {
+    return false;
+  }
+}
+
+function readStartupPending(): StartupPending | null {
+  try {
+    const browserAttempt = localStorage.getItem(BROWSER_ATTEMPT_KEY);
+    const records = Array.from(pendingCreations());
+    return ownsBrowserAttempt(browserAttempt) ? { browserAttempt, records } : null;
+  } catch {
+    return null;
+  }
+}
+
+function startBrowserAttempt(token: string, expected: string | null) {
+  try {
+    if (localStorage.getItem(BROWSER_ATTEMPT_KEY) !== expected) return 'superseded';
+    localStorage.setItem(BROWSER_ATTEMPT_KEY, token);
+    return localStorage.getItem(BROWSER_ATTEMPT_KEY) === token ? 'started' : 'superseded';
+  } catch {
+    return 'failed';
   }
 }
 
@@ -310,12 +352,20 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
   const readOnlyReconcile = useRef<string | null>(null);
   const settlingDisable = useRef<DisableAttempt | null>(null);
   const mounted = useRef(false);
-  const bound = useRef<string | null>(null);
+  const bound = useRef<string | null | undefined>(undefined);
+  const consentAtMount = useRef<Stored | null>(null);
+  const pendingAtMount = useRef<StartupPending | null>(null);
+  const foreignConsentCleanup = useRef<ForeignConsentCleanup | null>(null);
+  const browserReleases = useRef(new Map<string, Promise<boolean>>());
   const currentAccount = useRef<string | null>(accountId);
   if (account.kind === 'ready') currentAccount.current = accountId;
   else if (account.kind === 'signed-out') currentAccount.current = null;
   useEffect(() => {
     mounted.current = true;
+    if (bound.current === undefined) {
+      consentAtMount.current = read();
+      pendingAtMount.current = readStartupPending();
+    }
     return () => {
       mounted.current = false;
       operation.current += 1;
@@ -330,21 +380,35 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     operation.current += 1;
   }, []);
   const clearOwned = useCallback(async (known: string, guard: () => boolean): Promise<BrowserRevocation> => {
-    if (!guard()) return 'unconfirmed';
     try {
+      // The token records the latest Enable, which may have finished or lost its tab.
+      const observed = localStorage.getItem(BROWSER_ATTEMPT_KEY);
+      const canClear = () => guard() && localStorage.getItem(BROWSER_ATTEMPT_KEY) === observed;
+      if (!canClear()) return 'unconfirmed';
+      const releasing = browserReleases.current.get(known);
       const reg = await navigator.serviceWorker.getRegistration('/');
-      if (reg === undefined) return guard() ? 'absent' : 'unconfirmed';
+      if (reg === undefined) return canClear() ? 'absent' : 'unconfirmed';
       if (!isOurWorker(reg)) return 'unconfirmed';
       const sub = await reg.pushManager.getSubscription();
-      if (sub === null) return guard() ? 'absent' : 'unconfirmed';
-      if ((await fingerprint(sub)) !== known || !guard()) return 'unconfirmed';
-      return (await sub.unsubscribe()) ? 'unsubscribed' : 'unconfirmed';
+      if (sub === null) return canClear() ? 'absent' : 'unconfirmed';
+      if ((await fingerprint(sub)) !== known || !canClear()) return 'unconfirmed';
+      // A fast explicit Enable can join startup cleanup once the native release has started.
+      const inFlight = releasing ?? browserReleases.current.get(known);
+      if (inFlight) return (await inFlight) ? 'unsubscribed' : 'unconfirmed';
+      const result = sub.unsubscribe();
+      browserReleases.current.set(known, result);
+      try {
+        return (await result) ? 'unsubscribed' : 'unconfirmed';
+      } finally {
+        browserReleases.current.delete(known);
+      }
     } catch {
       return 'unconfirmed';
     }
   }, []);
 
-  const releaseDepartedPending = useCallback((target: PendingCreation) => {
+  const releaseDepartedPending = useCallback((target: PendingCreation, guard: () => boolean = () => true) => {
+    if (!guard()) return;
     const pending = readPending(target.accountId);
     const withdrawn: PendingCreation = { ...target, withdrawn: true };
     if (!pending || (!samePending(pending, target) && !samePending(pending, withdrawn))
@@ -352,10 +416,11 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     // Preserve the request identity for an authenticated Disable if this PUT already committed.
     const owned = pending.withdrawn || writePending(withdrawn, pending) ? withdrawn : pending;
     const release = () => clearOwned(owned.fingerprint, () => {
-      if (!samePending(readPending(target.accountId), owned) || read()?.fingerprint === owned.fingerprint) return false;
+      if (!guard() || !samePending(readPending(target.accountId), owned)
+        || read()?.fingerprint === owned.fingerprint) return false;
       const replacementAttempt = enabling.current;
       return !(replacementAttempt && current(replacementAttempt.id, replacementAttempt.owner))
-        && !pendingReplacementUsesEndpoint(owned);
+        && !pendingUsesEndpoint(owned.fingerprint, owned);
     });
     const explicit = settlingDisable.current?.pendingBrowserRevocation;
     if (explicit && samePending(explicit.pending, pending)) {
@@ -420,7 +485,9 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       deleteRemote(stored, owner),
       clearOwned(stored.fingerprint, () => {
         const consent = read();
-        return guard() && (!consent || sameStored(consent, stored));
+        const pending = readPending(stored.accountId);
+        const ownPending = pending?.installationId === stored.installationId ? pending : undefined;
+        return guard() && (!consent || sameStored(consent, stored)) && !pendingUsesEndpoint(stored.fingerprint, ownPending);
       }),
     ]);
     if (!guard()) return false;
@@ -440,8 +507,11 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     const id = ++operation.current;
     const consent = read();
     const pending = readPending(owner);
-    const cleanup = readCleanup() ?? disableRecovery;
-    const stored = sameStored(consent, cleanup) ? cleanup : consent ?? cleanup;
+    const ownedConsent = consent?.accountId === owner ? consent : null;
+    const persistedCleanup = readCleanup();
+    const cleanup = persistedCleanup?.accountId === owner ? persistedCleanup
+      : disableRecovery?.accountId === owner ? disableRecovery : null;
+    const stored = sameStored(ownedConsent, cleanup) ? cleanup : ownedConsent ?? cleanup;
     if (mounted.current) {
       setState('pending');
       setVerified(null);
@@ -465,7 +535,12 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         setPendingWithdrawal(owned);
         const ownsWithdrawal = () => current(id, owner) && samePending(readPending(owner), owned);
         const remoteRevocation = deleteRemote(withdrawn, owner, withdrawn);
-        const browserRevocation = clearOwned(withdrawn.fingerprint, () => ownsWithdrawal() && sameStored(read(), consent));
+        const browserRevocation = clearOwned(withdrawn.fingerprint, () => {
+          const storedConsent = read();
+          return ownsWithdrawal() && sameStored(storedConsent, consent)
+            && (storedConsent?.fingerprint !== withdrawn.fingerprint || sameInstallation(storedConsent, withdrawn))
+            && !pendingUsesEndpoint(withdrawn.fingerprint, owned);
+        });
         attempt.pendingBrowserRevocation = { pending: owned, result: browserRevocation };
         const [remote] = await Promise.all([remoteRevocation, browserRevocation]);
         if (!ownsWithdrawal()) {
@@ -521,12 +596,29 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     if (enabling.current?.owner === owner && current(enabling.current.id, owner)) return;
     let pending = readPending(owner);
     if (pending?.withdrawn || (pendingWithdrawal && samePending(pending, pendingWithdrawal))) return;
+    const observedConsent = read();
+    const foreignConsent = observedConsent?.accountId !== owner ? observedConsent : null;
+    const cleanup = foreignConsent ? foreignConsentCleanup.current : null;
+    // A stale profile can still offer Enable after a peer confirmed consent for another account.
+    // Only consent already identified for local departure cleanup can be replaced by this click.
+    if (foreignConsent && (!cleanup || !sameStored(foreignConsent, cleanup.consent))) {
+      setVerified(null);
+      setState('inactive');
+      return;
+    }
     const id = ++operation.current;
-    const attempt: EnableAttempt = { id, owner, observedConsent: read(), reconcileAfterSettlement: false, pendingCreation: pending };
+    const attempt: EnableAttempt = { id, owner, observedConsent, reconcileAfterSettlement: false, pendingCreation: pending };
     enabling.current = attempt;
     setState('pending');
     setVerified(null);
+    let expectedBrowserToken: string | null = null;
     try {
+      // Capture browser ownership before this intent can wait or another account can Enable.
+      expectedBrowserToken = localStorage.getItem(BROWSER_ATTEMPT_KEY);
+      if (cleanup && cleanup.browserAttempt !== expectedBrowserToken) {
+        setState('inactive');
+        return;
+      }
       const permission =
         Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
       if (!current(id, owner)) return;
@@ -547,7 +639,8 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         return;
       }
       let previous = attempt.observedConsent;
-      const stillOwnsAttempt = () => current(id, owner) && sameStored(read(), previous)
+      const stillOwnsAttempt = () => current(id, owner) && ownsBrowserAttempt(expectedBrowserToken)
+        && sameStored(read(), previous)
         && samePending(readPending(owner), pending);
       if (!stillOwnsAttempt()) {
         attempt.reconcileAfterSettlement = true;
@@ -561,6 +654,21 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       }
       await navigator.serviceWorker.ready;
       if (!current(id, owner)) return;
+      if (!stillOwnsAttempt()) {
+        attempt.reconcileAfterSettlement = true;
+        return;
+      }
+      const browserToken = crypto.randomUUID();
+      const started = startBrowserAttempt(browserToken, expectedBrowserToken);
+      if (started !== 'started') {
+        if (started === 'superseded') attempt.reconcileAfterSettlement = true;
+        else setState('failed');
+        return;
+      }
+      expectedBrowserToken = browserToken;
+      if (cleanup && foreignConsentCleanup.current === cleanup) {
+        foreignConsentCleanup.current = { ...cleanup, browserAttempt: browserToken };
+      }
       let sub = await reg.pushManager.getSubscription();
       const previousFingerprint = sub ? await fingerprint(sub) : null;
       if (!stillOwnsAttempt()) {
@@ -568,7 +676,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         return;
       }
       if (pending && (!sub || previousFingerprint !== pending.fingerprint || !same(sub.options.applicationServerKey, key)
-        || (previous?.accountId === owner && previous.fingerprint === pending.fingerprint && !sameInstallation(previous, pending)))) {
+        || (previous?.fingerprint === pending.fingerprint && !sameInstallation(previous, pending)))) {
         setState('failed');
         return;
       }
@@ -584,10 +692,12 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         attempt.reconcileAfterSettlement = true;
         return;
       }
-      if (sub && !reused && !pending) {
-        if (!stillOwnsAttempt()) return;
-        const oldEndpoint = sub.endpoint;
-        if (!(await sub.unsubscribe())) {
+      let replacedEndpoint: string | null = null;
+      if (sub && previousFingerprint && !reused && !pending) {
+        replacedEndpoint = sub.endpoint;
+        const released = await clearOwned(previousFingerprint, () => stillOwnsAttempt()
+          && !pendingUsesEndpoint(previousFingerprint));
+        if (released === 'unconfirmed') {
           if (current(id, owner)) setState('failed');
           return;
         }
@@ -598,30 +708,41 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
           setState('failed');
           return;
         }
-        if (!stillOwnsAttempt()) {
-          attempt.reconcileAfterSettlement = true;
-          return;
-        }
-        sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-        if (sub.endpoint === oldEndpoint) {
-          if (!stillOwnsAttempt()) return;
-          await sub.unsubscribe();
-          if (current(id, owner)) setState('failed');
-          return;
-        }
-        // Do not carry a prior account's consent into a new subscription.
-        if (previous && stillOwnsAttempt() && remove()) {
-          previous = null;
-          attempt.observedConsent = null;
-        }
+        sub = null;
       }
       if (!stillOwnsAttempt()) {
         attempt.reconcileAfterSettlement = true;
         return;
       }
+      const acquiringEndpoint = sub === null;
       sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
       const hash = await fingerprint(sub);
-      if (!current(id, owner)) return;
+      const releaseUnregistered = () => clearOwned(hash, () => {
+        const replacement = enabling.current;
+        return ownsBrowserAttempt(browserToken) && !(replacement && replacement !== attempt && current(replacement.id, replacement.owner))
+          && read()?.fingerprint !== hash && !pendingUsesEndpoint(hash);
+      });
+      if (!stillOwnsAttempt()) {
+        attempt.reconcileAfterSettlement = true;
+        if (acquiringEndpoint) await releaseUnregistered();
+        return;
+      }
+      // Startup may already have released the old endpoint before this click.
+      const matchesWithdrawnStartup = acquiringEndpoint && pendingAtMount.current?.records.some((entry) =>
+        entry.accountId !== owner && entry.fingerprint === hash
+        && samePending(readPending(entry.accountId), { ...entry, withdrawn: true }));
+      if (sub.endpoint === replacedEndpoint || matchesWithdrawnStartup) {
+        await clearOwned(hash, () => stillOwnsAttempt() && !pendingUsesEndpoint(hash));
+        if (current(id, owner)) setState('failed');
+        return;
+      }
+      if (replacedEndpoint !== null) {
+        // Do not carry a prior account's consent into a new subscription.
+        if (previous && remove()) {
+          previous = null;
+          attempt.observedConsent = null;
+        }
+      }
       const nextId = pending?.installationId ?? reused?.installationId ?? crypto.randomUUID();
       const next: Stored = {
         accountId: owner,
@@ -632,6 +753,11 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       };
       const permissionGranted = () => Notification.permission === 'granted';
       const canConfirm = () => stillOwnsAttempt() && permissionGranted();
+      const liveSubscription = async () => {
+        const live = await reg.pushManager.getSubscription();
+        return live && same(live.options.applicationServerKey, key) && (await fingerprint(live)) === hash && canConfirm()
+          ? live : null;
+      };
       const showInterruptedState = () => {
         if (current(id, owner)) {
           if (!stillOwnsAttempt()) attempt.reconcileAfterSettlement = true;
@@ -639,7 +765,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         }
       };
       if (!canConfirm()) {
-        if (!reused && !pending) await clearOwned(hash, stillOwnsAttempt);
+        if (acquiringEndpoint) await releaseUnregistered();
         showInterruptedState();
         return;
       }
@@ -647,6 +773,8 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       if (!reused && !pending) {
         const tentative: PendingCreation = { accountId: owner, installationId: nextId, fingerprint: hash, idempotencyKey: crypto.randomUUID() };
         if (!writePending(tentative, null)) {
+          // With no registered installation, Retry can rediscover and release any surviving local endpoint.
+          await releaseUnregistered();
           showInterruptedState();
           return;
         }
@@ -672,17 +800,20 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
           setState(observed?.state === 'inactive' ? 'expired' : !response || response.status >= 500 ? 'unavailable' : 'failed');
           return;
         }
-        const live = await reg.pushManager.getSubscription();
-        if (!live || !same(live.options.applicationServerKey, key) || (await fingerprint(live)) !== hash || !canConfirm()) {
-          showInterruptedState();
-          return;
-        }
-        sub = live;
         // Recovery can replay only the original create after an authoritative missing result.
         if (observed.state === 'missing') response = null;
       }
       if (!response) {
-        if (!canConfirm()) {
+        const live = await liveSubscription();
+        if (!live || !canConfirm()) {
+          if (!recovering && pending && stillOwnsAttempt()) {
+            const discarded = removePending(pending);
+            if (discarded) {
+              pending = null;
+              attempt.pendingCreation = null;
+              await releaseUnregistered();
+            }
+          }
           showInterruptedState();
           return;
         }
@@ -694,7 +825,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
             ...(pending ? { 'Idempotency-Key': pending.idempotencyKey } : {}),
             ...(reused?.subscriptionVersion === undefined ? {} : { 'If-Match': `"${reused.subscriptionVersion}"` }),
           },
-          body: JSON.stringify({ consent: true, subscription: sub.toJSON() }),
+          body: JSON.stringify({ consent: true, subscription: live.toJSON() }),
         }).catch(() => null);
         result = response ? await json(response) : null;
       }
@@ -774,6 +905,10 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         setState(response.status === 503 ? 'unavailable' : 'failed');
         return;
       }
+      if (!(await liveSubscription()) || !canConfirm()) {
+        showInterruptedState();
+        return;
+      }
       next.expiresAt = receipt.expiresAt;
       next.subscriptionVersion = receipt.subscriptionVersion;
       if (!write(next)) {
@@ -789,6 +924,8 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     } finally {
       if (enabling.current?.id === id) enabling.current = null;
       if (attempt.reconcileAfterSettlement && mounted.current && currentAccount.current === owner) {
+        // This tab may still report the old account when its peer has already confirmed consent.
+        if (!ownsBrowserAttempt(expectedBrowserToken)) readOnlyReconcile.current = owner;
         setRevision((value) => value + 1);
       }
     }
@@ -814,9 +951,44 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     if (pendingDisable && current(pendingDisable.id, pendingDisable.owner)) return;
     const readOnly = accountId !== null && readOnlyReconcile.current === accountId;
     readOnlyReconcile.current = null;
+    const startupPending = pendingAtMount.current;
+    if (previous === undefined && startupPending) {
+      // A cold tab may be the first one to observe that the pending owner signed out.
+      startupPending.records = startupPending.records.filter((entry) => entry.accountId !== accountId);
+      if (!readOnly) {
+        for (const entry of startupPending.records) {
+          releaseDepartedPending(entry, () => mounted.current && currentAccount.current !== entry.accountId
+            && ownsBrowserAttempt(startupPending.browserAttempt));
+        }
+      }
+    }
     const stored = read();
+    const previousCleanup = foreignConsentCleanup.current;
+    if (previousCleanup && (stored?.accountId === accountId || !sameStored(stored, previousCleanup.consent))) {
+      foreignConsentCleanup.current = null;
+    }
+    const clean = (entry: Stored, remoteOwner: string | null) => {
+      void revokeKnown(entry, remoteOwner, () => mounted.current).then((released) => {
+        if (released && mounted.current) setRevision((value) => value + 1);
+      });
+    };
+    const cleanForeignConsent = (entry: Stored) => {
+      if (readOnly || entry.accountId === accountId) return;
+      const knownAtMount = previous === undefined && sameStored(entry, consentAtMount.current)
+        && (!startupPending || ownsBrowserAttempt(startupPending.browserAttempt));
+      if (entry.accountId !== previous && !knownAtMount) return;
+      // Retain the identity for explicit retries if automatic cleanup cannot remove its consent.
+      try {
+        const browserAttempt = localStorage.getItem(BROWSER_ATTEMPT_KEY);
+        if (sameStored(read(), entry)) foreignConsentCleanup.current = { consent: entry, browserAttempt };
+      } catch {
+        foreignConsentCleanup.current = null;
+      }
+      clean(entry, null);
+    };
     const pending = readPending(accountId);
     if (pending && (pending.withdrawn || !sameInstallation(stored, pending))) {
+      if (stored) cleanForeignConsent(stored);
       setVerified(null);
       setState((status) => typeof Notification !== 'undefined' && Notification.permission === 'denied' && !pending.withdrawn
         ? 'denied'
@@ -831,11 +1003,6 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       if (!readOnly) removeCleanup(cleanup);
       cleanup = null;
     }
-    const clean = (entry: Stored, remoteOwner: string | null) => {
-      void revokeKnown(entry, remoteOwner, () => mounted.current).then((released) => {
-        if (released && mounted.current) setRevision((value) => value + 1);
-      });
-    };
     // A failed explicit opt-out keeps either its cleanup record or the
     // original consent as the retry identity. Reconciliation must not revive
     // it as active while the user is being offered Disable Web Push again.
@@ -846,9 +1013,6 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       return;
     }
     if (disableRecovery) setDisableRecovery(null);
-    // The first authoritative account result has the same responsibility as a
-    // later account transition. A persisted endpoint never becomes usable by
-    // a different account merely because this component just mounted.
     if (cleanup?.accountId === accountId && !stored) {
       setVerified(null);
       setDisableRecovery(cleanup);
@@ -860,14 +1024,16 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       cancel();
       setVerified(null);
       setState('inactive');
-      if (!readOnly) clean(stored, null);
+      cleanForeignConsent(stored);
       return;
     }
     if (previous && previous !== accountId) {
       cancel();
       setVerified(null);
-      setState('inactive');
-      return;
+      if (!stored) {
+        setState('inactive');
+        return;
+      }
     }
     if (!accountId || !supported()) {
       setVerified(null);

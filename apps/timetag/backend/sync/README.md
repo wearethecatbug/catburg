@@ -8,6 +8,8 @@ Objects, devices, cursors, receipts and transfers are UID-scoped. The service se
 
 The environment-backed Sync route initializes the shared PostgreSQL Push schema before serving. When a task is deleted, the Sync transaction also cancels its queued and leased Push deliveries across the authenticated account's installations. A conflicting batch rolls both changes back. The Push store tracks the first server revision of a live task lifetime and removes that entry on deletion. The Sync tombstone and history still expire after 30 days.
 
+Internal v1 clients can send `X-TimeTag-Task-Lifetime: 1` on each bootstrap request, including continuation pages. A live task change can then include `firstLiveRevision`, the recorded first revision for that account's current task lifetime. The field is omitted when the Push schema or matching lifecycle row is absent. Other header values, incremental changes, conflict records, tombstones and other entity types use the existing response shape.
+
 Every successful response has an opaque cursor, including an empty incremental checkpoint. Continue pagination only while `changes.length === 1000`; otherwise retain that checkpoint for the next incremental request.
 
 ## Request batches and scheduled retention

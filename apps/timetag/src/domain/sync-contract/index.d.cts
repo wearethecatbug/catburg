@@ -103,13 +103,14 @@ export type LiveSyncChange<E extends SyncEntity = SyncEntity> =
         revision: number;
         deleted: false;
         payload: EntityPayloadMap[E];
-      }
+      } & (E extends 'task' ? { firstLiveRevision?: number } : { firstLiveRevision?: never })
     : never;
 export type TombstoneSyncChange<E extends SyncEntity = SyncEntity> = {
   entity: E;
   entityId: string;
   revision: number;
   deleted: true;
+  firstLiveRevision?: never;
 };
 export type SyncChange = LiveSyncChange | TombstoneSyncChange;
 
@@ -131,7 +132,7 @@ export interface SyncConflict {
   operationId: string;
   entityId: string;
   baseRevision: number | null;
-  serverRecord: SyncChange;
+  serverRecord: SyncChange & { firstLiveRevision?: never };
 }
 export interface SyncRejection {
   operationId: string;

@@ -34,9 +34,14 @@ function readCursor(value, uid) {
   } catch { throw error('CURSOR_INVALID'); }
 }
 function asChange(row) {
-  return row.deleted
-    ? { entity: row.entity, entityId: row.entity_id, revision: Number(row.revision), deleted: true }
-    : { entity: row.entity, entityId: row.entity_id, revision: Number(row.revision), deleted: false, payload: row.payload };
+  const revision = Number(row.revision);
+  if (row.deleted) return { entity: row.entity, entityId: row.entity_id, revision, deleted: true };
+  const change = { entity: row.entity, entityId: row.entity_id, revision, deleted: false, payload: row.payload };
+  const firstLiveRevision = Number(row.first_revision);
+  if (row.entity === 'task' && Number.isSafeInteger(firstLiveRevision) && firstLiveRevision > 0 && firstLiveRevision <= revision) {
+    change.firstLiveRevision = firstLiveRevision;
+  }
+  return change;
 }
 
 function createSyncService({ pool, now = () => Date.now(), requirePushSchema = false }) {
@@ -78,7 +83,7 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
       return { changes: removed.rowCount, tombstones: tombstones.rowCount };
     } catch (cause) { await client.query('ROLLBACK'); throw cause; } finally { client.release(); }
   }
-  async function sync(actor, envelope) {
+  async function sync(actor, envelope, { includeTaskLifetime = false } = {}) {
     let request;
     try { request = validateVerifiedActor(envelope, actor); }
     catch (cause) {
@@ -170,7 +175,7 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
         await client.query('ROLLBACK');
         return { status: 409, body };
       }
-      if (cancelledPushDeliveries) await pruneTerminalDeliveries(client, actor.uid);
+      if (cancelledPushDeliveries) await pruneTerminalDeliveries(client, actor.uid, at);
       let pulled, next;
       if (after.bootstrap) {
         // The first snapshot page must fence its own mutations. Later pages
@@ -182,7 +187,13 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
           : after.changeId;
         const base = Math.max(responseHighWater, retention.rowCount ? Number(retention.rows[0].purged_through) : 0);
         const key = after.bootstrapAfter;
-        pulled = await client.query('SELECT 0::bigint AS change_id,entity,entity_id,revision,deleted,payload FROM timetag_sync_objects WHERE uid=$1 AND ($2::text IS NULL OR (entity,entity_id) > ($2,$3)) ORDER BY entity,entity_id LIMIT 1000', [actor.uid, key?.entity ?? null, key?.entityId ?? null]);
+        const readTaskLifetime = includeTaskLifetime === true && await hasTable(client, 'timetag_push_live_tasks');
+        pulled = await client.query(`SELECT 0::bigint AS change_id,o.entity,o.entity_id,o.revision,o.deleted,o.payload${readTaskLifetime ? ',p.first_revision::text AS first_revision' : ''}
+          FROM timetag_sync_objects AS o
+          ${readTaskLifetime ? `LEFT JOIN timetag_push_live_tasks AS p
+            ON p.uid=o.uid AND p.task_id=o.entity_id AND o.entity='task' AND o.deleted=false` : ''}
+          WHERE o.uid=$1 AND ($2::text IS NULL OR (o.entity,o.entity_id) > ($2,$3))
+          ORDER BY o.entity,o.entity_id LIMIT 1000`, [actor.uid, key?.entity ?? null, key?.entityId ?? null]);
         const tail = pulled.rows.at(-1);
         next = cursor(actor.uid, base, generation, pulled.rowCount === 1000 ? { entity: tail.entity, entityId: tail.entity_id } : undefined);
       } else {

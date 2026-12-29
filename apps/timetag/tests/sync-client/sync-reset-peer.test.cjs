@@ -454,6 +454,91 @@ test("peer deletion conflict supersedes an old task receipt across reload", asyn
   assertConflictState(reloaded);
 });
 
+test("opted-in clean reset invalidates only receipts before the current task lifetime across reload", async (t) => {
+  const uid = "account-a";
+  const restored = task("restored", "Previous lifetime");
+  const edited = task("edited", "Before the latest edit");
+  const legacy = task("legacy", "Before the server refresh");
+  const baseline = [
+    { entity: "task", entityId: restored.id, revision: 5, deleted: false, firstLiveRevision: 4, payload: wireTask(restored.id, "Restored and edited") },
+    { entity: "task", entityId: edited.id, revision: 5, deleted: false, firstLiveRevision: 1, payload: wireTask(edited.id, "Edited in place") },
+    { entity: "task", entityId: legacy.id, revision: 5, deleted: false, payload: wireTask(legacy.id, "Lifetime unavailable") },
+  ];
+  let stored = JSON.stringify(state({
+    snapshot: snapshot([restored, edited, legacy]),
+    revisions: { [`task:${restored.id}`]: 1, [`task:${edited.id}`]: 4, [`task:${legacy.id}`]: 4 },
+  }));
+  const dependencies = {
+    deviceId: "device-reset",
+    load: async () => JSON.parse(stored),
+    save: async (saveUid, incoming, base) => {
+      assert.equal(saveUid, uid);
+      stored = JSON.stringify(reconcileSyncDurableState(base, JSON.parse(stored), incoming));
+      return JSON.parse(stored);
+    },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  };
+  const requests = [];
+  const json = (body, status = 200) => new Response(JSON.stringify(body), {
+    status, headers: { "content-type": "application/json" },
+  });
+  const coordinator = createSyncCoordinator({
+    ...dependencies,
+    transport: createAccountSyncTransport(async (input, init) => {
+      const request = JSON.parse(init.body);
+      requests.push({ input, method: init.method, lifetime: new Headers(init.headers).get("X-TimeTag-Task-Lifetime"), request });
+      if (request.cursor === "old-cursor") return json({ code: "RESYNC_REQUIRED", retryable: false }, 409);
+      if (request.cursor === null) return json(response(request, { cursor: "clean-cursor", changes: baseline }));
+      throw new Error(`Unexpected reset cursor: ${request.cursor}`);
+    }),
+  });
+  t.after(() => coordinator.dispose());
+  coordinator.observeIdentity({ uid, generation: 1, verified: true });
+  await eventually(() => requests.length >= 2, "the expired cursor reaches a clean bootstrap request");
+  assert.deepEqual(requests.map(({ request }) => request.cursor), ["old-cursor", null]);
+  const bootstrap = requests[1];
+  assert.equal(bootstrap.input, "/api/account/sync");
+  assert.equal(bootstrap.method, "POST");
+  assert.equal(bootstrap.lifetime, "1");
+  assert.equal(bootstrap.request.protocolVersion, 1);
+  assert.equal(bootstrap.request.expectedUid, uid);
+  assert.deepEqual(bootstrap.request.operations, []);
+  await eventually(() => JSON.parse(stored).cursor === "clean-cursor"
+    && coordinator.getStatus().kind === "idle", "the clean bootstrap is decoded and committed");
+  assert.deepEqual(JSON.parse(stored).snapshot.tasks.map(({ title }) => title).sort(),
+    baseline.map(({ payload }) => payload.title).sort());
+
+  function assertReceipts(subject) {
+    for (const { entityId } of baseline) assert.equal(subject.getConfirmedTaskRevision(uid, entityId), 5);
+    assert.equal(subject.isTaskRevisionSuperseded(uid, restored.id, 1), true, "a receipt from the previous lifetime is obsolete");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, restored.id, 3), true, "the revision immediately before the current lifetime is obsolete");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, restored.id, 4), false, "the first revision of the current lifetime can still authorize Push");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, edited.id, 4), false, "an ordinary edit cannot obsolete an earlier receipt from the same lifetime");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, legacy.id, 4), false, "missing lifetime evidence cannot be treated as an observed deletion");
+  }
+  assertReceipts(coordinator);
+  coordinator.dispose();
+
+  const reloadReply = deferred();
+  let reloadRequest;
+  const reloaded = createSyncCoordinator({
+    ...dependencies,
+    transport: createAccountSyncTransport(async (_input, init) => {
+      reloadRequest = JSON.parse(init.body);
+      await reloadReply.promise;
+      return json(response(reloadRequest, { cursor: "clean-cursor" }));
+    }),
+  });
+  t.after(() => {
+    reloaded.dispose();
+    reloadReply.resolve();
+  });
+  reloaded.observeIdentity({ uid, generation: 2, verified: true });
+  await eventually(() => reloadRequest, "reload restores the saved baseline before receiving another response");
+  assert.equal(reloadRequest.cursor, "clean-cursor");
+  assertReceipts(reloaded);
+});
+
 test("a settled create id alone cannot materialize a deferred delete after a clean reset", () => {
   const draft = create("create-draft", "draft", wireTask("draft", "Draft"));
   const blocked = create("blocked-local", "kept", wireTask("kept", "Keep locally"));
