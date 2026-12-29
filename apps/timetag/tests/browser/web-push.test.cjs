@@ -1862,7 +1862,7 @@ test('a linked one-off still arbitrates its due occurrence after Create is rejec
   await assertLinkedReminderWaitsForTaskAck({ dueBeforeAck: false, dueDuringCreate: true, createNotAdmitted: true, rejectionBeforeTick: true });
 });
 
-test('a late linked Once Create confirms the unchanged schedule after a live portable title edit', async () => {
+async function assertLateLinkedOnceCreate({ peerRestoresTask = false, paginatedPeerRestore = false } = {}) {
   const taskTitle = 'Task with a linked Once Create in flight';
   const originalTitle = 'Original linked Once title';
   const peerTitle = 'Linked Once title from another device';
@@ -1873,10 +1873,14 @@ test('a late linked Once Create confirms the unchanged schedule after a live por
   const fallbackPath = '/api/account/push/reminders/fallback';
   const syncKey = `timetag-sync-v1:${encodeURIComponent(account.id)}`;
   const captures = [];
+  const syncCaptures = [];
   const syncServer = createSyncServer();
   let releaseCreate;
   const heldCreate = new Promise((resolve) => { releaseCreate = resolve; });
+  let releaseRestoredActivation;
+  const heldRestoredActivation = new Promise((resolve) => { releaseRestoredActivation = resolve; });
   let originalCommand;
+  let queueRestoredPage;
 
   await withPage(async (page) => {
     try {
@@ -1909,9 +1913,9 @@ test('a late linked Once Create confirms the unchanged schedule after a live por
       assert.equal(schedule.cadence, 'once');
       assert.equal(schedule.nextOccurrenceAt, occurredAt);
 
-      const panelButton = row.getByRole('button', { name: `Inspect reminders for ${taskTitle}`, exact: true });
+      let panelButton = row.getByRole('button', { name: `Inspect reminders for ${taskTitle}`, exact: true });
       await panelButton.click();
-      const panel = page.getByRole('group', { name: `Reminders for ${taskTitle}`, exact: true });
+      let panel = page.getByRole('group', { name: `Reminders for ${taskTitle}`, exact: true });
       await panel.getByText(/Waiting for server confirmation\./).waitFor();
       const originalRevision = await page.waitForFunction(({ key, id }) => {
         const state = JSON.parse(localStorage.getItem(key) ?? 'null');
@@ -1919,14 +1923,73 @@ test('a late linked Once Create confirms the unchanged schedule after a live por
           && state?.revisions?.[`reminder:${id}`];
       }, { key: syncKey, id: reminderId }).then((handle) => handle.jsonValue());
 
-      // The sync feed represents a title-only edit from a device without Web Push consent.
-      // The portable edit carries no installation receipt or pending Push command.
-      const peerRevision = originalRevision + 1;
-      publishRemoteReminder(syncServer, {
+      const restoredTaskTitle = 'Restored task from another device';
+      const restoredTaskRevision = taskRevision + 2;
+      const peerRevision = originalRevision + (paginatedPeerRestore ? 2 : 1);
+      // The portable reminder retains the same intent and carries no installation receipt.
+      const peerReminder = {
         id: reminderId, taskId, title: peerTitle, kind: 'scheduled', enabled: true, deleted: false,
         schedule, remote: { state: 'active' },
-      }, peerRevision);
+      };
+      let peerPull;
+      let restoredPull;
+      if (peerRestoresTask) {
+        const originalTask = syncCaptures.flatMap(({ operations }) => operations)
+          .find(({ entity, entityId, kind }) => entity === 'task' && entityId === taskId && kind === 'upsert');
+        assert.equal(originalTask?.payload?.title, taskTitle, 'the restoration uses the acknowledged task wire payload');
+        const tombstone = { entity: 'task', entityId: taskId, revision: taskRevision + 1, deleted: true };
+        const restored = { entity: 'task', entityId: taskId, revision: restoredTaskRevision, deleted: false, payload: { ...originalTask.payload, title: restoredTaskTitle } };
+        syncServer.revisions.set(`task:${taskId}`, restoredTaskRevision);
+        if (paginatedPeerRestore) {
+          for (let index = 0; index < 998; index += 1) {
+            const entityId = `f1a8a3ed-be00-4d18-a000-${String(index).padStart(12, '0')}`;
+            syncServer.remoteChanges.set(`task:${entityId}`, { entity: 'task', entityId, revision: 2, deleted: true });
+          }
+          syncServer.remoteChanges.set(`deleted-task:${taskId}`, tombstone);
+          removeRemoteReminder(syncServer, reminderId, originalRevision + 1);
+          queueRestoredPage = () => {
+            syncServer.remoteChanges.set(`task:${taskId}`, restored);
+            publishRemoteReminder(syncServer, peerReminder, peerRevision);
+          };
+          restoredPull = page.waitForResponse(async (candidate) => new URL(candidate.url()).pathname === '/api/account/sync'
+            && candidate.status() === 200 && (await candidate.json()).changes.some((change) => change.entityId === taskId && !change.deleted));
+        } else {
+          // Two peer commits for the same entity can also arrive in one incremental response.
+          syncServer.remoteChanges.set(`deleted-task:${taskId}`, tombstone);
+          syncServer.remoteChanges.set(`task:${taskId}`, restored);
+        }
+        peerPull = page.waitForResponse(async (candidate) => new URL(candidate.url()).pathname === '/api/account/sync'
+          && candidate.status() === 200 && (await candidate.json()).changes.some((change) => change.entityId === taskId && change.deleted === true));
+      }
+      if (!paginatedPeerRestore) publishRemoteReminder(syncServer, peerReminder, peerRevision);
       await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      if (peerPull) {
+        const pull = await peerPull;
+        const firstPage = await pull.json();
+        if (restoredPull) {
+          const secondPull = await restoredPull;
+          const secondPage = await secondPull.json();
+          assert.equal(firstPage.changes.length, 1000, 'deletion lands on the full page boundary');
+          assert.deepEqual(firstPage.changes.slice(-2), [
+            { entity: 'task', entityId: taskId, revision: taskRevision + 1, deleted: true },
+            { entity: 'reminder', entityId: reminderId, revision: originalRevision + 1, deleted: true },
+          ]);
+          assert.equal(secondPull.request().postDataJSON().cursor, firstPage.cursor, 'restoration uses the continuation cursor');
+          assert.deepEqual(secondPage.changes.map(({ entity, entityId, revision, deleted }) => [entity, entityId, revision, deleted]), [
+            ['task', taskId, restoredTaskRevision, false], ['reminder', reminderId, peerRevision, false],
+          ]);
+        } else {
+          assert.deepEqual(firstPage.changes.filter((change) => change.entity === 'task' && change.entityId === taskId)
+            .map(({ deleted, revision }) => [deleted, revision]), [[true, taskRevision + 1], [false, restoredTaskRevision]]);
+        }
+        const restoredRow = page.getByText(restoredTaskTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+        await restoredRow.waitFor();
+        assert.equal(await row.count(), 0, 'the old task title is replaced by the peer restoration');
+        panelButton = restoredRow.getByRole('button', { name: `Inspect reminders for ${restoredTaskTitle}`, exact: true });
+        panel = page.getByRole('group', { name: `Reminders for ${restoredTaskTitle}`, exact: true });
+        if (!(await panel.isVisible())) await panelButton.click();
+        assert.equal(await panel.getByText(/ · Confirmed$/).count(), 0, 'the restored task starts without a confirmed schedule');
+      }
       const projected = await page.waitForFunction(({ key, id, revision, title }) => {
         const state = JSON.parse(localStorage.getItem(key) ?? 'null');
         const reminder = state?.snapshot?.reminders?.find((entry) => entry.id === id);
@@ -1938,7 +2001,7 @@ test('a late linked Once Create confirms the unchanged schedule after a live por
       assert.equal(projected.remote?.scheduleId, undefined, 'the live projection has no confirmed installation receipt');
       await panel.getByRole('button', { name: `Edit reminder: ${peerTitle}`, exact: true }).waitFor();
       const commands = () => captures.filter(({ path, body }) => path === commandPath && body?.reminderId === reminderId);
-      assert.equal(commands().length, 1, 'the portable edit must not start another command while Create is held');
+      if (!peerRestoresTask) assert.equal(commands().length, 1, 'the portable edit must not start another command while Create is held');
 
       const response = page.waitForResponse((candidate) => candidate.request() === create);
       releaseCreate();
@@ -1947,6 +2010,7 @@ test('a late linked Once Create confirms the unchanged schedule after a live por
       const receipt = await accepted.json();
       assert.deepEqual(receipt.reminder.schedule, schedule);
       assert.equal(receipt.reminder.remote.version, 1);
+      assert.equal(receipt.reminder.remote.scheduleId, scheduleId);
       assert.equal(await accepted.finished(), null);
 
       // Exercise the reconciler again before the due tick.
@@ -1954,6 +2018,24 @@ test('a late linked Once Create confirms the unchanged schedule after a live por
       await input.fill(unrelatedTitle);
       await addTask.click();
       await page.getByText(unrelatedTitle, { exact: true }).waitFor();
+      if (peerRestoresTask) {
+        // Keep any fresh activation response pending while checking the outcome of the old receipt.
+        await page.clock.fastForward(5_000);
+        if (!(await panel.isVisible())) await panelButton.click();
+        await panel.getByRole('button', { name: `Edit reminder: ${peerTitle}`, exact: true }).waitFor();
+        assert.equal(await panel.getByText(/ · Confirmed$/).count(), 0, 'the old receipt cannot confirm the restored task’s reminder');
+        const ledger = await page.evaluate((id) => JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null')
+          ?.reminders?.filter((entry) => entry.id === id) ?? [], reminderId);
+        assert.ok(ledger.every((entry) => entry.scheduleId !== scheduleId || entry.version !== 1 || entry.active !== true || entry.confirmed !== true),
+          'the old receipt cannot become the active confirmed remote schedule for the restored task');
+        const laterActivations = commands().slice(1).filter(({ body }) => body.schedule);
+        const priorKey = await create.headerValue('Idempotency-Key');
+        assert.ok(priorKey, 'the original remote activation uses an idempotency key');
+        assert.ok(laterActivations.every(({ body, idempotencyKey }) => body.taskId === taskId && body.taskRevision === restoredTaskRevision
+          && idempotencyKey && idempotencyKey !== priorKey), 'any replacement activation uses the restored task revision and a distinct idempotency key');
+        assertMutationsBoundTo(account.id, captures, 'late linked Once Create after peer task restoration');
+        return;
+      }
       await page.waitForFunction(({ uid, iid, id, tid, sid, oid, due }) => {
         const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
         const reminder = ledger?.reminders?.find((entry) => entry.id === id);
@@ -1984,13 +2066,34 @@ test('a late linked Once Create confirms the unchanged schedule after a live por
       assertMutationsBoundTo(account.id, captures, 'late linked Once Create after portable title edit');
     } finally {
       releaseCreate();
+      releaseRestoredActivation();
     }
   }, {
     captures,
+    syncCaptures,
     syncServer,
     clockTime: '2035-01-01T09:00:00.000Z',
     timezoneId: 'UTC',
+    beforeSyncResponse() {
+      queueRestoredPage?.();
+      queueRestoredPage = undefined;
+    },
     async reminderCommandResponse(command) {
+      if (peerRestoresTask && originalCommand && command.reminderId === originalCommand.reminderId) {
+        if (command.schedule) await waitForFixtureSignal(heldRestoredActivation, 'release replacement activation after checking the old receipt', 15_000);
+        return {
+          kind: 'success',
+          reminder: {
+            id: command.reminderId, taskId: originalCommand.taskId, kind: 'scheduled', enabled: Boolean(command.schedule), deleted: false,
+            schedule: command.schedule ?? originalCommand.schedule,
+            remote: {
+              state: command.schedule ? 'active' : 'disabled', scheduleId,
+              version: 2, occurrenceId,
+              intentSequence: command.intentSequence, issuedAt: '2035-01-01T09:00:40.000Z',
+            },
+          },
+        };
+      }
       if (command.operation !== 'create' || originalCommand) return;
       originalCommand = command;
       await waitForFixtureSignal(heldCreate, 'release linked Once Create after the portable title edit', 15_000);
@@ -2012,6 +2115,332 @@ test('a late linked Once Create confirms the unchanged schedule after a live por
       return { state: matches ? 'remote' : 'pending' };
     },
   });
+}
+
+test('a late linked Once Create confirms the unchanged schedule after a live portable title edit', async () => {
+  await assertLateLinkedOnceCreate();
+});
+
+test('a late linked Once Create cannot confirm a peer-restored task lifetime', async () => {
+  await assertLateLinkedOnceCreate({ peerRestoresTask: true });
+});
+
+test('a late linked Once Create cannot confirm across a paginated peer restore', async () => {
+  await assertLateLinkedOnceCreate({ peerRestoresTask: true, paginatedPeerRestore: true });
+});
+
+async function editLinkedTaskInSyncConflict(page, row, { syncKey, taskOperation, taskRevision }) {
+  const taskId = taskOperation.entityId;
+  const syncPath = '/api/account/sync';
+  const serverRecord = { entity: 'task', entityId: taskId, revision: taskRevision + 1, deleted: true };
+  const isTaskEdit = (operation) => operation.entity === 'task' && operation.entityId === taskId && operation.kind === 'upsert';
+  const cursor = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? 'null')?.cursor, syncKey);
+  assert.ok(cursor, 'the linked task and edited reminder already have an incremental Sync checkpoint');
+
+  await page.route(`**${syncPath}`, async (route) => {
+    const request = route.request();
+    const body = request.postDataJSON();
+    const operation = body?.operations?.find(isTaskEdit);
+    if (!operation || request.method() !== 'POST' || body.expectedUid !== account.id
+      || await request.headerValue('X-TimeTag-Account') !== encodeURIComponent(account.id)) return route.fallback();
+    return route.fulfill({ status: 409, json: {
+      protocolVersion: 1, requestId: body.requestId, expectedUid: body.expectedUid, deviceId: body.deviceId,
+      cursor: body.cursor, changes: [], acknowledgements: [], rejected: [],
+      conflicts: [{ operationId: operation.operationId, entityId: taskId, baseRevision: operation.baseRevision, serverRecord }],
+    } });
+  });
+
+  await row.getByRole('button', { name: 'Task options', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
+  const deadline = editor.getByLabel('Deadline date and time', { exact: true });
+  const newDeadline = '2035-01-02T10:30';
+  assert.notEqual((await deadline.inputValue()).slice(0, 16), newDeadline);
+  await deadline.fill(newDeadline);
+  const conflictResponse = page.waitForResponse((response) => new URL(response.url()).pathname === syncPath
+    && response.status() === 409 && response.request().postDataJSON()?.operations?.some(isTaskEdit));
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  const response = await conflictResponse;
+  const request = response.request().postDataJSON();
+  assert.equal(request.operations.length, 1, 'only the local task edit is awaiting Sync');
+  const [operation] = request.operations;
+  assert.ok(operation.operationId && request.requestId && request.deviceId);
+  assert.equal(operation.baseRevision, taskRevision, 'the edit uses the last acknowledged task revision');
+  assert.equal(operation.payload.title, taskOperation.payload.title);
+  assert.notDeepEqual(operation.payload, taskOperation.payload, 'the UI deadline edit changes the portable task');
+  assert.equal(request.cursor, cursor);
+  const conflict = { operationId: operation.operationId, entityId: taskId, baseRevision: taskRevision, serverRecord };
+  assert.deepEqual(await response.json(), {
+    protocolVersion: 1, requestId: request.requestId, expectedUid: account.id, deviceId: request.deviceId,
+    cursor, changes: [], acknowledgements: [], rejected: [], conflicts: [conflict],
+  }, 'the deletion arrives only as the authoritative record of the matching write conflict');
+
+  const readConflict = ({ key, operationId }) => {
+    const state = JSON.parse(localStorage.getItem(key) ?? 'null');
+    const stored = state?.conflicts?.find((entry) => entry.operation.operationId === operationId);
+    return stored && { cursor: state.cursor, conflict: stored, pending: state.pending?.find((entry) => entry.operationId === operationId) };
+  };
+  const lookup = { key: syncKey, operationId: operation.operationId };
+  const expected = { cursor, conflict: { operation, serverRecord }, pending: operation };
+  const observed = await page.waitForFunction(readConflict, lookup).then((handle) => handle.jsonValue());
+  assert.deepEqual(observed, expected, 'the unresolved conflict is durably observed before the held Update is released');
+  const conflictDialog = page.locator('dialog[aria-labelledby="timetag-sync-conflicts-title"]');
+  await conflictDialog.waitFor();
+  await page.keyboard.press('Escape');
+  await conflictDialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(await page.evaluate(readConflict, lookup), expected, 'dismissing the dialog leaves the conflict unresolved');
+  return async () => assert.deepEqual(await page.evaluate(readConflict, lookup), expected,
+    'the late Push receipt leaves the task edit and its unresolved Sync conflict intact');
+}
+
+async function assertLateLinkedOnceUpdate({ peerRestoresTask = false, peerDeletesTaskInConflict = false }) {
+  const taskTitle = 'Task with a linked Once Update in flight';
+  const peerTitle = 'Same task after a peer change';
+  const reminderTitle = 'Linked Once with an edited time';
+  const initialDue = '2035-01-01T09:10:00.000Z';
+  const updatedDue = '2035-01-01T09:25:00.000Z';
+  const scheduleId = 'held-linked-once-update-schedule';
+  const commandPath = '/api/account/push/reminders/commands';
+  const syncKey = `timetag-sync-v1:${encodeURIComponent(account.id)}`;
+  const captures = [];
+  const syncCaptures = [];
+  const syncServer = createSyncServer();
+  let releaseUpdate;
+  let releaseActivation;
+  let signalActivation;
+  const heldUpdate = new Promise((resolve) => { releaseUpdate = resolve; });
+  const heldActivation = new Promise((resolve) => { releaseActivation = resolve; });
+  const activationStarted = new Promise((resolve) => { signalActivation = resolve; });
+  let initialCommand;
+  let updateCommand;
+
+  const isCommand = (request) => request.method() === 'POST' && new URL(request.url()).pathname === commandPath;
+  const taskRow = (page, title) => page.getByText(title, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+  const waitForReceipt = (page, { reminderId, taskId, installationId, version, due }) => page.waitForFunction((expected) => {
+    const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+    return ledger?.accountId === expected.accountId && ledger.installationId === expected.installationId
+      && ledger.reminders?.some((entry) => entry.id === expected.reminderId && entry.taskId === expected.taskId
+        && entry.scheduleId === expected.scheduleId && entry.active === true && entry.confirmed === true
+        && entry.version === expected.version && entry.schedule?.nextOccurrenceAt === expected.due);
+  }, { accountId: account.id, scheduleId, reminderId, taskId, installationId, version, due });
+  const settledReminder = (page, reminderId, due) => page.waitForFunction(({ key, id, due }) => {
+    const state = JSON.parse(localStorage.getItem(key) ?? 'null');
+    const reminder = state?.snapshot?.reminders?.find((entry) => entry.id === id);
+    const revision = state?.revisions?.[`reminder:${id}`];
+    return Number.isInteger(revision) && !state.pending?.some((entry) => entry.entity === 'reminder' && entry.entityId === id)
+      && reminder?.schedule?.nextOccurrenceAt === due
+      ? { revision, schedule: reminder.schedule, title: reminder.title, taskId: reminder.taskId, enabled: reminder.enabled }
+      : false;
+  }, { key: syncKey, id: reminderId, due }).then((handle) => handle.jsonValue());
+
+  await withPage(async (page) => {
+    try {
+      const settings = await openNotificationSettings(page);
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+      await settings.waitFor({ state: 'hidden' });
+
+      const taskInput = page.getByRole('textbox', { name: 'Add task', exact: true });
+      const addTask = taskInput.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add');
+      if (peerDeletesTaskInConflict) {
+        await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Deadline', exact: true }).click();
+      }
+      await taskInput.fill(taskTitle);
+      await addTask.click();
+      const row = taskRow(page, taskTitle);
+      await row.getByRole('button', { name: 'New reminder', exact: true }).click();
+      const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+      await editor.getByLabel('What would you like to remember?', { exact: true }).fill(reminderTitle);
+      await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+      await editor.getByLabel('Time', { exact: true }).fill('09:10');
+      await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+      await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+      const createResponse = page.waitForResponse((response) => isCommand(response.request())
+        && response.request().postDataJSON()?.operation === 'create');
+      await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+      const created = await createResponse;
+      assert.equal(created.status(), 200);
+      const { installationId, reminderId, taskId, taskRevision, schedule } = created.request().postDataJSON();
+      assert.ok(installationId && reminderId && taskId && Number.isInteger(taskRevision) && taskRevision > 0);
+      assert.equal(schedule.cadence, 'once');
+      assert.equal(schedule.nextOccurrenceAt, initialDue);
+      const identity = { installationId, reminderId, taskId };
+      await waitForReceipt(page, { ...identity, version: 1, due: initialDue });
+      const beforeEdit = await settledReminder(page, reminderId, initialDue);
+      assert.equal(beforeEdit.taskId, taskId);
+      assert.equal(beforeEdit.enabled, true);
+
+      await page.getByRole('button', { name: 'Reminders', exact: true }).click();
+      await page.getByRole('button', { name: `Edit reminder: ${reminderTitle}`, exact: true }).click();
+      const edit = page.getByRole('form', { name: 'Edit reminder', exact: true });
+      await edit.getByLabel('Time', { exact: true }).fill('09:25');
+      const updateRequest = page.waitForRequest((request) => isCommand(request)
+        && request.postDataJSON()?.reminderId === reminderId && request.postDataJSON()?.operation === 'update');
+      await edit.getByRole('button', { name: 'Save reminder', exact: true }).click();
+      const update = await updateRequest;
+      const updateBody = update.postDataJSON();
+      assert.equal(updateBody.taskId, taskId);
+      assert.equal(updateBody.taskRevision, taskRevision);
+      assert.equal(updateBody.expectedVersion, 1);
+      assert.equal(updateBody.schedule.nextOccurrenceAt, updatedDue);
+      const updateKey = await update.headerValue('Idempotency-Key');
+      assert.ok(updateKey, 'the held Update sends a concrete idempotency key');
+      const edited = await settledReminder(page, reminderId, updatedDue);
+      assert.ok(edited.revision > beforeEdit.revision, 'Sync acknowledges the edited business schedule while Push remains held');
+      assert.deepEqual(edited.schedule, updateBody.schedule);
+
+      const taskOperation = syncCaptures.flatMap(({ operations }) => operations)
+        .find(({ entity, entityId, kind }) => entity === 'task' && entityId === taskId && kind === 'upsert');
+      assert.equal(taskOperation?.payload?.title, taskTitle);
+      const peerRevision = taskRevision + (peerRestoresTask ? 2 : 1);
+      let assertConflictRetained;
+      if (peerDeletesTaskInConflict) {
+        await page.getByRole('button', { name: 'Tasks', exact: true }).click();
+        assertConflictRetained = await editLinkedTaskInSyncConflict(page, row, { syncKey, taskOperation, taskRevision });
+      } else {
+        const peerTask = { entity: 'task', entityId: taskId, revision: peerRevision, deleted: false,
+          payload: { ...taskOperation.payload, title: peerTitle } };
+        if (peerRestoresTask) {
+          syncServer.remoteChanges.set(`deleted-task:${taskId}`,
+            { entity: 'task', entityId: taskId, revision: taskRevision + 1, deleted: true });
+        }
+        syncServer.revisions.set(`task:${taskId}`, peerRevision);
+        syncServer.remoteChanges.set(`task:${taskId}`, peerTask);
+        const peerPull = page.waitForResponse(async (response) => new URL(response.url()).pathname === '/api/account/sync'
+          && response.status() === 200 && (await response.json()).changes.some((entry) => entry.entityId === taskId));
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        const { changes } = await (await peerPull).json();
+        assert.deepEqual(changes, peerRestoresTask
+          ? [{ entity: 'task', entityId: taskId, revision: taskRevision + 1, deleted: true }, peerTask]
+          : [peerTask], 'the incremental pull changes only the task');
+        await page.getByRole('button', { name: 'Tasks', exact: true }).click();
+        await page.waitForFunction(({ key, id, revision }) => {
+          return JSON.parse(localStorage.getItem(key) ?? 'null')?.revisions?.[`task:${id}`] === revision;
+        }, { key: syncKey, id: taskId, revision: peerRevision });
+      }
+
+      const panelTitle = peerDeletesTaskInConflict ? taskTitle : peerTitle;
+      const projectedRow = taskRow(page, panelTitle);
+      await projectedRow.getByRole('button', { name: `Inspect reminders for ${panelTitle}`, exact: true }).click();
+      const panel = page.getByRole('group', { name: `Reminders for ${panelTitle}`, exact: true });
+      const editButton = panel.getByRole('button', { name: `Edit reminder: ${reminderTitle}`, exact: true });
+      const confirmed = panel.getByText(/ · Confirmed$/);
+      await editButton.waitFor();
+      assert.deepEqual(await settledReminder(page, reminderId, updatedDue), edited,
+        'the observed task replacement or edit leaves the reminder business and Sync revision intact');
+
+      const updateResponse = page.waitForResponse((response) => response.request() === update);
+      releaseUpdate();
+      const late = await updateResponse;
+      assert.equal(late.status(), 200);
+      const receipt = (await late.json()).reminder;
+      assert.deepEqual(receipt.schedule, edited.schedule);
+      assert.equal(receipt.remote.version, 2);
+      assert.equal(receipt.remote.scheduleId, scheduleId);
+      assert.equal(await late.finished(), null);
+
+      if (peerDeletesTaskInConflict) {
+        await page.clock.fastForward(5_000);
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const active = await page.evaluate(({ id, taskId }) => JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null')
+          ?.reminders?.filter((entry) => entry.id === id && entry.taskId === taskId && entry.active === true && entry.confirmed === true) ?? [],
+        { id: reminderId, taskId });
+        assert.deepEqual(active, [], 'the late Update 200 cannot confirm a schedule for the task deleted in the Sync conflict');
+        await editButton.waitFor();
+        assert.equal(await confirmed.count(), 0, 'the unresolved task edit shows no Confirmed reminder');
+        assert.deepEqual(captures.filter(({ path, body }) => path === commandPath && body?.taskId === taskId && body.schedule)
+          .map(({ body }) => body.operation), ['create', 'update'], 'no fresh activation is sent for the deleted task');
+        await assertConflictRetained();
+      } else if (!peerRestoresTask) {
+        await waitForReceipt(page, { ...identity, version: 2, due: updatedDue });
+        await confirmed.waitFor();
+        assert.deepEqual(captures.filter(({ path, body }) => path === commandPath && body?.reminderId === reminderId)
+          .map(({ body }) => body.operation), ['create', 'update'], 'the ordinary same-task edit retains the in-flight Update');
+      } else {
+        // Run reconciliation while every replacement success is still held.
+        await page.clock.fastForward(5_000);
+        await editButton.waitFor();
+        assert.equal(await confirmed.count(), 0, 'the held Update 200 cannot confirm the restored task’s reminder');
+        const active = await page.evaluate((id) => JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null')
+          ?.reminders?.filter((entry) => entry.id === id && entry.active === true && entry.confirmed === true) ?? [], reminderId);
+        assert.deepEqual(active, [], 'neither the old Create nor the held Update remains an active confirmed schedule');
+
+        await waitForFixtureSignal(activationStarted, 'fresh activation after the task restore');
+        const activations = captures.filter(({ path, body }) => path === commandPath
+          && body?.reminderId === reminderId && body.schedule);
+        assert.equal(activations.length, 3, 'the Create and held Update are followed by one fresh activation');
+        const fresh = activations[2];
+        assert.equal(fresh.body.taskId, taskId);
+        assert.equal(fresh.body.taskRevision, peerRevision);
+        assert.equal(fresh.body.installationId, installationId);
+        assert.deepEqual(fresh.body.schedule, edited.schedule);
+        assert.ok(fresh.idempotencyKey && fresh.idempotencyKey !== updateKey, 'the restored task starts a distinct activation');
+        releaseActivation();
+        await waitForReceipt(page, { ...identity, version: 4, due: updatedDue });
+        await confirmed.waitFor();
+        assert.ok(await page.evaluate((instant) => Date.now() < Date.parse(instant), updatedDue), 'the new confirmation precedes the future occurrence');
+      }
+      assertMutationsBoundTo(account.id, captures, 'held linked Once Update');
+    } finally {
+      releaseUpdate();
+      releaseActivation();
+    }
+  }, {
+    captures,
+    syncCaptures,
+    syncServer,
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    ...(peerDeletesTaskInConflict ? {
+      expectedErrors: ['POST /api/account/sync 409'],
+      expectedErrorUrls: [new URL('/api/account/sync', baseUrl).href],
+      allowConsoleError: (message) => message.includes('409 (Conflict)'),
+    } : {}),
+    async reminderCommandResponse(command) {
+      let version;
+      if (!initialCommand && command.operation === 'create') {
+        initialCommand = command;
+        version = 1;
+      } else if (!updateCommand && command.operation === 'update') {
+        updateCommand = command;
+        version = 2;
+        await waitForFixtureSignal(heldUpdate, 'release old linked Update after the peer pull', 15_000);
+      } else if (command.schedule) {
+        signalActivation(command);
+        version = 4;
+        await waitForFixtureSignal(heldActivation, 'release the new linked activation after checking the old Update', 15_000);
+      } else {
+        version = 3;
+      }
+      const schedule = command.schedule ?? updateCommand?.schedule ?? initialCommand.schedule;
+      return {
+        kind: 'success',
+        reminder: {
+          id: command.reminderId, taskId: command.taskId, kind: 'scheduled', enabled: Boolean(command.schedule), deleted: false,
+          schedule,
+          remote: {
+            state: command.schedule ? 'active' : 'disabled', scheduleId, version,
+            occurrenceId: `${scheduleId}:${schedule.nextOccurrenceAt}`, intentSequence: command.intentSequence,
+            issuedAt: `2035-01-01T09:00:0${version}.000Z`,
+          },
+        },
+      };
+    },
+  });
+}
+
+test('a late linked Once Update confirms after an ordinary peer edit of the same task', async () => {
+  await assertLateLinkedOnceUpdate({ peerRestoresTask: false });
+});
+
+test('a late linked Once Update cannot confirm a peer-restored task lifetime', async () => {
+  await assertLateLinkedOnceUpdate({ peerRestoresTask: true });
+});
+
+test('a late linked Once Update cannot confirm a task deleted in a Sync write conflict', async () => {
+  await assertLateLinkedOnceUpdate({ peerDeletesTaskInConflict: true });
 });
 
 test('a reloaded portable linked Once reminder retains its pending Create proof and alerts locally once', async () => {
@@ -3229,6 +3658,156 @@ test('an unsupported response from the previous installation does not revoke a s
     allowConsoleError: (message) => message.includes('422'),
   });
 });
+
+for (const replacement of [false, true]) {
+  const scenario = replacement ? 'with B replacement consent' : 'as guest';
+  test(`a delayed first Web Push PUT cannot reactivate an installation after peer sign-out (${scenario})`, async () => {
+    const accountB = { ...account, id: 'ec5563c8-e086-4c91-98c5-98267d38adf6', name: 'Replacement owner', email: 'replacement@example.test' };
+    const subscriptionPrefix = '/api/account/push/subscriptions/';
+    const captures = [];
+    const calls = [];
+    const installations = new Map();
+    let currentAccount = account;
+    let releaseFirstPut;
+    const heldFirstPut = new Promise((resolve) => { releaseFirstPut = resolve; });
+
+    await withPage(async (page) => {
+      await page.route('**/api/account/current', (route) => route.fulfill({ json: {
+        account: currentAccount,
+        capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: currentAccount !== null },
+      } }));
+      await page.route('**/api/account/sync', (route) => {
+        const body = route.request().postDataJSON();
+        if (body.expectedUid !== accountB.id) return route.fallback();
+        assert.equal(currentAccount?.id, accountB.id);
+        assert.deepEqual(body.operations, []);
+        return route.fulfill({ json: {
+          protocolVersion: 1, requestId: body.requestId, expectedUid: body.expectedUid, deviceId: body.deviceId,
+          cursor: 'browser-sync-b', changes: [], acknowledgements: [], conflicts: [], rejected: [],
+        } });
+      });
+      await page.route(`**${subscriptionPrefix}**`, async (route) => {
+        const request = route.request();
+        const method = request.method();
+        const path = new URL(request.url()).pathname;
+        const sessionId = currentAccount?.id ?? null;
+        const accountHeader = await request.headerValue('X-TimeTag-Account');
+        calls.push({ method, path, sessionId, accountHeader });
+        if (!sessionId || accountHeader !== encodeURIComponent(sessionId)) {
+          return route.fulfill({ status: 403, json: { error: 'account-mismatch' } });
+        }
+        const key = `${sessionId}:${path}`;
+        const existing = installations.get(key);
+        if (method === 'GET') return route.fulfill({ json: existing ?? {
+          state: 'missing', subscriptionVersion: null, expiresAt: null, quietUntil: null,
+        } });
+        if (method === 'DELETE') {
+          installations.set(key, { state: 'inactive', subscriptionVersion: (existing?.subscriptionVersion ?? 0) + 1, expiresAt: null, quietUntil: null });
+          return route.fulfill({ status: 204 });
+        }
+        assert.equal(method, 'PUT');
+        const active = { state: 'active', subscriptionVersion: 1, expiresAt: '2035-02-01T00:00:00.000Z', quietUntil: null };
+        assert.equal(existing, undefined, 'this fixture accepts only the first PUT for each installation');
+        installations.set(key, active);
+        // The server committed A's create before sign-out. Only its response is delayed.
+        if (sessionId === account.id) await waitForFixtureSignal(heldFirstPut, 'release the signed-out owner’s first PUT', 15_000);
+        return route.fulfill({ json: active });
+      });
+
+      const readBrowser = () => page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.getRegistration();
+        return {
+          installation: JSON.parse(localStorage.getItem('timetag-web-push-installation') ?? 'null'),
+          endpoint: (await registration?.pushManager.getSubscription())?.endpoint ?? null,
+          unsubscriptions: window.__timetagPushBrowserFixture.unsubscriptions(),
+        };
+      });
+      const isSubscriptionPut = (request) => request.method() === 'PUT' && new URL(request.url()).pathname.startsWith(subscriptionPrefix);
+      const closeSettings = async (settings) => {
+        await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+        await settings.waitFor({ state: 'hidden' });
+      };
+      try {
+        let settings = await openNotificationSettings(page);
+        const firstPut = page.waitForRequest(isSubscriptionPut);
+        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+        const putA = await firstPut;
+        const pathA = new URL(putA.url()).pathname;
+        assert.equal(await putA.headerValue('X-TimeTag-Account'), encodeURIComponent(account.id));
+        assert.deepEqual(putA.postDataJSON(), { consent: true, subscription });
+        assert.equal((await readBrowser()).endpoint, subscription.endpoint);
+
+        await closeSettings(settings);
+        // A peer tab ends the shared session while this tab still owns the pending opt-in.
+        currentAccount = null;
+        const guestSession = page.waitForResponse(async (response) => new URL(response.url()).pathname === '/api/account/current'
+          && response.status() === 200 && (await response.json()).account === null);
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await guestSession;
+        await page.getByRole('button', { name: 'Open profile', exact: true }).waitFor();
+        let replacementBeforeReceipt;
+        let pathB;
+        if (replacement) {
+          // Another tab authenticates B. The actual Enable action creates B's independent consent.
+          currentAccount = accountB;
+          await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+          const profile = page.getByRole('banner').getByRole('button', { name: 'Profile', exact: true });
+          await profile.click();
+          await page.getByRole('menu', { name: 'Account', exact: true }).getByText(accountB.name, { exact: true }).waitFor();
+          await page.keyboard.press('Escape');
+          settings = await openNotificationSettings(page);
+          const secondPut = page.waitForRequest(isSubscriptionPut);
+          await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+          const putB = await secondPut;
+          pathB = new URL(putB.url()).pathname;
+          assert.notEqual(pathB, pathA);
+          assert.equal(await putB.headerValue('X-TimeTag-Account'), encodeURIComponent(accountB.id));
+          assert.deepEqual(putB.postDataJSON(), { consent: true, subscription });
+          await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+          replacementBeforeReceipt = await readBrowser();
+          assert.equal(replacementBeforeReceipt.installation?.accountId, accountB.id);
+          assert.equal(replacementBeforeReceipt.installation?.consent, true);
+          assert.equal(replacementBeforeReceipt.endpoint, subscription.endpoint);
+        }
+
+        const lateResponse = page.waitForResponse((response) => response.request() === putA);
+        releaseFirstPut();
+        const accepted = await lateResponse;
+        assert.equal(accepted.status(), 200);
+        assert.equal((await accepted.json()).state, 'active');
+        assert.equal(await accepted.finished(), null);
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+        if (replacement) {
+          await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+          assert.deepEqual(await readBrowser(), replacementBeforeReceipt, 'A’s active response cannot alter B’s consent or unsubscribe its current endpoint');
+        } else {
+          await page.waitForFunction(async () => {
+            const registration = await navigator.serviceWorker.getRegistration();
+            return !await registration?.pushManager.getSubscription();
+          }, undefined, { timeout: 5_000 });
+          const guest = await readBrowser();
+          assert.equal(guest.unsubscriptions, 1, 'the browser releases the endpoint acquired by A exactly once');
+          assert.equal(guest.installation?.consent === true, false, 'the late response never restores active consent');
+          settings = await openNotificationSettings(page);
+          assert.equal(await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).count(), 0);
+        }
+        assert.deepEqual(calls.filter(({ method }) => method === 'PUT').map(({ path }) => path), replacement ? [pathA, pathB] : [pathA], 'the old response never triggers a new opt-in');
+        assert.ok(calls.filter(({ method }) => method === 'DELETE').every(({ path, accountHeader }) => path === pathA && accountHeader === encodeURIComponent(account.id)),
+          'any attempted remote cleanup stays bound to A’s installation and account');
+        assert.deepEqual(captures.filter(({ method, accountHeader, path }) => method !== 'GET' && accountHeader !== encodeURIComponent(account.id)
+          && !(pathB && path === pathB.replace('/subscriptions/', '/focus/') && accountHeader === encodeURIComponent(accountB.id))), [], 'no other Push route performs stale work under the replacement account');
+      } finally {
+        releaseFirstPut();
+      }
+    }, {
+      captures,
+      browser: { permission: 'granted' },
+      allowHttpError: ({ responseLabel }) => responseLabel.startsWith(`DELETE ${subscriptionPrefix}`) && responseLabel.endsWith(' 403'),
+      allowConsoleError: (message) => message.includes('403 (Forbidden)'),
+    });
+  });
+}
 
 test('missing restored server installation and absent browser subscription can be disabled', async () => {
   const captures = [];

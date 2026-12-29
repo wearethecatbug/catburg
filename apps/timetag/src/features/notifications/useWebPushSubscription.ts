@@ -30,11 +30,13 @@ type EnableAttempt = {
   observedConsent: Stored | null;
   reconcileAfterSettlement: boolean;
   freshCreation?: boolean;
+  pendingCreation: PendingCreation | null;
 };
 type DisableAttempt = {
   id: number;
   owner: string | null;
   replacementObserved: boolean;
+  pendingBrowserRevocation?: { pending: PendingCreation; result: Promise<BrowserRevocation> };
 };
 type SubscriptionState =
   | 'inactive'
@@ -104,6 +106,21 @@ function removePending(value: PendingCreation) {
     return readPending(value.accountId) === null;
   } catch {
     return false;
+  }
+}
+
+function pendingReplacementUsesEndpoint(target: PendingCreation) {
+  try {
+    const targetKey = pendingKey(target.accountId);
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(PENDING_PREFIX) || key === targetKey) continue;
+      const pending = readPending(decodeURIComponent(key.slice(PENDING_PREFIX.length)));
+      if (pending?.fingerprint === target.fingerprint && !pending.withdrawn) return true;
+    }
+    return false;
+  } catch {
+    return true;
   }
 }
 
@@ -327,6 +344,29 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     }
   }, []);
 
+  const releaseDepartedPending = useCallback((target: PendingCreation) => {
+    const pending = readPending(target.accountId);
+    const withdrawn: PendingCreation = { ...target, withdrawn: true };
+    if (!pending || (!samePending(pending, target) && !samePending(pending, withdrawn))
+      || sameInstallation(read(), pending)) return;
+    // Preserve the request identity for an authenticated Disable if this PUT already committed.
+    const owned = pending.withdrawn || writePending(withdrawn, pending) ? withdrawn : pending;
+    const release = () => clearOwned(owned.fingerprint, () => {
+      if (!samePending(readPending(target.accountId), owned) || read()?.fingerprint === owned.fingerprint) return false;
+      const replacementAttempt = enabling.current;
+      return !(replacementAttempt && current(replacementAttempt.id, replacementAttempt.owner))
+        && !pendingReplacementUsesEndpoint(owned);
+    });
+    const explicit = settlingDisable.current?.pendingBrowserRevocation;
+    if (explicit && samePending(explicit.pending, pending)) {
+      void explicit.result.then((result) => {
+        if (result === 'unconfirmed') void release();
+      });
+    } else {
+      void release();
+    }
+  }, [clearOwned, current]);
+
   const deleteRemote = useCallback(async (
     stored: Pick<Stored, 'accountId' | 'installationId'>,
     owner: string | null,
@@ -424,10 +464,10 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         }
         setPendingWithdrawal(owned);
         const ownsWithdrawal = () => current(id, owner) && samePending(readPending(owner), owned);
-        const [remote] = await Promise.all([
-          deleteRemote(withdrawn, owner, withdrawn),
-          clearOwned(withdrawn.fingerprint, () => ownsWithdrawal() && sameStored(read(), consent)),
-        ]);
+        const remoteRevocation = deleteRemote(withdrawn, owner, withdrawn);
+        const browserRevocation = clearOwned(withdrawn.fingerprint, () => ownsWithdrawal() && sameStored(read(), consent));
+        attempt.pendingBrowserRevocation = { pending: owned, result: browserRevocation };
+        const [remote] = await Promise.all([remoteRevocation, browserRevocation]);
         if (!ownsWithdrawal()) {
           reconcileAfterSettlement = current(id, owner);
           return;
@@ -482,7 +522,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     let pending = readPending(owner);
     if (pending?.withdrawn || (pendingWithdrawal && samePending(pending, pendingWithdrawal))) return;
     const id = ++operation.current;
-    const attempt: EnableAttempt = { id, owner, observedConsent: read(), reconcileAfterSettlement: false };
+    const attempt: EnableAttempt = { id, owner, observedConsent: read(), reconcileAfterSettlement: false, pendingCreation: pending };
     enabling.current = attempt;
     setState('pending');
     setVerified(null);
@@ -612,6 +652,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         }
         pending = tentative;
         attempt.freshCreation = true;
+        attempt.pendingCreation = tentative;
         setRevision((value) => value + 1);
       }
       const url = `/api/account/push/subscriptions/${nextId}`;
@@ -759,8 +800,17 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
     if (account.kind === 'loading' || account.kind === 'unavailable') return;
     bound.current = accountId;
     const pendingEnable = enabling.current;
-    if (pendingEnable && current(pendingEnable.id, pendingEnable.owner)) return;
     const pendingDisable = settlingDisable.current;
+    if (previous && previous !== accountId) {
+      const departedEnable = pendingEnable?.owner === previous ? pendingEnable : null;
+      if (departedEnable && operation.current === departedEnable.id) cancel();
+      const departedDisable = pendingDisable?.owner === previous ? pendingDisable : null;
+      // A lost or late response can settle before this effect and leave only the stored PUT identity.
+      const departedPending = departedEnable?.pendingCreation ?? departedDisable?.pendingBrowserRevocation?.pending
+        ?? readPending(previous);
+      if (departedPending) releaseDepartedPending(departedPending);
+    }
+    if (pendingEnable && current(pendingEnable.id, pendingEnable.owner)) return;
     if (pendingDisable && current(pendingDisable.id, pendingDisable.owner)) return;
     const readOnly = accountId !== null && readOnlyReconcile.current === accountId;
     readOnlyReconcile.current = null;
@@ -916,7 +966,7 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
       .catch(() => {
         if (current(id, owner)) setState('unavailable');
       });
-  }, [account, accountId, cancel, current, disableRecovery, revision, revokeKnown]);
+  }, [account, accountId, cancel, current, disableRecovery, releaseDepartedPending, revision, revokeKnown]);
 
   useEffect(() => {
     const reconcile = () => {

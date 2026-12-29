@@ -394,6 +394,10 @@ function isActivePortableProjection(reminder: ScheduledReminderRecord): boolean 
     && reminder.remote.occurrenceId === undefined && reminder.remote.intentSequence === undefined;
 }
 
+function isSameLinkedIntentKey(originalKey: string, candidateKey: string): boolean {
+  return candidateKey === originalKey || candidateKey.startsWith(`${originalKey}:rebase:`);
+}
+
 function projectedLinkedCreate(known: SyncedReminder | undefined, reminder: ScheduledReminderRecord): LinkedReminderIntent | undefined {
   const sent = known?.linkedIntent;
   if (!known || !sent?.schedule || sent.operation !== 'create'
@@ -411,8 +415,10 @@ function projectedPendingLinkedCreate(known: SyncedReminder | undefined, reminde
 
 function isAcknowledgedLinkedCreate(known: SyncedReminder, sent: LinkedReminderIntent): boolean {
   const schedule = known.schedule;
+  // A fresh Create after task restoration can advance an existing row's version.
+  // Its exact intent sequence identifies the receipt across a portable projection.
   if (!schedule || !sent.schedule || !known.active || !hasReconciliationIdentity(known)
-    || known.version !== 1 || known.taskRevision !== sent.taskRevision || sent.awaitingReceipt !== false) return false;
+    || known.intentSequence !== sent.intentSequence || known.taskRevision !== sent.taskRevision || sent.awaitingReceipt !== false) return false;
   if (sameSchedule(sent.schedule, schedule)) return true;
   if (sent.schedule.cadence === 'once') return false;
   const at = Date.parse(schedule.nextOccurrenceAt);
@@ -652,6 +658,14 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
   const { state, reminders, pendingReminderOperations, applyReminderResult, saveReminder, persistence, isGuestReminderRetained, getRetainedGuestCancellation, guestReminderRetentionVersion, remoteProjectionAccountId } = useTasks();
   const syncCoordinator = useSyncCoordinator();
   const syncStatus = useSyncStatus();
+  const isSupersededTaskProof = useCallback((taskId: string | undefined, revision: number | undefined) => (
+    accountId !== null && taskId !== undefined && revision !== undefined
+    && syncCoordinator.isTaskRevisionSuperseded(accountId, taskId, revision)
+  ), [accountId, syncCoordinator]);
+  const isSupersededScheduleReceipt = useCallback((known: SyncedReminder | undefined, taskId: string | undefined) => (
+    known !== undefined && known.taskId === taskId && (known.active || !known.confirmed)
+    && isSupersededTaskProof(known.taskId, known.taskRevision)
+  ), [isSupersededTaskProof]);
   const hasCurrentRemoteProjection = accountId !== null && remoteProjectionAccountId === accountId;
   const [confirmedIds, setConfirmedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [inFlightReminders, setInFlightReminders] = useState<ReadonlyMap<string, InFlightReminder>>(() => new Map());
@@ -746,6 +760,54 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       if (reminder.kind !== 'scheduled') continue;
       const known = retiredSyncedRemindersRef.current.get(reminder.id) ?? knownSyncedRemindersRef.current.get(reminder.id);
       const retired = known !== undefined && isRetiredReminder(known);
+      const task = reminder.taskId === undefined ? undefined : state.tasks.find((candidate) => candidate.id === reminder.taskId);
+      const manuallyOff = !reminder.enabled || reminder.deleted === true;
+      const taskIneligible = reminder.taskId !== undefined && task?.status !== 'active';
+      const sent = known?.linkedIntent;
+      const staleReceipt = isSupersededScheduleReceipt(known, reminder.taskId);
+      const staleSend = sent !== undefined && sent.taskId === reminder.taskId && isSupersededTaskProof(sent.taskId, sent.taskRevision);
+      if (!manuallyOff && !taskIneligible && (staleReceipt || staleSend)) {
+        // Keep the old sequence fence, but never attach or edit its canceled
+        // schedule. A partial projection cannot authorize a replacement.
+        if (staleReceipt && known?.active && !retired) {
+          const ledger = knownSyncedRemindersRef.current;
+          ledger.set(reminder.id, { ...known, confirmed: false, active: false });
+          writeSyncedReminders(installationId, accountId, ledger, retiredSyncedRemindersRef.current);
+          setConfirmedIds((current) => {
+            if (!current.has(reminder.id)) return current;
+            const next = new Set(current);
+            next.delete(reminder.id);
+            return next;
+          });
+        }
+        const { pendingOperation, idempotencyKey, intentSequence, scheduleId, version } = reminder.remote;
+        const pendingActivation = pendingOperation !== undefined && !CANCELLING_OPERATIONS.has(pendingOperation);
+        const matchesSent = sent !== undefined && sent.taskId === reminder.taskId && idempotencyKey !== undefined
+          && isSameLinkedIntentKey(sent.key, idempotencyKey);
+        const awaitingCurrentReceipt = matchesSent && !staleSend;
+        const priorSequence = Math.max(known?.intentSequence ?? 0, sent?.intentSequence ?? 0);
+        const preparedCurrentCreate = pendingOperation === 'create' && idempotencyKey !== undefined && !matchesSent
+          && scheduleId === undefined && version === undefined && (intentSequence ?? 0) > priorSequence;
+        if (task && syncCoordinator.getConfirmedTaskRevision(accountId, task.id) !== undefined
+          && !(retired && known.pendingRetirement) && !awaitingCurrentReceipt && !preparedCurrentCreate
+          && (reminder.remote.state === 'active' || pendingActivation)) {
+          const schedule = nextFutureOccurrence(reminder.schedule, new Date().toISOString());
+          const sequence = Math.max(intentSequence ?? 0, priorSequence);
+          const refreshed: ScheduledReminderRecord = schedule === null
+            ? { ...reminder, remote: { state: 'cancelled', intentSequence: sequence } }
+            : restoreAsCreate({ ...reminder, schedule, remote: { state: 'active', intentSequence: sequence } });
+          if (saveReminder(refreshed, reminder) && refreshed.remote.idempotencyKey !== undefined) {
+            preparedKeyByReminderIdRef.current.set(reminder.id, refreshed.remote.idempotencyKey);
+          }
+        } else if (staleReceipt && reminder.remote.state === 'active' && pendingOperation === undefined
+          && scheduleId !== undefined && version !== undefined && scheduleId === known?.scheduleId && version === known.version) {
+          saveReminder({
+            ...reminder,
+            remote: { ...reminder.remote, scheduleId: undefined, version: undefined, occurrenceId: undefined },
+          }, reminder);
+        }
+        continue;
+      }
       const projectedCreate = retired ? undefined : projectedLinkedCreate(known, reminder);
       const previous = previouslyAttached.get(reminder.id);
       attachedThisRender.set(reminder.id, projectedCreate && previous ? previous : reminder);
@@ -756,9 +818,6 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         || reminder.remote.scheduleId !== undefined || reminder.remote.version !== undefined) continue;
       const hasRetirementFloor = retired && known.intentSequence !== undefined;
       if (!known || (!hasReconciliationIdentity(known) && !hasRetirementFloor) || preparedKeyByReminderIdRef.current.has(reminder.id)) continue;
-      const task = reminder.taskId === undefined ? undefined : state.tasks.find((candidate) => candidate.id === reminder.taskId);
-      const manuallyOff = !reminder.enabled || reminder.deleted === true;
-      const taskIneligible = reminder.taskId !== undefined && task?.status !== 'active';
       // A portable reload drops the command result from the reminder itself,
       // but this installation's ledger still records its acknowledged inactive
       // schedule. Do not turn that acknowledgement into a new cancellation on
@@ -812,7 +871,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       };
       if (saveReminder(pending, reminder)) preparedKeyByReminderIdRef.current.set(reminder.id, pending.remote.idempotencyKey!);
     }
-  }, [accountId, hasCurrentRemoteProjection, installationId, persistence.kind, reminders, saveReminder, state.tasks]);
+  }, [accountId, hasCurrentRemoteProjection, installationId, isSupersededScheduleReceipt, isSupersededTaskProof, persistence.kind, reminders, saveReminder, state.tasks, syncCoordinator, syncStatus]);
 
   // A backend schedule belongs to exactly one installation. Unsynced active
   // records (or edits restored on a new installation) start with Create even
@@ -823,6 +882,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       if (reminder.kind !== 'scheduled' || !reminder.enabled || CANCELLING_OPERATIONS.has(reminder.remote.pendingOperation ?? '')) continue;
       const task = reminder.taskId === undefined ? undefined : state.tasks.find((candidate) => candidate.id === reminder.taskId);
       const known = knownSyncedRemindersRef.current.get(reminder.id);
+      if (isSupersededScheduleReceipt(known, reminder.taskId)) continue;
       // An archive freezes the task but intentionally retains the reminder
       // preference. A new installation must not recreate remote delivery, and
       // a persisted archive suspends the known schedule after hydration.
@@ -882,7 +942,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       };
       if (saveReminder(pending, reminder)) preparedKeyByReminderIdRef.current.set(reminder.id, key);
     }
-  }, [accountId, hasCurrentRemoteProjection, inFlightReminders, installationId, reminders, saveReminder, state.tasks]);
+  }, [accountId, hasCurrentRemoteProjection, inFlightReminders, installationId, isSupersededScheduleReceipt, reminders, saveReminder, state.tasks]);
 
   useEffect(() => {
     if (!installationId || !accountId) return;
@@ -938,8 +998,12 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
       if (pendingCommand.taskId !== undefined && !CANCELLING_OPERATIONS.has(pendingCommand.operation)) {
         if (!linkedTaskIsActive || !reminder.enabled || reminder.deleted === true) continue;
         const pinned = knownBeforeDispatch?.linkedIntent;
-        const sameIntent = pinned?.taskId === pendingCommand.taskId
-          && (pinned.key === key || key.startsWith(`${pinned.key}:rebase:`));
+        const sameIntent = pinned?.taskId === pendingCommand.taskId && isSameLinkedIntentKey(pinned.key, key);
+        const targetsPriorSchedule = pendingCommand.operation !== 'create'
+          || pendingCommand.scheduleId !== undefined || pendingCommand.expectedVersion !== undefined;
+        const staleReceipt = isSupersededScheduleReceipt(knownBeforeDispatch, pendingCommand.taskId);
+        const staleSend = pinned?.taskId === pendingCommand.taskId && isSupersededTaskProof(pinned.taskId, pinned.taskRevision);
+        if (!sameIntent && targetsPriorSchedule && (staleReceipt || staleSend)) continue;
         // A Create retry still needs a confirmed live task, but the server must
         // see the original revision to fence a replay from an older lifetime.
         if (sameIntent && pendingCommand.operation === 'create'
@@ -950,7 +1014,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
           : (syncStatus.uid === accountId ? syncCoordinator.getConfirmedTaskRevision(accountId, pendingCommand.taskId) : undefined)
             ?? (!hasCurrentRemoteProjection && knownExplicitUpdate && knownBeforeDispatch?.taskId === pendingCommand.taskId
               ? knownBeforeDispatch.taskRevision : undefined);
-        if (taskRevision === undefined) continue;
+        if (taskRevision === undefined || isSupersededTaskProof(pendingCommand.taskId, taskRevision)) continue;
 
         // Never upload an occurrence that could already have fired while the
         // reminder was local. Retries must keep the originally sent cursor.
@@ -971,7 +1035,13 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
           const retired = retiredSyncedRemindersRef.current;
           const nextKnown = new Map(known);
           const nextRetired = new Map(retired);
-          if (knownBeforeDispatch && isRetiredReminder(knownBeforeDispatch) && !known.has(reminder.id)) {
+          if (!targetsPriorSchedule && (staleReceipt || staleSend)
+            && !(knownBeforeDispatch && isRetiredReminder(knownBeforeDispatch) && knownBeforeDispatch.pendingRetirement)) {
+            // A new lifetime owns a provisional Create. Do not let the old
+            // acknowledged row block a portable projection from joining it.
+            nextKnown.set(reminder.id, { ...syncedReminder(reminder, false), linkedIntent });
+            nextRetired.delete(reminder.id);
+          } else if (knownBeforeDispatch && isRetiredReminder(knownBeforeDispatch) && !known.has(reminder.id)) {
             nextRetired.set(reminder.id, { ...knownBeforeDispatch, linkedIntent });
           } else {
             nextKnown.set(reminder.id, { ...(knownBeforeDispatch ?? syncedReminder(reminder, false)), linkedIntent });
@@ -1030,6 +1100,9 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         let body: unknown = null;
         try { body = await response.json(); } catch { /* the status still determines the result */ }
         if (!currentConnection(installationId, accountId)) return;
+        // A receipt describes admission before the observed deletion, even if
+        // its key still matches the local record. Cancellation has no live proof.
+        if (linkedIntent && isSupersededTaskProof(linkedIntent.taskId, linkedIntent.taskRevision)) return;
         const currentProjection = currentProjectionRef.current;
         const currentRecord = currentProjection.reminders.get(reminder.id);
         if (currentRecord?.remote.idempotencyKey !== key) {
@@ -1225,7 +1298,7 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
         }
       });
     }
-  }, [accountId, applyReminderResult, currentConnection, hasCurrentRemoteProjection, installationId, pendingReminderOperations, retryRevision, saveReminder, state.tasks, syncCoordinator, syncStatus]);
+  }, [accountId, applyReminderResult, currentConnection, hasCurrentRemoteProjection, installationId, isSupersededScheduleReceipt, isSupersededTaskProof, pendingReminderOperations, retryRevision, saveReminder, state.tasks, syncCoordinator, syncStatus]);
 
   useEffect(() => {
     const retryWhenOnline = () => {
@@ -1499,8 +1572,9 @@ export function useRemoteReminderSync(installationId: string | null, accountId: 
     const known = knownSyncedRemindersRef.current.get(id);
     return known !== undefined && hasReconciliationIdentity(known) && known.active
       && sameSchedule(known.schedule, reminder.schedule)
-      && known.taskId === reminder.taskId;
-  }))), [confirmedIds, reminders]);
+      && known.taskId === reminder.taskId
+      && !(syncStatus.uid === accountId && isSupersededTaskProof(known.taskId, known.taskRevision));
+  }))), [accountId, confirmedIds, isSupersededTaskProof, reminders, syncStatus]);
   const pendingReminderKeys = useMemo(() => {
     const keys = new Map<string, string>();
     if (!installationId || !accountId) return keys;

@@ -1,6 +1,6 @@
 'use client';
 
-import { decodeSyncResponse, encodeSyncRequest, MAX_ID_LENGTH, type SyncChange, type SyncDeleteOperation, type SyncEntity, type SyncErrorCode, type SyncOperation, type SyncRequest, type SyncResponse, type SyncUpsertOperation } from '@/domain/sync-contract/index.cjs';
+import { decodeSyncResponse, encodeSyncRequest, MAX_ID_LENGTH, type SyncChange, type SyncConflict, type SyncDeleteOperation, type SyncEntity, type SyncErrorCode, type SyncOperation, type SyncRequest, type SyncResponse, type SyncUpsertOperation, type TombstoneSyncChange } from '@/domain/sync-contract/index.cjs';
 import { DEFAULT_WORKSPACES, type WorkspaceEntry } from '@/domain/workspaces';
 import { createPortableTaskSnapshot, restorePortableTaskSnapshot, type PersistedTaskSnapshot } from '@/store/task.persistence';
 
@@ -27,6 +27,7 @@ type GuestCleanupDigest = { entity: SyncEntity; entityId: string; operationId: s
 type GuestTransferReceipt = { rootTransferId: string; generation: number; sourceDigest?: string; acknowledgements: readonly Omit<GuestTransferAck, 'transferredValue'>[]; cleanupDigests?: readonly GuestCleanupDigest[] };
 type CreationAcknowledgement = { operationId: string; entity: SyncEntity; entityId: string; revision: number; materializedDeleteOperationId?: string };
 type CleanResync = { id: string; phase: 'pending' | 'completed' };
+type RecordedSyncConflict = { operation: SyncOperation; serverRecord: SyncChange };
 
 function sameCleanResync(left: CleanResync | undefined, right: CleanResync | undefined): boolean {
   return left?.id === right?.id && left?.phase === right?.phase;
@@ -41,11 +42,13 @@ export interface SyncDurableState {
   /** The last verified account projection; it is never written into guest storage. */
   snapshot: SyncSnapshot | null;
   revisions: Record<string, number>;
+  /** Latest observed deletion boundary per task, retained across partial pulls. */
+  taskDeletionRevisions?: Record<string, number>;
   pending: readonly SyncOperation[];
   deferredDeletes?: readonly { entity: SyncEntity; entityId: string; creationOperationId: string; occurredAt: string }[];
   /** Bounded factual create ACKs; a deferred delete never infers one from a later entity revision. */
   creationAcknowledgements?: readonly CreationAcknowledgement[];
-  conflicts: readonly { operation: SyncOperation; serverRecord: SyncChange }[];
+  conflicts: readonly RecordedSyncConflict[];
   /** A 409 requires one clean pull before this immutable outbox can be replayed. */
   needsResync?: boolean;
   /** Distinguishes a destructive server-baseline replacement from ordinary paged pulls. */
@@ -86,6 +89,7 @@ export interface SyncCoordinator {
   getStatus(): SyncStatus;
   getDurableState(): SyncDurableState | null;
   getConfirmedTaskRevision(uid: string, taskId: string): number | undefined;
+  isTaskRevisionSuperseded(uid: string, taskId: string, revision: number): boolean;
   getGuestTransferCompletion(input: { uid: string; generation: number; transferId: string }): { uid: string; generation: number; transferId: string; acknowledgements: readonly GuestTransferAck[] } | null;
   getGuestTransferCompletionForCurrent(snapshot: SyncSnapshot, input: { uid: string; generation: number; transferId: string }): Promise<{ uid: string; generation: number; transferId: string; acknowledgements: readonly GuestTransferAck[] } | null>;
   /** Starts an explicitly confirmed, create-only guest import. It never reads or deletes guest storage. */
@@ -162,6 +166,76 @@ function businessSnapshot(snapshot: SyncSnapshot): SyncSnapshot {
   const restored = restorePortableTaskSnapshot(portable);
   if (!restored) throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
   return { ...restored, workspaceEntries: snapshot.workspaceEntries.map((workspace) => ({ id: workspace.id, label: workspace.label })) };
+}
+
+function observedTaskDeletions(changes: readonly SyncChange[]): Record<string, number> {
+  const deletions: Record<string, number> = {};
+  for (const change of changes) {
+    if (change.entity !== 'task' || !change.deleted) continue;
+    const taskKey = key('task', change.entityId);
+    deletions[taskKey] = Math.max(deletions[taskKey] ?? 0, change.revision);
+  }
+  return deletions;
+}
+
+function correlateSyncConflicts(conflicts: readonly SyncConflict[], sent: ReadonlyMap<string, SyncOperation>): RecordedSyncConflict[] {
+  return conflicts.flatMap(({ operationId, entityId, baseRevision, serverRecord }) => {
+    const operation = sent.get(operationId);
+    if (!operation || operation.entityId !== entityId || operation.baseRevision !== baseRevision
+      || serverRecord.entity !== operation.entity || serverRecord.entityId !== entityId) return [];
+    return [{ operation, serverRecord }];
+  });
+}
+
+function taskConflictTombstone(conflict: RecordedSyncConflict): TombstoneSyncChange | undefined {
+  const operation = conflict?.operation;
+  const serverRecord = conflict?.serverRecord;
+  if (operation?.entity === 'task' && serverRecord?.entity === 'task' && serverRecord.deleted === true
+    && serverRecord.entityId === operation.entityId && serverRecord.revision !== operation.baseRevision
+    && Number.isSafeInteger(serverRecord.revision) && serverRecord.revision > 0) return serverRecord;
+}
+
+function observedTaskConflictDeletions(conflicts: readonly RecordedSyncConflict[] | null | undefined): Record<string, number> {
+  return observedTaskDeletions((conflicts ?? []).flatMap((conflict) => {
+    const tombstone = taskConflictTombstone(conflict);
+    return tombstone ? [tombstone] : [];
+  }));
+}
+
+function wasTaskRevisionSuperseded(state: SyncDurableState, taskId: string, revision: number): boolean {
+  const deletedAtRevision = state.taskDeletionRevisions?.[key('task', taskId)];
+  if (typeof deletedAtRevision === 'number' && Number.isSafeInteger(deletedAtRevision) && deletedAtRevision >= revision) return true;
+  // A conflict persisted before deletion boundaries were recorded still
+  // carries the validated task identity and server tombstone.
+  return (state.conflicts ?? []).some((conflict) => {
+    const tombstone = taskConflictTombstone(conflict);
+    return tombstone?.entityId === taskId && tombstone.revision >= revision;
+  });
+}
+
+function retainTaskDeletionRevisions(
+  completeProjections: readonly (SyncSnapshot | null | undefined)[] | undefined,
+  ...sources: readonly (Record<string, number> | undefined)[]
+): Record<string, number> | undefined {
+  if (sources.every((source) => !source || Object.keys(source).length === 0)) return undefined;
+  // Incomplete pages can temporarily remove both a task and its reminder.
+  // Prune only with a complete view, retaining the prior view while its
+  // callers may still be handling receipts.
+  const relevantTaskKeys = new Set<string>();
+  for (const snapshot of completeProjections ?? []) {
+    for (const task of snapshot?.tasks ?? []) relevantTaskKeys.add(key('task', task.id));
+    for (const reminder of snapshot?.reminders ?? []) {
+      if (reminder.kind === 'scheduled' && !reminder.deleted && reminder.taskId !== undefined) relevantTaskKeys.add(key('task', reminder.taskId));
+    }
+  }
+  const retained: Record<string, number> = {};
+  for (const source of sources) {
+    for (const [taskKey, revision] of Object.entries(source ?? {})) {
+      if (completeProjections && !relevantTaskKeys.has(taskKey)) continue;
+      if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision > (retained[taskKey] ?? 0)) retained[taskKey] = revision;
+    }
+  }
+  return Object.keys(retained).length ? retained : undefined;
 }
 
 function applyChanges(snapshot: SyncSnapshot | null, changes: readonly SyncChange[]): SyncSnapshot {
@@ -715,16 +789,22 @@ export function reconcileSyncDurableState(base: SyncDurableState | null, current
       return existingRecovery ? [structuredClone(existingRecovery)] : [];
     });
   const conflicts = liveConflicts([...(current.conflicts ?? []), ...(incoming.conflicts ?? [])], pending, guestTransfer);
+  const needsResync = cleanSource ? (cleanResync?.phase === 'pending' || undefined) : current.needsResync || incoming.needsResync || undefined;
   return {
     ...current,
     generation: incoming.generation,
     cursor: cleanSource ? cleanSource.cursor : acceptStaleEnd ? current.cursor : incomingAdvanced ? incoming.cursor : current.cursor,
     snapshot,
     revisions,
+    taskDeletionRevisions: retainTaskDeletionRevisions(
+      needsResync ? undefined : [snapshot, current.snapshot, incoming.snapshot, base?.snapshot],
+      current.taskDeletionRevisions, incoming.taskDeletionRevisions,
+      observedTaskConflictDeletions(current.conflicts), observedTaskConflictDeletions(incoming.conflicts),
+    ),
     pending,
     deferredDeletes,
     creationAcknowledgements,
-    needsResync: cleanSource ? (cleanResync?.phase === 'pending' || undefined) : current.needsResync || incoming.needsResync || undefined,
+    needsResync,
     cleanResync,
     blockedOperationIds,
     resyncOperationIds,
@@ -965,6 +1045,11 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
   let status: SyncStatus = { kind: 'idle', uid: null, generation: 0 };
   const publish = (next: SyncStatus) => { status = next; listeners.forEach((listener) => listener(status)); };
   const current = () => !disposed && identity.verified && durable?.uid === identity.uid && durable.generation === identity.generation;
+  const isTaskRevisionSuperseded = (uid: string, taskId: string, revision: number): boolean => {
+    if (!current() || durable?.uid !== uid) return false;
+    return wasTaskRevisionSuperseded(durable, taskId, revision)
+      || (persisted?.uid === uid && wasTaskRevisionSuperseded(persisted, taskId, revision));
+  };
   const save = async (active: SyncIdentity, value: SyncDurableState): Promise<boolean> => {
     if (!activeFor(active) || durable !== value) return false;
     // Capture the matching base at enqueue time.  A later identity/save must
@@ -1116,11 +1201,19 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         }
         const knownRevisions = { ...after.revisions };
         const revisions: Record<string, number> = { ...after.revisions };
+        // The final projection can contain the restored task even when this
+        // ordered delta contains its deletion. Preserve that boundary first.
+        const taskDeletions = observedTaskDeletions(response.changes);
         response.changes.forEach((change) => {
           const entityKey = key(change.entity, change.entityId);
           revisions[entityKey] = Math.max(revisions[entityKey] ?? 0, change.revision);
         });
         const flightById = new Map(flight.map((operation) => [operation.operationId, operation]));
+        const receivedConflicts = correlateSyncConflicts(response.conflicts, flightById);
+        if (receivedConflicts.length !== response.conflicts.length) {
+          publish({ kind: 'paused', uid: activeUid, generation: active.generation, reason: 'INVALID_ENVELOPE' });
+          return;
+        }
         const acknowledged = new Map<string, number>();
         response.acknowledgements.forEach((ack) => {
           const operation = flightById.get(ack.operationId);
@@ -1128,6 +1221,9 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
             acknowledged.set(ack.operationId, ack.revision);
             const entityKey = key(operation.entity, operation.entityId);
             revisions[entityKey] = Math.max(revisions[entityKey] ?? 0, ack.revision);
+            if (operation.entity === 'task' && operation.kind === 'delete') {
+              taskDeletions[entityKey] = Math.max(taskDeletions[entityKey] ?? 0, ack.revision);
+            }
           }
         });
         const creationAcknowledgements = [...(after.creationAcknowledgements ?? [])];
@@ -1210,10 +1306,6 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
             && (acknowledgedRevision === undefined || change.revision >= acknowledgedRevision)
             && change.revision >= (knownRevisions[entityKey] ?? 0);
         }));
-        const receivedConflicts = response.conflicts.flatMap<{ operation: SyncOperation; serverRecord: SyncChange }>((conflict): Array<{ operation: SyncOperation; serverRecord: SyncChange }> => {
-          const operation: SyncOperation | undefined = after.pending.find((pending) => pending.operationId === conflict.operationId);
-          return operation ? [{ operation, serverRecord: conflict.serverRecord }] : [];
-        });
         const conflicts = liveConflicts([...(after.conflicts ?? []), ...receivedConflicts], stillPending, after.guestTransfer);
         const recordlessBlockedIds = response.rejected
           .filter((rejection) => rejection.code === 'CONFLICT' && !rejection.retryable && !response.conflicts.some((conflict) => conflict.operationId === rejection.operationId))
@@ -1228,7 +1320,14 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           && !hasMorePages
           ? { ...after.cleanResync, phase: 'completed' as const }
           : after.cleanResync;
-        const merged: SyncDurableState = { ...after, cursor: response.cursor, snapshot, revisions, pending: stillPending, deferredDeletes, creationAcknowledgements: creationAcknowledgements.slice(-500), needsResync: hasMorePages || undefined, cleanResync, resyncOperationIds: after.resyncOperationIds?.filter((operationId) => stillPending.some((operation) => operation.operationId === operationId)), blockedOperationIds: [...new Set([...(after.blockedOperationIds ?? []), ...recordlessBlockedIds])], settledOperationIds: [...new Set([...(after.settledOperationIds ?? []), ...settledIds])].slice(-500), conflicts };
+        const merged: SyncDurableState = { ...after, cursor: response.cursor, snapshot, revisions, pending: stillPending, deferredDeletes, creationAcknowledgements: creationAcknowledgements.slice(-500), needsResync: hasMorePages || undefined, cleanResync, resyncOperationIds: after.resyncOperationIds?.filter((operationId) => stillPending.some((operation) => operation.operationId === operationId)), blockedOperationIds: [...new Set([...(after.blockedOperationIds ?? []), ...recordlessBlockedIds])], settledOperationIds: [...new Set([...(after.settledOperationIds ?? []), ...settledIds])].slice(-500), conflicts,
+          taskDeletionRevisions: retainTaskDeletionRevisions(
+            hasMorePages ? undefined : [snapshot, publishedProjection?.snapshot], after.taskDeletionRevisions, taskDeletions,
+            // A conflict can prove deletion even though the server rolled back
+            // this request and sent neither a delta nor an acknowledgement.
+            observedTaskConflictDeletions(after.conflicts), observedTaskConflictDeletions(receivedConflicts),
+          ),
+        };
         durable = merged;
         if (!await saveOrPause(active, merged)) return;
         // save() may reconcile with another tab which began a clean resync
@@ -1419,11 +1518,20 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           throw Object.assign(new Error('RESYNC_REQUIRED'), { code: 'RESYNC_REQUIRED' });
         }
         if (response.conflicts.length || response.rejected.length) {
-          const conflicts = response.conflicts.flatMap((conflict) => {
-            const operation = batch.operations.find((item) => item.operationId === conflict.operationId);
-            return operation ? [{ operation, serverRecord: conflict.serverRecord }] : [];
-          });
-          const blocked = { ...durable, conflicts: [...durable.conflicts, ...conflicts], guestTransfer: transfer };
+          const receivedConflicts = correlateSyncConflicts(
+            response.conflicts, new Map(batch.operations.map((operation) => [operation.operationId, operation])),
+          );
+          if (receivedConflicts.length !== response.conflicts.length) {
+            publish({ kind: 'paused', uid: active.uid, generation: active.generation, reason: 'INVALID_ENVELOPE' });
+            throw Object.assign(new Error('INVALID_ENVELOPE'), { code: 'INVALID_ENVELOPE' });
+          }
+          const conflicts = [...durable.conflicts, ...receivedConflicts];
+          const blocked: SyncDurableState = { ...durable, conflicts, guestTransfer: transfer,
+            taskDeletionRevisions: retainTaskDeletionRevisions(
+              durable.needsResync ? undefined : [durable.snapshot, publishedProjection?.snapshot],
+              durable.taskDeletionRevisions, observedTaskConflictDeletions(conflicts),
+            ),
+          };
           durable = blocked;
           if (!await saveOrPause(active, blocked)) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
           publish({ kind: 'conflict', uid: active.uid, generation: active.generation, reason: response.rejected[0]?.code ?? 'CONFLICT' });
@@ -1484,6 +1592,10 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           cursor: durable.cursor === outgoing.cursor ? response.cursor : durable.cursor,
           snapshot,
           revisions,
+          taskDeletionRevisions: retainTaskDeletionRevisions(
+            response.changes.length === 1000 || durable.needsResync ? undefined : [snapshot, publishedProjection?.snapshot],
+            durable.taskDeletionRevisions, observedTaskDeletions(response.changes),
+          ),
           guestTransfer: { ...transfer, nextBatch: transfer.nextBatch + 1, acknowledgements: [...(transfer.acknowledgements ?? []), ...acknowledgementEvidence] },
         };
         durable = next;
@@ -1770,8 +1882,10 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         || persisted.pending.some((operation) => operation.entity === 'task' && operation.entityId === taskId)) return undefined;
       const taskKey = key('task', taskId);
       const revision = persisted.revisions[taskKey];
-      return Number.isSafeInteger(revision) && revision > 0 && durable.revisions[taskKey] === revision ? revision : undefined;
+      return Number.isSafeInteger(revision) && revision > 0 && durable.revisions[taskKey] === revision
+        && !isTaskRevisionSuperseded(uid, taskId, revision) ? revision : undefined;
     },
+    isTaskRevisionSuperseded,
     getGuestTransferCompletion({ uid, generation, transferId }) {
       if (!current() || !durable || durable.uid !== uid || durable.generation !== generation) return null;
       // Durable state is rebound to the current auth generation on reload; the
@@ -1872,7 +1986,11 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
       // The local replacement is intentionally rebased to it, so retaining the
       // obsolete revision would prevent the normal sender from selecting it.
       const revisions = { ...state.revisions, [key(conflict.serverRecord.entity, conflict.serverRecord.entityId)]: Math.max(state.revisions[key(conflict.serverRecord.entity, conflict.serverRecord.entityId)] ?? 0, conflict.serverRecord.revision) };
-      const next = { ...state, snapshot, pending, conflicts: remaining, guestTransfer, revisions };
+      const next = { ...state, snapshot, pending, conflicts: remaining, guestTransfer, revisions,
+        taskDeletionRevisions: retainTaskDeletionRevisions(
+          [snapshot, state.snapshot, publishedProjection?.snapshot], state.taskDeletionRevisions, observedTaskConflictDeletions(state.conflicts),
+        ),
+      };
       durable = next;
       if (!await saveOrPause(active, next)) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' });
       applyPublishedProjection(durable.snapshot ?? snapshot, durable.revisions); void run();
