@@ -63,7 +63,12 @@ async function withPage(run) {
     if (new URL(request.url()).origin !== target.origin) remoteRequests.push(request.url());
   });
   try {
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    // The worker needs a same-origin document and the real worker script, not
+    // the application or its account API. Keep app boot out of this fixture.
+    await page.route(target.origin + '/', (route) => route.fulfill({
+      status: 200, contentType: 'text/html', body: '<!doctype html><title>Worker fixture</title>',
+    }));
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await run(page);
     assert.deepEqual(remoteRequests, [], `worker coverage must not contact a push provider: ${remoteRequests.join('\n')}`);
   } finally { await context.close(); await browser.close(); }
@@ -98,6 +103,30 @@ test('the worker accepts only the generic v1 payload and durable-deduplicates an
 
     const duplicateAfterReload = await runWorker(page, { kind: 'push', payload: validPayload });
     assert.deepEqual(duplicateAfterReload.notices, [], 'the same occurrence remains deduplicated after the worker is reconstructed from durable IndexedDB');
+  });
+});
+
+test('worker enforces the public reminder ID grammar and rejects private or audible payloads', async () => {
+  await withPage(async (page) => {
+    const schedule = '123e4567-e89b-12d3-a456-426614174002';
+    const occurrence = `${schedule}:2035-01-01T09:02:00.000Z`;
+    const payload = { ...validPayload, scheduleId: schedule, occurrenceId: occurrence, tag: `timetag:${occurrence}` };
+    for (const reminderId of ['', 'a'.repeat(161), 'space here', 'slash/forbidden', 'é']) {
+      const result = await runWorker(page, { kind: 'push', payload: { ...payload, reminderId } });
+      assert.deepEqual(result.notices, [], `invalid reminder ID ${JSON.stringify(reminderId)} cannot display`);
+    }
+    for (const unsafe of [
+      { title: 'Private task title' },
+      { body: 'Private reminder text' },
+      { sound: 'private-audio.mp3' },
+      { audio: true },
+    ]) {
+      const result = await runWorker(page, { kind: 'push', payload: { ...payload, ...unsafe } });
+      assert.deepEqual(result.notices, [], 'private or extra audio content is rejected');
+    }
+    const valid = await runWorker(page, { kind: 'push', payload: { ...payload, reminderId: `A0:._-${'z'.repeat(154)}` } });
+    assert.deepEqual(valid.notices, [['Reminder', { body: 'You have a reminder', tag: `timetag:${occurrence}`, silent: true }]],
+      'a 160-character ID using all permitted punctuation is accepted after invalid attempts');
   });
 });
 

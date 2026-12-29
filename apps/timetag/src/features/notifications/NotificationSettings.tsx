@@ -12,6 +12,7 @@ import styles from './NotificationSettings.module.css';
 const ALERT_EVENTS: readonly AlertEventKind[] = ['timer-ended', 'pomodoro-break-ended', 'reminder-due'];
 
 type DeliveryField = 'visual' | 'sound' | 'system';
+type HomeScreenNavigator = Navigator & { standalone?: boolean };
 
 export function NotificationSettings({
   preferences,
@@ -29,6 +30,7 @@ export function NotificationSettings({
   const { i18n } = useTranslation();
   const text = reminderText(i18n.resolvedLanguage ?? i18n.language).notification;
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('unsupported');
+  const [showIphoneHomeScreenHint, setShowIphoneHomeScreenHint] = useState(false);
   const permissionStatusRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const refresh = () => setPermission('Notification' in window ? Notification.permission : 'unsupported');
@@ -36,6 +38,16 @@ export function NotificationSettings({
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
   }, [webPush.state]);
+  useEffect(() => {
+    const standalone = window.matchMedia('(display-mode: standalone)');
+    const refresh = () => setShowIphoneHomeScreenHint(
+      /\biPhone\b/i.test(navigator.userAgent)
+      && !standalone.matches && !(navigator as HomeScreenNavigator).standalone,
+    );
+    refresh();
+    standalone.addEventListener('change', refresh);
+    return () => standalone.removeEventListener('change', refresh);
+  }, []);
   const eventLabel = (kind: AlertEventKind) =>
     kind === 'timer-ended'
       ? text.timerEnds
@@ -74,22 +86,17 @@ export function NotificationSettings({
     }
     requestAnimationFrame(() => permissionStatusRef.current?.focus());
   };
-  const webPushStatus =
-    webPush.state === 'unsupported'
-      ? text.webPushUnsupported
-      : webPush.state === 'denied'
-        ? text.webPushDenied
-        : webPush.state === 'pending'
-          ? text.webPushPending
-          : webPush.state === 'active'
-            ? text.webPushActive
-            : webPush.state === 'expired'
-              ? text.webPushExpired
-              : webPush.state === 'unavailable'
-                ? text.webPushUnavailable
-                : webPush.state === 'failed'
-                  ? text.webPushFailed
-                  : text.webPushInactive;
+  const webPushStatus = {
+    'unsupported-endpoint': text.webPushUnsupportedEndpoint,
+    unsupported: showIphoneHomeScreenHint ? text.webPushIphoneHomeScreen : text.webPushUnsupported,
+    denied: text.webPushDenied,
+    pending: text.webPushPending,
+    active: text.webPushActive,
+    expired: text.webPushExpired,
+    unavailable: text.webPushUnavailable,
+    failed: text.webPushFailed,
+    inactive: text.webPushInactive,
+  }[webPush.state];
   return (
     <section className="timetag-settings-section">
       <section className="timetag-settings-group" aria-labelledby="timetag-settings-alerts">
@@ -174,6 +181,9 @@ export function NotificationSettings({
               <p role="status" aria-live="polite" className={styles.permissionStatus}>
                 {webPush.requiresDisableRetry ? text.webPushDisableFailed : webPushStatus}
               </p>
+              {webPush.state === 'active' && (
+                <p className="timetag-settings-hint">{text.webPushDeliveryStatus}</p>
+              )}
               {webPush.requiresDisableRetry || webPush.state === 'active' ? (
                 <button
                   type="button"
@@ -188,7 +198,8 @@ export function NotificationSettings({
                     type="button"
                     className={`${styles.webPushAction} timetag-settings-inline-button`}
                     disabled={
-                      webPush.state === 'pending' || webPush.state === 'unsupported' || webPush.state === 'denied'
+                      webPush.state === 'pending' || webPush.state === 'unsupported'
+                      || webPush.state === 'unsupported-endpoint' || webPush.state === 'denied'
                     }
                     onClick={() =>
                       void (webPush.state === 'failed' ||

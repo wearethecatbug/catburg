@@ -24,7 +24,7 @@ async function environmentService() {
   if (!process.env.TIMETAG_SYNC_DATABASE_URL?.trim()) { const err = new Error('sync database unavailable'); err.code = 'UNAVAILABLE'; throw err; }
   if (!defaultService) {
     const { Pool } = require('pg');
-    defaultService = createSyncService({ pool: new Pool({ connectionString: process.env.TIMETAG_SYNC_DATABASE_URL }) });
+    defaultService = createSyncService({ pool: new Pool({ connectionString: process.env.TIMETAG_SYNC_DATABASE_URL }), requirePushSchema: true });
     defaultMigration = defaultService.migrate();
   }
   try { await defaultMigration; } catch (cause) { defaultService = undefined; defaultMigration = undefined; throw cause; }

@@ -6,6 +6,8 @@
 
 Objects, devices, cursors, receipts and transfers are UID-scoped. The service serializes an account transaction, retains changes/tombstones for 30 days, rejects an expired own cursor with `RESYNC_REQUIRED` and a malformed/foreign cursor with `CURSOR_INVALID`. A post-retention bootstrap sends current objects and a new account cursor generation; stale null-base writes are fenced by the retention time but a newly created operation may proceed. Receipts store metadata rather than old payload copies. Push subscriptions, delivery leases and all transport credentials remain outside this model.
 
+The environment-backed Sync route initializes the shared PostgreSQL Push schema before serving. When a task is deleted, the Sync transaction also cancels its queued and leased Push deliveries across the authenticated account's installations. A conflicting batch rolls both changes back. The Push store tracks the first server revision of a live task lifetime and removes that entry on deletion. The Sync tombstone and history still expire after 30 days.
+
 Every successful response has an opaque cursor, including an empty incremental checkpoint. Continue pagination only while `changes.length === 1000`; otherwise retain that checkpoint for the next incremental request.
 
 ## Request batches and scheduled retention

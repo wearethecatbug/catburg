@@ -85,6 +85,7 @@ export interface SyncCoordinator {
   subscribe(listener: (status: SyncStatus) => void): () => void;
   getStatus(): SyncStatus;
   getDurableState(): SyncDurableState | null;
+  getConfirmedTaskRevision(uid: string, taskId: string): number | undefined;
   getGuestTransferCompletion(input: { uid: string; generation: number; transferId: string }): { uid: string; generation: number; transferId: string; acknowledgements: readonly GuestTransferAck[] } | null;
   getGuestTransferCompletionForCurrent(snapshot: SyncSnapshot, input: { uid: string; generation: number; transferId: string }): Promise<{ uid: string; generation: number; transferId: string; acknowledgements: readonly GuestTransferAck[] } | null>;
   /** Starts an explicitly confirmed, create-only guest import. It never reads or deletes guest storage. */
@@ -1759,6 +1760,17 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     getStatus: () => status,
     getDurableState: () => durable,
+    getConfirmedTaskRevision(uid, taskId) {
+      if (!current() || durable?.uid !== uid || persisted?.uid !== uid || durable.needsResync || persisted.needsResync) return undefined;
+      if (!persisted.snapshot?.tasks.some((task) => task.id === taskId && task.status === 'active')
+        || !durable.snapshot?.tasks.some((task) => task.id === taskId && task.status === 'active')) return undefined;
+      // The snapshot includes optimistic edits. A positive revision alone
+      // could be the tombstone preceding an unacknowledged restore.
+      if (durable.pending.some((operation) => operation.entity === 'task' && operation.entityId === taskId)
+        || persisted.pending.some((operation) => operation.entity === 'task' && operation.entityId === taskId)) return undefined;
+      const revision = persisted.revisions[key('task', taskId)];
+      return Number.isSafeInteger(revision) && revision > 0 ? revision : undefined;
+    },
     getGuestTransferCompletion({ uid, generation, transferId }) {
       if (!current() || !durable || durable.uid !== uid || durable.generation !== generation) return null;
       // Durable state is rebound to the current auth generation on reload; the

@@ -2,6 +2,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const { MAX_TERMINAL_DELIVERIES_PER_ACCOUNT, pruneTerminalDeliveries } = require('./pg-delivery-retention.cjs');
+const { createOutbox } = require('./pg-outbox.cjs');
+const { migratePushSchema } = require('./pg-schema.cjs');
+const { admitsTaskRevision, getLiveTask, hasTable } = require('./pg-task-lifecycle.cjs');
+const { createSyncService } = require('../sync/service.cjs');
 const { hasCoherentSchedule, nextFutureOccurrence } = require('../../src/domain/reminder.contract.ts');
 
 const MAX_ATTEMPTS = 3;
@@ -10,11 +15,11 @@ const LEASE_MS = 60_000;
 const FRESHNESS_MS = 75_000;
 const HEALTHY_HEARTBEAT_MS = 45_000;
 const LOCAL_HANDOFF_MS = 70_000;
+const FIRST_CREATE_ADVANCED = 'FIRST_CREATE_ADVANCED';
 const MAX_ACTIVE_REMINDERS_PER_ACCOUNT = 256;
 const MAX_RECEIPTS_PER_ACCOUNT = 1_024;
 const MAX_STORED_INSTALLATIONS_PER_ACCOUNT = 256;
 const MAX_RETAINED_REMINDER_IDENTITIES_PER_ACCOUNT = 4_096;
-const MAX_TERMINAL_DELIVERIES_PER_ACCOUNT = 4_096;
 const OPERATIONS = new Set(['create', 'update', 'cancel', 'task-done', 'task-delete', 'task-undo-delete', 'task-reopen']);
 const CANCELLING = new Set(['cancel', 'task-done', 'task-delete']);
 const RESTORING = new Set(['task-undo-delete', 'task-reopen']);
@@ -23,15 +28,30 @@ const TASK_LIFECYCLE = new Set(['task-done', 'task-delete', 'task-undo-delete', 
 function iso(value) { return new Date(value).toISOString(); }
 function validId(value) { return typeof value === 'string' && /^[A-Za-z0-9:._-]{1,160}$/.test(value); }
 function validInstallationId(value) { return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
+function validSubscriptionVersion(value) { return Number.isSafeInteger(value) && value > 0; }
 function fingerprint(value) { return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
-function encodedKey(value, bytes) { try { const decoded = Buffer.from(value, 'base64url'); return decoded.length === bytes ? decoded : null; } catch { return null; } }
+function encodedKey(value, bytes) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  try {
+    const decoded = Buffer.from(value, 'base64url');
+    return decoded.length === bytes && decoded.toString('base64url') === value ? decoded : null;
+  } catch { return null; }
+}
 function validP256dh(value) {
   const key = encodedKey(value, 65);
   if (!key || key[0] !== 4) return false;
   try { return crypto.ECDH.convertKey(key, 'prime256v1', undefined, undefined, 'uncompressed').length === 65; } catch { return false; }
 }
 function validEndpoint(value) {
-  return typeof value === 'string' && /^https:\/\/fcm\.googleapis\.com\/fcm\/send\/[A-Za-z0-9_:-]{16,4096}$/.test(value);
+  if (typeof value !== 'string' || value.length > 4096) return false;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash) return false;
+    if (url.href !== value) return false;
+    if (url.hostname === 'fcm.googleapis.com') return /^\/fcm\/send\/[A-Za-z0-9_:-]{16,4096}$/.test(url.pathname);
+    if (url.hostname === 'web.push.apple.com') return /^\/[A-Za-z0-9._~-]{1,4096}$/.test(url.pathname);
+    return url.hostname === 'updates.push.services.mozilla.com' && /^\/wpush\/v[12]\/[A-Za-z0-9_-]{16,4096}$/.test(url.pathname);
+  } catch { return false; }
 }
 function validSubscription(subscription) { return subscription && typeof subscription === 'object' && validEndpoint(subscription.endpoint) && encodedKey(subscription.keys?.auth, 16) && validP256dh(subscription.keys?.p256dh); }
 function scheduleFrom(input, now) {
@@ -67,7 +87,7 @@ function openDatabase(dataDir) {
 }
 function safeResult(row, now = Date.now()) {
   const active = Boolean(row?.active && (row.expiration_time === null || row.expiration_time > now));
-  return row ? { state: active ? 'active' : 'inactive', subscriptionVersion: active ? row.version : null, expiresAt: active && row.expiration_time !== null ? iso(row.expiration_time) : null } : { state: 'missing', subscriptionVersion: null, expiresAt: null };
+  return row ? { state: active ? 'active' : 'inactive', subscriptionVersion: row.version, expiresAt: active && row.expiration_time !== null ? iso(row.expiration_time) : null } : { state: 'missing', subscriptionVersion: null, expiresAt: null };
 }
 
 function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
@@ -125,11 +145,14 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       WHERE reminders.account_id=? AND reminders.active=1
         AND ((subscriptions.active=1 AND (subscriptions.expiration_time IS NULL OR subscriptions.expiration_time>?))${includeTarget})`).get(...values).count;
   }
-  function putSubscription(accountId, installationId, payload, idempotencyKey) {
+  function putSubscription(accountId, installationId, payload, idempotencyKey, expectedVersion) {
     if (!validInstallationId(installationId) || !payload || payload.consent !== true) return { status: 400, body: { error: 'invalid-subscription' } };
+    if (expectedVersion !== undefined && !validSubscriptionVersion(expectedVersion)) return { status: 400, body: { error: 'invalid-subscription-version' } };
+    if (!validEndpoint(payload.subscription?.endpoint)) return { status: 422, body: { error: 'unsupported-endpoint' } };
     if (!validSubscription(payload.subscription)) return { status: 422, body: { error: 'invalid-subscription' } };
-    return receipt(accountId, idempotencyKey, { installationId, payload }, () => {
+    return receipt(accountId, idempotencyKey, { installationId, payload, expectedVersion }, () => {
       const now = clock(); const old = db.prepare('SELECT * FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId);
+      if (old?.version !== expectedVersion) return { status: 412, body: { error: 'subscription-version-conflict' } };
       const expires = payload.subscription.expirationTime === null || payload.subscription.expirationTime === undefined ? null : Number(payload.subscription.expirationTime);
       if (expires !== null && (!Number.isFinite(expires) || expires <= now)) return { status: 400, body: { error: 'invalid-subscription' } };
       if (!old && storedInstallationCount(accountId) >= MAX_STORED_INSTALLATIONS_PER_ACCOUNT) return { status: 429, body: { error: 'storage_limit' } };
@@ -145,10 +168,17 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       return { status: 200, body: safeResult(db.prepare('SELECT * FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId), now) };
     }, (result) => result.body?.error !== 'reminder_limit' && result.body?.error !== 'storage_limit');
   }
-  function deleteSubscription(accountId, installationId, idempotencyKey) {
-    return receipt(accountId, idempotencyKey, { installationId, delete: true }, () => {
+  function deleteSubscription(accountId, installationId, idempotencyKey, pendingCreate = false) {
+    if (pendingCreate && !validInstallationId(installationId)) return { status: 400, body: { error: 'invalid-installation-id' } };
+    return receipt(accountId, idempotencyKey, { installationId, delete: true, pendingCreate: pendingCreate || undefined }, () => {
       const now = clock();
-      db.prepare('UPDATE subscriptions SET active=0,version=version+1,updated_at=? WHERE account_id=? AND installation_id=?').run(now, accountId, installationId);
+      const revoked = db.prepare('UPDATE subscriptions SET active=0,version=version+1,updated_at=? WHERE account_id=? AND installation_id=?').run(now, accountId, installationId);
+      if (revoked.changes === 0) {
+        if (!pendingCreate) return { status: 404, body: { error: 'subscription-not-found' } };
+        if (storedInstallationCount(accountId) >= MAX_STORED_INSTALLATIONS_PER_ACCOUNT) return { status: 429, body: { error: 'storage_limit' } };
+        // A reserved inactive version fences the still-pending unversioned PUT.
+        db.prepare("INSERT INTO subscriptions VALUES(?,?,'',NULL,'','',1,0,?)").run(accountId, installationId, now);
+      }
       db.prepare('DELETE FROM focus WHERE account_id=? AND installation_id=?').run(accountId, installationId);
       // Preserve queued future occurrences so re-enabling this installation
       // before they are due resumes delivery. A request already leased to the
@@ -164,7 +194,7 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       }
       pruneTerminalDeliveries(accountId);
       return { status: 204, body: null };
-    });
+    }, (result) => result.status !== 404 && result.body?.error !== 'storage_limit');
   }
   function putFocus(accountId, installationId, quietUntil, idempotencyKey) {
     const parsed = quietUntil === null ? null : Date.parse(quietUntil);
@@ -435,4 +465,617 @@ function createPushService({ dataDir, vapid }) {
   return makeService({ dataDir, vapid });
 }
 function createPushServiceForTest({ dataDir, clock, sendPush }) { return makeService({ dataDir, clock, sendPush, vapid: { subject: 'mailto:test@example.invalid', publicKey: 'test', privateKey: 'test' } }); }
-module.exports = { createPushService, createPushServiceForTest };
+
+function asDate(value) { return new Date(value); }
+/**
+ * PostgreSQL is the durable multi-worker implementation.  Its API mirrors the
+ * development service, but every operation is async because its ownership
+ * fences are database transactions rather than a process-local SQLite lock.
+ */
+function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPush, applicationServerKey = null, requireSyncedTasks = false } = {}) {
+  if (!pool || typeof pool.connect !== 'function') throw new TypeError('pool is required');
+  if (typeof sendPush !== 'function') throw new TypeError('sendPush is required');
+  const now = () => new Date(clock());
+  const withTransaction = async (work) => {
+    const client = await pool.connect();
+    try { await client.query('BEGIN'); const result = await work(client); await client.query('COMMIT'); return result; }
+    catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; }
+    finally { client.release(); }
+  };
+  const rowSubscription = (row, at = now()) => {
+    const active = Boolean(row?.active && (row.expires_at === null || new Date(row.expires_at) > at));
+    return row ? { state: active ? 'active' : 'inactive', subscriptionVersion: Number(row.version), expiresAt: active && row.expires_at ? new Date(row.expires_at).toISOString() : null } : { state: 'missing', subscriptionVersion: null, expiresAt: null };
+  };
+  const lockAccount = async (client, uid) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [uid]);
+  };
+  const usesTaskAuthority = async (client) => requireSyncedTasks || await hasTable(client, 'timetag_sync_objects');
+  const taskNotConfirmed = () => ({ status: 422, body: { kind: 'rejected', code: 'task_not_confirmed' } });
+  const canDeliverForTask = async (client, uid, taskId, revision) => taskId == null ||
+    !(await usesTaskAuthority(client)) || admitsTaskRevision(await getLiveTask(client, uid, taskId), Number(revision));
+  const receipt = async (client, uid, key, input, work, authorize) => {
+    if (!validId(key)) return { status: 400, body: { error: 'invalid-idempotency-key' } };
+    await lockAccount(client, uid);
+    const digest = fingerprint(input);
+    const old = await client.query('SELECT fingerprint,status,body FROM timetag_push_receipts WHERE uid=$1 AND idem_key=$2 FOR UPDATE', [uid, key]);
+    if (old.rowCount && old.rows[0].fingerprint !== digest) return { status: 409, body: { error: 'idempotency-key-reused' } };
+    const rejection = await authorize?.();
+    if (rejection) return rejection;
+    if (old.rowCount) return { status: old.rows[0].status, body: old.rows[0].body };
+    const result = await work();
+    if (result.persist !== false) {
+      await client.query('INSERT INTO timetag_push_receipts(uid,idem_key,fingerprint,status,body,created_at) VALUES($1,$2,$3,$4,$5,$6)', [uid, key, digest, result.status, result.body, now()]);
+      await client.query(`DELETE FROM timetag_push_receipts WHERE uid=$1 AND receipt_id NOT IN (
+        SELECT receipt_id FROM timetag_push_receipts WHERE uid=$1 ORDER BY receipt_id DESC LIMIT $2
+      )`, [uid, MAX_RECEIPTS_PER_ACCOUNT]);
+    }
+    return { status: result.status, body: result.body };
+  };
+  const cancelPending = async (client, uid, installationId, reminderId, keepOccurrenceId = null) => {
+    const suffix = keepOccurrenceId === null ? '' : ' AND occurrence_id<>$4';
+    const values = keepOccurrenceId === null
+      ? [uid, installationId, reminderId]
+      : [uid, installationId, reminderId, keepOccurrenceId];
+    await client.query(`UPDATE timetag_push_deliveries SET state='cancelled',lease_token=NULL,lease_until=NULL
+      WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND state IN ('queued','leased')${suffix}`, values);
+    await pruneTerminalDeliveries(client, uid);
+  };
+  const enqueue = async (client, uid, installationId, reminder) => {
+    const schedule = reminder.record.schedule;
+    const occurrenceId = `${reminder.schedule_id}:${schedule.nextOccurrenceAt}`;
+    await client.query(`INSERT INTO timetag_push_deliveries(uid,installation_id,reminder_id,occurrence_id,schedule_id,due_at,reminder_version,intent_sequence,attempt,next_attempt_at,state)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,0,$6,'queued')
+      ON CONFLICT(uid,installation_id,reminder_id,occurrence_id) DO UPDATE SET
+        schedule_id=EXCLUDED.schedule_id,
+        due_at=EXCLUDED.due_at,
+        reminder_version=EXCLUDED.reminder_version,
+        intent_sequence=EXCLUDED.intent_sequence,
+        attempt=CASE WHEN timetag_push_deliveries.state IN ('queued','leased') THEN timetag_push_deliveries.attempt ELSE 0 END,
+        lease_token=CASE WHEN timetag_push_deliveries.state='leased' THEN timetag_push_deliveries.lease_token ELSE NULL END,
+        lease_until=CASE WHEN timetag_push_deliveries.state='leased' THEN timetag_push_deliveries.lease_until ELSE NULL END,
+        next_attempt_at=CASE WHEN timetag_push_deliveries.state IN ('queued','leased') THEN timetag_push_deliveries.next_attempt_at ELSE EXCLUDED.next_attempt_at END,
+        state=CASE WHEN timetag_push_deliveries.state IN ('queued','leased') THEN timetag_push_deliveries.state ELSE 'queued' END
+      WHERE timetag_push_deliveries.state IN ('cancelled','queued','leased','missed','suppressed')`,
+    [uid, installationId, reminder.reminder_id, occurrenceId, reminder.schedule_id, asDate(schedule.nextOccurrenceAt), reminder.version, reminder.intent_sequence]);
+  };
+  const getReminder = async (client, uid, installationId, reminderId, lock = '') => {
+    const result = await client.query(`SELECT * FROM timetag_push_reminders WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 ${lock}`, [uid, installationId, reminderId]);
+    return result.rows[0] ?? null;
+  };
+  const hydrateReminder = (row) => row && ({ ...row, version: Number(row.version), record: row.record });
+  const storedInstallationCount = async (client, uid) => Number((await client.query(
+    'SELECT count(*)::int AS count FROM timetag_push_installations WHERE uid=$1', [uid],
+  )).rows[0].count);
+  const retainedReminderIdentityCount = async (client, uid) => Number((await client.query(`SELECT count(*)::int AS count FROM (
+    SELECT installation_id,reminder_id FROM timetag_push_reminders WHERE uid=$1
+    UNION
+    SELECT installation_id,reminder_id FROM timetag_push_fences WHERE uid=$1
+  ) identities`, [uid])).rows[0].count);
+  const activeReminderCount = async (client, uid, at, includeInstallationId = null) => {
+    const values = includeInstallationId === null ? [uid, at] : [uid, at, includeInstallationId];
+    const target = includeInstallationId === null ? '' : ' OR r.installation_id=$3';
+    const result = await client.query(`SELECT count(*)::int AS count FROM timetag_push_reminders r
+      LEFT JOIN timetag_push_installations i ON i.uid=r.uid AND i.installation_id=r.installation_id
+      WHERE r.uid=$1 AND r.active=true AND ((i.active=true AND (i.expires_at IS NULL OR i.expires_at>$2))${target})`, values);
+    return Number(result.rows[0].count);
+  };
+  const advanceAfterConsumption = async (client, row, at) => {
+    const reminder = hydrateReminder(await getReminder(client, row.uid, row.installation_id, row.reminder_id, 'FOR UPDATE'));
+    if (!reminder || !reminder.active) return;
+    if (!await canDeliverForTask(client, row.uid, reminder.task_id, reminder.task_revision)) return;
+
+    const currentOccurrenceId = `${reminder.schedule_id}:${reminder.record.schedule.nextOccurrenceAt}`;
+    if (currentOccurrenceId !== row.occurrence_id) return;
+
+    if (reminder.record.schedule.cadence === 'once') {
+      await client.query(`UPDATE timetag_push_reminders SET active=false,updated_at=$5
+        WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND version=$4`, [
+        row.uid,
+        row.installation_id,
+        row.reminder_id,
+        reminder.version,
+        at,
+      ]);
+      return;
+    }
+
+    const next = nextFutureOccurrence(
+      reminder.record.schedule,
+      iso(Math.max(at.valueOf(), Date.parse(reminder.record.schedule.nextOccurrenceAt)) + 1),
+    );
+    if (!next) return;
+
+    const record = {
+      ...reminder.record,
+      schedule: next,
+      remote: {
+        ...(reminder.record.remote ?? {}),
+        version: reminder.version,
+        occurrenceId: `${reminder.schedule_id}:${next.nextOccurrenceAt}`,
+      },
+    };
+    const updated = await client.query(`UPDATE timetag_push_reminders SET record=$5,updated_at=$6
+      WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND version=$4`, [
+      row.uid,
+      row.installation_id,
+      row.reminder_id,
+      reminder.version,
+      record,
+      at,
+    ]);
+    if (updated.rowCount) await enqueue(client, row.uid, row.installation_id, { ...reminder, record });
+  };
+  const outbox = createOutbox({
+    pool,
+    now,
+    sendPush,
+    withTransaction,
+    lockAccount,
+    canDeliverForTask,
+    advanceAfterConsumption,
+    pruneTerminalDeliveries,
+    MAX_ATTEMPTS,
+    RETRIES_MS,
+    LEASE_MS,
+    FRESHNESS_MS,
+    HEALTHY_HEARTBEAT_MS,
+  });
+  async function migrate() {
+    if (requireSyncedTasks) return createSyncService({ pool, requirePushSchema: true }).migrate();
+    await withTransaction(migratePushSchema);
+  }
+  async function getSubscription(uid, installationId) {
+    const q = await pool.query('SELECT * FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2', [uid, installationId]);
+    return rowSubscription(q.rows[0]);
+  }
+  async function putSubscription(uid, installationId, payload, key, expectedVersion) {
+    if (!validInstallationId(installationId) || !payload || payload.consent !== true) return { status: 400, body: { error: 'invalid-subscription' } };
+    if (expectedVersion !== undefined && !validSubscriptionVersion(expectedVersion)) return { status: 400, body: { error: 'invalid-subscription-version' } };
+    if (!validEndpoint(payload.subscription?.endpoint)) return { status: 422, body: { error: 'unsupported-endpoint' } };
+    if (!validSubscription(payload.subscription)) return { status: 422, body: { error: 'invalid-subscription' } };
+    return withTransaction((client) => receipt(client, uid, key, { installationId, payload, expectedVersion }, async () => {
+      const at = now(); const expires = payload.subscription.expirationTime == null ? null : new Date(Number(payload.subscription.expirationTime));
+      const current = await client.query('SELECT * FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2 FOR UPDATE', [uid, installationId]);
+      const previous = current.rows[0];
+      const currentVersion = previous ? Number(previous.version) : undefined;
+      if (currentVersion !== expectedVersion) return { status: 412, body: { error: 'subscription-version-conflict' } };
+      if (expires && (!(expires instanceof Date) || Number.isNaN(expires.valueOf()) || expires <= at)) return { status: 400, body: { error: 'invalid-subscription' } };
+      if (!previous && await storedInstallationCount(client, uid) >= MAX_STORED_INSTALLATIONS_PER_ACCOUNT) return { status: 429, body: { error: 'storage_limit' }, persist: false };
+      if (rowSubscription(previous, at).state !== 'active' && await activeReminderCount(client, uid, at, installationId) > MAX_ACTIVE_REMINDERS_PER_ACCOUNT) return { status: 429, body: { error: 'reminder_limit' }, persist: false };
+      const version = (currentVersion ?? 0) + 1;
+      await client.query(`INSERT INTO timetag_push_installations(uid,installation_id,endpoint,expires_at,auth_key,p256dh_key,version,active,updated_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,true,$8) ON CONFLICT(uid,installation_id) DO UPDATE SET endpoint=EXCLUDED.endpoint,expires_at=EXCLUDED.expires_at,auth_key=EXCLUDED.auth_key,p256dh_key=EXCLUDED.p256dh_key,version=EXCLUDED.version,active=true,updated_at=EXCLUDED.updated_at`, [uid, installationId, payload.subscription.endpoint, expires, payload.subscription.keys.auth, payload.subscription.keys.p256dh, version, at]);
+      return { status: 200, body: { state: 'active', subscriptionVersion: version, expiresAt: expires?.toISOString() ?? null } };
+    }));
+  }
+  async function deleteSubscription(uid, installationId, key, pendingCreate = false) {
+    if (pendingCreate && !validInstallationId(installationId)) return { status: 400, body: { error: 'invalid-installation-id' } };
+    return withTransaction((client) => receipt(client, uid, key, { installationId, delete: true, pendingCreate: pendingCreate || undefined }, async () => {
+      const at = now();
+      const revoked = await client.query('UPDATE timetag_push_installations SET active=false,version=version+1,updated_at=$3 WHERE uid=$1 AND installation_id=$2', [uid, installationId, at]);
+      if (!revoked.rowCount) {
+        if (!pendingCreate) return { status: 404, body: { error: 'subscription-not-found' }, persist: false };
+        if (await storedInstallationCount(client, uid) >= MAX_STORED_INSTALLATIONS_PER_ACCOUNT) return { status: 429, body: { error: 'storage_limit' }, persist: false };
+        await client.query(`INSERT INTO timetag_push_installations(uid,installation_id,endpoint,expires_at,auth_key,p256dh_key,version,active,updated_at)
+          VALUES($1,$2,'',NULL,'','',1,false,$3)`, [uid, installationId, at]);
+      }
+      await client.query('DELETE FROM timetag_push_focus WHERE uid=$1 AND installation_id=$2', [uid, installationId]);
+      // Keep future queued occurrences. A later renewal of this installation
+      // must resume them; only a lease tied to the revoked subscription is
+      // consumed and advanced now.
+      const leased = await client.query(`SELECT * FROM timetag_push_deliveries
+        WHERE uid=$1 AND installation_id=$2 AND state='leased' FOR UPDATE`, [uid, installationId]);
+      await client.query(`UPDATE timetag_push_deliveries SET state='cancelled',lease_token=NULL,lease_until=NULL
+        WHERE uid=$1 AND installation_id=$2 AND state='leased'`, [uid, installationId]);
+      for (const delivery of leased.rows) await advanceAfterConsumption(client, delivery, at);
+      await pruneTerminalDeliveries(client, uid);
+      return { status: 204, body: null };
+    }));
+  }
+  async function putFocus(uid, installationId, quietUntil, key) {
+    if (!validInstallationId(installationId) || (quietUntil !== null && typeof quietUntil !== 'string')) return { status: 422, body: { error: 'invalid-focus' } };
+    const when = quietUntil === null ? null : new Date(quietUntil);
+    if (when !== null && (Number.isNaN(when.valueOf()) || when.toISOString() !== quietUntil)) return { status: 422, body: { error: 'invalid-focus' } };
+    return withTransaction((client) => receipt(client, uid, key, { installationId, quietUntil }, async () => {
+      const at = now();
+      if (when !== null && when <= at) return { status: 422, body: { error: 'invalid-focus' }, persist: false };
+      const sub = await client.query('SELECT * FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2 FOR UPDATE', [uid, installationId]);
+      if (rowSubscription(sub.rows[0], at).state !== 'active') return { status: 422, body: { error: 'subscription_inactive' }, persist: false };
+      await client.query('INSERT INTO timetag_push_focus(uid,installation_id,quiet_until) VALUES($1,$2,$3) ON CONFLICT(uid,installation_id) DO UPDATE SET quiet_until=EXCLUDED.quiet_until', [uid, installationId, when]);
+      return { status: 200, body: { quietUntil } };
+    }));
+  }
+  async function executeReminderCommand(uid, command, key) {
+    if (!command || !validInstallationId(command.installationId) || !validId(command.reminderId) || !OPERATIONS.has(command.operation) || (command.taskId !== undefined && !validId(command.taskId)) || (command.expectedVersion !== undefined && !Number.isSafeInteger(command.expectedVersion)) || (command.intentSequence !== undefined && !Number.isSafeInteger(command.intentSequence)) || (command.taskRevision !== undefined && !validSubscriptionVersion(command.taskRevision))) return { status: 400, body: { error: 'invalid-command' } };
+    const { installationId, reminderId } = command;
+    const cancelling = CANCELLING.has(command.operation);
+    return withTransaction((client) => {
+      let existing;
+      async function authorize() {
+        existing = hydrateReminder(await getReminder(client, uid, installationId, reminderId, 'FOR UPDATE'));
+        if (cancelling) return;
+        const taskId = command.taskId ?? existing?.task_id;
+        if (taskId == null || !await usesTaskAuthority(client)) return;
+        // Removing or changing the link cannot turn old work from a deleted
+        // task into eligible work on a different task or a standalone reminder.
+        if (existing?.account_task_deleted && command.taskId !== existing.task_id) return taskNotConfirmed();
+        if (existing?.task_id && command.operation === 'update' && command.taskId !== existing.task_id
+          && command.expectedVersion !== existing.version) {
+          return { status: 409, body: { kind: 'conflict', current: existing.record } };
+        }
+        const task = await getLiveTask(client, uid, taskId);
+        if (command.taskId === undefined && command.operation === 'update' && existing?.task_id) {
+          if (!task) return taskNotConfirmed();
+          return;
+        }
+        if (!admitsTaskRevision(task, command.taskRevision)) return taskNotConfirmed();
+      }
+      async function apply() {
+        const fence = await client.query('SELECT intent_sequence FROM timetag_push_fences WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 FOR UPDATE', [uid, installationId, reminderId]);
+        const requested = command.intentSequence;
+        if (fence.rowCount && (requested === undefined || requested <= Number(fence.rows[0].intent_sequence))) return { status: 422, body: { kind: 'rejected', code: 'stale_intent' } };
+        if (existing && command.expectedVersion !== undefined && existing.version !== command.expectedVersion) return { status: 409, body: { kind: 'conflict', current: existing.record } };
+        const hasNewerIntent = existing && requested !== undefined && (existing.intent_sequence === null || requested > Number(existing.intent_sequence));
+        if (existing && requested !== undefined && existing.intent_sequence !== null && requested <= Number(existing.intent_sequence)) return { status: 422, body: { kind: 'rejected', code: 'stale_intent' } };
+        if (existing && command.expectedVersion === undefined && !hasNewerIntent) return { status: 409, body: { kind: 'conflict', current: existing.record } };
+        if (TASK_LIFECYCLE.has(command.operation) && command.taskId === undefined) return { status: 422, body: { kind: 'rejected', code: 'task_owner_mismatch' } };
+        if (!existing && command.operation !== 'create') {
+          if (CANCELLING.has(command.operation) && requested !== undefined) {
+            const installed = await client.query('SELECT 1 FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2', [uid, installationId]);
+            if (installed.rowCount && !fence.rowCount && await retainedReminderIdentityCount(client, uid) >= MAX_RETAINED_REMINDER_IDENTITIES_PER_ACCOUNT) return { status: 429, body: { kind: 'rejected', code: 'storage_limit' }, persist: false };
+            if (installed.rowCount) await client.query(`INSERT INTO timetag_push_fences(uid,installation_id,reminder_id,intent_sequence) VALUES($1,$2,$3,$4) ON CONFLICT(uid,installation_id,reminder_id) DO UPDATE SET intent_sequence=GREATEST(timetag_push_fences.intent_sequence,EXCLUDED.intent_sequence)`, [uid, installationId, reminderId, requested]);
+          }
+          return { status: 422, body: { kind: 'rejected', code: 'reminder_not_found' } };
+        }
+        let record = existing?.record ?? { id: reminderId, taskId: command.taskId, kind: 'scheduled', enabled: true, remote: { state: 'active' } };
+        if (!existing && !fence.rowCount && command.operation === 'create' && await retainedReminderIdentityCount(client, uid) >= MAX_RETAINED_REMINDER_IDENTITIES_PER_ACCOUNT) return { status: 429, body: { kind: 'rejected', code: 'storage_limit' }, persist: false };
+        if (command.operation !== 'update' && command.taskId !== undefined && record.taskId !== command.taskId) return { status: 422, body: { kind: 'rejected', code: 'task_owner_mismatch' } };
+        if (command.operation === 'update') record = { ...record, taskId: command.taskId };
+        let skippedFirstDueAt;
+        if (command.schedule !== undefined) {
+          const at = now();
+          const schedule = scheduleFrom(command.schedule, at);
+          if (!schedule) return { status: 422, body: { kind: 'rejected', code: 'invalid-schedule' } };
+          if (!existing && !fence.rowCount && command.operation === 'create' && command.taskId !== undefined &&
+            command.taskRevision !== undefined && schedule.cadence !== 'once' &&
+            schedule.nextOccurrenceAt !== command.schedule.nextOccurrenceAt) {
+            const freshnessStart = at.valueOf() - FRESHNESS_MS;
+            // The original request may be several recurrences old. Use the
+            // same calendar rules to find the occurrence skipped at admission.
+            const skipped = nextFutureOccurrence(command.schedule, iso(freshnessStart - 1));
+            if (skipped && skipped.nextOccurrenceAt >= command.schedule.nextOccurrenceAt &&
+              skipped.nextOccurrenceAt < schedule.nextOccurrenceAt) {
+              const dueAt = new Date(skipped.nextOccurrenceAt);
+              if (dueAt.valueOf() >= freshnessStart && dueAt <= at) skippedFirstDueAt = dueAt;
+            }
+          }
+          record = { ...record, kind: 'scheduled', schedule };
+        }
+        if (!record.schedule) return { status: 422, body: { kind: 'rejected', code: 'invalid-schedule' } };
+        if (existing && command.scheduleId !== undefined && command.scheduleId !== existing.schedule_id) return { status: 409, body: { kind: 'conflict', current: existing.record } };
+        const version = (existing?.version ?? 0) + 1;
+        const restoring = RESTORING.has(command.operation);
+        const manualDisabled = record.remote?.manualDisabled === true;
+        const afterAccountDelete = existing?.account_task_deleted === true && !cancelling;
+        const consumedOneTimeUpdate = existing && !existing.active && record.schedule?.cadence === 'once' && command.operation === 'update' && command.schedule === undefined;
+        const explicitSchedule = (command.operation === 'create' || command.operation === 'update') && command.schedule !== undefined;
+        if (afterAccountDelete && command.operation !== 'task-undo-delete' && !explicitSchedule) {
+          return { status: 422, body: { kind: 'rejected', code: 'restore_ineligible' } };
+        }
+        if (cancelling) {
+          record = { ...record, enabled: false, deleted: command.operation === 'task-delete' };
+          await cancelPending(client, uid, installationId, reminderId);
+          if (requested !== undefined) await client.query(`INSERT INTO timetag_push_fences(uid,installation_id,reminder_id,intent_sequence) VALUES($1,$2,$3,$4) ON CONFLICT(uid,installation_id,reminder_id) DO UPDATE SET intent_sequence=GREATEST(timetag_push_fences.intent_sequence,EXCLUDED.intent_sequence)`, [uid, installationId, reminderId, requested]);
+        }
+        if (restoring) {
+          if (record.enabled === false && command.operation === 'task-undo-delete' && !record.deleted) return { status: 422, body: { kind: 'rejected', code: 'restore_ineligible' } };
+          const next = nextFutureOccurrence(record.schedule, iso(now()));
+          if (!next) return { status: 422, body: { kind: 'rejected', code: 'no-future-occurrence' } };
+          record = { ...record, schedule: next };
+          if (!manualDisabled && (command.operation === 'task-undo-delete' || record.remote?.cancelledBy === 'task-done')) {
+            record = { ...record, enabled: true, deleted: false };
+          }
+        }
+        if (command.operation === 'update' && command.schedule !== undefined) record = { ...record, enabled: true, deleted: false };
+        if (consumedOneTimeUpdate) record = { ...record, enabled: false };
+        if (afterAccountDelete && command.operation === 'create' && command.schedule !== undefined && !manualDisabled) {
+          record = { ...record, enabled: true, deleted: false };
+        }
+        const reactivating = afterAccountDelete && record.enabled;
+        const scheduleId = existing?.schedule_id ?? crypto.randomUUID();
+        if (reactivating) {
+          // A future cancelled row is safe to queue again with a fresh lease,
+          // but an already-started or consumed occurrence cannot be replayed.
+          const at = Date.parse(record.schedule.nextOccurrenceAt);
+          const unavailable = await client.query(`SELECT 1 FROM timetag_push_deliveries
+            WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND occurrence_id=$4
+              AND state IN ('in_flight','unknown','sent','failed','local')`,
+          [uid, installationId, reminderId, `${scheduleId}:${record.schedule.nextOccurrenceAt}`]);
+          if (unavailable.rowCount || at <= now().valueOf()) {
+            const next = nextFutureOccurrence(record.schedule, iso(Math.max(at, now().valueOf())));
+            if (!next) return { status: 422, body: { kind: 'rejected', code: 'no-future-occurrence' } };
+            record = { ...record, schedule: next };
+          }
+        }
+        if (record.enabled) {
+          const sub = await client.query('SELECT * FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2 FOR UPDATE', [uid, installationId]);
+          if (rowSubscription(sub.rows[0]).state !== 'active') return { status: 422, body: { kind: 'rejected', code: 'subscription_inactive' }, persist: false };
+          if ((!existing || !existing.active) && await activeReminderCount(client, uid, now()) >= MAX_ACTIVE_REMINDERS_PER_ACCOUNT) return { status: 429, body: { kind: 'rejected', code: 'reminder_limit' }, persist: false };
+        }
+        const occurrenceId = `${scheduleId}:${record.schedule.nextOccurrenceAt}`;
+        const nextRecord = {
+          ...record,
+          remote: {
+            ...(record.remote ?? {}),
+            state: cancelling || !record.enabled ? 'cancelled' : 'active',
+            scheduleId,
+            version,
+            occurrenceId,
+            ...(requested === undefined ? {} : { intentSequence: requested }),
+            ...(cancelling ? { cancelledBy: command.operation } : { cancelledBy: undefined }),
+            ...(command.operation === 'cancel' ? { manualDisabled: true } : {}),
+            ...(command.operation === 'update' && command.schedule !== undefined ? { manualDisabled: undefined } : {}),
+            issuedAt: record.remote?.issuedAt ?? iso(now()),
+            pendingOperation: undefined,
+            idempotencyKey: undefined,
+          },
+        };
+        const taskRevision = nextRecord.taskId == null ? null
+          : cancelling ? existing?.task_revision ?? null : command.taskRevision ?? null;
+        await client.query(`INSERT INTO timetag_push_reminders(uid,installation_id,reminder_id,task_id,schedule_id,record,version,active,intent_sequence,updated_at,task_revision,account_task_deleted)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(uid,installation_id,reminder_id) DO UPDATE SET task_id=EXCLUDED.task_id,schedule_id=EXCLUDED.schedule_id,record=EXCLUDED.record,version=EXCLUDED.version,active=EXCLUDED.active,intent_sequence=EXCLUDED.intent_sequence,updated_at=EXCLUDED.updated_at,task_revision=EXCLUDED.task_revision,account_task_deleted=EXCLUDED.account_task_deleted`, [uid, installationId, reminderId, nextRecord.taskId ?? null, scheduleId, nextRecord, version, Boolean(record.enabled), nextRecord.remote.intentSequence ?? null, now(), taskRevision, Boolean(existing?.account_task_deleted && !reactivating)]);
+        if (record.enabled) {
+          // An unchanged save must retain a currently leased same occurrence.
+          // A real reschedule cancels only prior occurrences before enqueueing.
+          await cancelPending(client, uid, installationId, reminderId, occurrenceId);
+          await enqueue(client, uid, installationId, { reminder_id: reminderId, schedule_id: scheduleId, record: nextRecord, version, intent_sequence: nextRecord.remote.intentSequence ?? null });
+          if (skippedFirstDueAt && await usesTaskAuthority(client)) {
+            // This occurrence was skipped before it could be queued. Keep its
+            // exact ownership alongside the future schedule and bind a local
+            // grant to proof of this first reminder generation.
+            await client.query(`INSERT INTO timetag_push_deliveries
+              (uid,installation_id,reminder_id,occurrence_id,schedule_id,due_at,reminder_version,intent_sequence,attempt,next_attempt_at,state,last_error)
+              VALUES($1,$2,$3,$4,$5,$6,$7,$8,0,$6,
+                CASE WHEN EXISTS (SELECT 1 FROM timetag_push_focus WHERE uid=$1 AND installation_id=$2 AND quiet_until>$6)
+                  THEN 'suppressed' ELSE 'local' END,$9)
+              ON CONFLICT(uid,installation_id,reminder_id,occurrence_id) DO NOTHING`, [
+              uid, installationId, reminderId, `${scheduleId}:${iso(skippedFirstDueAt)}`, scheduleId,
+              skippedFirstDueAt, version, nextRecord.remote.intentSequence ?? null, FIRST_CREATE_ADVANCED,
+            ]);
+            await pruneTerminalDeliveries(client, uid);
+          }
+        }
+        return { status: 200, body: { kind: 'success', reminder: nextRecord, nextOccurrenceAt: record.schedule.nextOccurrenceAt } };
+      }
+      return receipt(client, uid, key, command, apply, authorize);
+    });
+  }
+  async function fallbackBeforeFirstSchedule(client, uid, input, occurredAt, proof) {
+    const remote = { status: 200, body: { state: 'remote' } };
+    if (!proof || Math.abs(clock() - occurredAt.valueOf()) > FRESHNESS_MS || !await usesTaskAuthority(client)) return remote;
+    const task = await getLiveTask(client, uid, proof.taskId);
+    if (!task || proof.taskRevision < Number(task.first_revision)) return remote;
+    const waitingForRevision = proof.taskRevision > Number(task.revision);
+    if (!waitingForRevision && task.status !== 'active') return remote;
+    const policy = await client.query(`SELECT i.active, i.expires_at, f.quiet_until,
+        EXISTS (SELECT 1 FROM timetag_push_fences
+          WHERE uid=i.uid AND installation_id=i.installation_id AND reminder_id=$3) AS retired,
+        EXISTS (SELECT 1 FROM timetag_push_deliveries
+          WHERE uid=i.uid AND installation_id=i.installation_id AND reminder_id=$3) AS has_delivery
+      FROM timetag_push_installations AS i
+      LEFT JOIN timetag_push_focus AS f ON f.uid=i.uid AND f.installation_id=i.installation_id
+      WHERE i.uid=$1 AND i.installation_id=$2`, [uid, input.installationId, input.reminderId]);
+    const row = policy.rows[0];
+    const at = now();
+    const elapsed = at.valueOf() - occurredAt.valueOf();
+    if (Math.abs(elapsed) > FRESHNESS_MS || rowSubscription(row, at).state !== 'active'
+      || row.retired || row.has_delivery || (row.quiet_until && new Date(row.quiet_until) > occurredAt)) return remote;
+
+    // A late Create takes this same account lock and accepts only a strictly
+    // future schedule. It cannot queue this occurrence after a local grant.
+    return { status: 200, body: { state: waitingForRevision || elapsed < 0 ? 'pending' : 'local' } };
+  }
+  async function fallbackForLocalDelivery(uid, input, taskProof) {
+    if (!input || !validInstallationId(input.installationId) || !validId(input.reminderId) || typeof input.occurredAt !== 'string') return { status: 400, body: { error: 'invalid-fallback' } };
+    if (taskProof !== undefined && (!validId(taskProof?.taskId) || !validSubscriptionVersion(taskProof.taskRevision))) return { status: 400, body: { error: 'invalid-fallback' } };
+    const occurredAt = new Date(input.occurredAt);
+    if (Number.isNaN(occurredAt.valueOf()) || occurredAt.toISOString() !== input.occurredAt) return { status: 400, body: { error: 'invalid-fallback' } };
+    return withTransaction(async (client) => {
+      await lockAccount(client, uid);
+      const reminder = hydrateReminder(await getReminder(client, uid, input.installationId, input.reminderId, 'FOR UPDATE'));
+      if (!reminder) return fallbackBeforeFirstSchedule(client, uid, input, occurredAt, taskProof);
+      const occurrenceId = `${reminder.schedule_id}:${input.occurredAt}`;
+      const delivery = await client.query(`SELECT * FROM timetag_push_deliveries
+        WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND occurrence_id=$4 FOR UPDATE`, [uid, input.installationId, input.reminderId, occurrenceId]);
+      const row = delivery.rows[0];
+      if (!row) return { status: 200, body: { state: 'remote' } };
+
+      const at = now();
+      const dueAt = new Date(row.due_at);
+      // Once dispatch began its outcome may be unknown indefinitely. Neither
+      // freshness expiry nor a later edit permits a second local delivery.
+      if (row.state === 'unknown' || row.state === 'in_flight') return { status: 200, body: { state: 'pending' } };
+      if (['sent', 'cancelled', 'suppressed', 'missed'].includes(row.state)) return { status: 200, body: { state: 'remote' } };
+      if (dueAt.valueOf() !== occurredAt.valueOf() || dueAt > at || dueAt < new Date(at.valueOf() - FRESHNESS_MS)) return { status: 200, body: { state: 'remote' } };
+      const record = reminder.record;
+      const intentMatches = row.intent_sequence === null || String(row.intent_sequence) === String(reminder.intent_sequence);
+      if (!record || record.enabled === false || record.deleted || record.remote?.state === 'cancelled' || !intentMatches) return { status: 200, body: { state: 'remote' } };
+      if (!await canDeliverForTask(client, uid, reminder.task_id, reminder.task_revision)) return { status: 200, body: { state: 'remote' } };
+      const focus = await client.query('SELECT quiet_until FROM timetag_push_focus WHERE uid=$1 AND installation_id=$2', [uid, input.installationId]);
+      const quietUntil = focus.rows[0]?.quiet_until && new Date(focus.rows[0].quiet_until);
+      if (quietUntil && (quietUntil > dueAt || quietUntil > at)) return { status: 200, body: { state: 'remote' } };
+      if (row.state === 'local' && row.last_error === FIRST_CREATE_ADVANCED) {
+        if (!reminder.active || reminder.account_task_deleted || Number(row.reminder_version) !== reminder.version ||
+          taskProof?.taskId !== reminder.task_id || taskProof?.taskRevision !== Number(reminder.task_revision)) {
+          return { status: 200, body: { state: 'remote' } };
+        }
+        const task = await getLiveTask(client, uid, reminder.task_id);
+        const sub = await client.query('SELECT * FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2', [uid, input.installationId]);
+        if (task?.status !== 'active' || rowSubscription(sub.rows[0], at).state !== 'active') return { status: 200, body: { state: 'remote' } };
+      }
+      if (row.state === 'failed' || row.state === 'local') return { status: 200, body: { state: 'local' } };
+      if (row.state !== 'queued' && row.state !== 'leased') return { status: 200, body: { state: 'remote' } };
+      const canonical = record.schedule && `${reminder.schedule_id}:${record.schedule.nextOccurrenceAt}`;
+      if (!reminder.active || canonical !== row.occurrence_id) return { status: 200, body: { state: 'remote' } };
+      if (row.state === 'leased' && row.lease_until && new Date(row.lease_until) >= at) return { status: 200, body: { state: 'pending' } };
+
+      const sub = await client.query('SELECT * FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2', [uid, input.installationId]);
+      const worker = await client.query("SELECT heartbeat_at,last_error FROM timetag_push_worker_state WHERE name='push'");
+      const workerState = worker.rows[0];
+      const workerHealthy = Boolean(workerState?.heartbeat_at && workerState.last_error !== 'PUSH_RUNTIME_UNAVAILABLE'
+        && new Date(workerState.heartbeat_at).valueOf() >= at.valueOf() - HEALTHY_HEARTBEAT_MS);
+      if (row.state === 'queued' && rowSubscription(sub.rows[0], at).state === 'active' && workerHealthy && at < new Date(dueAt.valueOf() + LOCAL_HANDOFF_MS)) return { status: 200, body: { state: 'pending' } };
+
+      const changed = await client.query(`UPDATE timetag_push_deliveries SET state='local',lease_token=NULL,lease_until=NULL
+        WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND occurrence_id=$4
+          AND state=$5 AND (state='queued' OR lease_until < $6)`, [uid, input.installationId, input.reminderId, occurrenceId, row.state, at]);
+      if (!changed.rowCount) return { status: 200, body: { state: 'pending' } };
+      await advanceAfterConsumption(client, { ...row, uid }, at);
+      await pruneTerminalDeliveries(client, uid);
+      return { status: 200, body: { state: 'local' } };
+    });
+  }
+  async function getConfig() { return { applicationServerKey }; }
+  async function importLegacy({ dataDir }) {
+    if (!path.isAbsolute(dataDir)) throw new Error('legacy data directory must be absolute');
+    const filename = path.join(dataDir, 'timetag-push.sqlite');
+    if (!fs.existsSync(filename) || fs.lstatSync(filename).isSymbolicLink()) return { imported: false, reason: 'missing' };
+    // Read committed rows from one SQLite snapshot, including records still in
+    // the WAL. Receipt row order preserves their relative retention priority.
+    const db = new DatabaseSync(filename, { readOnly: true });
+    let sourceRows;
+    try {
+      db.exec('BEGIN');
+      sourceRows = {
+        subscriptions: db.prepare('SELECT * FROM subscriptions ORDER BY account_id,installation_id').all(),
+        focus: db.prepare('SELECT * FROM focus ORDER BY account_id,installation_id').all(),
+        reminders: db.prepare('SELECT * FROM reminders ORDER BY account_id,installation_id,reminder_id').all(),
+        receipts: db.prepare('SELECT * FROM receipts ORDER BY rowid').all(),
+        fences: db.prepare('SELECT * FROM reminder_fences ORDER BY account_id,installation_id,reminder_id').all(),
+        deliveries: db.prepare('SELECT * FROM deliveries ORDER BY account_id,installation_id,reminder_id,occurrence_id').all(),
+      };
+      db.exec('COMMIT');
+    } finally { db.close(); }
+    const source = fingerprint(sourceRows);
+
+    return withTransaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended('timetag_push_legacy_import', 0))");
+      const previous = await client.query('SELECT 1 FROM timetag_push_legacy_imports WHERE source_digest=$1', [source]);
+      if (previous.rowCount) return { imported: false, reason: 'already-imported' };
+      const accountIds = [...new Set(sourceRows.subscriptions.map((row) => row.account_id)
+        .concat(sourceRows.reminders.map((row) => row.account_id)))].sort();
+      for (const uid of accountIds) await lockAccount(client, uid);
+      const existing = await client.query(`SELECT (
+        (SELECT count(*) FROM timetag_push_installations) +
+        (SELECT count(*) FROM timetag_push_focus) +
+        (SELECT count(*) FROM timetag_push_reminders) +
+        (SELECT count(*) FROM timetag_push_fences) +
+        (SELECT count(*) FROM timetag_push_receipts) +
+        (SELECT count(*) FROM timetag_push_deliveries)
+      )::bigint AS count`);
+      if (Number(existing.rows[0].count) !== 0) throw new Error('legacy import requires an empty PostgreSQL push store');
+      // SQLite never recorded proof of a linked task's current Sync lifetime.
+      // Import its history, leaving pending linked work for explicit renewal.
+      const requireTaskProof = await usesTaskAuthority(client);
+      const unconfirmed = new Set();
+      for (const r of sourceRows.subscriptions) {
+        const trusted = validSubscription({ endpoint: r.endpoint, keys: { auth: r.auth_key, p256dh: r.p256dh_key } });
+        await client.query(`INSERT INTO timetag_push_installations(uid,installation_id,endpoint,expires_at,auth_key,p256dh_key,version,active,updated_at)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [
+          r.account_id,
+          r.installation_id,
+          r.endpoint,
+          r.expiration_time === null ? null : new Date(r.expiration_time),
+          r.auth_key,
+          r.p256dh_key,
+          r.version,
+          Boolean(r.active) && trusted,
+          new Date(r.updated_at),
+        ]);
+      }
+      for (const r of sourceRows.focus) await client.query('INSERT INTO timetag_push_focus(uid,installation_id,quiet_until) VALUES($1,$2,$3)', [r.account_id,r.installation_id,r.quiet_until === null ? null : new Date(r.quiet_until)]);
+      for (const r of sourceRows.reminders) {
+        const needsProof = requireTaskProof && r.task_id !== null;
+        if (needsProof) unconfirmed.add(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]));
+        await client.query(`INSERT INTO timetag_push_reminders(uid,installation_id,reminder_id,task_id,schedule_id,record,version,active,intent_sequence,updated_at)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [r.account_id,r.installation_id,r.reminder_id,r.task_id,r.schedule_id,JSON.parse(r.record),r.version,Boolean(r.active) && !needsProof,r.intent_sequence,new Date(r.updated_at)]);
+      }
+      for (const r of sourceRows.fences) await client.query('INSERT INTO timetag_push_fences(uid,installation_id,reminder_id,intent_sequence) VALUES($1,$2,$3,$4)', [r.account_id,r.installation_id,r.reminder_id,r.intent_sequence]);
+      for (const r of sourceRows.receipts) await client.query('INSERT INTO timetag_push_receipts(uid,idem_key,fingerprint,status,body,created_at) VALUES($1,$2,$3,$4,$5,$6)', [r.account_id,r.idem_key,r.fingerprint,r.status,r.body === null ? null : JSON.parse(r.body),now()]);
+      const ambiguousLeases = [];
+      const cancelledAccounts = new Set();
+      for (const r of sourceRows.deliveries) {
+        const needsProof = unconfirmed.has(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]));
+        const cancelled = needsProof && r.state === 'queued';
+        const state = r.state === 'leased' ? 'unknown' : (cancelled ? 'cancelled' : r.state);
+        if (cancelled) cancelledAccounts.add(r.account_id);
+        await client.query(`INSERT INTO timetag_push_deliveries(uid,installation_id,reminder_id,occurrence_id,schedule_id,due_at,reminder_version,intent_sequence,attempt,next_attempt_at,state,last_error)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [
+          r.account_id,
+          r.installation_id,
+          r.reminder_id,
+          r.occurrence_id,
+          r.schedule_id,
+          new Date(r.due_at),
+          r.reminder_version,
+          r.intent_sequence,
+          r.attempt,
+          new Date(r.next_attempt_at),
+          state,
+          state === 'unknown' ? 'LEGACY_AMBIGUOUS_LEASE' : null,
+        ]);
+        if (r.state === 'leased') ambiguousLeases.push({
+          uid: r.account_id,
+          installation_id: r.installation_id,
+          reminder_id: r.reminder_id,
+          occurrence_id: r.occurrence_id,
+        });
+      }
+      // The old SQLite worker might have sent a leased occurrence. Retain the
+      // unknown result and advance any recurring reminder past that occurrence.
+      for (const delivery of ambiguousLeases) await advanceAfterConsumption(client, delivery, now());
+      for (const uid of cancelledAccounts) await pruneTerminalDeliveries(client, uid);
+      await client.query('INSERT INTO timetag_push_legacy_imports(source_digest,imported_at) VALUES($1,$2)', [source,now()]);
+      return { imported: true };
+    });
+  }
+  async function close() {}
+  return {
+    migrate,
+    getSubscription,
+    putSubscription,
+    deleteSubscription,
+    putFocus,
+    executeReminderCommand,
+    fallbackForLocalDelivery,
+    claimDueDeliveries: outbox.claimDueDeliveries,
+    recordDeliveryResult: outbox.recordDeliveryResult,
+    recordPollFailure: outbox.recordPollFailure,
+    heartbeat: outbox.heartbeat,
+    health: outbox.health,
+    getConfig,
+    importLegacy,
+    close,
+  };
+}
+
+function createPostgresPushServiceForTest({ pool, clock, sendPush, requireSyncedTasks } = {}) {
+  return createPostgresPushServiceCore({ pool, clock, sendPush, requireSyncedTasks, applicationServerKey: 'test' });
+}
+function createPostgresPushService({ pool, sendPush, clock, vapid } = {}) {
+  if (!pool || typeof pool.connect !== 'function') throw new TypeError('pool is required');
+  const configuredVapid = vapid ?? {
+    subject: process.env.TIMETAG_PUSH_VAPID_SUBJECT,
+    publicKey: process.env.TIMETAG_PUSH_VAPID_PUBLIC_KEY,
+    privateKey: process.env.TIMETAG_PUSH_VAPID_PRIVATE_KEY,
+  };
+  const sender = sendPush ?? (async (input) => {
+    const webPush = require('web-push');
+    if (!configuredVapid?.subject || !configuredVapid.publicKey || !configuredVapid.privateKey) throw Object.assign(new Error('push-unavailable'), { code: 'PUSH_DELIVERY_FAILED' });
+    webPush.setVapidDetails(configuredVapid.subject, configuredVapid.publicKey, configuredVapid.privateKey);
+    return webPush.sendNotification({ endpoint: input.endpoint, keys: input.keys }, JSON.stringify(input.payload), { TTL: 60, timeout: 15_000 });
+  });
+  return createPostgresPushServiceCore({ pool, clock, sendPush: sender, requireSyncedTasks: true, applicationServerKey: configuredVapid?.publicKey ?? null });
+}
+
+module.exports = { createPushService, createPushServiceForTest, createPostgresPushService, createPostgresPushServiceForTest };

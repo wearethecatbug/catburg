@@ -5,6 +5,9 @@ const {
   encodeSyncResponse,
   validateVerifiedActor,
 } = require('../../src/domain/sync-contract/index.cjs');
+const { pruneTerminalDeliveries } = require('../push/pg-delivery-retention.cjs');
+const { migratePushSchema } = require('../push/pg-schema.cjs');
+const { applyTaskChange, hasTable } = require('../push/pg-task-lifecycle.cjs');
 
 const ENTITIES = new Set(['task', 'todo', 'workspace', 'reminder']);
 
@@ -36,11 +39,13 @@ function asChange(row) {
     : { entity: row.entity, entityId: row.entity_id, revision: Number(row.revision), deleted: false, payload: row.payload };
 }
 
-function createSyncService({ pool, now = () => Date.now() }) {
+function createSyncService({ pool, now = () => Date.now(), requirePushSchema = false }) {
   if (!pool || typeof pool.connect !== 'function') throw new TypeError('pool is required');
   async function migrate() {
     const client = await pool.connect();
     try {
+      await client.query('BEGIN');
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended('timetag_sync_schema', 0))");
       await client.query(`CREATE TABLE IF NOT EXISTS timetag_sync_accounts (uid text PRIMARY KEY, created_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS timetag_sync_devices (uid text NOT NULL REFERENCES timetag_sync_accounts(uid) ON DELETE CASCADE, device_id text NOT NULL, created_at timestamptz NOT NULL, last_seen_at timestamptz NOT NULL, PRIMARY KEY (uid, device_id));
 CREATE TABLE IF NOT EXISTS timetag_sync_objects (uid text NOT NULL REFERENCES timetag_sync_accounts(uid) ON DELETE CASCADE, entity text NOT NULL, entity_id text NOT NULL, revision bigint NOT NULL, deleted boolean NOT NULL, payload jsonb, updated_at timestamptz NOT NULL, PRIMARY KEY (uid, entity, entity_id), CHECK ((deleted AND payload IS NULL) OR (NOT deleted AND payload IS NOT NULL)));
@@ -51,7 +56,9 @@ CREATE TABLE IF NOT EXISTS timetag_sync_receipts (uid text NOT NULL, device_id t
 CREATE TABLE IF NOT EXISTS timetag_sync_transfers (uid text NOT NULL, transfer_id text NOT NULL, batch_fingerprint text NOT NULL, created_at timestamptz NOT NULL, PRIMARY KEY (uid, transfer_id));
 ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS purged_before timestamptz;
 ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NOT NULL DEFAULT 0;`);
-    } finally { client.release(); }
+      if (requirePushSchema) await migratePushSchema(client);
+      await client.query('COMMIT');
+    } catch (cause) { await client.query('ROLLBACK').catch(() => {}); throw cause; } finally { client.release(); }
   }
   async function purge() {
     const client = await pool.connect();
@@ -59,7 +66,7 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
       await client.query('BEGIN');
       const cutoff = new Date(now() - SYNC_POLICY.historyDays * 86400000);
       const locked = await client.query('SELECT DISTINCT uid FROM timetag_sync_changes WHERE created_at < $1 UNION SELECT DISTINCT uid FROM timetag_sync_objects WHERE deleted=true AND updated_at < $1', [cutoff]);
-      for (const row of locked.rows) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [row.uid]);
+      for (const uid of locked.rows.map((row) => row.uid).sort()) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [uid]);
       const removed = await client.query('DELETE FROM timetag_sync_changes WHERE created_at < $1 RETURNING uid, change_id', [cutoff]);
       const watermark = new Map();
       for (const row of removed.rows) watermark.set(row.uid, Math.max(watermark.get(row.uid) ?? 0, Number(row.change_id)));
@@ -114,6 +121,9 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
         } else await client.query('INSERT INTO timetag_sync_transfers(uid,transfer_id,batch_fingerprint,created_at) VALUES($1,$2,$3,$4)', [actor.uid, request.transferId, batchFingerprint(request), at]);
       }
       const acknowledgements = [], conflicts = [], rejected = [];
+      const sharesPushSchema = request.operations.some((operation) => operation.entity === 'task') &&
+        (requirePushSchema || await hasTable(client, 'timetag_push_reminders'));
+      let cancelledPushDeliveries = false;
       for (const operation of request.operations) {
         if (!ENTITIES.has(operation.entity)) throw error('INVALID_FIELD');
         const digest = fingerprint(operation);
@@ -147,6 +157,10 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
         const deleted = operation.kind === 'delete';
         const payload = deleted ? null : operation.payload;
         await client.query('INSERT INTO timetag_sync_objects(uid,entity,entity_id,revision,deleted,payload,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(uid,entity,entity_id) DO UPDATE SET revision=EXCLUDED.revision,deleted=EXCLUDED.deleted,payload=EXCLUDED.payload,updated_at=EXCLUDED.updated_at', [actor.uid,operation.entity,operation.entityId,revision,deleted,payload,at]);
+        if (sharesPushSchema && operation.entity === 'task') {
+          const cancelled = await applyTaskChange(client, actor.uid, operation.entityId, row, revision, deleted);
+          cancelledPushDeliveries = cancelledPushDeliveries || cancelled;
+        }
         await client.query('INSERT INTO timetag_sync_changes(uid,entity,entity_id,revision,deleted,payload,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [actor.uid,operation.entity,operation.entityId,revision,deleted,payload,at]);
         await client.query('INSERT INTO timetag_sync_receipts(uid,device_id,operation_id,fingerprint,entity_id,revision,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [actor.uid,request.deviceId,operation.operationId,digest,operation.entityId,revision,at]);
         acknowledgements.push({ operationId: operation.operationId, entityId: operation.entityId, revision });
@@ -156,6 +170,7 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
         await client.query('ROLLBACK');
         return { status: 409, body };
       }
+      if (cancelledPushDeliveries) await pruneTerminalDeliveries(client, actor.uid);
       let pulled, next;
       if (after.bootstrap) {
         // The first snapshot page must fence its own mutations. Later pages

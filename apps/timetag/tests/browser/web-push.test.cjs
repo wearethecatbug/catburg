@@ -163,6 +163,7 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
     unsubscriptions: () => unsubscriptions,
     systemNotifications: () => systemNotifications.slice(),
     setUnsubscribeAllowed: (value) => { unsubscribeAllowed = Boolean(value); persist(); },
+    dropSubscription: () => { currentSubscription = null; persist(); },
     setCleanupStorageFails: (value) => { cleanupStorageFailureEnabled = Boolean(value); },
   };
 }
@@ -208,6 +209,14 @@ async function withPage(run, options = {}) {
   });
   try {
     await page.addInitScript(installPushBrowserFixture, options.browser ?? {});
+    if (options.iphoneStandalone) await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.4 Mobile/15E148 Safari/604.1' });
+      Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
+      const originalMatchMedia = window.matchMedia.bind(window);
+      window.matchMedia = (query) => query === '(display-mode: standalone)'
+        ? { ...originalMatchMedia(query), matches: true, media: query, addEventListener() {}, removeEventListener() {} }
+        : originalMatchMedia(query);
+    });
     await installAccountAndPushRoutes(page, options);
     if (options.clockTime !== undefined) await page.clock.install({ time: new Date(options.clockTime) });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
@@ -244,7 +253,7 @@ function removeRemoteReminder(syncServer, id, revision) {
   syncServer.remoteChanges.set(`reminder:${id}`, { entity: 'reminder', entityId: id, revision, deleted: true });
 }
 
-async function installAccountAndPushRoutes(page, { signedIn = true, currentStatus = 200, configStatus = 200, initialState = 'missing', captures = [], syncCaptures, reminderCommandResponse, fallbackResponse, focusStatus = 200, subscriptionStatus = 200, syncStatus = 200, syncServer = createSyncServer() } = {}) {
+async function installAccountAndPushRoutes(page, { signedIn = true, currentStatus = 200, configStatus = 200, initialState = 'missing', captures = [], syncCaptures, reminderCommandResponse, fallbackResponse, focusStatus = 200, subscriptionStatus = 200, subscriptionError = 'push-unavailable', subscriptionStoreRestored = () => false, syncStatus = 200, syncServer = createSyncServer(), beforeSyncResponse } = {}) {
   // Commands that retire an existing reminder deliberately omit the schedule.
   // Keep the last server schedule per reminder so a cancellation response
   // has the same complete shape as the real API.
@@ -285,6 +294,7 @@ async function installAccountAndPushRoutes(page, { signedIn = true, currentStatu
     const changes = [...syncServer.remoteChanges.values()];
     syncServer.remoteChanges.clear();
     syncCursor += 1;
+    await beforeSyncResponse?.({ body, acknowledgements });
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -323,17 +333,23 @@ async function installAccountAndPushRoutes(page, { signedIn = true, currentStatu
       body: JSON.stringify(status === 200 ? { applicationServerKey } : { error: 'unavailable' }),
     });
   });
+  const subscriptionRecords = new Map();
   await page.route('**/api/account/push/subscriptions/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    captures.push({ method: request.method(), path, body: request.postDataJSON?.() ?? null, idempotencyKey: await request.headerValue('Idempotency-Key'), accountHeader: await request.headerValue('X-TimeTag-Account') });
+    const ifMatch = await request.headerValue('If-Match');
+    captures.push({ method: request.method(), path, body: request.postDataJSON?.() ?? null, ifMatch, idempotencyKey: await request.headerValue('Idempotency-Key'), accountHeader: await request.headerValue('X-TimeTag-Account') });
+    if (subscriptionStoreRestored()) subscriptionRecords.clear();
+    const record = subscriptionRecords.get(path) ?? { state: initialState, version: initialState === 'missing' ? null : 7 };
     const status = typeof subscriptionStatus === 'function' ? await subscriptionStatus(request) : subscriptionStatus;
     if (request.method() === 'GET') {
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: initialState, subscriptionVersion: 7, expiresAt: '2035-02-01T00:00:00.000Z', quietUntil: null }) });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: record.state, subscriptionVersion: record.version, expiresAt: record.state === 'active' ? '2035-02-01T00:00:00.000Z' : null, quietUntil: null }) });
     } else if (request.method() === 'PUT') {
-      await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(status === 200 ? { state: 'active', subscriptionVersion: 8, expiresAt: '2035-02-01T00:00:00.000Z', quietUntil: null } : { error: 'push-unavailable' }) });
+      if (status === 200) subscriptionRecords.set(path, { state: 'active', version: (record.version ?? 0) + 1 });
+      await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(status === 200 ? { state: 'active', subscriptionVersion: (record.version ?? 0) + 1, expiresAt: '2035-02-01T00:00:00.000Z', quietUntil: null } : { error: subscriptionError }) });
     } else if (request.method() === 'DELETE') {
-      await route.fulfill(status === 204 ? { status: 204 } : { status, contentType: 'application/json', body: JSON.stringify({ error: 'push-unavailable' }) });
+      if (status === 204) subscriptionRecords.set(path, { state: 'inactive', version: (record.version ?? 0) + 1 });
+      await route.fulfill(status === 204 ? { status: 204 } : { status, contentType: 'application/json', body: JSON.stringify({ error: status === 404 ? 'subscription-not-found' : 'push-unavailable' }) });
     } else {
       await route.fulfill({ status: 405, contentType: 'application/json', body: JSON.stringify({ error: 'method-not-allowed' }) });
     }
@@ -356,12 +372,14 @@ async function installAccountAndPushRoutes(page, { signedIn = true, currentStatu
   await page.route('**/api/account/push/reminders/fallback', async (route) => {
     const request = route.request();
     const body = request.postDataJSON?.() ?? null;
-    captures.push({ method: request.method(), path: new URL(request.url()).pathname, body, idempotencyKey: await request.headerValue('Idempotency-Key'), accountHeader: await request.headerValue('X-TimeTag-Account') });
+    const pendingTask = await request.headerValue('X-TimeTag-Pending-Task');
+    const taskRevision = await request.headerValue('X-TimeTag-Task-Revision');
+    captures.push({ method: request.method(), path: new URL(request.url()).pathname, body, idempotencyKey: await request.headerValue('Idempotency-Key'), accountHeader: await request.headerValue('X-TimeTag-Account'), pendingTask, taskRevision });
     if (request.method() !== 'POST' || !body?.installationId || !body?.reminderId || typeof body?.occurredAt !== 'string') {
       await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'invalid-fallback' }) });
       return;
     }
-    const result = (await fallbackResponse?.(body)) ?? { state: 'remote' };
+    const result = (await fallbackResponse?.(body, { pendingTask, taskRevision })) ?? { state: 'remote' };
     if (result?.transportError) {
       await route.abort(result.transportError);
       return;
@@ -1601,6 +1619,494 @@ test('a confirmed installation shows pending confirmation only while its create 
   });
 });
 
+async function assertLinkedReminderWaitsForTaskAck({ dueBeforeAck, dueDuringCreate = false, createNotAdmitted = false, rejectionBeforeTick = false }) {
+  const taskTitle = 'Task awaiting account acknowledgement';
+  const reminderTitle = 'Reminder awaiting its task';
+  const captures = [];
+  let releaseAck;
+  const ackGate = new Promise((resolve) => { releaseAck = resolve; });
+  let releaseLaterSync;
+  const laterSyncGate = new Promise((resolve) => { releaseLaterSync = resolve; });
+  let reportHeld;
+  const heldRequest = new Promise((resolve) => { reportHeld = resolve; });
+  let held = false;
+  let releaseCreate;
+  const createGate = new Promise((resolve) => { releaseCreate = resolve; });
+  let reportCommit;
+  const createCommitted = new Promise((resolve) => { reportCommit = resolve; });
+  let committedCommand;
+  let fixturePage;
+  let expectedAck;
+  let fallbackGranted = false;
+  let reportFallback;
+  const fallbackRequested = new Promise((resolve) => { reportFallback = resolve; });
+  let releaseFallback;
+  const fallbackGate = new Promise((resolve) => { releaseFallback = resolve; });
+
+  await withPage(async (page) => {
+    fixturePage = page;
+    try {
+      const settings = await openNotificationSettings(page);
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+      await settings.getByRole('checkbox', { name: 'Reminder due: System notification', exact: true }).check();
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+      await settings.waitFor({ state: 'hidden' });
+
+      const input = page.getByRole('textbox', { name: 'Add task', exact: true });
+      await input.fill(taskTitle);
+      await input.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
+      const row = page.getByText(taskTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+      await row.waitFor();
+      const receipt = await waitForFixtureSignal(heldRequest, 'task acknowledgement held');
+      const taskOperation = receipt.body.operations.find((operation) => operation.entity === 'task' && operation.kind === 'upsert');
+      assert.ok(taskOperation?.entityId && taskOperation.operationId, 'a concrete task upsert reached the sync boundary');
+      const ack = receipt.acknowledgements.find((entry) => entry.operationId === taskOperation.operationId && entry.entityId === taskOperation.entityId);
+      assert.ok(ack && Number.isInteger(ack.revision) && ack.revision > 0, 'the held response contains the matching positive task revision');
+      expectedAck = ack;
+
+      await row.getByRole('button', { name: 'New reminder', exact: true }).click();
+      const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+      await editor.getByLabel('What would you like to remember?', { exact: true }).fill(reminderTitle);
+      await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+      await editor.getByLabel('Time', { exact: true }).fill('09:01');
+      await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+      await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+      await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+      const local = await page.waitForFunction(({ uid, taskId, operationId, title }) => {
+        const state = JSON.parse(localStorage.getItem(`timetag-sync-v1:${encodeURIComponent(uid)}`) ?? 'null');
+        const reminder = state?.snapshot?.reminders?.find((candidate) => candidate.title === title && candidate.taskId === taskId);
+        return reminder && state.pending?.some((entry) => entry.operationId === operationId)
+          && !state.revisions?.[`task:${taskId}`] ? reminder : false;
+      }, { uid: account.id, taskId: taskOperation.entityId, operationId: taskOperation.operationId, title: reminderTitle }).then((handle) => handle.jsonValue());
+      assert.ok(local.id, 'the linked reminder exists in the account projection while its task operation remains pending');
+      await page.clock.fastForward(3_000);
+      const scheduleCommands = () => captures.filter((entry) => entry.path === '/api/account/push/reminders/commands' && entry.body?.schedule);
+      assert.equal(scheduleCommands().length, 0, 'no active schedule is uploaded before this task is acknowledged');
+      if (dueBeforeAck) {
+        await page.clock.fastForward(60_000);
+        await page.waitForFunction(() => window.__timetagPushBrowserFixture.systemNotifications().length === 1);
+        const notifications = await page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications());
+        assert.equal(notifications.length, 1, 'the due linked one-off produces exactly one local notification while task acknowledgement is held');
+        assert.equal(notifications[0].body, `Reminder: ${reminderTitle}`, 'the local notification belongs to the linked reminder');
+        assert.equal(scheduleCommands().length, 0, 'the already due occurrence was not uploaded while acknowledgement was held');
+      }
+
+      releaseAck();
+      await page.waitForFunction(({ uid, taskId, operationId, revision }) => {
+        const state = JSON.parse(localStorage.getItem(`timetag-sync-v1:${encodeURIComponent(uid)}`) ?? 'null');
+        return state?.revisions?.[`task:${taskId}`] === revision && !state.pending?.some((entry) => entry.operationId === operationId);
+      }, { uid: account.id, taskId: taskOperation.entityId, operationId: taskOperation.operationId, revision: ack.revision });
+      releaseLaterSync();
+      if (dueDuringCreate) {
+        const command = await waitForFixtureSignal(createCommitted, createNotAdmitted ? 'linked create held before admission' : 'linked create committed before its response');
+        const enabledInstallation = captures.find((entry) => entry.method === 'PUT'
+          && entry.path.startsWith('/api/account/push/subscriptions/'));
+        assert.ok(enabledInstallation, 'the browser enabled a concrete installation before scheduling');
+        assert.equal(enabledInstallation.path, `/api/account/push/subscriptions/${command.installationId}`);
+        assert.equal(command.reminderId, local.id);
+        assert.equal(command.taskId, taskOperation.entityId);
+        assert.equal(command.taskRevision, ack.revision);
+        const occurredAt = '2035-01-01T09:01:00.000Z';
+        assert.equal(command.schedule.nextOccurrenceAt, occurredAt);
+        assert.ok(await page.evaluate((instant) => Date.now() < Date.parse(instant), occurredAt), 'the create reaches the server while the occurrence is still in the future');
+
+        const fallbackPath = '/api/account/push/reminders/fallback';
+        const notifications = () => page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications());
+        const receiveCreateResponse = async () => {
+          const createResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/push/reminders/commands'
+            && response.request().method() === 'POST' && response.request().postDataJSON()?.operation === 'create'
+            && response.request().postDataJSON()?.reminderId === local.id);
+          releaseCreate();
+          const created = await createResponse;
+          assert.equal(created.status(), createNotAdmitted ? 422 : 200);
+          if (createNotAdmitted) assert.deepEqual(await created.json(), { kind: 'rejected', code: 'invalid-schedule' });
+          assert.equal(await created.finished(), null);
+        };
+        if (rejectionBeforeTick) {
+          assert.equal(command.schedule.cadence, 'once');
+          // The server clock has reached the due instant when it rejects Create.
+          // The browser is still 50 ms behind and has not run its due tick.
+          const beforeDue = Date.parse(occurredAt) - 50;
+          await page.clock.pauseAt(new Date(beforeDue));
+          await receiveCreateResponse();
+          await page.clock.runFor(25);
+          assert.equal(await page.evaluate(() => Date.now()), beforeDue + 25);
+          assert.equal(captures.filter((entry) => entry.path === fallbackPath).length, 0, 'the rejected Create cannot request fallback before the occurrence is due');
+          assert.deepEqual(await notifications(), [], 'the rejected Create cannot notify before the occurrence is due');
+          await page.clock.fastForward(3_500);
+          await waitForFixtureSignal(fallbackRequested, 'linked Once fallback after pre-tick Create rejection');
+          assert.deepEqual(await notifications(), [], 'the due occurrence must wait for the account-bound local grant');
+        }
+        const fallbackResponse = page.waitForResponse((response) => new URL(response.url()).pathname === fallbackPath
+          && response.request().method() === 'POST');
+        if (rejectionBeforeTick) releaseFallback();
+        else await page.clock.fastForward(60_000);
+        const fallback = await fallbackResponse;
+        assert.equal(fallback.status(), 200);
+        assert.deepEqual(await fallback.json(), { state: createNotAdmitted ? 'local' : 'remote' });
+        assert.equal(await fallback.finished(), null);
+        const fallbacks = captures.filter((entry) => entry.path === fallbackPath);
+        assert.equal(fallbacks.length, 1, 'the due occurrence asks the server once');
+        assert.equal(fallbacks[0].accountHeader, encodeURIComponent(account.id));
+        assert.deepEqual(fallbacks[0].body, { installationId: command.installationId, reminderId: local.id, occurredAt });
+        if (createNotAdmitted) {
+          assert.equal(fallbacks[0].pendingTask, encodeURIComponent(taskOperation.entityId));
+          assert.equal(fallbacks[0].taskRevision, String(ack.revision));
+          assert.equal(fallbackGranted, true, 'the server grants local ownership only for the due, unadmitted create');
+          if (rejectionBeforeTick) await page.clock.runFor(1_000);
+          await page.waitForFunction(() => window.__timetagPushBrowserFixture.systemNotifications().length === 1);
+          const notifications = await page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications());
+          assert.equal(notifications[0].body, `Reminder: ${reminderTitle}`);
+        }
+        await page.clock.fastForward(3_000);
+        assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications().length), createNotAdmitted ? 1 : 0,
+          'the fallback decision determines local delivery while create is in flight');
+
+        if (!rejectionBeforeTick) await receiveCreateResponse();
+      } else if (!dueBeforeAck) {
+        await page.waitForFunction((id) => JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null')?.reminders
+          ?.some((entry) => entry.id === id && entry.active && entry.scheduleId), local.id);
+      }
+      await page.clock.fastForward(3_000);
+      const commands = scheduleCommands();
+      if (dueBeforeAck) {
+        assert.equal(commands.length, 0, 'acknowledgement cannot upload the expired one-off occurrence');
+        assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications().length), 1, 'acknowledgement cannot duplicate the local delivery');
+      } else {
+        assert.equal(commands.length, 1, 'the eligible reminder is scheduled exactly once after acknowledgement');
+        assert.equal(commands[0].body.reminderId, local.id);
+        assert.equal(commands[0].body.taskId, taskOperation.entityId);
+        assert.equal(commands[0].body.taskRevision, ack.revision, 'the linked schedule is fenced by the verified task sync revision');
+        if (dueDuringCreate) {
+          assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications().length), createNotAdmitted ? 1 : 0,
+            'subsequent ticks and the create response cannot duplicate the fallback decision');
+          if (rejectionBeforeTick) {
+            assert.equal(captures.filter((entry) => entry.path === '/api/account/push/reminders/fallback').length, 1,
+              'subsequent ticks do not request another decision for the delivered occurrence');
+          }
+        }
+      }
+      assertMutationsBoundTo(account.id, captures, 'acknowledged linked reminder');
+    } finally {
+      releaseAck();
+      releaseLaterSync();
+      releaseCreate();
+      releaseFallback();
+    }
+  }, {
+    captures,
+    clockTime: '2035-01-01T09:00:00.000Z',
+    async reminderCommandResponse(command) {
+      if (!dueDuringCreate || command.operation !== 'create') return;
+      committedCommand = command;
+      reportCommit(command);
+      await waitForFixtureSignal(createGate, 'release held linked create', 15_000);
+      if (createNotAdmitted) return { status: 422, body: { kind: 'rejected', code: 'invalid-schedule' } };
+    },
+    async fallbackResponse(body, headers) {
+      if (!dueDuringCreate) return;
+      if (rejectionBeforeTick) {
+        reportFallback();
+        await waitForFixtureSignal(fallbackGate, 'release the Once fallback grant', 15_000);
+        const request = captures.find((entry) => entry.body === body);
+        if (request?.accountHeader !== encodeURIComponent(account.id)) return { status: 409 };
+      }
+      if (body.installationId === committedCommand?.installationId
+        && body.reminderId === committedCommand?.reminderId
+        && body.occurredAt === committedCommand?.schedule.nextOccurrenceAt) {
+        if (!createNotAdmitted) return { state: 'remote' };
+        if (headers.pendingTask === encodeURIComponent(committedCommand.taskId)
+          && headers.taskRevision === String(expectedAck?.revision)
+          && await fixturePage.evaluate((instant) => Date.now() >= Date.parse(instant), body.occurredAt)) {
+          fallbackGranted = true;
+          return { state: 'local' };
+        }
+      }
+      return { status: 409 };
+    },
+    ...(createNotAdmitted ? {
+      expectedErrors: ['POST /api/account/push/reminders/commands 422'],
+      expectedErrorUrls: [`${target.origin}/api/account/push/reminders/commands`],
+      allowConsoleError: (message) => message.includes('422'),
+    } : {}),
+    async beforeSyncResponse(receipt) {
+      if (!held && receipt.body.operations.some((operation) => operation.entity === 'task' && operation.kind === 'upsert')) {
+        held = true;
+        reportHeld(receipt);
+        await ackGate;
+      } else if (held && dueBeforeAck) {
+        await laterSyncGate;
+      }
+    },
+  });
+}
+
+test('a linked reminder stays local until its task is acknowledged, then schedules once with consent', async () => {
+  await assertLinkedReminderWaitsForTaskAck({ dueBeforeAck: false });
+});
+
+test('a linked one-off due before task acknowledgement delivers locally once without a stale upload', async () => {
+  await assertLinkedReminderWaitsForTaskAck({ dueBeforeAck: true });
+});
+
+test('a committed linked create owns its due occurrence while its response is held', async () => {
+  await assertLinkedReminderWaitsForTaskAck({ dueBeforeAck: false, dueDuringCreate: true });
+});
+
+test('a due linked create held before admission transfers once to local delivery', async () => {
+  await assertLinkedReminderWaitsForTaskAck({ dueBeforeAck: false, dueDuringCreate: true, createNotAdmitted: true });
+});
+
+test('a linked one-off still arbitrates its due occurrence after Create is rejected before the first due tick', async () => {
+  await assertLinkedReminderWaitsForTaskAck({ dueBeforeAck: false, dueDuringCreate: true, createNotAdmitted: true, rejectionBeforeTick: true });
+});
+
+async function assertLinkedDailyGrantSurvivesCreate({ dueDate, nextDate, advanceToDue, order, holdStaleSync = false }) {
+  const captures = [];
+  const taskTitle = 'Task with a daily reminder awaiting admission';
+  const reminderTitle = 'Daily reminder with a late local grant';
+  const today = `${dueDate}T09:01:00.000Z`;
+  const tomorrow = `${nextDate}T09:01:00.000Z`;
+  const scheduleId = 'linked-daily-next-day-schedule';
+  const commandsPath = '/api/account/push/reminders/commands';
+  const fallbackPath = '/api/account/push/reminders/fallback';
+  let reportCreate;
+  const createStarted = new Promise((resolve) => { reportCreate = resolve; });
+  let admitCreate;
+  const admissionGate = new Promise((resolve) => { admitCreate = resolve; });
+  let reportAdmission;
+  const createAdmitted = new Promise((resolve) => { reportAdmission = resolve; });
+  let releaseCreateAck;
+  const createAckGate = new Promise((resolve) => { releaseCreateAck = resolve; });
+  let reportGrant;
+  const grantSelected = new Promise((resolve) => { reportGrant = resolve; });
+  let releaseGrant;
+  const grantGate = new Promise((resolve) => { releaseGrant = resolve; });
+  let reportStaleSync;
+  const staleSyncStarted = new Promise((resolve) => { reportStaleSync = resolve; });
+  let releaseStaleSync;
+  const staleSyncGate = new Promise((resolve) => { releaseStaleSync = resolve; });
+  let staleSyncHeld = false;
+
+  await withPage(async (page) => {
+    try {
+      const notifications = () => page.evaluate(() => window.__timetagPushBrowserFixture.systemNotifications());
+      const settings = await openNotificationSettings(page);
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+      await settings.getByRole('checkbox', { name: 'Reminder due: System notification', exact: true }).check();
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+      await settings.waitFor({ state: 'hidden' });
+
+      const input = page.getByRole('textbox', { name: 'Add task', exact: true });
+      await input.fill(taskTitle);
+      await input.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
+      const row = page.getByText(taskTitle, { exact: true }).locator('xpath=ancestor::div[@data-timer-mode][1]');
+      await row.getByRole('button', { name: 'New reminder', exact: true }).click();
+      const editor = page.getByRole('form', { name: 'New reminder', exact: true });
+      await editor.getByLabel('What would you like to remember?', { exact: true }).fill(reminderTitle);
+      await editor.getByLabel('Date', { exact: true }).fill('2035-01-01');
+      await editor.getByLabel('Time', { exact: true }).fill('09:01');
+      await editor.getByRole('combobox', { name: 'Time zone', exact: true }).click();
+      await editor.getByRole('option', { name: 'UTC', exact: true }).click();
+      await editor.getByRole('combobox', { name: 'Repeat', exact: true }).click();
+      await editor.getByRole('option', { name: 'Daily', exact: true }).click();
+      await editor.getByRole('button', { name: 'Save reminder', exact: true }).click();
+
+      const command = await waitForFixtureSignal(createStarted, 'linked Daily Create waiting for admission');
+      assert.ok(command.reminderId && command.taskId && command.installationId, 'Create identifies the linked reminder, task and installation');
+      assert.ok(Number.isInteger(command.taskRevision) && command.taskRevision > 0, 'Create carries the acknowledged task revision');
+      assert.equal(command.schedule.cadence, 'daily');
+      assert.equal(command.schedule.nextOccurrenceAt, '2035-01-01T09:01:00.000Z');
+      assert.ok(await page.evaluate((instant) => Date.now() < Date.parse(instant), command.schedule.nextOccurrenceAt), 'Create reaches the boundary before its first occurrence is due');
+
+      const receiveCreateAck = async () => {
+        const createResponse = page.waitForResponse((response) => new URL(response.url()).pathname === commandsPath
+          && response.request().method() === 'POST' && response.request().postDataJSON()?.operation === 'create'
+          && response.request().postDataJSON()?.reminderId === command.reminderId);
+        admitCreate();
+        releaseCreateAck();
+        const created = await createResponse;
+        assert.equal(created.status(), 200);
+        assert.equal(await created.finished(), null);
+      };
+      const nextOccurrence = {
+        accountId: account.id,
+        installationId: command.installationId,
+        reminderId: command.reminderId,
+        taskId: command.taskId,
+        scheduleId,
+        tomorrow,
+      };
+      const hasConfirmedNextOccurrence = ({ accountId, installationId, reminderId, taskId, scheduleId, tomorrow, ledgerOnly = false }) => {
+        const sync = JSON.parse(localStorage.getItem(`timetag-sync-v1:${accountId}`) ?? 'null');
+        const reminder = sync?.snapshot?.reminders?.find((entry) => entry.id === reminderId);
+        // Push schedule and occurrence IDs belong to the installation ledger.
+        const ledger = JSON.parse(localStorage.getItem('timetag-push-synced-reminders') ?? 'null');
+        const confirmed = ledger?.reminders?.find((entry) => entry.id === reminderId);
+        const snapshotConfirmed = reminder?.taskId === taskId && reminder.enabled === true && reminder.remote?.state === 'active'
+          && reminder.schedule?.cadence === 'daily' && reminder.schedule?.nextOccurrenceAt === tomorrow;
+        return (ledgerOnly || snapshotConfirmed)
+          && ledger?.accountId === accountId && ledger.installationId === installationId
+          && confirmed?.taskId === taskId && confirmed.active === true && confirmed.confirmed === true
+          && confirmed.scheduleId === scheduleId && confirmed.occurrenceId === `${scheduleId}:${tomorrow}`
+          && confirmed.schedule?.cadence === 'daily' && confirmed.schedule?.nextOccurrenceAt === tomorrow;
+      };
+      if (order === 'create-ack-before-tick') {
+        // The server admits at the due instant while the paused browser is 50 ms behind.
+        const beforeDue = Date.parse(today) - 50;
+        await page.clock.pauseAt(new Date(beforeDue));
+        await receiveCreateAck();
+        assert.equal(await page.evaluate(() => Date.now()), beforeDue, 'the browser receives the Create ACK before the due tick');
+        assert.equal(captures.filter((entry) => entry.path === fallbackPath).length, 0, 'no fallback is requested before the due tick');
+        await page.clock.fastForward(3_500);
+      } else {
+        await page.clock.fastForward(advanceToDue);
+        assert.ok(await page.evaluate((instant) => Date.now() >= Date.parse(instant), today), 'today is due before Create can be admitted');
+      }
+
+      const grant = await waitForFixtureSignal(grantSelected, 'linked Daily fallback for the due occurrence');
+      assert.deepEqual(grant.body, { installationId: command.installationId, reminderId: command.reminderId, occurredAt: today });
+      assert.equal(grant.headers.pendingTask, encodeURIComponent(command.taskId));
+      assert.equal(grant.headers.taskRevision, String(command.taskRevision));
+
+      if (order === 'grant-before-create-ack') {
+        admitCreate();
+        await waitForFixtureSignal(createAdmitted, 'Daily Create committed before the fallback response');
+      } else if (order === 'grant-after-create-ack') {
+        const staleSync = holdStaleSync
+          ? await waitForFixtureSignal(staleSyncStarted, 'Sync with the fired reminder still scheduled for today')
+          : null;
+        if (staleSync) {
+          assert.equal(staleSync.operation.entityId, command.reminderId);
+          assert.equal(staleSync.operation.payload.taskId, command.taskId);
+          assert.ok(staleSync.acknowledgement, 'the held Sync request acknowledges this reminder operation');
+        }
+        await receiveCreateAck();
+        if (staleSync) {
+          await page.waitForFunction(hasConfirmedNextOccurrence, { ...nextOccurrence, ledgerOnly: true });
+          releaseStaleSync();
+          const { operationId, revision } = staleSync.acknowledgement;
+          await page.waitForFunction(({ uid, reminderId, operationId, revision }) => {
+            const state = JSON.parse(localStorage.getItem(`timetag-sync-v1:${encodeURIComponent(uid)}`) ?? 'null');
+            return state?.revisions?.[`reminder:${reminderId}`] >= revision
+              && !state.pending?.some((entry) => entry.operationId === operationId);
+          }, { uid: account.id, reminderId: command.reminderId, operationId, revision });
+        }
+        await page.waitForFunction(hasConfirmedNextOccurrence, nextOccurrence);
+      }
+      assert.deepEqual(await notifications(), [], 'today has not alerted while the grant response is still held');
+
+      const fallbackResponse = page.waitForResponse((response) => new URL(response.url()).pathname === fallbackPath
+        && response.request().method() === 'POST' && response.request().postDataJSON()?.reminderId === command.reminderId
+        && response.request().postDataJSON()?.occurredAt === today);
+      releaseGrant();
+      const granted = await fallbackResponse;
+      assert.equal(granted.status(), 200);
+      assert.deepEqual(await granted.json(), { state: 'local' });
+      if (order === 'create-ack-before-tick') await page.clock.runFor(1_000);
+      await page.waitForFunction(() => window.__timetagPushBrowserFixture.systemNotifications().length > 0);
+      if (order === 'grant-before-create-ack') {
+        await receiveCreateAck();
+        await page.waitForFunction(hasConfirmedNextOccurrence, nextOccurrence);
+      }
+      await page.clock.runFor(12_000);
+
+      const delivered = await notifications();
+      assert.equal(delivered.length, 1, 'the delayed grant produces exactly one local alert for today');
+      assert.equal(delivered[0].body, `Reminder: ${reminderTitle}`);
+      assert.equal(await page.evaluate(hasConfirmedNextOccurrence, nextOccurrence), true,
+        'the linked daily reminder and its confirmed installation occurrence still point to tomorrow after the late grant');
+      assert.equal(captures.filter((entry) => entry.path === fallbackPath).length, 1, 'the browser does not ask for today again');
+      assert.deepEqual(captures.filter((entry) => entry.path === commandsPath).map((entry) => entry.body.operation), ['create'], 'the late grant does not re-upload, cancel or replace the active schedule');
+      assertMutationsBoundTo(account.id, captures, 'local grant for a linked Daily Create');
+    } finally {
+      admitCreate();
+      releaseCreateAck();
+      releaseGrant();
+      releaseStaleSync();
+    }
+  }, {
+    captures,
+    clockTime: '2035-01-01T09:00:00.000Z',
+    timezoneId: 'UTC',
+    async beforeSyncResponse({ body, acknowledgements }) {
+      if (!holdStaleSync || staleSyncHeld) return;
+      const operation = body.operations.find((entry) => entry.entity === 'reminder' && entry.kind === 'upsert'
+        && entry.payload?.title === reminderTitle && entry.payload.schedule?.nextOccurrenceAt === today
+        && typeof entry.payload.lastFiredAt === 'string');
+      if (!operation) return;
+      staleSyncHeld = true;
+      reportStaleSync({
+        operation,
+        acknowledgement: acknowledgements.find((entry) => entry.operationId === operation.operationId),
+      });
+      await waitForFixtureSignal(staleSyncGate, 'release stale reminder Sync after Create confirms', 15_000);
+    },
+    async reminderCommandResponse(command) {
+      if (command.operation !== 'create') return;
+      reportCreate(command);
+      await waitForFixtureSignal(admissionGate, 'admit the held Daily Create', 15_000);
+      const result = {
+        kind: 'success',
+        reminder: {
+          id: command.reminderId,
+          taskId: command.taskId,
+          kind: 'scheduled',
+          enabled: true,
+          deleted: false,
+          schedule: { ...command.schedule, localDate: nextDate, nextOccurrenceAt: tomorrow },
+          remote: {
+            state: 'active',
+            scheduleId,
+            version: 1,
+            occurrenceId: `${scheduleId}:${tomorrow}`,
+            intentSequence: command.intentSequence,
+            issuedAt: order === 'create-ack-before-tick' ? today : `${dueDate}T09:01:01.000Z`,
+          },
+        },
+      };
+      reportAdmission();
+      await waitForFixtureSignal(createAckGate, 'send the committed Daily Create response', 15_000);
+      return result;
+    },
+    async fallbackResponse(body, headers) {
+      reportGrant({ body, headers });
+      await waitForFixtureSignal(grantGate, 'send the selected Daily fallback response', 15_000);
+      return { state: 'local' };
+    },
+  });
+}
+
+test('a linked daily reminder delivers a late local grant after Create confirms tomorrow', async () => {
+  await assertLinkedDailyGrantSurvivesCreate({
+    dueDate: '2035-01-01', nextDate: '2035-01-02', advanceToDue: 61_000, order: 'grant-after-create-ack',
+  });
+});
+
+test('a linked daily reminder delivers a late local grant after its stale Sync acknowledgement follows Create', async () => {
+  await assertLinkedDailyGrantSurvivesCreate({
+    dueDate: '2035-01-01', nextDate: '2035-01-02', advanceToDue: 61_000, order: 'grant-after-create-ack', holdStaleSync: true,
+  });
+});
+
+test('a linked daily reminder held across midnight delivers day two locally before the committed Create ACK', async () => {
+  await assertLinkedDailyGrantSurvivesCreate({
+    dueDate: '2035-01-02', nextDate: '2035-01-03', advanceToDue: 86_462_000, order: 'grant-before-create-ack',
+  });
+});
+
+test('a linked daily reminder held across midnight delivers the day-two grant selected before the Create ACK', async () => {
+  await assertLinkedDailyGrantSurvivesCreate({
+    dueDate: '2035-01-02', nextDate: '2035-01-03', advanceToDue: 86_462_000, order: 'grant-after-create-ack',
+  });
+});
+
+test('a linked daily reminder held across midnight requests day-two fallback when the Create ACK precedes the due tick', async () => {
+  await assertLinkedDailyGrantSurvivesCreate({ dueDate: '2035-01-02', nextDate: '2035-01-03', order: 'create-ack-before-tick' });
+});
+
 test('a linked task reminder panel shows pending confirmation only while its create request is in flight', async () => {
   const taskTitle = 'Task with a pending linked reminder';
   const reminderTitle = 'Pending linked reminder';
@@ -1689,6 +2195,73 @@ test('Enable Web Push asks permission only on its explicit click, registers once
     assert.deepEqual(put.body, { consent: true, subscription }, 'the confirmation contains consent and exactly the browser subscription JSON');
     assertMutationsBoundTo(account.id, captures, 'opt-in');
   }, { captures });
+});
+
+test('an explicitly unsupported endpoint is rejected and its owned browser subscription is released', async () => {
+  const captures = [];
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await page.waitForFunction(() => window.__timetagPushBrowserFixture.unsubscriptions() === 1);
+    const put = captures.filter((entry) => entry.method === 'PUT');
+    assert.equal(put.length, 1, 'the unsupported response belongs to the attempted device subscription');
+    assert.deepEqual(put[0].body.subscription, subscription);
+    assert.equal(await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).count(), 0, 'a rejected endpoint never becomes active');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.subscriptions()), 1, 'only the subscription created by this attempt is released');
+    assertMutationsBoundTo(account.id, captures, 'unsupported endpoint');
+  }, {
+    captures,
+    subscriptionStatus: 422,
+    subscriptionError: 'unsupported-endpoint',
+    allowHttpError: ({ responseLabel }) => responseLabel.startsWith('PUT /api/account/push/subscriptions/') && responseLabel.endsWith(' 422'),
+    allowConsoleError: (message) => message.includes('422'),
+  });
+});
+
+test('a supported iPhone Home Screen session can opt in without a permission prompt on load', async () => {
+  const captures = [];
+  await withPage(async (page) => {
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 0, 'loading the standalone page never asks for permission');
+    const manifest = await page.evaluate(async () => {
+      const link = document.querySelector('link[rel="manifest"]');
+      if (!link) return null;
+      const url = new URL(link.href, location.href);
+      const response = await fetch(url);
+      return { origin: url.origin, pageOrigin: location.origin, ok: response.ok, body: await response.json() };
+    });
+    assert.ok(manifest && manifest.ok, 'the page exposes a fetchable manifest');
+    assert.equal(manifest.origin, manifest.pageOrigin, 'the manifest is same-origin');
+    assert.equal(manifest.body.display, 'standalone', 'the manifest requests standalone display');
+    const settings = await openNotificationSettings(page);
+    const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true });
+    await enable.waitFor({ state: 'visible' });
+    assert.equal(await enable.isEnabled(), true, 'supported iPhone standalone is eligible for opt-in');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 0, 'opening settings also does not ask for permission');
+    await enable.click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 1, 'permission follows the explicit opt-in');
+    assertMutationsBoundTo(account.id, captures, 'iPhone standalone opt-in');
+  }, { captures, iphoneStandalone: true });
+});
+
+test('a generic 422 does not treat the subscription as an unsupported endpoint', async () => {
+  const captures = [];
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Retry Web Push', exact: true }).waitFor();
+    assert.equal(captures.filter((entry) => entry.method === 'PUT').length, 1, 'the failed opt-in reached the subscription API once');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.subscriptions()), 1, 'the attempt created a browser subscription');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), 0, 'a generic validation failure does not destroy the subscription as an unsupported endpoint');
+    assert.equal(await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).count(), 0, 'a rejected subscription is not shown as active');
+    assertMutationsBoundTo(account.id, captures, 'generic 422');
+  }, {
+    captures,
+    subscriptionStatus: 422,
+    subscriptionError: 'push-unavailable',
+    allowHttpError: ({ responseLabel }) => responseLabel.startsWith('PUT /api/account/push/subscriptions/') && responseLabel.endsWith(' 422'),
+    allowConsoleError: (message) => message.includes('422'),
+  });
 });
 
 test('Web Push keeps denial, unsupported browsers, unavailable configuration, and revocation recoverable', async () => {
@@ -1842,6 +2415,99 @@ test('Web Push preserves effective opt-out during an outage after this account e
   });
 });
 
+test('ordinary subscription reconciliation preserves the original installation when the shared session changes', async () => {
+  const captures = [];
+  const subscriptionCalls = [];
+  const revocations = [];
+  const sessionB = 'ec5563c8-e086-4c91-98c5-98267d38adf6';
+  const ownerHeader = encodeURIComponent(account.id);
+  let sessionAccount = sessionB;
+  let installationPath;
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    const sections = settings.getByRole('navigation', { name: 'Settings sections', exact: true });
+    await sections.getByRole('button', { name: 'Profile', exact: true }).click();
+    await settings.getByRole('tabpanel', { name: 'Account', exact: true }).getByText(account.email, { exact: false }).waitFor();
+    await sections.getByRole('button', { name: 'Notifications', exact: true }).click();
+    const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+    const initialFocus = page.waitForResponse((response) => response.request().method() === 'PUT'
+      && new URL(response.url()).pathname.startsWith('/api/account/push/focus/'));
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+    assert.equal(await (await initialFocus).finished(), null);
+    const readInstallation = () => page.evaluate(() => JSON.parse(localStorage.getItem('timetag-web-push-installation')));
+    const original = await readInstallation();
+    assert.ok(original?.installationId && original.fingerprint && original.consent === true);
+    assert.equal(original.accountId, account.id);
+    installationPath = `/api/account/push/subscriptions/${original.installationId}`;
+    assert.ok(captures.some((entry) => entry.method === 'PUT' && entry.path === installationPath && entry.accountHeader === ownerHeader));
+    const url = `${target.origin}${installationPath}`;
+    const beforeSwitch = captures.length;
+
+    // The profile still reports A. The subscription endpoint now authenticates
+    // B, as it would after another tab replaced the shared session cookie.
+    await page.route(url, async (route) => {
+      const method = route.request().method();
+      const accountHeader = await route.request().headerValue('X-TimeTag-Account');
+      subscriptionCalls.push({ method, accountHeader, sessionAccount });
+      if ((method !== 'GET' || accountHeader !== null) && accountHeader !== encodeURIComponent(sessionAccount)) {
+        return route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'account-mismatch' }) });
+      }
+      if (method === 'GET') {
+        const status = sessionAccount === account.id
+          ? { state: 'active', subscriptionVersion: 1, expiresAt: original.expiresAt, quietUntil: null }
+          : { state: 'missing', subscriptionVersion: null, expiresAt: null, quietUntil: null };
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(status) });
+      }
+      if (method === 'DELETE') {
+        revocations.push(sessionAccount);
+        return route.fulfill({ status: 204 });
+      }
+      return route.fulfill({ status: 405 });
+    });
+
+    const reconcile = page.waitForResponse((response) => response.url() === url && response.request().method() === 'GET');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    const read = await reconcile;
+    assert.equal(await read.request().headerValue('X-TimeTag-Account'), ownerHeader, 'the ordinary read is bound to A even though B now authenticates');
+    assert.equal(read.status(), 403);
+    assert.deepEqual(await read.json(), { error: 'account-mismatch' });
+    await settings.getByText('Web Push is temporarily unavailable. Try again later.', { exact: true }).waitFor();
+    assert.deepEqual(await readInstallation(), original, 'B cannot erase or replace the retained installation of A');
+    assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), 0);
+    assert.deepEqual(subscriptionCalls, [{ method: 'GET', accountHeader: ownerHeader, sessionAccount: sessionB }]);
+
+    await page.evaluate(() => window.__timetagPushBrowserFixture.setUnsubscribeAllowed(false));
+    const rejectedDelete = page.waitForResponse((response) => response.url() === url && response.request().method() === 'DELETE');
+    await disable.click();
+    assert.equal((await rejectedDelete).status(), 403);
+    await settings.getByText('Web Push could not be disabled. Try again.', { exact: true }).waitFor();
+    assert.equal(await readInstallation(), null, 'explicit opt-out drops active consent');
+    assert.ok(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), 'the rejected withdrawal leaves the original cleanup retry available');
+    assert.deepEqual(revocations, [], 'the account mismatch cannot revoke an installation under B');
+
+    sessionAccount = account.id;
+    await page.evaluate(() => window.__timetagPushBrowserFixture.setUnsubscribeAllowed(true));
+    const acceptedDelete = page.waitForResponse((response) => response.url() === url && response.request().method() === 'DELETE');
+    await disable.click();
+    assert.equal((await acceptedDelete).status(), 204);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null);
+    assert.deepEqual(revocations, [account.id], 'only the original account can complete the withdrawal');
+    assert.deepEqual(subscriptionCalls, [
+      { method: 'GET', accountHeader: ownerHeader, sessionAccount: sessionB },
+      { method: 'DELETE', accountHeader: ownerHeader, sessionAccount: sessionB },
+      { method: 'DELETE', accountHeader: ownerHeader, sessionAccount: account.id },
+    ]);
+    assert.deepEqual(captures.slice(beforeSwitch).filter((entry) => entry.method !== 'GET'), [],
+      'reconciliation and cleanup never mutate another Push route or installation');
+  }, {
+    captures,
+    allowHttpError: ({ responseLabel }) => [`GET ${installationPath} 403`, `DELETE ${installationPath} 403`].includes(responseLabel),
+    allowConsoleError: (message) => message.includes('403 (Forbidden)'),
+  });
+});
+
 test('a same-subscription reconciliation cannot revoke a delayed successful retry Enable', async () => {
   const captures = [];
   let configStatus = 200;
@@ -1883,6 +2549,527 @@ test('a same-subscription reconciliation cannot revoke a delayed successful retr
       return 200;
     },
     allowHttpError: ({ responseLabel }) => responseLabel === 'GET /api/account/push/config 503',
+    allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
+  });
+});
+
+test('Disable fences a held same-installation Retry PUT after DELETE', async () => {
+  const captures = [];
+  let configStatus = 200;
+  let releasePut;
+  const heldPut = new Promise((resolve) => { releasePut = resolve; });
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+    const enabledStatus = settings.getByText('Web Push is enabled on this device.', { exact: true });
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await enabledStatus.waitFor();
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('timetag-web-push-installation')));
+    assert.equal(stored.accountId, account.id);
+    assert.match(stored.installationId, /^[0-9a-f-]{36}$/i);
+    const url = `${target.origin}/api/account/push/subscriptions/${stored.installationId}`;
+    const initialPut = captures.find((entry) => entry.method === 'PUT');
+    assert.equal(initialPut?.path, new URL(url).pathname);
+    assert.deepEqual(initialPut.body, { consent: true, subscription });
+    assert.equal(initialPut.ifMatch, null, 'fresh creation has no If-Match');
+
+    // The held request is evaluated against the committed version at arrival.
+    let serverActive = true;
+    let version = 1;
+    const commits = [];
+    const retryRequests = [];
+    await page.route(url, async (route) => {
+      const request = route.request();
+      const method = request.method();
+      const accountHeader = await request.headerValue('X-TimeTag-Account');
+      const ifMatch = await request.headerValue('If-Match');
+      retryRequests.push({ method, accountHeader, ifMatch });
+      if ((method === 'PUT' || method === 'DELETE') && accountHeader !== encodeURIComponent(account.id)) {
+        await route.fulfill({ status: 401 });
+        return;
+      }
+      if (method === 'PUT') {
+        await heldPut;
+        if (ifMatch !== `"${version}"`) {
+          await route.fulfill({ status: 412, json: { error: 'subscription-version-conflict' } });
+          return;
+        }
+        serverActive = true;
+        version += 1;
+        commits.push('PUT');
+      }
+      if (method === 'DELETE') {
+        serverActive = false;
+        version += 1;
+        commits.push('DELETE');
+        await route.fulfill({ status: 204 });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          state: serverActive ? 'active' : 'inactive',
+          subscriptionVersion: version,
+          expiresAt: serverActive ? '2035-02-01T00:00:00.000Z' : null,
+          quietUntil: null,
+        },
+      });
+    });
+
+    try {
+      configStatus = 503;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await settings.getByText('Web Push is temporarily unavailable. Try again later.', { exact: true }).waitFor();
+      configStatus = 200;
+      const delayedRequest = page.waitForRequest((request) => request.url() === url && request.method() === 'PUT');
+      await settings.getByRole('button', { name: 'Retry Web Push', exact: true }).click();
+      const put = await delayedRequest;
+      assert.deepEqual(put.postDataJSON(), { consent: true, subscription }, 'Retry confirms the same browser endpoint');
+      assert.equal(await put.headerValue('X-TimeTag-Account'), encodeURIComponent(account.id));
+      assert.equal(await put.headerValue('If-Match'), '"1"', 'Retry uses the observed strong version');
+
+      const matchesWithdrawal = (response) => response.url() === url && response.request().method() === 'DELETE' && response.status() === 204;
+      const firstWithdrawal = page.waitForResponse(matchesWithdrawal);
+      await disable.click();
+      await firstWithdrawal;
+      await page.waitForFunction(() => window.__timetagPushBrowserFixture.unsubscriptions() > 0
+        && localStorage.getItem('timetag-web-push-installation') === null);
+      assert.deepEqual(commits, ['DELETE'], 'explicit opt-out commits while the Retry PUT remains held');
+      assert.equal(serverActive, false);
+      const retained = await page.evaluate(async () => (await (await navigator.serviceWorker.getRegistration()).pushManager.getSubscription())?.endpoint);
+      assert.equal(retained, subscription.endpoint, 'failed browser unsubscribe leaves the original endpoint installed');
+
+      const lateConflict = page.waitForResponse((response) => response.request() === put && response.status() === 412);
+      releasePut();
+      assert.deepEqual(await (await lateConflict).json(), { error: 'subscription-version-conflict' });
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.deepEqual(commits, ['DELETE'], 'the stale PUT never commits and needs no compensating DELETE');
+      assert.equal(retryRequests.filter((entry) => entry.method === 'PUT').length, 1, 'conflict does not rebase or retry automatically');
+      assert.equal(retryRequests.filter((entry) => entry.method === 'DELETE').length, 1, 'conflict does not revoke again');
+      assert.equal(serverActive, false, 'the server installation is no longer effectively opted in');
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+      assert.equal(await enabledStatus.count(), 0, 'the conflict does not show active consent');
+      assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null, 'the conflict does not restore persisted consent');
+      assertMutationsBoundTo(account.id, [...captures, ...retryRequests], 'same-installation withdrawal after late Retry');
+
+      // Model a returning tab holding the old installation identity, then require
+      // a server read before a new, deliberate opt-in may reuse that identity.
+      await page.evaluate((record) => localStorage.setItem('timetag-web-push-installation', JSON.stringify(record)), stored);
+      const inactiveRead = page.waitForResponse((response) => response.url() === url && response.request().method() === 'GET' && response.status() === 200);
+      await page.reload();
+      const readback = await (await inactiveRead).json();
+      assert.deepEqual(readback, { state: 'inactive', subscriptionVersion: 2, expiresAt: null, quietUntil: null });
+      assert.ok(readback.subscriptionVersion > 0, 'inactive record retains a positive version');
+      assert.deepEqual(commits, ['DELETE'], 'readback does not renew consent');
+      assert.equal(retryRequests.filter((entry) => entry.method === 'PUT').length, 1, 'no automatic PUT occurred through the completed readback');
+      assert.equal(retryRequests.filter((entry) => entry.method === 'DELETE').length, 1, 'no duplicate DELETE occurred through the completed readback');
+      const reopenedSettings = await openNotificationSettings(page);
+      const retryRenewal = reopenedSettings.getByRole('button', { name: 'Retry Web Push', exact: true });
+      await retryRenewal.waitFor({ state: 'visible' });
+      const renewed = page.waitForRequest((request) => request.url() === url && request.method() === 'PUT');
+      await retryRenewal.click();
+      const renewal = await renewed;
+      assert.equal(await renewal.headerValue('If-Match'), `"${readback.subscriptionVersion}"`, 'deliberate renewal uses the version observed after withdrawal');
+      assert.equal(await renewal.headerValue('X-TimeTag-Account'), encodeURIComponent(account.id));
+      assert.deepEqual(renewal.postDataJSON(), { consent: true, subscription });
+      await reopenedSettings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+      assert.deepEqual(commits, ['DELETE', 'PUT'], 'only explicit renewal may reactivate the installation');
+    } finally {
+      releasePut();
+    }
+  }, {
+    captures,
+    browser: { unsubscribeSucceeds: false },
+    configStatus: () => configStatus,
+    allowHttpError: ({ responseLabel }) => responseLabel === 'GET /api/account/push/config 503' || (responseLabel.startsWith('PUT /api/account/push/subscriptions/') && responseLabel.endsWith(' 412')),
+    allowConsoleError: (message) => message.includes('503 (Service Unavailable)') || message.includes('412 (Precondition Failed)'),
+  });
+});
+
+test('Disable in another tab fences a held same-installation Retry PUT after DELETE', async () => {
+  const captures = [];
+  const installationKey = 'timetag-web-push-installation';
+  const fixtureKey = 'timetag-test-push-browser-fixture';
+  const enabledMessage = 'Web Push is enabled on this device.';
+  const browserFixture = { unsubscribeSucceeds: false };
+  let configStatus = 200;
+  let releasePut;
+  const heldPut = new Promise((resolve) => { releasePut = resolve; });
+  await withPage(async (tabA) => {
+    const settingsA = await openNotificationSettings(tabA);
+    await settingsA.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settingsA.getByText(enabledMessage, { exact: true }).waitFor();
+    const seed = await tabA.evaluate(({ installationKey, fixtureKey }) => ({
+      installation: localStorage.getItem(installationKey),
+      pushFixture: sessionStorage.getItem(fixtureKey),
+    }), { installationKey, fixtureKey });
+    assert.ok(seed.installation);
+    assert.ok(seed.pushFixture);
+    const { accountId, installationId } = JSON.parse(seed.installation);
+    assert.equal(accountId, account.id);
+    assert.match(installationId, /^[0-9a-f-]{36}$/i);
+    const subscriptionPathPrefix = '/api/account/push/subscriptions/';
+    const path = `${subscriptionPathPrefix}${installationId}`;
+    const url = `${target.origin}${path}`;
+    const isSubscriptionRequest = (entry) => entry.path.startsWith(subscriptionPathPrefix);
+    const initialPut = captures.filter((entry) => entry.method === 'PUT' && isSubscriptionRequest(entry));
+    assert.equal(initialPut.length, 1);
+    assert.equal(initialPut[0].path, path);
+    assert.deepEqual(initialPut[0].body, { consent: true, subscription });
+    assert.equal(initialPut[0].ifMatch, null, 'fresh creation has no If-Match');
+
+    // Both tabs use the same server model. Commit order is independent of request order.
+    let serverActive = true;
+    let version = 1;
+    const commits = [];
+    const installationRoute = async (route) => {
+      const request = route.request();
+      const method = request.method();
+      const accountHeader = await request.headerValue('X-TimeTag-Account');
+      const ifMatch = await request.headerValue('If-Match');
+      captures.push({ method, path, accountHeader, ifMatch });
+      if (method !== 'GET' && accountHeader !== encodeURIComponent(account.id)) {
+        await route.fulfill({ status: 401 });
+        return;
+      }
+      if (method === 'PUT') {
+        await heldPut;
+        if (ifMatch !== `"${version}"`) {
+          await route.fulfill({ status: 412, json: { error: 'subscription-version-conflict' } });
+          return;
+        }
+        serverActive = true;
+        version += 1;
+        commits.push('PUT');
+      } else if (method === 'DELETE') {
+        serverActive = false;
+        version += 1;
+        commits.push('DELETE');
+        await route.fulfill({ status: 204 });
+        return;
+      } else if (method !== 'GET') {
+        await route.fulfill({ status: 405 });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          state: serverActive ? 'active' : 'inactive',
+          subscriptionVersion: version,
+          expiresAt: serverActive ? '2035-02-01T00:00:00.000Z' : null,
+          quietUntil: null,
+        },
+      });
+    };
+
+    const context = tabA.context();
+    const tabB = await context.newPage();
+    tabB.setDefaultTimeout(5_000);
+    const offOrigin = [];
+    const tabBErrors = [];
+    tabB.on('pageerror', (error) => tabBErrors.push(error.message));
+    try {
+      await tabB.route('**/*', (route) => {
+        const requestUrl = new URL(route.request().url());
+        if (requestUrl.origin === target.origin) return route.fallback();
+        offOrigin.push(requestUrl.href);
+        return route.abort();
+      });
+      // Only the mocked browser subscription needs seeding in the new tab.
+      // Installation consent and its removal use the browser's shared localStorage.
+      const seedUrl = `${target.origin}/__timetag_test_push_tab_seed`;
+      await tabB.route(seedUrl, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }), { times: 1 });
+      await tabB.goto(seedUrl);
+      await tabB.evaluate(({ fixtureKey, value }) => sessionStorage.setItem(fixtureKey, value), { fixtureKey, value: seed.pushFixture });
+      await tabB.addInitScript(installPushBrowserFixture, browserFixture);
+      await installAccountAndPushRoutes(tabB, { captures });
+      await tabA.route(url, installationRoute);
+      await tabB.route(url, installationRoute);
+      await tabB.goto(baseUrl);
+      const settingsB = await openNotificationSettings(tabB);
+      await settingsB.getByText(enabledMessage, { exact: true }).waitFor();
+      assert.equal(await tabB.evaluate((key) => localStorage.getItem(key), installationKey), seed.installation);
+
+      configStatus = 503;
+      await tabA.evaluate(() => window.dispatchEvent(new Event('online')));
+      await settingsA.getByText('Web Push is temporarily unavailable. Try again later.', { exact: true }).waitFor();
+      configStatus = 200;
+      const delayedRequest = tabA.waitForRequest((request) => request.url() === url && request.method() === 'PUT');
+      await settingsA.getByRole('button', { name: 'Retry Web Push', exact: true }).click();
+      const put = await delayedRequest;
+      assert.deepEqual(put.postDataJSON(), { consent: true, subscription }, 'Retry reuses the original endpoint and installation');
+      assert.equal(await put.headerValue('X-TimeTag-Account'), encodeURIComponent(account.id));
+      assert.equal(await put.headerValue('If-Match'), '"1"', 'Retry uses the observed strong version');
+
+      const matchesWithdrawal = (response) => response.url() === url && response.request().method() === 'DELETE' && response.status() === 204;
+      await tabA.evaluate(({ key, installationId }) => {
+        window.addEventListener('storage', (event) => {
+          if (event.key === key && event.oldValue && event.newValue === null
+            && JSON.parse(event.oldValue).installationId === installationId) {
+            document.documentElement.dataset.observedPushConsentRemoval = 'true';
+          }
+        });
+      }, { key: installationKey, installationId });
+      const firstWithdrawal = tabB.waitForResponse(matchesWithdrawal);
+      await settingsB.getByRole('button', { name: 'Disable Web Push', exact: true }).click();
+      await firstWithdrawal;
+      await settingsB.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+      await tabA.waitForFunction(() => document.documentElement.dataset.observedPushConsentRemoval === 'true');
+      assert.deepEqual(commits, ['DELETE'], 'Tab B commits its opt-out before the held PUT reaches the server');
+      assert.equal(serverActive, false);
+      const browserAfterDisable = await tabB.evaluate(async () => ({
+        attempts: window.__timetagPushBrowserFixture.unsubscriptions(),
+        endpoint: (await (await navigator.serviceWorker.getRegistration()).pushManager.getSubscription())?.endpoint,
+      }));
+      assert.ok(browserAfterDisable.attempts > 0, 'Tab B attempts browser unsubscribe');
+      assert.equal(browserAfterDisable.endpoint, subscription.endpoint, 'failed unsubscribe leaves the original endpoint installed');
+
+      const lateConflict = tabA.waitForResponse((response) => response.request() === put && response.status() === 412);
+      releasePut();
+      assert.deepEqual(await (await lateConflict).json(), { error: 'subscription-version-conflict' });
+      await tabA.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.deepEqual(commits, ['DELETE'], 'the stale PUT never commits and needs no compensating DELETE');
+      assert.equal(captures.filter((entry) => entry.path === path && entry.method === 'PUT').length, 2, 'only initial Enable and held Retry occur');
+      assert.equal(captures.filter((entry) => entry.path === path && entry.method === 'DELETE').length, 1, 'no duplicate withdrawal occurs');
+      assert.equal(serverActive, false, 'the server installation stays withdrawn after the retry settles');
+      for (const [tab, settings] of [[tabA, settingsA], [tabB, settingsB]]) {
+        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+        assert.equal(await settings.getByText(enabledMessage, { exact: true }).count(), 0, 'the conflict never shows active consent');
+        assert.equal(await tab.evaluate((key) => localStorage.getItem(key), installationKey), null, 'the conflict never restores shared consent');
+      }
+      const mutations = captures.filter(({ method }) => ['PUT', 'POST', 'DELETE'].includes(method));
+      const subscriptionMutations = mutations.filter(isSubscriptionRequest);
+      assert.deepEqual([...new Set(subscriptionMutations.map((entry) => entry.path))], [path], 'all subscription mutations target the original installation');
+      assertMutationsBoundTo(account.id, mutations, 'cross-tab withdrawal after late Retry');
+      assert.deepEqual(offOrigin, []);
+      assert.deepEqual(tabBErrors, []);
+    } finally {
+      releasePut();
+      await tabB.close();
+    }
+  }, {
+    captures,
+    browser: browserFixture,
+    configStatus: () => configStatus,
+    allowHttpError: ({ responseLabel }) => responseLabel === 'GET /api/account/push/config 503' || (responseLabel.startsWith('PUT /api/account/push/subscriptions/') && responseLabel.endsWith(' 412')),
+    allowConsoleError: (message) => message.includes('503 (Service Unavailable)') || message.includes('412 (Precondition Failed)'),
+  });
+});
+
+test('an unsupported response from the previous installation does not revoke a same-endpoint replacement', async () => {
+  const captures = [];
+  const replacementId = '16b9a7ab-de7b-4c5f-919b-137b935b1d5b';
+  const replacementPath = `/api/account/push/subscriptions/${replacementId}`;
+  let releasePut;
+  const heldPut = new Promise((resolve) => { releasePut = resolve; });
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    try {
+      const firstPut = page.waitForRequest((request) => request.method() === 'PUT'
+        && new URL(request.url()).pathname.startsWith('/api/account/push/subscriptions/'));
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      const put = await firstPut;
+      const previousPath = new URL(put.url()).pathname;
+      assert.match(previousPath, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
+      assert.notEqual(previousPath, replacementPath);
+      assert.equal(await put.headerValue('X-TimeTag-Account'), encodeURIComponent(account.id));
+      assert.deepEqual(put.postDataJSON(), { consent: true, subscription });
+      const endpoint = await page.evaluate(async () => (await (await navigator.serviceWorker.getRegistration()).pushManager.getSubscription())?.endpoint);
+      assert.equal(endpoint, subscription.endpoint, 'the replacement shares the exact live browser endpoint');
+      const replacement = {
+        accountId: account.id,
+        installationId: replacementId,
+        consent: true,
+        expiresAt: '2035-02-01T00:00:00.000Z',
+        fingerprint: createHash('sha256').update(endpoint, 'utf8').digest('hex'),
+      };
+      const replacementRead = page.waitForResponse((response) => response.url() === `${target.origin}${replacementPath}`
+        && response.request().method() === 'GET' && response.status() === 200);
+      await page.evaluate((record) => {
+        const key = 'timetag-web-push-installation';
+        const oldValue = localStorage.getItem(key);
+        const newValue = JSON.stringify(record);
+        localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage, url: location.href }));
+        return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, replacement);
+      const rejected = page.waitForResponse((response) => response.request() === put && response.status() === 422);
+      releasePut();
+      const [rejectedResponse, activeResponse] = await Promise.all([rejected, replacementRead]);
+      assert.deepEqual(await rejectedResponse.json(), { error: 'unsupported-endpoint' });
+      assert.equal((await activeResponse.json()).state, 'active');
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+      await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+      const current = await page.evaluate(async () => ({
+        stored: JSON.parse(localStorage.getItem('timetag-web-push-installation')),
+        endpoint: (await (await navigator.serviceWorker.getRegistration()).pushManager.getSubscription())?.endpoint,
+        unsubscriptions: window.__timetagPushBrowserFixture.unsubscriptions(),
+      }));
+      assert.deepEqual(
+        [current.stored?.accountId, current.stored?.installationId, current.stored?.consent, current.stored?.fingerprint],
+        [replacement.accountId, replacement.installationId, true, replacement.fingerprint],
+        'the rejected old PUT leaves the replacement consent and device identity intact',
+      );
+      assert.equal(current.endpoint, endpoint, 'the active replacement keeps the existing browser endpoint');
+      assert.equal(current.unsubscriptions, 0, 'stale rejection never unsubscribes the replacement endpoint');
+      assert.deepEqual(captures.filter(({ method }) => method === 'DELETE'), [], 'stale rejection sends no remote revocation');
+    } finally {
+      releasePut();
+    }
+  }, {
+    captures,
+    initialState: 'active',
+    async subscriptionStatus(request) {
+      if (request.method() === 'PUT') {
+        await heldPut;
+        return 422;
+      }
+      return 204;
+    },
+    subscriptionError: 'unsupported-endpoint',
+    allowHttpError: ({ responseLabel }) => responseLabel.startsWith('PUT /api/account/push/subscriptions/') && responseLabel.endsWith(' 422'),
+    allowConsoleError: (message) => message.includes('422'),
+  });
+});
+
+test('missing restored server installation and absent browser subscription can be disabled', async () => {
+  const captures = [];
+  const httpErrors = [];
+  let deleteStatus = 204;
+  let restored = false;
+  await withPage(async (page) => {
+    let settings = await openNotificationSettings(page);
+    const initialFocusUpdate = page.waitForResponse((response) => response.request().method() === 'PUT'
+      && new URL(response.url()).pathname.startsWith('/api/account/push/focus/'));
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    const focusResponse = await initialFocusUpdate;
+    assert.equal(await focusResponse.finished(), null, 'initial focus update finishes before restoring the browser endpoint');
+    assert.equal(focusResponse.status(), 200, 'the initial focus update succeeds before restoring the browser endpoint');
+    const put = captures.filter((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/account/push/subscriptions/'));
+    assert.equal(put.length, 1, 'preflight confirms one account device before the restore');
+    assert.equal(put[0].accountHeader, encodeURIComponent(account.id));
+    await page.evaluate(() => window.__timetagPushBrowserFixture.dropSubscription());
+    assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).pushManager.getSubscription()), null, 'the registered browser has no subscription after restore');
+    restored = true;
+    deleteStatus = 404;
+    const missing = page.waitForResponse((response) => response.request().method() === 'DELETE'
+      && new URL(response.url()).pathname === put[0].path && response.status() === 404);
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).click();
+    const response = await missing;
+    assert.deepEqual(await response.json(), { error: 'subscription-not-found' }, 'the empty store returns the actual missing-installation contract');
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null);
+    await page.reload({ waitUntil: 'networkidle' });
+    settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    assert.equal(captures.filter((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/account/push/subscriptions/')).length, 1, 'reload does not opt in automatically');
+    const deletes = captures.filter((entry) => entry.method === 'DELETE');
+    assert.equal(deletes.length, 1);
+    assert.equal(deletes[0].path, put[0].path);
+    assert.deepEqual(httpErrors, [`DELETE ${target.origin}${put[0].path} 404`], 'only the exact missing installation DELETE fails');
+    assertMutationsBoundTo(account.id, captures, 'empty restored push store');
+  }, {
+    captures,
+    subscriptionStatus: (request) => request.method() === 'DELETE' ? deleteStatus : 200,
+    subscriptionStoreRestored: () => restored,
+    allowHttpError: ({ responseLabel, url }) => {
+      if (!responseLabel.startsWith('DELETE /api/account/push/subscriptions/') || !responseLabel.endsWith(' 404')) return false;
+      httpErrors.push(`DELETE ${url} 404`); return true;
+    },
+    allowConsoleError: (message) => message.includes('404 (Not Found)'),
+  });
+});
+
+test('rejected first opt-in can finish cleanup after browser drops its endpoint', async () => {
+  const captures = [];
+  const httpErrors = [];
+  const deleteResponses = [];
+  await withPage(async (page) => {
+    page.on('response', (response) => {
+      if (response.request().method() === 'DELETE' && new URL(response.url()).pathname.startsWith('/api/account/push/subscriptions/')) deleteResponses.push(response);
+    });
+    let settings = await openNotificationSettings(page);
+    const rejected = page.waitForResponse((response) => response.request().method() === 'PUT'
+      && response.url().includes('/api/account/push/subscriptions/') && response.status() === 422);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    assert.deepEqual(await (await rejected).json(), { error: 'unsupported-endpoint' });
+    await page.waitForFunction(() => window.__timetagPushBrowserFixture.unsubscriptions() === 1);
+    assert.equal(await page.evaluate(async () => (await (await navigator.serviceWorker.getRegistration()).pushManager.getSubscription())?.endpoint), subscription.endpoint, 'failed unsubscribe retains the attempted endpoint');
+    assert.equal(captures.filter((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/account/push/subscriptions/')).length, 1);
+    assert.ok(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), 'failed browser release retains cleanup');
+    await page.evaluate(() => window.__timetagPushBrowserFixture.dropSubscription());
+    await page.reload({ waitUntil: 'networkidle' });
+    assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).pushManager.getSubscription()), null, 'the registered browser now has no subscription');
+    settings = await openNotificationSettings(page);
+    const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+    await disable.waitFor();
+    await disable.click();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null);
+    assert.equal(captures.filter((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/account/push/subscriptions/')).length, 1, 'no automatic PUT follows rejection or reload');
+    const put = captures.find((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/account/push/subscriptions/'));
+    const deletes = captures.filter((entry) => entry.method === 'DELETE' && entry.path.startsWith('/api/account/push/subscriptions/'));
+    assert.ok(deletes.length <= 1, 'at most one DELETE targets the rejected installation');
+    assert.ok(deletes.every((entry) => entry.path === put.path), 'any DELETE targets the attempted installation');
+    assert.equal(deleteResponses.length, deletes.length, 'each observed DELETE has a response');
+    for (const response of deleteResponses) {
+      assert.equal(response.status(), 404);
+      assert.deepEqual(await response.json(), { error: 'subscription-not-found' });
+    }
+    assert.deepEqual(httpErrors, [`PUT ${target.origin}${put.path} 422`, ...deletes.map(() => `DELETE ${target.origin}${put.path} 404`)], 'only the attempted PUT and any exact missing-installation DELETE fail');
+    assertMutationsBoundTo(account.id, captures, 'rejected first opt-in cleanup');
+  }, {
+    captures,
+    browser: { unsubscribeSucceeds: false },
+    subscriptionStatus: (request) => request.method() === 'PUT' ? 422 : 404,
+    subscriptionError: 'unsupported-endpoint',
+    allowHttpError: ({ responseLabel, url }) => {
+      const match = /^(PUT|DELETE) \/api\/account\/push\/subscriptions\/[^ ]+ (422|404)$/.exec(responseLabel);
+      if (!match || !((match[1] === 'PUT' && match[2] === '422') || (match[1] === 'DELETE' && match[2] === '404'))) return false;
+      httpErrors.push(`${match[1]} ${url} ${match[2]}`); return true;
+    },
+    allowConsoleError: (message) => message.includes('422') || message.includes('404 (Not Found)'),
+  });
+});
+
+test('absent browser subscription does not erase uncertain remote revocation', async () => {
+  const captures = [];
+  const httpErrors = [];
+  await withPage(async (page) => {
+    let settings = await openNotificationSettings(page);
+    const initialFocusUpdate = page.waitForResponse((response) => response.request().method() === 'PUT'
+      && new URL(response.url()).pathname.startsWith('/api/account/push/focus/'));
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    const focusResponse = await initialFocusUpdate;
+    assert.equal(await focusResponse.finished(), null, 'initial focus update finishes before dropping the browser endpoint');
+    assert.equal(focusResponse.status(), 200, 'the initial focus update succeeds before dropping the browser endpoint');
+    const put = captures.find((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/account/push/subscriptions/'));
+    assert.ok(put, 'preflight confirms the remote installation');
+    await page.evaluate(() => window.__timetagPushBrowserFixture.dropSubscription());
+    assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).pushManager.getSubscription()), null);
+    const failed = page.waitForResponse((response) => response.request().method() === 'DELETE'
+      && new URL(response.url()).pathname === put.path && response.status() === 503);
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).click();
+    assert.equal(await (await failed).finished(), null, 'the failed remote response finishes before reload');
+    await settings.getByText('Web Push could not be disabled. Try again.', { exact: true }).waitFor();
+    await page.reload({ waitUntil: 'networkidle' });
+    settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    assert.equal(await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).count(), 0, 'uncertain remote revoke remains retry-only');
+    assert.ok(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')));
+    assert.equal(captures.filter((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/account/push/subscriptions/')).length, 1);
+    assert.deepEqual(httpErrors, [`DELETE ${target.origin}${put.path} 503`], 'only the exact failed revocation is observed');
+    assertMutationsBoundTo(account.id, captures, 'uncertain revoke with absent browser endpoint');
+  }, {
+    captures,
+    subscriptionStatus: (request) => request.method() === 'DELETE' ? 503 : 200,
+    allowHttpError: ({ responseLabel, url }) => {
+      if (!responseLabel.startsWith('DELETE /api/account/push/subscriptions/') || !responseLabel.endsWith(' 503')) return false;
+      httpErrors.push(`DELETE ${url} 503`); return true;
+    },
     allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
   });
 });
@@ -2899,3 +4086,233 @@ test('temporary configuration and account outages cannot bypass the account-boun
     },
   });
 });
+
+for (const scenario of ['committed', 'missing retry', 'missing disable']) {
+  const committed = scenario === 'committed';
+  test(`uncertain first Web Push opt-in after reload (${scenario})`, async () => {
+    const captures = [];
+    const subscriptionCalls = [];
+    const errors = [];
+    const records = new Map();
+    let firstPut = true;
+    await withPage(async (page) => {
+      // This route models the public subscription API, including the ambiguous
+      // first response; the record map survives document reloads.
+      await page.route('**/api/account/push/subscriptions/**', async (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        const method = request.method();
+        const accountHeader = await request.headerValue('X-TimeTag-Account');
+        const key = await request.headerValue('Idempotency-Key');
+        const pending = await request.headerValue('X-TimeTag-Pending-Create');
+        subscriptionCalls.push({ method, path, accountHeader, key, pending, body: request.postDataJSON?.() ?? null });
+        if (accountHeader !== encodeURIComponent(account.id)) return route.fulfill({ status: 401 });
+        if (method === 'GET') {
+          const active = records.has(path);
+          return route.fulfill({ status: 200, json: { state: active ? 'active' : 'missing', subscriptionVersion: active ? 1 : null, expiresAt: active ? '2035-02-01T00:00:00.000Z' : null, quietUntil: null } });
+        }
+        if (method === 'PUT') {
+          if (firstPut) {
+            firstPut = false;
+            if (committed) records.set(path, { key });
+            return route.fulfill({ status: 503, json: { error: 'push-unavailable' } });
+          }
+          records.set(path, { key });
+          return route.fulfill({ status: 200, json: { state: 'active', subscriptionVersion: 1, expiresAt: '2035-02-01T00:00:00.000Z', quietUntil: null } });
+        }
+        if (method === 'DELETE') {
+          if (!records.has(path) && pending !== '1') return route.fulfill({ status: 404, json: { error: 'subscription-not-found' } });
+          records.delete(path);
+          return route.fulfill({ status: 204 });
+        }
+        return route.fulfill({ status: 405 });
+      });
+      let settings = await openNotificationSettings(page);
+      const failed = page.waitForResponse((response) => response.request().method() === 'PUT'
+        && new URL(response.url()).pathname.startsWith('/api/account/push/subscriptions/') && response.status() === 503);
+      const finished = page.waitForEvent('requestfinished', (request) => request.method() === 'PUT'
+        && new URL(request.url()).pathname.startsWith('/api/account/push/subscriptions/'));
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      await Promise.all([failed, finished]);
+      const initial = subscriptionCalls.filter((entry) => entry.method === 'PUT');
+      assert.equal(initial.length, 1);
+      assert.match(initial[0].path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
+      assert.ok(initial[0].key, 'the initial explicit request carries a retry identity');
+      assert.deepEqual(initial[0].body, { consent: true, subscription });
+      assert.equal(records.size, committed ? 1 : 0, 'the fixture establishes the intended server outcome');
+      await page.reload({ waitUntil: 'networkidle' });
+      settings = await openNotificationSettings(page);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await page.waitForLoadState('networkidle');
+      assert.equal(subscriptionCalls.filter((entry) => entry.method === 'PUT').length, 1, 'reload and focus never opt in again');
+      assert.equal(records.size, committed ? 1 : 0, 'reload cannot create a duplicate server installation');
+      const retry = settings.getByRole('button', { name: 'Retry Web Push', exact: true });
+      const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+      if (scenario === 'missing disable') {
+        await disable.waitFor();
+        const removed = page.waitForResponse((value) => value.request().method() === 'DELETE' && new URL(value.url()).pathname === initial[0].path && value.status() === 204);
+        await disable.click();
+        await removed;
+        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+        const deletes = subscriptionCalls.filter((entry) => entry.method === 'DELETE');
+        assert.equal(deletes.length, 1);
+        assert.equal(deletes[0].pending, '1', 'unconfirmed creation is fenced even when no server record exists');
+        assert.equal(records.size, 0);
+        await page.reload({ waitUntil: 'networkidle' });
+        settings = await openNotificationSettings(page);
+        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await page.waitForLoadState('networkidle');
+        assert.equal(subscriptionCalls.filter((entry) => entry.method === 'PUT').length, 1, 'withdrawal cannot become an automatic opt-in');
+      } else if (!committed) {
+        await retry.waitFor();
+        const response = page.waitForResponse((value) => value.request().method() === 'PUT' && new URL(value.url()).pathname === initial[0].path && value.status() === 200);
+        await retry.click();
+        await response;
+        await disable.waitFor();
+        const puts = subscriptionCalls.filter((entry) => entry.method === 'PUT');
+        assert.equal(puts.length, 2, 'only the explicit retry follows the first attempt');
+        assert.equal(puts[1].path, initial[0].path, 'retry retains the original installation');
+        assert.equal(puts[1].key, initial[0].key, 'retry retains the original idempotency key');
+        assert.equal(records.size, 1);
+      } else {
+        // A recovered active record may be disabled directly; otherwise the
+        // explicit recovery control must still be available for this device.
+        if (!await disable.isVisible()) {
+          await retry.waitFor();
+          const response = page.waitForResponse((value) => value.request().method() === 'PUT' && new URL(value.url()).pathname === initial[0].path && value.status() === 200);
+          await retry.click();
+          await response;
+          await disable.waitFor();
+        }
+        const removed = page.waitForResponse((value) => value.request().method() === 'DELETE' && new URL(value.url()).pathname === initial[0].path && value.status() === 204);
+        await disable.click();
+        await removed;
+        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+        const deletes = subscriptionCalls.filter((entry) => entry.method === 'DELETE');
+        assert.equal(deletes.length, 1);
+        assert.equal(deletes[0].path, initial[0].path, 'withdrawal revokes the original committed installation');
+        assert.equal(records.size, 0);
+        const putsBeforeReload = subscriptionCalls.filter((entry) => entry.method === 'PUT').length;
+        await page.reload({ waitUntil: 'networkidle' });
+        settings = await openNotificationSettings(page);
+        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await page.waitForLoadState('networkidle');
+        assert.equal(subscriptionCalls.filter((entry) => entry.method === 'PUT').length, putsBeforeReload, 'disabled identity cannot be automatically re-enabled');
+      }
+      assert.ok(subscriptionCalls.every((entry) => entry.path === initial[0].path && entry.accountHeader === encodeURIComponent(account.id)), 'every subscription call is bound to the original installation and account');
+      assert.deepEqual(errors, [`PUT ${target.origin}${initial[0].path} 503`]);
+    }, {
+      captures,
+      allowHttpError: ({ responseLabel, url }) => {
+        if (!/^PUT \/api\/account\/push\/subscriptions\/[0-9a-f-]{36} 503$/i.test(responseLabel)) return false;
+        errors.push(`PUT ${url} 503`); return true;
+      },
+      expectedConsoleErrors: ['Failed to load resource: the server responded with a status of 503 (Service Unavailable)'],
+    });
+  });
+}
+
+for (const scenario of ['pending storage failure', 'withdrawal response lost']) {
+  test(`uncertain first Web Push opt-in: ${scenario}`, async () => {
+    const calls = [];
+    const errors = [];
+    const receipts = new Map();
+    let active = false;
+    let transitions = 0;
+    await withPage(async (page) => {
+      await page.route('**/api/account/push/subscriptions/**', async (route) => {
+        const request = route.request();
+        const method = request.method();
+        const path = new URL(request.url()).pathname;
+        const accountHeader = await request.headerValue('X-TimeTag-Account');
+        const key = await request.headerValue('Idempotency-Key');
+        const pending = await request.headerValue('X-TimeTag-Pending-Create');
+        calls.push({ method, path, accountHeader, key, pending });
+        if (accountHeader !== encodeURIComponent(account.id)) return route.fulfill({ status: 401 });
+        if (method === 'GET') return route.fulfill({ status: 200, json: { state: active ? 'active' : 'inactive', subscriptionVersion: active ? 1 : 2, expiresAt: active ? '2035-02-01T00:00:00.000Z' : null, quietUntil: null } });
+        if (method === 'PUT') {
+          active = true;
+          return route.fulfill({ status: 503, json: { error: 'push-unavailable' } });
+        }
+        if (method === 'DELETE') {
+          if (pending !== '1' || !key) return route.fulfill({ status: 400 });
+          if (!receipts.has(key)) {
+            receipts.set(key, path);
+            active = false;
+            transitions += 1;
+            if (scenario === 'withdrawal response lost') return route.fulfill({ status: 503, json: { error: 'push-unavailable' } });
+          } else if (receipts.get(key) !== path) return route.fulfill({ status: 409 });
+          return route.fulfill({ status: 204 });
+        }
+        return route.fulfill({ status: 405 });
+      });
+      let settings = await openNotificationSettings(page);
+      const putFinished = page.waitForEvent('requestfinished', (request) => request.method() === 'PUT' && new URL(request.url()).pathname.startsWith('/api/account/push/subscriptions/'));
+      const putFailed = page.waitForResponse((response) => response.request().method() === 'PUT' && response.status() === 503 && new URL(response.url()).pathname.startsWith('/api/account/push/subscriptions/'));
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      await Promise.all([putFinished, putFailed]);
+      const puts = calls.filter((entry) => entry.method === 'PUT');
+      assert.equal(puts.length, 1);
+      assert.match(puts[0].path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
+      assert.ok(puts[0].key);
+      assert.equal(active, true, 'first PUT committed despite the 503');
+      const pendingKeys = await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('timetag-web-push-pending:')));
+      assert.equal(pendingKeys.length, 1, 'initial uncertain operation was persisted before fault injection');
+      await page.reload({ waitUntil: 'networkidle' });
+      settings = await openNotificationSettings(page);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await page.waitForLoadState('networkidle');
+      assert.equal(calls.filter((entry) => entry.method === 'PUT').length, 1, 'reload and focus cannot opt in again');
+      const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+      await disable.waitFor();
+      if (scenario === 'pending storage failure') {
+        await page.evaluate((pendingKey) => {
+          const setItem = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (key, value) {
+            if (this === localStorage && key === pendingKey) throw new DOMException('fixture pending storage failure', 'QuotaExceededError');
+            return setItem.call(this, key, value);
+          };
+        }, pendingKeys[0]);
+      }
+      const firstStatus = scenario === 'withdrawal response lost' ? 503 : 204;
+      const deleteFinished = page.waitForEvent('requestfinished', (request) => request.method() === 'DELETE' && new URL(request.url()).pathname === puts[0].path);
+      const deleted = page.waitForResponse((response) => response.request().method() === 'DELETE' && new URL(response.url()).pathname === puts[0].path && response.status() === firstStatus);
+      await disable.click();
+      await Promise.all([deleteFinished, deleted]);
+      assert.ok(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()) > 0, 'explicit withdrawal attempts browser unsubscribe');
+      if (scenario === 'withdrawal response lost') {
+        await page.reload({ waitUntil: 'networkidle' });
+        settings = await openNotificationSettings(page);
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await page.waitForLoadState('networkidle');
+        assert.equal(calls.filter((entry) => entry.method === 'PUT').length, 1, 'uncertain withdrawal never automatically opts in');
+        const retryDisable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+        await retryDisable.waitFor();
+        const retryFinished = page.waitForEvent('requestfinished', (request) => request.method() === 'DELETE' && new URL(request.url()).pathname === puts[0].path);
+        const retryResponse = page.waitForResponse((response) => response.request().method() === 'DELETE' && new URL(response.url()).pathname === puts[0].path && response.status() === 204);
+        await retryDisable.click();
+        await Promise.all([retryFinished, retryResponse]);
+      }
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+      const deletes = calls.filter((entry) => entry.method === 'DELETE');
+      assert.equal(deletes.length, scenario === 'withdrawal response lost' ? 2 : 1);
+      assert.ok(deletes[0].key);
+      assert.notEqual(deletes[0].key, puts[0].key, 'withdrawal is a distinct operation');
+      assert.ok(deletes.every((entry) => entry.path === puts[0].path && entry.pending === '1' && entry.key === deletes[0].key), 'withdrawal retries retain installation, pending fence and key');
+      assert.ok(calls.every((entry) => entry.path === puts[0].path && entry.accountHeader === encodeURIComponent(account.id)));
+      assert.equal(transitions, 1, 'idempotent withdrawal causes exactly one server transition');
+      assert.equal(active, false);
+      assert.equal(await page.evaluate((pendingKey) => localStorage.getItem(pendingKey), pendingKeys[0]), null, 'withdrawn pending identity is cleared');
+      assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null, 'withdrawn installation identity is cleared');
+      assert.deepEqual(errors, scenario === 'withdrawal response lost' ? [`PUT ${target.origin}${puts[0].path} 503`, `DELETE ${target.origin}${puts[0].path} 503`] : [`PUT ${target.origin}${puts[0].path} 503`]);
+    }, {
+      allowHttpError: ({ responseLabel, url }) => {
+        if (!/^(PUT|DELETE) \/api\/account\/push\/subscriptions\/[0-9a-f-]{36} 503$/i.test(responseLabel)) return false;
+        errors.push(`${responseLabel.split(' ')[0]} ${url} 503`); return true;
+      },
+      expectedConsoleErrors: Array(scenario === 'withdrawal response lost' ? 2 : 1).fill('Failed to load resource: the server responded with a status of 503 (Service Unavailable)'),
+    });
+  });
+}

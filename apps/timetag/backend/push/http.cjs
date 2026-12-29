@@ -1,5 +1,5 @@
-const { createPushService } = require('./service.cjs');
-const { requireCurrentAccount, RequestRejectedError, UnauthenticatedError } = require('../auth/http.cjs');
+const { requireCurrentAccount, requireVerifiedAccount, RequestRejectedError, UnauthenticatedError } = require('../auth/http.cjs');
+const { createPushRuntimeFromEnvironment } = require('./runtime.cjs');
 
 const MAX_JSON_BYTES = 8 * 1024;
 const PREFIX = '/api/account/push';
@@ -52,25 +52,34 @@ function parsePath(request) {
   return pathname.slice(PREFIX.length).split('/').filter(Boolean);
 }
 
-function isHealthy(service) { return typeof service.health !== 'function' || service.health().healthy === true; }
-
-function environmentService() {
-  return createPushService({
-    dataDir: process.env.TIMETAG_PUSH_DATA_DIR,
-    vapid: { subject: process.env.TIMETAG_PUSH_VAPID_SUBJECT, publicKey: process.env.TIMETAG_PUSH_VAPID_PUBLIC_KEY, privateKey: process.env.TIMETAG_PUSH_VAPID_PRIVATE_KEY },
-  });
-}
+async function isHealthy(service) { return typeof service.health !== 'function' || (await service.health()).healthy === true; }
 
 function only(value, keys) { return value && Object.keys(value).every((key) => keys.has(key)); }
 
 function validCommandShape(value) {
-  const allowed = new Set(['installationId', 'operation', 'reminderId', 'taskId', 'expectedVersion', 'intentSequence', 'scheduleId', 'occurrenceId', 'schedule']);
-  return only(value, allowed) && UUID.test(value.installationId ?? '');
+  const allowed = new Set(['installationId', 'operation', 'reminderId', 'taskId', 'taskRevision', 'expectedVersion', 'intentSequence', 'scheduleId', 'occurrenceId', 'schedule']);
+  return only(value, allowed) && UUID.test(value.installationId ?? '')
+    && (value.taskRevision === undefined || (Number.isSafeInteger(value.taskRevision) && value.taskRevision > 0));
 }
 
 function validFallbackShape(value) {
   return only(value, new Set(['installationId', 'reminderId', 'occurredAt']))
     && UUID.test(value.installationId ?? '') && typeof value.reminderId === 'string' && typeof value.occurredAt === 'string';
+}
+
+function pendingTaskProof(headers) {
+  const encodedTask = headers.get('x-timetag-pending-task');
+  const revision = headers.get('x-timetag-task-revision');
+  if (encodedTask === null && revision === null) return undefined;
+  if (encodedTask === null || revision === null || !/^[1-9][0-9]{0,15}$/.test(revision)) return null;
+  const taskRevision = Number(revision);
+  if (!Number.isSafeInteger(taskRevision)) return null;
+  try {
+    const taskId = decodeURIComponent(encodedTask);
+    return /^[A-Za-z0-9:._-]{1,160}$/.test(taskId) && encodeURIComponent(taskId) === encodedTask
+      ? { taskId, taskRevision }
+      : null;
+  } catch { return null; }
 }
 
 function requestIsBoundToAccount(request, accountId) {
@@ -88,22 +97,39 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
 
       if (area === 'config' && !target) {
         if (request.method !== 'GET') return methodNotAllowed('GET');
-        return isHealthy(service) ? json(200, service.getConfig()) : json(503, { error: 'push-unavailable' });
+        return await isHealthy(service) ? json(200, await service.getConfig()) : json(503, { error: 'push-unavailable' });
       }
 
       if (area === 'subscriptions' || area === 'focus') {
         if (!target || trailing || !UUID.test(target)) return json(400, { error: 'invalid-installation-id' });
         if (area === 'subscriptions') {
-          if (request.method === 'GET') return json(200, service.getSubscription(current.accountId, target));
+          if (request.method === 'GET') {
+            if (request.headers.has('x-timetag-account') && !requestIsBoundToAccount(request, current.accountId)) {
+              return json(403, { error: 'account-mismatch' });
+            }
+            return json(200, await service.getSubscription(current.accountId, target));
+          }
           if (request.method !== 'PUT' && request.method !== 'DELETE') return methodNotAllowed('GET, PUT, DELETE');
           if (!requestIsBoundToAccount(request, current.accountId)) return json(403, { error: 'account-mismatch' });
           const key = idempotencyKey(request);
           if (!key) return json(400, { error: 'invalid-idempotency-key' });
-          if (request.method === 'DELETE') { const result = service.deleteSubscription(current.accountId, target, key); return json(result.status, result.body); }
-          if (!isHealthy(service)) return json(503, { error: 'push-unavailable' });
+          if (request.method === 'DELETE') {
+            const pendingCreate = request.headers.get('x-timetag-pending-create');
+            if (pendingCreate !== null && pendingCreate !== '1') return json(400, { error: 'invalid-pending-create' });
+            const result = await service.deleteSubscription(current.accountId, target, key, pendingCreate === '1');
+            return json(result.status, result.body);
+          }
+          if (!await isHealthy(service)) return json(503, { error: 'push-unavailable' });
+          const ifMatch = request.headers.get('if-match');
+          let expectedVersion;
+          if (ifMatch !== null) {
+            const version = /^"([1-9][0-9]*)"$/.exec(ifMatch);
+            expectedVersion = Number(version?.[1]);
+            if (!Number.isSafeInteger(expectedVersion)) return json(400, { error: 'invalid-subscription-version' });
+          }
           const body = await readJson(request);
           if (!body || Object.keys(body).length !== 2 || !Object.hasOwn(body, 'consent') || !Object.hasOwn(body, 'subscription')) return json(400, { error: 'invalid-request' });
-          const result = service.putSubscription(current.accountId, target, body, key);
+          const result = await service.putSubscription(current.accountId, target, body, key, expectedVersion);
           return json(result.status, result.body);
         }
         if (request.method !== 'PUT') return methodNotAllowed('PUT');
@@ -112,7 +138,7 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
         if (!key) return json(400, { error: 'invalid-idempotency-key' });
         const body = await readJson(request);
         if (!body || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'quietUntil') || (body.quietUntil !== null && typeof body.quietUntil !== 'string')) return json(400, { error: 'invalid-request' });
-        const result = service.putFocus(current.accountId, target, body.quietUntil, key);
+        const result = await service.putFocus(current.accountId, target, body.quietUntil, key);
         return json(result.status, result.body);
       }
 
@@ -123,7 +149,7 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
         if (!key) return json(400, { error: 'invalid-idempotency-key' });
         const body = await readJson(request);
         if (!validCommandShape(body)) return json(400, { error: 'invalid-command' });
-        const result = service.executeReminderCommand(current.accountId, body, key);
+        const result = await service.executeReminderCommand(current.accountId, body, key);
         return json(result.status, result.body);
       }
       if (area === 'reminders' && target === 'fallback' && !trailing) {
@@ -131,7 +157,9 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
         if (!requestIsBoundToAccount(request, current.accountId)) return json(403, { error: 'account-mismatch' });
         const body = await readJson(request);
         if (!validFallbackShape(body)) return json(400, { error: 'invalid-fallback' });
-        const result = service.fallbackForLocalDelivery(current.accountId, body);
+        const taskProof = pendingTaskProof(request.headers);
+        if (taskProof === null) return json(400, { error: 'invalid-fallback' });
+        const result = await service.fallbackForLocalDelivery(current.accountId, body, taskProof);
         return json(result.status, result.body);
       }
       return json(404, { error: 'not-found' });
@@ -144,13 +172,38 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
 }
 
 let cachedHandler;
+let cachedHandlerPromise;
+let cachedRuntime;
 async function handlePushRequest(request) {
   try {
-    if (!cachedHandler) cachedHandler = createPushHttpHandler({ service: environmentService() });
+    if (!cachedHandlerPromise) cachedHandlerPromise = (async () => {
+      const runtime = await createPushRuntimeFromEnvironment();
+      cachedRuntime = runtime;
+      cachedHandler = createPushHttpHandler({
+        service: runtime.service,
+        requireCurrentAccount: runtime.database === 'postgres' ? requireVerifiedAccount : requireCurrentAccount,
+      });
+      return cachedHandler;
+    })().catch(async (error) => {
+      cachedHandlerPromise = undefined;
+      const runtime = cachedRuntime;
+      cachedRuntime = undefined;
+      await runtime?.close().catch(() => {});
+      throw error;
+    });
+    await cachedHandlerPromise;
     return cachedHandler(request);
   } catch {
     return json(503, { error: 'push-unavailable' });
   }
 }
 
-module.exports = { createPushHttpHandler, handlePushRequest };
+async function closeCachedPushRuntime() {
+  const runtime = cachedRuntime;
+  cachedRuntime = undefined;
+  cachedHandler = undefined;
+  cachedHandlerPromise = undefined;
+  await runtime?.close();
+}
+
+module.exports = { createPushHttpHandler, handlePushRequest, closeCachedPushRuntime };
