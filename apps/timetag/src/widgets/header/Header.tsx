@@ -352,6 +352,8 @@ export function Header({
   }, []);
 
   const signOut = useCallback(async () => {
+    // Bind logout to the Profile session present when this action starts.
+    const logout = profileSettingsRef.current?.logout;
     // Let revocation start while the authenticated session still exists, but
     // never make account logout depend on a stalled push service.
     const revocation = webPush.disable().catch(() => undefined);
@@ -359,7 +361,7 @@ export function Header({
       revocation,
       new Promise<void>((resolve) => window.setTimeout(resolve, 1_200)),
     ]);
-    return profileSettingsRef.current?.logout() ?? false;
+    return logout?.() ?? false;
   }, [webPush]);
 
   const closeAccountDialog = () => {

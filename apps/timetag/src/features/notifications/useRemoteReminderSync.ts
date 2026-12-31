@@ -75,6 +75,7 @@ export type LegacyRenewalTarget = {
   key: string;
   scheduleId: string;
   previousVersion: number;
+  taskRevision?: number;
 };
 
 type PendingLinkedOccurrence = PendingLinkedCreateOccurrence | { kind: 'activation' }
@@ -86,9 +87,8 @@ type SkippedLinkedCreateOccurrence = {
 };
 
 type SkippedLegacyRenewalOccurrence = {
-  target: LegacyRenewalTarget;
+  target: LegacyRenewalTarget & { taskRevision: number };
   schedule: ReminderSchedule;
-  taskRevision: number;
 };
 
 type SyncedReminder = {
@@ -568,6 +568,7 @@ export function getPendingLinkedOccurrence(installationId: string, accountId: st
       key: sent?.key ?? legacyRenewalKey(reminder.id, (known.intentSequence ?? 0) + 1),
       scheduleId: known.scheduleId,
       previousVersion: known.version,
+      taskRevision: sent?.taskRevision,
     } };
   }
   if (!legacy && sent && ((matchesPendingIntent && reminder.remote.pendingOperation === 'create')
@@ -637,7 +638,7 @@ export function getSkippedLegacyRenewalOccurrence(
     || known.version < 1 || !schedule || schedule.cadence === 'once' || !(Date.parse(schedule.nextOccurrenceAt) >= notBefore)
     || !hasCoherentSchedule(schedule)
     || !sameSchedule(nextFutureOccurrence(schedule, schedule.nextOccurrenceAt) ?? undefined, known.schedule)) return;
-  const target = { key: sent.key, scheduleId: known.scheduleId, previousVersion: known.version - 1 };
+  const target = { key: sent.key, scheduleId: known.scheduleId, previousVersion: known.version - 1, taskRevision: sent.taskRevision };
   if (expected && (expected.key !== target.key || expected.scheduleId !== target.scheduleId
     || expected.previousVersion !== target.previousVersion)) return;
   const remote = reminder.remote;
@@ -651,7 +652,7 @@ export function getSkippedLegacyRenewalOccurrence(
     && (portable || (remote.state === 'pending' && remote.pendingOperation === 'task-reopen'
       && remote.idempotencyKey === target.key && remote.scheduleId === target.scheduleId
       && remote.version === target.previousVersion && remote.intentSequence === known.intentSequence));
-  if (reflectsAcknowledgement || stillRenderingSend) return { target, schedule, taskRevision: sent.taskRevision };
+  if (reflectsAcknowledgement || stillRenderingSend) return { target, schedule };
 }
 
 function isPendingLegacyReconfirmation(reminder: ScheduledReminderRecord): boolean {

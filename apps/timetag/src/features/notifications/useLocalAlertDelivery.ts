@@ -280,12 +280,15 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       return false;
     }
   }, []);
+  const isSupersededLegacyRenewal = useCallback((accountId: string, taskId: string, target: LegacyRenewalTarget) => (
+    syncCoordinator.isTaskRevisionSuperseded(accountId, taskId, target.taskRevision)
+  ), [syncCoordinator]);
   const getSkippedLegacyOccurrence = useCallback((installation: RemoteInstallation, record: ScheduledReminderRecord, notBefore: number, expected?: LegacyRenewalTarget) => {
     const skipped = getSkippedLegacyRenewalOccurrence(installation.installationId, installation.accountId, record, notBefore, expected);
     if (skipped && record.taskId !== undefined
-      && !syncCoordinator.isTaskRevisionSuperseded(installation.accountId, record.taskId, skipped.taskRevision)
+      && !isSupersededLegacyRenewal(installation.accountId, record.taskId, skipped.target)
       && !isSnoozedLegacyOccurrence(record, skipped.target.scheduleId, skipped.schedule.nextOccurrenceAt)) return skipped;
-  }, [syncCoordinator]);
+  }, [isSupersededLegacyRenewal]);
   const queueTimerVisual = useCallback((event: LocalAlertEvent, claimed: boolean) => {
     const key = event.taskId ?? event.id;
     const queued = hiddenTimerEventsRef.current.get(key);
@@ -534,14 +537,16 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       // A receipt advancing the same Create changes its cursor without replacing this handoff.
       const matchedSkip = advancedCreate !== undefined && advancedCreate.schedule.nextOccurrenceAt === event.occurredAt;
       const matchesRenewal = () => {
-        if (!legacyRenewal || event.occurredAt === undefined || record.taskId !== identity.taskId
+        if (!legacyRenewal || event.occurredAt === undefined || record.taskId === undefined || record.taskId !== identity.taskId
+          || isSupersededLegacyRenewal(installation.accountId, record.taskId, legacyRenewal)
           || isSnoozedLegacyOccurrence(record, legacyRenewal.scheduleId, event.occurredAt)) return false;
         const skipped = getSkippedLegacyOccurrence(installation, record, occurredAt, legacyRenewal);
         if (skipped?.schedule.nextOccurrenceAt === event.occurredAt) return true;
         if (!sameFallbackIdentity(record, identity)) return false;
         const pending = getPendingLinkedOccurrence(installation.installationId, installation.accountId, record, event.occurredAt);
         return pending?.kind === 'legacy-renewal' && pending.target.key === legacyRenewal.key
-          && pending.target.scheduleId === legacyRenewal.scheduleId && pending.target.previousVersion === legacyRenewal.previousVersion;
+          && pending.target.scheduleId === legacyRenewal.scheduleId && pending.target.previousVersion === legacyRenewal.previousVersion
+          && !isSupersededLegacyRenewal(installation.accountId, record.taskId, pending.target);
       };
       const eligible = isCurrentDelivery(deliveryGeneration, plannerGeneration)
         && sameRemoteInstallation(remoteInstallationRef.current, installation)
@@ -619,7 +624,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       finish();
     };
     void check(0);
-  }, [deliver, getSkippedLegacyOccurrence, isCurrentDelivery]);
+  }, [deliver, getSkippedLegacyOccurrence, isCurrentDelivery, isSupersededLegacyRenewal]);
   useEffect(() => {
     requestRemoteFallbackRef.current = requestRemoteFallback;
     return () => { requestRemoteFallbackRef.current = () => {}; };

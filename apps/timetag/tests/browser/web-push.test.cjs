@@ -30,6 +30,215 @@ const priorSubscription = {
 };
 const applicationServerKey = `BA${'A'.repeat(85)}`;
 const priorSubscriptionFingerprint = createHash('sha256').update(priorSubscription.endpoint, 'utf8').digest('hex');
+const fixtureAdmission = new WeakMap();
+const fixtureAdmissionConflicts = new WeakSet();
+const fixtureGeneration = (owner) => createHash('sha256').update(`TimeTag browser fixture: ${owner.id}`).digest('hex');
+
+function fixtureAccountHeaders(headers = {}) {
+  return { 'x-timetag-push-admission': 'required', 'x-timetag-registration-mode': 'local', ...headers };
+}
+
+function routeFixtureCurrent(page, matcher, handler) {
+  return page.route(matcher, (route) => handler({
+    request: () => route.request(),
+    fallback: () => route.fallback(),
+    fulfill(options) {
+      const profile = options.json ?? (options.body ? JSON.parse(options.body) : null);
+      const headers = fixtureAccountHeaders(profile?.account ? {
+        'x-timetag-session-generation': fixtureGeneration(profile.account),
+      } : {});
+      return route.fulfill({ ...options, headers: { ...headers, ...options.headers } });
+    },
+  }));
+}
+
+function routeFixtureLogin(page, matcher, generation, handler) {
+  return page.route(matcher, async (route) => {
+    const request = route.request();
+    const state = fixtureAdmission.get(page.context());
+    assert.ok(state, 'each synthetic credential route has a fixture admission boundary');
+    const ticket = await request.headerValue('x-timetag-admission-ticket');
+    assert.equal(state.tickets.get(page)?.delete(ticket), true, 'each UI credential POST uses its own freshly prepared fixture ticket once');
+    state.logins.add(page);
+    try {
+      await handler({
+        request: () => request,
+        fulfill(options) {
+          return route.fulfill(options.status === 204 ? {
+            ...options, headers: { ...fixtureAccountHeaders(), ...options.headers, 'x-timetag-session-generation': generation() },
+          } : options);
+        },
+      });
+    } finally {
+      state.logins.delete(page);
+    }
+  });
+}
+
+// These responses stand in for collaborators in the older UI scenarios.
+// The integrated-admission cases below use real handlers for all admission and subscription operations.
+async function installFixtureAdmissionRoutes(page, options = {}) {
+  let state = fixtureAdmission.get(page.context());
+  if (!state) {
+    state = { sequence: 0, tickets: new WeakMap(), logins: new Set(), permits: new Map(),
+      withdrawals: new Map(), writes: new Map(), events: [] };
+    fixtureAdmission.set(page.context(), state);
+  }
+  const opaque = (label) => `fixture-${label}-${++state.sequence}`;
+  const pageTickets = new Set();
+  state.tickets.set(page, pageTickets);
+  page.on('close', () => {
+    state.logins.delete(page);
+    for (const permit of state.permits.values()) if (permit.page === page) permit.segment = null;
+  });
+  await page.route('**/api/account/admission/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const action = path.slice('/api/account/admission/'.length);
+    const headers = await request.allHeaders();
+    const body = request.postDataJSON();
+    const complete = () => route.fulfill({ status: 204 });
+    const blocked = (error) => {
+      fixtureAdmissionConflicts.add(request);
+      return route.fulfill({ status: 409, json: { error } });
+    };
+    assert.equal(request.method(), 'POST');
+    assert.equal(headers.origin, target.origin);
+    const permit = state.permits.get(headers['x-timetag-push-permit']);
+    const nativeHeld = [...state.permits.values()].some((grant) => grant.segment?.kind !== undefined && grant.segment.kind !== 'local');
+    const event = { page, action, headers, body };
+    state.events.push(event);
+    const grant = (role = 'owner', details = {}, provenance = {}) => {
+      const token = opaque('permit');
+      const owner = opaque('owner');
+      Object.assign(event, { grant: { token, role } });
+      state.permits.set(token, { page, owner, role, generation: headers['x-timetag-session-generation'], segment: null, ...provenance });
+      return route.fulfill({ json: { permit: token, owner, role, ...details } });
+    };
+    if (action === 'bootstrap') {
+      assert.equal(body, null);
+      return route.fulfill({ status: 204, headers: fixtureAccountHeaders() });
+    }
+    if (action === 'sign-in' || action === 'register') {
+      assert.equal(body, null);
+      if (options.waitForNative && nativeHeld) return blocked('push-held');
+      const ticket = opaque(action);
+      pageTickets.add(ticket);
+      return route.fulfill({ json: { ticket } });
+    }
+    if (action === 'publication/status') return route.fulfill({ json: { publication: null } });
+    if (action === 'push/status') return route.fulfill({ json: { state: 'idle' } });
+    const needsSelection = action === 'push/arm' || action === 'push/authorize-write' || action === 'push/withdraw'
+      || (action === 'push/effect' && body?.action === 'begin' && headers['x-timetag-session-generation'] !== undefined);
+    if (needsSelection && options.selectedGeneration) {
+      const generation = options.selectedGeneration();
+      if (generation === null) return route.fulfill({ status: 401, json: { error: 'unauthenticated' } });
+      if (headers['x-timetag-session-generation'] !== generation) return blocked('invalid-push-permit');
+    }
+    if (action === 'push/arm') {
+      assert.equal(body, null);
+      assert.match(headers['x-timetag-session-generation'] ?? '', /^[a-f0-9]{64}$/);
+      assert.match(headers['x-timetag-push-purpose'] ?? '', /^(enable|maintenance|retry)$/);
+      if (state.logins.size > 0 || options.preventPush?.()) return blocked('sign-in-pending');
+      const departing = headers['x-timetag-push-fingerprint'];
+      return grant('owner', departing ? { departure: state.compensated === departing ? 'compensated' : 'superseded' } : {});
+    }
+    if (action === 'push/withdraw') {
+      assert.match(body?.installationId ?? '', /^[a-f0-9-]{36}$/);
+      assert.equal(typeof body.pendingCreate, 'boolean');
+      assert.match(headers['x-timetag-session-generation'] ?? '', /^[a-f0-9]{64}$/);
+      const key = headers['idempotency-key'];
+      assert.ok(key);
+      await options.beforeWithdrawal?.({ installationId: body.installationId, key, pendingCreate: body.pendingCreate });
+      if (state.logins.size > 0 || options.preventPush?.()) return blocked('sign-in-pending');
+      const tuple = JSON.stringify([body.installationId, key, body.pendingCreate]);
+      const previous = state.withdrawals.get(tuple);
+      state.withdrawals.set(tuple, page);
+      const prior = state.writes.get(body.installationId);
+      if (prior?.method === 'PUT') prior.fencedBy = tuple;
+      return grant(previous && previous !== page ? 'remote-only' : 'owner');
+    }
+    if (action === 'push/effect' && body?.action === 'compensate') {
+      assert.match(body.fingerprint, /^[a-f0-9]{64}$/);
+      if (state.logins.size > 0) return blocked('sign-in-pending');
+      if (options.retired && !options.retired()) return blocked('invalid-push-permit');
+      if (options.preservePeerEndpoint) return blocked('invalid-push-permit');
+      return grant('owner', {}, { compensation: body.fingerprint });
+    }
+    assert.ok(permit && permit.page === page, `known fixture permit required for ${action}`);
+    if (action === 'push/authorize-write') {
+      assert.equal(body, null);
+      const method = headers['x-timetag-push-method'];
+      const installation = headers['x-timetag-push-installation'];
+      assert.match(method ?? '', /^(PUT|DELETE)$/);
+      assert.match(installation ?? '', /^[a-f0-9-]{36}$/);
+      const key = headers['idempotency-key'];
+      assert.ok(key);
+      assert.equal(headers['x-timetag-session-generation'], permit.generation);
+      if (permit.role === 'remote-only') assert.equal(method, 'DELETE');
+      state.writes.set(installation, { method, key, page });
+      return complete();
+    }
+    if (action === 'push/settle' || action === 'push/cancel') {
+      assert.equal(body, null);
+      return complete();
+    }
+    assert.equal(action, 'push/effect');
+    assert.equal(permit.role, 'owner', 'receipt-only continuation cannot obtain native or local grant');
+    assert.match(body?.segment ?? '', /^[a-f0-9-]{36}$/);
+    if (body.action === 'begin') {
+      assert.equal(permit.segment, null);
+      assert.match(body.kind, /^(permission|worker-register|subscribe|unsubscribe|local)$/);
+      if (permit.compensation) assert.equal(body.kind, 'unsubscribe', 'departure grants native unsubscribe only');
+      permit.segment = { id: body.segment, kind: body.kind };
+      return route.fulfill({ json: { segment: body.segment } });
+    }
+    if (body.action === 'pulse' && !permit.segment && permit.lastSegment?.id === body.segment) {
+      assert.equal(body.ack, permit.lastSegment.ack);
+      return complete();
+    }
+    assert.equal(body.segment, permit.segment?.id);
+    if (body.action === 'started') {
+      permit.segment.ack = opaque('ack');
+      return route.fulfill({ json: { ack: permit.segment.ack } });
+    }
+    if (body.action === 'pulse') {
+      assert.equal(body.ack, permit.segment.ack);
+      return complete();
+    }
+    assert.ok(body.action === 'terminal' || body.action === 'cancel');
+    if (body.action === 'terminal') assert.match(body.outcome, /^(applied|unchanged)$/);
+    if (permit.compensation && body.action === 'terminal' && body.outcome === 'applied' && body.observation?.fingerprint === null) {
+      state.compensated = permit.compensation;
+    }
+    permit.lastSegment = permit.segment;
+    permit.segment = null;
+    return complete();
+  });
+}
+
+async function installFixtureDeparture(page, identity, onRetired) {
+  await page.route('**/api/account/logout', (route) => {
+    assert.equal(route.request().method(), 'POST');
+    assert.deepEqual(route.request().postDataJSON(), {
+      expectedAccountId: identity.id, expectedSessionGeneration: fixtureGeneration(identity),
+    });
+    onRetired();
+    return route.fulfill({ status: 204 });
+  });
+}
+
+async function retireFixtureSession(page, identity) {
+  assert.deepEqual(await browserAccountRequest(page, '/logout', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ expectedAccountId: identity.id, expectedSessionGeneration: fixtureGeneration(identity) }),
+  }), { status: 204, body: null });
+}
+
+function expectedFixtureAdmissionConsole(message) {
+  return message.text() === 'Failed to load resource: the server responded with a status of 409 (Conflict)'
+    && message.location().url.startsWith(target.origin + '/api/account/admission/');
+}
 
 function waitForFixtureSignal(signal, label, timeoutMs = 5_000) {
   let timeout;
@@ -39,7 +248,14 @@ function waitForFixtureSignal(signal, label, timeoutMs = 5_000) {
   ]).finally(() => clearTimeout(timeout));
 }
 
-function installPushBrowserFixture({ permission = 'default', requestResult = 'granted', supported = true, priorAccountSubscription = false, priorFingerprint = null, unsubscribeSucceeds = true, cleanupStorageFails = false, withoutWebLocks = false, replacementEndpoint } = {}) {
+async function blockUninterceptedRequests(page) {
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    return url.origin !== target.origin || url.pathname.startsWith('/api/') ? route.abort() : route.fallback();
+  });
+}
+
+function installPushBrowserFixture({ permission = 'default', requestResult = 'granted', supported = true, priorAccountSubscription = false, priorFingerprint = null, priorConsent, controlledPriorUnsubscribe = false, unsubscribeSucceeds = true, cleanupStorageFails = false, withoutWebLocks = false, replacementEndpoint, subscriptionValue } = {}) {
   if (withoutWebLocks) Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
   // This is the same decoded 65-byte VAPID key returned by the config route,
   // rather than a string stand-in. A real PushSubscription exposes a
@@ -94,14 +310,26 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
     toJSON() { return { endpoint: this.endpoint, expirationTime: this.expirationTime, keys: this.keys }; },
   });
   if (priorAccountSubscription) {
-    localStorage.setItem('timetag-web-push-installation', JSON.stringify({
+    localStorage.setItem('timetag-web-push-installation', JSON.stringify(priorConsent ?? {
       accountId: 'different',
       installationId: '2a6a0d20-e2b7-48dd-96a7-6d2129602dcc',
       consent: true,
       expiresAt: null,
       fingerprint: priorFingerprint,
     }));
-    currentSubscription = makeSubscription(previousSubscription, () => false);
+    const prior = makeSubscription(previousSubscription, () => {
+      if (!controlledPriorUnsubscribe || !unsubscribeAllowed) return false;
+      currentSubscription = null;
+      return true;
+    });
+    if (controlledPriorUnsubscribe) {
+      const unsubscribe = prior.unsubscribe;
+      prior.unsubscribe = async () => {
+        await window.holdColdForeignPushUnsubscribe?.();
+        return unsubscribe.call(prior);
+      };
+    }
+    currentSubscription = prior;
     registrations = 1;
   } else if (persisted?.subscription) {
     currentSubscription = makeSubscription(persisted.subscription, () => {
@@ -117,7 +345,7 @@ function installPushBrowserFixture({ permission = 'default', requestResult = 'gr
       async subscribe(options) {
         if (replacementEndpoint && currentSubscription) return currentSubscription;
         subscriptions += 1;
-        currentSubscription = makeSubscription({
+        currentSubscription = makeSubscription(subscriptionValue ?? {
           endpoint: subscriptions > 1 && replacementEndpoint ? replacementEndpoint : 'https://push.invalid/subscription/device-0001',
           expirationTime: null,
           keys: { p256dh: 'test-p256dh', auth: 'test-auth' },
@@ -188,7 +416,8 @@ async function withPage(run, options = {}) {
   const unexpectedResponses = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   page.on('console', (message) => {
-    if (message.type() === 'error' && !options.allowConsoleError?.(message.text())) consoleErrors.push(message.text());
+    if (message.type() === 'error' && !expectedFixtureAdmissionConsole(message)
+      && !options.allowConsoleError?.(message.text())) consoleErrors.push(message.text());
   });
   page.on('requestfailed', (request) => {
     const failure = request.failure();
@@ -204,12 +433,14 @@ async function withPage(run, options = {}) {
     const url = new URL(response.url());
     const responseLabel = `${response.request().method()} ${url.pathname} ${response.status()}`;
     if (response.status() >= 400 && url.pathname !== '/favicon.ico') {
+      if (response.status() === 409 && fixtureAdmissionConflicts.has(response.request())) return;
       if (options.allowHttpError?.({ responseLabel, url: url.href })) return;
       if (options.expectedErrors?.includes(responseLabel)) expectedHttpErrors.push({ responseLabel, url: url.href });
       else unexpectedResponses.push(responseLabel);
     }
   });
   try {
+    if (options.onlyFixtureRequests) await blockUninterceptedRequests(page);
     await page.addInitScript(installPushBrowserFixture, options.browser ?? {});
     if (options.iphoneStandalone) await page.addInitScript(() => {
       Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.4 Mobile/15E148 Safari/604.1' });
@@ -221,7 +452,8 @@ async function withPage(run, options = {}) {
     });
     await installAccountAndPushRoutes(page, options);
     if (options.clockTime !== undefined) await page.clock.install({ time: new Date(options.clockTime) });
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await options.beforeNavigation?.(page);
+    await page.goto(baseUrl, { waitUntil: options.waitUntil ?? 'networkidle' });
     await run(page, requests);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('\n')}`);
     assert.deepEqual(consoleErrors, options.expectedConsoleErrors ?? [], `unexpected browser console errors: ${consoleErrors.join('\n')}`);
@@ -255,7 +487,8 @@ function removeRemoteReminder(syncServer, id, revision) {
   syncServer.remoteChanges.set(`reminder:${id}`, { entity: 'reminder', entityId: id, revision, deleted: true });
 }
 
-async function installAccountAndPushRoutes(page, { signedIn = true, currentStatus = 200, configStatus = 200, initialState = 'missing', captures = [], syncCaptures, reminderCommandResponse, fallbackResponse, focusStatus = 200, subscriptionStatus = 200, subscriptionError = 'push-unavailable', subscriptionStoreRestored = () => false, subscriptionRecords = new Map(), syncStatus = 200, syncServer = createSyncServer(), beforeSyncResponse } = {}) {
+async function installAccountAndPushRoutes(page, { signedIn = true, currentStatus = 200, sessionGeneration, configStatus = 200, initialState = 'missing', captures = [], syncCaptures, reminderCommandResponse, fallbackResponse, focusStatus = 200, subscriptionStatus = 200, subscriptionError = 'push-unavailable', subscriptionStoreRestored = () => false, subscriptionRecords = new Map(), syncStatus = 200, syncServer = createSyncServer(), beforeSyncResponse, orchestration } = {}) {
+  await installFixtureAdmissionRoutes(page, orchestration);
   // Commands that retire an existing reminder deliberately omit the schedule.
   // Keep the last server schedule per reminder so a cancellation response
   // has the same complete shape as the real API.
@@ -314,11 +547,12 @@ async function installAccountAndPushRoutes(page, { signedIn = true, currentStatu
       }),
     });
   });
-  await page.route('**/api/account/current', (route) => {
+  await routeFixtureCurrent(page, '**/api/account/current', (route) => {
     const status = typeof currentStatus === 'function' ? currentStatus() : currentStatus;
     return route.fulfill({
       status,
       contentType: 'application/json',
+      ...(signedIn && sessionGeneration ? { headers: { 'x-timetag-session-generation': sessionGeneration } } : {}),
       body: JSON.stringify(status === 200 ? {
         account: signedIn ? account : null,
         // The browser client now explicitly negotiates session capabilities;
@@ -2157,13 +2391,15 @@ test('a late linked Once Create cannot confirm across a paginated peer restore',
   await assertLateLinkedOnceCreate({ peerRestoresTask: true, paginatedPeerRestore: true });
 });
 
-async function editLinkedTaskInSyncConflict(page, row, { syncKey, taskOperation, taskRevision }) {
+async function editLinkedTaskInSyncConflict(page, row, { syncKey, taskOperation, getTaskRevision }) {
   const taskId = taskOperation.entityId;
   const syncPath = '/api/account/sync';
-  const serverRecord = { entity: 'task', entityId: taskId, revision: taskRevision + 1, deleted: true };
-  const isTaskEdit = (operation) => operation.entity === 'task' && operation.entityId === taskId && operation.kind === 'upsert';
-  const cursor = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? 'null')?.cursor, syncKey);
-  assert.ok(cursor, 'the linked task and edited reminder already have an incremental Sync checkpoint');
+  const newDeadline = '2035-01-02T10:30';
+  const editedTargetAt = `${newDeadline}:00.000Z`;
+  const isTaskEdit = (operation) => operation.entity === 'task' && operation.entityId === taskId
+    && operation.kind === 'upsert' && operation.payload?.targetAt === editedTargetAt;
+  let expectedConflict;
+  let cursor;
 
   await page.route(`**${syncPath}`, async (route) => {
     const request = route.request();
@@ -2171,10 +2407,15 @@ async function editLinkedTaskInSyncConflict(page, row, { syncKey, taskOperation,
     const operation = body?.operations?.find(isTaskEdit);
     if (!operation || request.method() !== 'POST' || body.expectedUid !== account.id
       || await request.headerValue('X-TimeTag-Account') !== encodeURIComponent(account.id)) return route.fallback();
+    const taskRevision = getTaskRevision();
+    cursor = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? 'null')?.cursor, syncKey);
+    assert.ok(cursor, 'the linked task and edited reminder already have an incremental Sync checkpoint');
+    const serverRecord = { entity: 'task', entityId: taskId, revision: taskRevision + 1, deleted: true };
+    expectedConflict = { operationId: operation.operationId, entityId: taskId, baseRevision: taskRevision, serverRecord };
     return route.fulfill({ status: 409, json: {
       protocolVersion: 1, requestId: body.requestId, expectedUid: body.expectedUid, deviceId: body.deviceId,
       cursor: body.cursor, changes: [], acknowledgements: [], rejected: [],
-      conflicts: [{ operationId: operation.operationId, entityId: taskId, baseRevision: operation.baseRevision, serverRecord }],
+      conflicts: [expectedConflict],
     } });
   });
 
@@ -2182,7 +2423,6 @@ async function editLinkedTaskInSyncConflict(page, row, { syncKey, taskOperation,
   await page.getByRole('menuitem', { name: 'Edit deadline', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit deadline', exact: true });
   const deadline = editor.getByLabel('Deadline date and time', { exact: true });
-  const newDeadline = '2035-01-02T10:30';
   assert.notEqual((await deadline.inputValue()).slice(0, 16), newDeadline);
   await deadline.fill(newDeadline);
   const conflictResponse = page.waitForResponse((response) => new URL(response.url()).pathname === syncPath
@@ -2193,14 +2433,13 @@ async function editLinkedTaskInSyncConflict(page, row, { syncKey, taskOperation,
   assert.equal(request.operations.length, 1, 'only the local task edit is awaiting Sync');
   const [operation] = request.operations;
   assert.ok(operation.operationId && request.requestId && request.deviceId);
-  assert.equal(operation.baseRevision, taskRevision, 'the edit uses the last acknowledged task revision');
+  assert.equal(operation.baseRevision, expectedConflict.baseRevision, 'the edit uses the last acknowledged task revision');
   assert.equal(operation.payload.title, taskOperation.payload.title);
   assert.notDeepEqual(operation.payload, taskOperation.payload, 'the UI deadline edit changes the portable task');
   assert.equal(request.cursor, cursor);
-  const conflict = { operationId: operation.operationId, entityId: taskId, baseRevision: taskRevision, serverRecord };
   assert.deepEqual(await response.json(), {
     protocolVersion: 1, requestId: request.requestId, expectedUid: account.id, deviceId: request.deviceId,
-    cursor, changes: [], acknowledgements: [], rejected: [], conflicts: [conflict],
+    cursor, changes: [], acknowledgements: [], rejected: [], conflicts: [expectedConflict],
   }, 'the deletion arrives only as the authoritative record of the matching write conflict');
 
   const readConflict = ({ key, operationId }) => {
@@ -2209,7 +2448,7 @@ async function editLinkedTaskInSyncConflict(page, row, { syncKey, taskOperation,
     return stored && { cursor: state.cursor, conflict: stored, pending: state.pending?.find((entry) => entry.operationId === operationId) };
   };
   const lookup = { key: syncKey, operationId: operation.operationId };
-  const expected = { cursor, conflict: { operation, serverRecord }, pending: operation };
+  const expected = { cursor, conflict: { operation, serverRecord: expectedConflict.serverRecord }, pending: operation };
   const observed = await page.waitForFunction(readConflict, lookup).then((handle) => handle.jsonValue());
   assert.deepEqual(observed, expected, 'the unresolved conflict is durably observed before the held Update is released');
   const conflictDialog = page.locator('dialog[aria-labelledby="timetag-sync-conflicts-title"]');
@@ -2326,7 +2565,7 @@ async function assertLateLinkedOnceUpdate({ peerRestoresTask = false, peerDelete
       let assertConflictRetained;
       if (peerDeletesTaskInConflict) {
         await page.getByRole('button', { name: 'Tasks', exact: true }).click();
-        assertConflictRetained = await editLinkedTaskInSyncConflict(page, row, { syncKey, taskOperation, taskRevision });
+        assertConflictRetained = await editLinkedTaskInSyncConflict(page, row, { syncKey, taskOperation, getTaskRevision: () => taskRevision });
       } else {
         const peerTask = { entity: 'task', entityId: taskId, revision: peerRevision, deleted: false,
           payload: { ...taskOperation.payload, title: peerTitle } };
@@ -2638,7 +2877,9 @@ async function assertLegacyLinkedReminderAfterImport(outcome = 'renewed') {
   const taskTitle = 'Task retained during Push import';
   const editedTaskTitle = 'Task renamed before its Sync acknowledgement';
   const ackBeforeTick = outcome === 'daily-ack-before-tick';
-  const daily = ackBeforeTick || outcome === 'daily-ack-after-tick';
+  const taskDeletedInConflict = outcome === 'daily-grant-after-task-deletion-conflict';
+  const unpinnedDeletionConflict = outcome === 'once-grant-after-task-deletion-conflict';
+  const daily = ackBeforeTick || outcome === 'daily-ack-after-tick' || taskDeletedInConflict;
   const cadence = daily ? 'daily' : 'once';
   const reminderTitle = outcome === 'daily-ack-after-tick' ? taskTitle
     : daily ? 'Daily reminder retained during Push import' : 'Future Once retained during Push import';
@@ -2653,7 +2894,7 @@ async function assertLegacyLinkedReminderAfterImport(outcome = 'renewed') {
   const captures = [];
   const syncCaptures = [];
   const syncServer = createSyncServer();
-  const waitsThroughDue = outcome === 'pending-edit-due';
+  const waitsThroughDue = outcome === 'pending-edit-due' || unpinnedDeletionConflict;
   const pendingEdit = outcome === 'pending-edit' || waitsThroughDue;
   const peerEdit = outcome === 'peer-edit';
   const interrupted = outcome === 'interrupted';
@@ -2673,11 +2914,14 @@ async function assertLegacyLinkedReminderAfterImport(outcome = 'renewed') {
   const heldEdit = new Promise((resolve) => { releaseEdit = resolve; });
   let releaseFallback;
   const heldFallback = new Promise((resolve) => { releaseFallback = resolve; });
+  let reportLocalGrant;
+  const localGrantSelected = new Promise((resolve) => { reportLocalGrant = resolve; });
   let releaseReopen;
   const heldReopen = new Promise((resolve) => { releaseReopen = resolve; });
   let releaseRetry;
   const heldRetry = new Promise((resolve) => { releaseRetry = resolve; });
   let failFirstReopen = interrupted;
+  let notificationsAfterConflict;
   const subscriptionRecords = new Map();
   let releaseFirstPeerCommand;
   const heldFirstPeerCommand = new Promise((resolve) => { releaseFirstPeerCommand = resolve; });
@@ -2768,6 +3012,10 @@ async function assertLegacyLinkedReminderAfterImport(outcome = 'renewed') {
       await settings.waitFor({ state: 'hidden' });
 
       const input = page.getByRole('textbox', { name: 'Add task', exact: true });
+      if (taskDeletedInConflict) {
+        await page.getByRole('button', { name: 'Timer mode', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Deadline', exact: true }).click();
+      }
       await input.fill(taskTitle);
       await input.locator('xpath=ancestor::form[1]').locator('.timetag-composer-add').click();
       await task(taskTitle).getByRole('button', { name: 'New reminder', exact: true }).click();
@@ -3010,6 +3258,24 @@ async function assertLegacyLinkedReminderAfterImport(outcome = 'renewed') {
       const editRequest = pendingEdit && page.waitForRequest((request) => new URL(request.url()).pathname === '/api/account/sync'
         && request.method() === 'POST' && request.postDataJSON()?.operations.some(isTaskEdit));
       if (editRequest) editRequest.catch(() => {});
+      const deletedTask = { entity: 'task', entityId: taskId, revision: liveRevision, deleted: true };
+      if (unpinnedDeletionConflict) {
+        await page.route('**/api/account/sync', async (route) => {
+          const request = route.request();
+          const body = request.postDataJSON();
+          if (!body?.operations?.some(isTaskEdit)) return route.fallback();
+          assert.equal(request.method(), 'POST');
+          assert.equal(body.expectedUid, account.id);
+          assert.equal(await request.headerValue('X-TimeTag-Account'), encodeURIComponent(account.id));
+          assert.deepEqual(body.operations, [edit]);
+          await waitForFixtureSignal(heldEdit, 'release the authoritative deletion conflict', 15_000);
+          return route.fulfill({ status: 409, json: {
+            protocolVersion: 1, requestId: body.requestId, expectedUid: body.expectedUid, deviceId: body.deviceId,
+            cursor: body.cursor, changes: [], acknowledgements: [], rejected: [],
+            conflicts: [{ operationId: editOperationId, entityId: taskId, baseRevision: taskRevision, serverRecord: deletedTask }],
+          } });
+        });
+      }
       await reloadRetainedReminder();
       await page.clock.fastForward(2_000);
       if (editRequest) {
@@ -3053,6 +3319,66 @@ async function assertLegacyLinkedReminderAfterImport(outcome = 'renewed') {
           assert.deepEqual(await notifications(), [], 'no system alert is delivered while the arbiter decision is held');
 
           await page.clock.resume();
+          if (unpinnedDeletionConflict) {
+            await waitForFixtureSignal(localGrantSelected, 'the arbiter selected the exact unpinned occurrence before deletion');
+            releaseEdit();
+            const conflict = await request.response();
+            assert.equal(conflict?.status(), 409);
+            const syncRequest = request.postDataJSON();
+            assert.ok(syncRequest.cursor && syncRequest.requestId && syncRequest.deviceId);
+            assert.deepEqual(await conflict.json(), {
+              protocolVersion: 1, requestId: syncRequest.requestId, expectedUid: account.id, deviceId: syncRequest.deviceId,
+              cursor: syncRequest.cursor, changes: [], acknowledgements: [], rejected: [],
+              conflicts: [{ operationId: editOperationId, entityId: taskId, baseRevision: taskRevision, serverRecord: deletedTask }],
+            });
+            const readConflict = ({ syncKey, taskId }) => {
+              const sync = JSON.parse(localStorage.getItem(syncKey));
+              return {
+                conflict: sync.conflicts.find(({ operation }) => operation.entityId === taskId),
+                pending: sync.pending.find(({ entityId }) => entityId === taskId),
+                task: sync.snapshot.tasks.find(({ id }) => id === taskId),
+              };
+            };
+            const conflictLookup = { syncKey, taskId };
+            const assertConflictRetained = async () => {
+              const state = await page.evaluate(readConflict, conflictLookup);
+              assert.deepEqual(state.conflict, { operation: edit, serverRecord: deletedTask });
+              assert.deepEqual(state.pending, edit);
+              assert.equal(state.task?.title, editedTaskTitle, 'the optimistic task stays visible with the deletion unresolved');
+              await task(editedTaskTitle).waitFor();
+            };
+            const conflictDialog = page.locator('dialog[aria-labelledby="timetag-sync-conflicts-title"]');
+            await conflictDialog.waitFor();
+            await page.keyboard.press('Escape');
+            await conflictDialog.waitFor({ state: 'hidden' });
+            await assertConflictRetained();
+            assert.deepEqual(await notifications(), [], 'the system notification observer stays empty before grant release');
+            await page.evaluate((path) => {
+              const json = Response.prototype.json;
+              Response.prototype.json = async function (...args) {
+                const body = await json.apply(this, args);
+                if (this.url === new URL(path, location.href).href && body?.state === 'local') {
+                  requestAnimationFrame(() => requestAnimationFrame(() => {
+                    document.documentElement.dataset.localGrantRead = 'true';
+                  }));
+                }
+                return body;
+              };
+            }, fallbackPath);
+            releaseFallback();
+            const grant = await fallback.response();
+            assert.equal(grant?.status(), 200);
+            assert.deepEqual(await grant.json(), { state: 'local' });
+            assert.equal(await grant.finished(), null);
+            await page.locator('html[data-local-grant-read="true"]').waitFor({ state: 'attached' });
+            await page.clock.runFor(12_000);
+            await assertConflictRetained();
+            assert.equal(fallbackRequests.length, 1, 'the imported occurrence requested exactly one local decision');
+            assert.deepEqual(commandStatuses, [200], 'the deleted task does not trigger a replacement schedule');
+            assertMutationsBoundTo(account.id, captures, 'held unpinned Once grant after the task deletion conflict');
+            notificationsAfterConflict = await notifications();
+            return;
+          }
           const grant = page.waitForResponse((response) => response.request() === fallback);
           releaseFallback();
           const granted = await grant;
@@ -3165,6 +3491,62 @@ async function assertLegacyLinkedReminderAfterImport(outcome = 'renewed') {
         };
         let fallback;
         if (!ackBeforeTick) fallback = await reachDueFallback();
+
+        if (taskDeletedInConflict) {
+          assert.equal(reopen.taskRevision, 1, 'the held legacy renewal is pinned to the original task lifetime');
+          assert.equal(await fallback.headerValue('X-TimeTag-Pending-Task'), null);
+          assert.equal(await fallback.headerValue('X-TimeTag-Task-Revision'), null);
+          assert.equal(commandStatuses.length, 1, 'only the original Create has completed while renewal and fallback are held');
+          await waitForFixtureSignal(localGrantSelected, 'arbiter selects local delivery before the task edit');
+          await page.clock.resume();
+          const taskOperation = syncCaptures.flatMap(({ operations }) => operations)
+            .find((operation) => operation.entity === 'task' && operation.entityId === taskId && operation.kind === 'upsert');
+          assert.equal(taskOperation?.payload?.title, taskTitle);
+          const assertConflictUnresolved = await editLinkedTaskInSyncConflict(page, task(taskTitle), {
+            syncKey, taskOperation, getTaskRevision: () => syncServer.revisions.get(`task:${taskId}`),
+          });
+          const optimisticTask = await page.evaluate(({ syncKey, taskId }) => JSON.parse(localStorage.getItem(syncKey))
+            .snapshot.tasks.find(({ id }) => id === taskId), { syncKey, taskId });
+          assert.equal(optimisticTask?.status, 'active', 'the deletion is only in the conflict, while the visible task remains active');
+          assert.equal(optimisticTask.targetAt, '2035-01-02T10:30:00.000Z', 'the task still displays its optimistic edit');
+          await task(taskTitle).waitFor();
+          await page.waitForFunction(({ ledgerKey, reminderId }) => {
+            const ledger = JSON.parse(localStorage.getItem(ledgerKey) ?? 'null');
+            const receipt = ledger?.reminders.find(({ id }) => id === reminderId);
+            return !receipt?.active;
+          }, { ledgerKey, reminderId });
+          assert.deepEqual(await notifications(), [], 'the system notification observer stays empty before grant release');
+          await page.evaluate((path) => {
+            const json = Response.prototype.json;
+            Response.prototype.json = async function (...args) {
+              const body = await json.apply(this, args);
+              if (this.url === new URL(path, location.href).href && body?.state === 'local') {
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                  document.documentElement.dataset.localGrantRead = 'true';
+                }));
+              }
+              return body;
+            };
+          }, fallbackPath);
+          releaseFallback();
+          const grant = await fallback.response();
+          assert.equal(grant?.status(), 200);
+          assert.deepEqual(await grant.json(), { state: 'local' });
+          assert.equal(await grant.finished(), null);
+          await page.locator('html[data-local-grant-read="true"]').waitFor({ state: 'attached' });
+          await page.clock.runFor(12_000);
+          await assertConflictUnresolved();
+          assert.equal(fallbackRequests.length, 1, 'the delayed grant was the only arbitration request');
+          releaseReopen();
+          const refusal = await request.response();
+          assert.equal(refusal?.status(), 422, 'the remote renewal also refuses the superseded task lifetime');
+          assert.deepEqual(await refusal.json(), { kind: 'rejected', code: 'restore_ineligible' });
+          assert.deepEqual(commands().map(({ body }) => body.operation), ['create', 'task-reopen']);
+          assert.deepEqual(commandStatuses, [200, 422]);
+          assertMutationsBoundTo(account.id, captures, 'held legacy Daily grant after the linked task deletion conflict');
+          notificationsAfterConflict = await notifications();
+          return;
+        }
 
         releaseReopen();
         const ack = await request.response();
@@ -3324,6 +3706,21 @@ async function assertLegacyLinkedReminderAfterImport(outcome = 'renewed') {
     }
   }, {
     captures, syncCaptures, syncServer, subscriptionRecords, clockTime, timezoneId: 'UTC',
+    ...(unpinnedDeletionConflict ? {
+      onlyFixtureRequests: true,
+      expectedErrors: ['POST /api/account/sync 409'],
+      expectedErrorUrls: [new URL('/api/account/sync', baseUrl).href],
+      expectedConsoleErrors: ['Failed to load resource: the server responded with a status of 409 (Conflict)'],
+    } : {}),
+    ...(taskDeletedInConflict ? {
+      onlyFixtureRequests: true,
+      expectedErrors: ['POST /api/account/sync 409', `POST ${commandsPath} 422`],
+      expectedErrorUrls: [new URL('/api/account/sync', baseUrl).href, new URL(commandsPath, baseUrl).href],
+      expectedConsoleErrors: [
+        'Failed to load resource: the server responded with a status of 409 (Conflict)',
+        'Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)',
+      ],
+    } : {}),
     ...(failureStatus !== 200 ? {
       expectedErrors: [`POST ${commandsPath} ${failureStatus}`],
       expectedErrorUrls: [new URL(commandsPath, baseUrl).href],
@@ -3343,6 +3740,7 @@ async function assertLegacyLinkedReminderAfterImport(outcome = 'renewed') {
         if (peerEdit) return settlePeerRenewal(command, request, true);
         const revisionAtRequest = syncServer.revisions.get(`task:${command.taskId}`);
         await waitForFixtureSignal(heldReopen, 'release the imported schedule renewal', 15_000);
+        if (taskDeletedInConflict) return { status: 422, body: { kind: 'rejected', code: 'restore_ineligible' } };
         if (failFirstReopen) {
           failFirstReopen = false;
           return { status: 503, body: { error: 'push-unavailable' } };
@@ -3394,16 +3792,20 @@ async function assertLegacyLinkedReminderAfterImport(outcome = 'renewed') {
     },
     async fallbackResponse(body) {
       if (!waitsThroughDue && !daily) return { state: occurrenceState === 'cancelled' ? 'remote' : 'pending' };
-      await waitForFixtureSignal(heldFallback, 'release the retained legacy occurrence fallback decision', 15_000);
       const original = captures.find(({ path }) => path === commandsPath)?.body;
       const exactOccurrence = body.installationId === original?.installationId && body.reminderId === original?.reminderId
         && body.occurredAt === due;
+      if ((taskDeletedInConflict || unpinnedDeletionConflict) && exactOccurrence) reportLocalGrant();
+      await waitForFixtureSignal(heldFallback, 'release the retained legacy occurrence fallback decision', 15_000);
       if (!exactOccurrence || (!daily && occurrenceState !== 'migration-cancelled')) return { state: 'remote' };
       // The advancing Daily renewal queues tomorrow; the imported handoff for today remains separately eligible.
       if (!daily) occurrenceState = 'local';
       return { state: 'local' };
     },
   });
+  if (taskDeletedInConflict || unpinnedDeletionConflict) {
+    assert.deepEqual(notificationsAfterConflict, [], 'the authoritative deletion conflict invalidates the exact delayed local grant');
+  }
 }
 
 test('a legacy linked Once shows Confirmed only after a versioned task reopen following Push import', async () => {
@@ -3441,6 +3843,14 @@ test('a legacy linked Daily delivers the exact local grant after a late reopen a
 
 test('a legacy linked Daily requests the exact local grant when the advancing reopen ACK precedes the due tick', async () => {
   await assertLegacyLinkedReminderAfterImport('daily-ack-before-tick');
+});
+
+test('a pinned legacy linked Daily local grant cannot deliver after a task deletion conflict', async () => {
+  await assertLegacyLinkedReminderAfterImport('daily-grant-after-task-deletion-conflict');
+});
+
+test('an unpinned legacy linked Once local grant cannot deliver after a task deletion conflict', async () => {
+  await assertLegacyLinkedReminderAfterImport('once-grant-after-task-deletion-conflict');
 });
 
 test('a reloaded portable linked Once reminder retains its pending Create proof and alerts locally once', async () => {
@@ -4046,7 +4456,7 @@ test('Web Push keeps denial, unsupported browsers, unavailable configuration, an
     const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
     await disable.waitFor();
     await disable.click();
-    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).and(page.locator(':enabled')).waitFor();
     const deletion = captures.find((entry) => entry.method === 'DELETE');
     assert.ok(deletion, 'revocation calls the user subscription DELETE endpoint');
     assert.match(deletion.path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
@@ -4090,6 +4500,130 @@ test('Web Push never adopts a previous account subscription when its failed unsu
   }, { browser: { priorAccountSubscription: true, priorFingerprint: priorSubscriptionFingerprint }, captures });
 });
 
+const coldForeignConsent = {
+  accountId: 'ec5563c8-e086-4c91-98c5-98267d38adf6',
+  installationId: '2a6a0d20-e2b7-48dd-96a7-6d2129602dcc',
+  consent: true,
+  fingerprint: priorSubscriptionFingerprint,
+  expiresAt: '2035-02-01T00:00:00.000Z',
+  subscriptionVersion: 4,
+};
+
+const coldForeignBrowser = {
+  permission: 'granted', priorAccountSubscription: true, priorConsent: coldForeignConsent,
+  controlledPriorUnsubscribe: true, unsubscribeSucceeds: false,
+};
+
+function coldForeignCleanupSettlement(page) {
+  const maintenance = nextFixtureResponse(page, '/admission/push/arm', 'POST', async (response) =>
+    response.status() === 200 && response.request().postData() === null
+    && await response.request().headerValue('X-TimeTag-Push-Purpose') === 'maintenance'
+    && await response.request().headerValue('X-TimeTag-Session-Generation') === fixtureGeneration(account));
+  return nextFixtureResponse(page, '/admission/push/settle', 'POST', async (response) =>
+    response.status() === 204 && response.request().postData() === null
+    && await response.request().headerValue('X-TimeTag-Push-Permit') === (await (await maintenance).json()).permit);
+}
+
+function readColdForeignPush(page) {
+  return page.evaluate(async () => ({
+    installation: JSON.parse(localStorage.getItem('timetag-web-push-installation')),
+    cleanup: JSON.parse(localStorage.getItem('timetag-web-push-cleanup')),
+    endpoint: (await (await navigator.serviceWorker.getRegistration()).pushManager.getSubscription())?.endpoint ?? null,
+    subscriptions: window.__timetagPushBrowserFixture.subscriptions(),
+    unsubscriptions: window.__timetagPushBrowserFixture.unsubscriptions(),
+  }));
+}
+
+test('Cold foreign Web Push cleanup cannot overlap or queue a fast Enable', async () => {
+  const captures = [];
+  let enterCleanup;
+  let releaseCleanup;
+  let cleanupInvocations = 0;
+  let settlement;
+  const nativeStarted = new Promise((resolve) => { enterCleanup = resolve; });
+  const hold = new Promise((resolve) => { releaseCleanup = resolve; });
+  const mutations = () => captures.filter(({ method }) => method !== 'GET');
+  try {
+    await withPage(async (page) => {
+      try {
+        const settings = await openNotificationSettings(page);
+        const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true });
+        await enable.waitFor();
+        await waitForFixtureSignal(nativeStarted, 'cold maintenance invokes native cleanup before any Enable');
+        assert.equal((await readColdForeignPush(page)).endpoint, priorSubscription.endpoint);
+        await enable.click({ force: true });
+        assert.equal(cleanupInvocations, 1, 'Enable cannot overlap the held native cleanup');
+        assert.deepEqual(mutations(), []);
+
+        releaseCleanup();
+        assert.equal(await (await settlement).finished(), null);
+        const recheck = nextFixtureResponse(page, '/admission/push/status', 'POST', (response) =>
+          response.status() === 200 && response.request().postData() === null);
+        await page.evaluate(() => window.dispatchEvent(new Event('online')));
+        assert.deepEqual(await (await recheck).json(), { state: 'idle' });
+        const state = await readColdForeignPush(page);
+        assert.equal(state.installation, null);
+        assert.equal(state.cleanup?.installationId, coldForeignConsent.installationId);
+        assert.equal(state.cleanup?.accountId, coldForeignConsent.accountId);
+        assert.equal(state.endpoint, priorSubscription.endpoint);
+        assert.equal(state.subscriptions, 0);
+        assert.equal(state.unsubscriptions, 1);
+        assert.equal(cleanupInvocations, 1, 'the earlier Enable is not replayed after cleanup settles');
+        assert.equal(await settings.getByText('Web Push is enabled on this device.', { exact: true }).count(), 0);
+        assert.deepEqual(mutations(), [], 'no foreign revocation or new consent is sent');
+      } finally {
+        releaseCleanup();
+      }
+    }, {
+      captures, browser: coldForeignBrowser, onlyFixtureRequests: true, waitUntil: 'domcontentloaded',
+      async beforeNavigation(page) {
+        settlement = coldForeignCleanupSettlement(page);
+        await page.exposeFunction('holdColdForeignPushUnsubscribe', () => {
+          cleanupInvocations += 1;
+          enterCleanup();
+          return hold;
+        });
+      },
+    });
+  } finally {
+    releaseCleanup();
+  }
+});
+
+test('Cold foreign Web Push cleanup retains the prior identity when recovery storage fails', async () => {
+  const captures = [];
+  let settlement;
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    assert.equal(await (await settlement).finished(), null);
+    assert.deepEqual(await readColdForeignPush(page), {
+      installation: coldForeignConsent, cleanup: null, endpoint: priorSubscription.endpoint,
+      subscriptions: 0, unsubscriptions: 1,
+    });
+    assert.deepEqual(captures.filter(({ method }) => method !== 'GET'), []);
+    assert.equal(await settings.getByText('Web Push is enabled on this device.', { exact: true }).count(), 0);
+
+    await page.evaluate(() => {
+      window.__timetagPushBrowserFixture.setCleanupStorageFails(false);
+      window.__timetagPushBrowserFixture.setUnsubscribeAllowed(true);
+    });
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+    const state = await readColdForeignPush(page);
+    assert.deepEqual([state.cleanup, state.endpoint, state.subscriptions, state.unsubscriptions], [null, subscription.endpoint, 1, 2]);
+    assert.equal(state.installation?.accountId, account.id);
+    assert.notEqual(state.installation?.installationId, coldForeignConsent.installationId);
+    const writes = captures.filter(({ method, path }) => method !== 'GET' && path.startsWith('/api/account/push/subscriptions/'));
+    assert.deepEqual(writes.map(({ method, path, accountHeader, body }) => ({ method, path, accountHeader, body })), [{
+      method: 'PUT', path: `/api/account/push/subscriptions/${state.installation.installationId}`,
+      accountHeader: encodeURIComponent(account.id), body: { consent: true, subscription },
+    }]);
+  }, {
+    captures, browser: { ...coldForeignBrowser, cleanupStorageFails: true }, onlyFixtureRequests: true,
+    beforeNavigation(page) { settlement = coldForeignCleanupSettlement(page); },
+  });
+});
+
 test('Web Push preserves effective opt-out during an outage after this account explicitly opted in', async () => {
   const captures = [];
   let configStatus = 200;
@@ -4125,7 +4659,7 @@ test('Web Push preserves effective opt-out during an outage after this account e
     );
 
     await disable.click();
-    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).and(page.locator(':enabled')).waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null, 'explicit opt-out removes the local account installation during an outage');
     assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), 1, 'explicit opt-out also releases the browser subscription');
     const deletion = captures.find((entry) => entry.method === 'DELETE');
@@ -4138,6 +4672,134 @@ test('Web Push preserves effective opt-out during an outage after this account e
     expectedErrors: ['GET /api/account/push/config 503'],
     expectedErrorUrls: [`${target.origin}/api/account/push/config`],
     expectedConsoleErrors: ['Failed to load resource: the server responded with a status of 503 (Service Unavailable)'],
+  });
+});
+
+test('Web Push preserves effective opt-out when an earlier idle status arrives during Disable', async () => {
+  const captures = [];
+  const statusRead = deferFixture();
+  const releaseStatus = deferFixture();
+  const withdrawalRead = deferFixture();
+  const releaseWithdrawal = deferFixture();
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true }).and(page.locator(':enabled'));
+    const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true }).and(page.locator(':enabled'));
+    const enabled = settings.getByText('Web Push is enabled on this device.', { exact: true });
+    const off = settings.getByText('Web Push is off.', { exact: true });
+    const initialSettled = nextFixtureWriteClosure(page, 'PUT', 'settle');
+    await enable.click();
+    assert.equal(await (await initialSettled).finished(), null);
+    await enabled.waitFor();
+    const before = await browserPushState(page);
+    assert.equal(before.endpoint, subscription.endpoint);
+    assert.equal(before.subscribes, 1);
+    assert.equal(before.unsubscribes, 0);
+    assert.equal(before.consent.length, 1);
+    const stored = JSON.parse(before.consent[0][1]);
+    assert.equal(stored.accountId, account.id);
+    assert.equal(stored.consent, true);
+    const path = '/api/account/push/subscriptions/' + stored.installationId;
+    const writes = () => captures.filter(({ method, path }) =>
+      path.startsWith('/api/account/push/subscriptions/') && ['PUT', 'POST', 'DELETE'].includes(method));
+    assert.deepEqual(writes().map(({ method, path }) => [method, path]), [['PUT', path]]);
+
+    const statusPath = '/api/account/admission/push/status';
+    const statusUrl = target.origin + statusPath;
+    const deleteResponses = [];
+    page.on('response', (response) => {
+      if (response.url() === target.origin + path && response.request().method() === 'DELETE') deleteResponses.push(response);
+    });
+    await page.evaluate((url) => {
+      const json = Response.prototype.json;
+      window.fixtureReadPushStatuses = [];
+      Response.prototype.json = async function () {
+        const value = await json.call(this);
+        if (this.url === url) {
+          const prior = this.headers.get('x-timetag-fixture-prior-status') === '1';
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            window.fixtureReadPushStatuses.push({ prior, state: value.state });
+          }));
+        }
+        return value;
+      };
+    }, statusUrl);
+    await page.route(statusUrl, async (route) => {
+      statusRead.resolve(route.request());
+      await releaseStatus.promise;
+      await route.fulfill({ json: { state: 'idle' }, headers: { 'x-timetag-fixture-prior-status': '1' } });
+    }, { times: 1 });
+
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      const priorRequest = await waitForFixtureSignal(statusRead.promise, 'ordinary status request before Disable');
+      assert.equal(priorRequest.method(), 'POST');
+      assert.equal(priorRequest.postData(), null);
+
+      const grantReply = nextFixtureResponse(page, '/admission/push/withdraw', 'POST');
+      const closed = nextFixtureWriteClosure(page, 'DELETE', 'settle', path);
+      await disable.click();
+      const withdrawal = await waitForFixtureSignal(withdrawalRead.promise, 'explicit withdrawal grant request');
+      assert.equal(withdrawal.installationId, stored.installationId);
+      assert.equal(withdrawal.pendingCreate, false);
+      assert.ok(withdrawal.key);
+
+      // Let the page consume the exact earlier reply with the withdrawal reply still held.
+      releaseStatus.resolve();
+      await page.waitForFunction(() => window.fixtureReadPushStatuses.some(({ prior, state }) => prior && state === 'idle'));
+      assert.deepEqual(writes().map(({ method }) => method), ['PUT'], 'withdrawal awaits its grant');
+      releaseWithdrawal.resolve();
+      const grantResponse = await grantReply;
+      assert.equal(grantResponse.status(), 200);
+      const grant = await grantResponse.json();
+      assert.equal(grant.role, 'owner');
+      assert.ok(grant.permit);
+      assert.equal(await grantResponse.request().headerValue('x-timetag-session-generation'), fixtureGeneration(account));
+      assert.equal(await (await closed).finished(), null, 'the exact withdrawal grant closes');
+
+      const after = await browserPushState(page);
+      assert.deepEqual({
+        deletes: deleteResponses.map((response) => response.status()),
+        endpoint: after.endpoint,
+        unsubscribes: after.unsubscribes,
+        remainingConsent: after.consent.length,
+      }, { deletes: [204], endpoint: null, unsubscribes: 1, remainingConsent: 0 },
+      'one explicitly authorized withdrawal completes both effects after the earlier idle reply is consumed');
+      const deletion = deleteResponses[0].request();
+      assert.equal(await deletion.headerValue('x-timetag-push-permit'), grant.permit);
+      assert.equal(await deletion.headerValue('idempotency-key'), withdrawal.key);
+      assert.equal(await deletion.headerValue('x-timetag-session-generation'), fixtureGeneration(account));
+      await enable.waitFor();
+      await off.waitFor();
+      assert.equal(await enabled.count(), 0);
+
+      const recheck = nextFixtureResponse(page, '/admission/push/status', 'POST');
+      await page.evaluate(() => {
+        window.fixtureReadPushStatuses.length = 0;
+        window.dispatchEvent(new Event('online'));
+      });
+      assert.equal((await recheck).status(), 200);
+      await page.waitForFunction(() => window.fixtureReadPushStatuses.some(({ prior, state }) => !prior && state === 'idle'));
+      await enable.waitFor();
+      await off.waitFor();
+      assert.deepEqual(writes().map(({ method, path }) => [method, path]), [['PUT', path], ['DELETE', path]],
+        'an ordinary recheck does not replay Enable or Disable');
+      assertMutationsBoundTo(account.id, captures, 'withdrawal after an earlier idle status');
+      assert.deepEqual(await browserPushState(page), { ...before, endpoint: null, consent: [], unsubscribes: 1 });
+    } finally {
+      releaseStatus.resolve();
+      releaseWithdrawal.resolve();
+    }
+  }, {
+    captures,
+    onlyFixtureRequests: true,
+    subscriptionStatus: (request) => request.method() === 'DELETE' ? 204 : 200,
+    orchestration: {
+      beforeWithdrawal: (request) => {
+        withdrawalRead.resolve(request);
+        return releaseWithdrawal.promise;
+      },
+    },
   });
 });
 
@@ -4217,7 +4879,7 @@ test('ordinary subscription reconciliation preserves the original installation w
     const acceptedDelete = page.waitForResponse((response) => response.url() === url && response.request().method() === 'DELETE');
     await disable.click();
     assert.equal((await acceptedDelete).status(), 204);
-    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click({ trial: true });
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null);
     assert.deepEqual(revocations, [account.id], 'only the original account can complete the withdrawal');
     assert.deepEqual(subscriptionCalls, [
@@ -4372,7 +5034,7 @@ test('Disable fences a held same-installation Retry PUT after DELETE', async () 
       assert.equal(retryRequests.filter((entry) => entry.method === 'PUT').length, 1, 'conflict does not rebase or retry automatically');
       assert.equal(retryRequests.filter((entry) => entry.method === 'DELETE').length, 1, 'conflict does not revoke again');
       assert.equal(serverActive, false, 'the server installation is no longer effectively opted in');
-      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).and(page.locator(':enabled')).waitFor();
       assert.equal(await enabledStatus.count(), 0, 'the conflict does not show active consent');
       assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null, 'the conflict does not restore persisted consent');
       assertMutationsBoundTo(account.id, [...captures, ...retryRequests], 'same-installation withdrawal after late Retry');
@@ -4524,6 +5186,11 @@ test('Disable in another tab fences a held same-installation Retry PUT after DEL
       assert.deepEqual(put.postDataJSON(), { consent: true, subscription }, 'Retry reuses the original endpoint and installation');
       assert.equal(await put.headerValue('X-TimeTag-Account'), encodeURIComponent(account.id));
       assert.equal(await put.headerValue('If-Match'), '"1"', 'Retry uses the observed strong version');
+      const admission = fixtureAdmission.get(context);
+      const authorizedRetry = admission.writes.get(installationId);
+      assert.equal(authorizedRetry?.method, 'PUT');
+      assert.equal(authorizedRetry.key, await put.headerValue('idempotency-key'));
+      assert.equal(authorizedRetry.page, tabA);
 
       const matchesWithdrawal = (response) => response.url() === url && response.request().method() === 'DELETE' && response.status() === 204;
       await tabA.evaluate(({ key, installationId }) => {
@@ -4536,8 +5203,15 @@ test('Disable in another tab fences a held same-installation Retry PUT after DEL
       }, { key: installationKey, installationId });
       const firstWithdrawal = tabB.waitForResponse(matchesWithdrawal);
       await settingsB.getByRole('button', { name: 'Disable Web Push', exact: true }).click();
-      await firstWithdrawal;
-      await settingsB.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+      const withdrawal = (await firstWithdrawal).request();
+      const withdrawalKey = await withdrawal.headerValue('idempotency-key');
+      const admissionWithdrawal = admission.events.filter(({ page, action, body }) =>
+        page === tabB && action === 'push/withdraw' && body?.installationId === installationId);
+      assert.equal(admissionWithdrawal.length, 1);
+      assert.equal(admissionWithdrawal[0].grant.role, 'owner');
+      assert.equal(await withdrawal.headerValue('x-timetag-push-permit'), admissionWithdrawal[0].grant.token);
+      assert.equal(authorizedRetry.fencedBy, JSON.stringify([installationId, withdrawalKey, false]));
+      await settingsB.getByRole('button', { name: 'Enable Web Push', exact: true }).and(tabB.locator(':enabled')).waitFor();
       await tabA.waitForFunction(() => document.documentElement.dataset.observedPushConsentRemoval === 'true');
       assert.deepEqual(commits, ['DELETE'], 'Tab B commits its opt-out before the held PUT reaches the server');
       assert.equal(serverActive, false);
@@ -4557,7 +5231,7 @@ test('Disable in another tab fences a held same-installation Retry PUT after DEL
       assert.equal(captures.filter((entry) => entry.path === path && entry.method === 'DELETE').length, 1, 'no duplicate withdrawal occurs');
       assert.equal(serverActive, false, 'the server installation stays withdrawn after the retry settles');
       for (const [tab, settings] of [[tabA, settingsA], [tabB, settingsB]]) {
-        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).and(tab.locator(':enabled')).waitFor();
         assert.equal(await settings.getByText(enabledMessage, { exact: true }).count(), 0, 'the conflict never shows active consent');
         assert.equal(await tab.evaluate((key) => localStorage.getItem(key), installationKey), null, 'the conflict never restores shared consent');
       }
@@ -4790,14 +5464,16 @@ for (const replacement of [false, true]) {
     const calls = [];
     const installations = new Map();
     let currentAccount = account;
+    let retired = false;
     let releaseFirstPut;
     const heldFirstPut = new Promise((resolve) => { releaseFirstPut = resolve; });
 
     await withPage(async (page) => {
-      await page.route('**/api/account/current', (route) => route.fulfill({ json: {
+      await routeFixtureCurrent(page, '**/api/account/current', (route) => route.fulfill({ json: {
         account: currentAccount,
         capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: currentAccount !== null },
       } }));
+      await installFixtureDeparture(page, account, () => { retired = true; currentAccount = null; });
       await page.route('**/api/account/sync', (route) => {
         const body = route.request().postDataJSON();
         if (body.expectedUid !== accountB.id) return route.fallback();
@@ -4861,7 +5537,7 @@ for (const replacement of [false, true]) {
 
         await closeSettings(settings);
         // A peer tab ends the shared session while this tab still owns the pending opt-in.
-        currentAccount = null;
+        await retireFixtureSession(page, account);
         const guestSession = page.waitForResponse(async (response) => new URL(response.url()).pathname === '/api/account/current'
           && response.status() === 200 && (await response.json()).account === null);
         await page.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -4915,8 +5591,9 @@ for (const replacement of [false, true]) {
           assert.equal(await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).count(), 0);
         }
         assert.deepEqual(calls.filter(({ method }) => method === 'PUT').map(({ path }) => path), replacement ? [pathA, pathB] : [pathA], 'the old response never triggers a new opt-in');
-        assert.ok(calls.filter(({ method }) => method === 'DELETE').every(({ path, accountHeader }) => path === pathA && accountHeader === encodeURIComponent(account.id)),
-          'any attempted remote cleanup stays bound to A’s installation and account');
+        assert.deepEqual(calls.filter(({ method }) => method === 'DELETE'), [],
+          'the retired A response grants neither the guest nor B a remote cleanup continuation');
+        assert.equal(retired, true);
         assert.deepEqual(captures.filter(({ method, accountHeader, path }) => method !== 'GET' && accountHeader !== encodeURIComponent(account.id)
           && !(pathB && path === pathB.replace('/subscriptions/', '/focus/') && accountHeader === encodeURIComponent(accountB.id))), [], 'no other Push route performs stale work under the replacement account');
       } finally {
@@ -4925,8 +5602,7 @@ for (const replacement of [false, true]) {
     }, {
       captures,
       browser: { permission: 'granted' },
-      allowHttpError: ({ responseLabel }) => responseLabel.startsWith(`DELETE ${subscriptionPrefix}`) && responseLabel.endsWith(' 403'),
-      allowConsoleError: (message) => message.includes('403 (Forbidden)'),
+      orchestration: { retired: () => retired },
     });
   });
 }
@@ -4934,6 +5610,7 @@ for (const replacement of [false, true]) {
 test('a fresh subscribe resolves after peer sign-out and releases the guest endpoint before any PUT', async () => {
   const captures = [];
   let currentStatus = account;
+  let retired = false;
   let signalSubscribeStarted;
   let releaseSubscribe;
   const subscribeStarted = new Promise((resolve) => { signalSubscribeStarted = resolve; });
@@ -4942,10 +5619,11 @@ test('a fresh subscribe resolves after peer sign-out and releases the guest endp
     && path.startsWith('/api/account/push/subscriptions/'));
 
   await withPage(async (page) => {
-    await page.route('**/api/account/current', (route) => route.fulfill({ json: {
+    await routeFixtureCurrent(page, '**/api/account/current', (route) => route.fulfill({ json: {
       account: currentStatus,
       capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: currentStatus !== null },
     } }));
+    await installFixtureDeparture(page, account, () => { retired = true; currentStatus = null; });
     await page.exposeFunction('holdBrowserSubscribe', async () => {
       signalSubscribeStarted();
       await waitForFixtureSignal(heldSubscribe, 'release fresh browser subscribe after peer sign-out', 15_000);
@@ -4972,7 +5650,7 @@ test('a fresh subscribe resolves after peer sign-out and releases the guest endp
 
       await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
       await settings.waitFor({ state: 'hidden' });
-      currentStatus = null;
+      await retireFixtureSession(page, account);
       const guestSession = page.waitForResponse(async (response) => new URL(response.url()).pathname === '/api/account/current'
         && response.status() === 200 && (await response.json()).account === null);
       await page.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -4990,40 +5668,52 @@ test('a fresh subscribe resolves after peer sign-out and releases the guest endp
       assert.equal(guestDevice.subscription, null, 'no endpoint remains attached to the guest browser');
       assert.equal(guestDevice.installation?.consent === true, false, 'the stale Enable does not restore installation consent');
       assert.deepEqual(subscriptionPuts(), [], 'sign-out fences the first installation PUT');
+      assert.deepEqual(captures.filter(({ method, path }) => method === 'DELETE' && path.startsWith('/api/account/push/subscriptions/')), []);
+      const compensation = fixtureAdmission.get(page.context()).events.filter(({ action, body, grant }) =>
+        action === 'push/effect' && body?.action === 'compensate' && grant);
+      assert.equal(compensation.length, 1, 'only one native-only departure permit is issued after exact retirement');
     } finally {
       releaseSubscribe();
     }
-  }, { captures, browser: { permission: 'granted' } });
+  }, { captures, browser: { permission: 'granted' }, orchestration: { retired: () => retired } });
 });
 
-async function installSharedPushRegistration(page, holdBeforeAcquire = null) {
-  await page.evaluate(async ({ subscription, holdBeforeAcquire }) => {
+async function installSharedPushRegistration(page, holdBeforeAcquire = null, newEndpoint = subscription.endpoint, replacementEndpoint, subscriptionFixture = subscription) {
+  await page.evaluate(async ({ subscription, holdBeforeAcquire, newEndpoint, replacementEndpoint }) => {
     const registration = await navigator.serviceWorker.ready;
     const key = 'timetag-test-shared-push-endpoint';
+    let subscriptions = 0;
     let unsubscriptions = 0;
+    window.sharedPushSubscriptions = () => subscriptions;
     window.sharedPushUnsubscriptions = () => unsubscriptions;
     const applicationServerKey = Uint8Array.from(atob(`BA${'A'.repeat(85)}=`), (character) => character.charCodeAt(0)).buffer;
-    const readSubscription = () => localStorage.getItem(key) === null ? null : {
-      ...subscription,
-      options: { applicationServerKey },
-      toJSON: () => subscription,
-      async unsubscribe() {
-        unsubscriptions += 1;
-        localStorage.removeItem(key);
-        return true;
-      },
+    const readSubscription = () => {
+      const endpoint = localStorage.getItem(key);
+      if (endpoint === null) return null;
+      const value = { ...subscription, endpoint };
+      return {
+        ...value,
+        options: { applicationServerKey },
+        toJSON: () => value,
+        async unsubscribe() {
+          unsubscriptions += 1;
+          if (localStorage.getItem(key) === endpoint) localStorage.removeItem(key);
+          return true;
+        },
+      };
     };
     navigator.serviceWorker.getRegistration = async () => registration;
     registration.pushManager.getSubscription = async () => readSubscription();
     registration.pushManager.subscribe = async () => {
+      subscriptions += 1;
       if (holdBeforeAcquire === true) await window.holdSharedPushSubscribe();
-      localStorage.setItem(key, subscription.endpoint);
+      if (readSubscription() === null) localStorage.setItem(key, subscriptions > 1 && replacementEndpoint ? replacementEndpoint : newEndpoint);
       const acquired = readSubscription();
       if (holdBeforeAcquire === false) await window.holdSharedPushSubscribe();
       document.documentElement.dataset.sharedPushSubscribeReturned = acquired.endpoint;
       return acquired;
     };
-  }, { subscription, holdBeforeAcquire });
+  }, { subscription: subscriptionFixture, holdBeforeAcquire, newEndpoint, replacementEndpoint });
 }
 
 test('a late Web Push subscribe preserves the replacement tab endpoint before its first PUT', async () => {
@@ -5040,7 +5730,7 @@ test('a late Web Push subscribe preserves the replacement tab endpoint before it
     return { entered, release, started, pending };
   });
   const [heldA, heldB] = holds;
-  const installSessionRoute = (tab) => tab.route('**/api/account/current', (route) => route.fulfill({ json: {
+  const installSessionRoute = (tab) => routeFixtureCurrent(tab, '**/api/account/current', (route) => route.fulfill({ json: {
     account: currentAccount,
     capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: currentAccount !== null },
   } }));
@@ -5056,8 +5746,11 @@ test('a late Web Push subscribe preserves the replacement tab endpoint before it
     tabB.setDefaultTimeout(5_000);
     const peerErrors = [];
     tabB.on('pageerror', (error) => peerErrors.push(error.message));
-    tabB.on('console', (message) => { if (message.type() === 'error') peerErrors.push(message.text()); });
+    tabB.on('console', (message) => {
+      if (message.type() === 'error' && !expectedFixtureAdmissionConsole(message)) peerErrors.push(message.text());
+    });
     tabB.on('response', (response) => {
+      if (response.status() === 409 && fixtureAdmissionConflicts.has(response.request())) return;
       if (response.status() >= 400 && new URL(response.url()).pathname !== '/favicon.ico') {
         peerErrors.push(`${response.request().method()} ${response.url()} ${response.status()}`);
       }
@@ -5069,14 +5762,10 @@ test('a late Web Push subscribe preserves the replacement tab endpoint before it
         return route.abort();
       });
       await tabB.addInitScript(installPushBrowserFixture, browser);
-      await installAccountAndPushRoutes(tabB, { captures });
+      await installAccountAndPushRoutes(tabB, { captures, orchestration: { preservePeerEndpoint: true } });
       await installSessionRoute(tabA);
       await installSessionRoute(tabB);
-      await tabB.route('**/api/account/logout', (route) => {
-        assert.equal(route.request().method(), 'POST');
-        currentAccount = null;
-        return route.fulfill({ status: 204 });
-      });
+      await installFixtureDeparture(tabB, account, () => { currentAccount = null; });
       await tabB.route('**/api/account/sync', (route) => {
         const request = route.request();
         const body = request.postDataJSON();
@@ -5123,16 +5812,22 @@ test('a late Web Push subscribe preserves the replacement tab endpoint before it
       assert.deepEqual(await tabB.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('timetag-web-push-pending:'))), []);
       assert.deepEqual(puts(), [], 'neither account has sent its first PUT');
 
+      const admission = fixtureAdmission.get(tabA.context());
+      const acquisitions = admission.events.filter(({ page, action, body }) =>
+        page === tabA && action === 'push/effect' && body?.action === 'begin' && body.kind === 'subscribe');
+      assert.equal(acquisitions.length, 1, 'A holds one independently observed subscribe segment');
+      const aTerminal = nextFixtureResponse(tabA, '/admission/push/effect', 'POST', (response) => {
+        const body = response.request().postDataJSON();
+        return body?.action === 'terminal' && body.segment === acquisitions[0].body.segment;
+      });
       heldA.release();
       await tabA.waitForFunction(() => Boolean(document.documentElement.dataset.sharedPushSubscribeReturned));
-      // Keep B held while the late subscribe can release the shared endpoint.
-      await tabA.waitForFunction(async () => {
-        const registration = await navigator.serviceWorker.getRegistration();
-        return !await registration.pushManager.getSubscription();
-      }, undefined, { timeout: 1_000 }).catch((error) => {
-        if (error.name !== 'TimeoutError') throw error;
-      });
+      const terminal = await aTerminal;
+      assert.equal(terminal.status(), 204);
+      assert.equal(await terminal.finished(), null);
+      await tabA.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.equal(await readEndpoint(tabB), subscription.endpoint, 'A must leave B’s endpoint live before B finishes opting in');
+      assert.equal(await tabA.evaluate(() => window.sharedPushUnsubscriptions()), 0);
       assert.deepEqual(puts(), []);
 
       heldB.release();
@@ -5150,23 +5845,1227 @@ test('a late Web Push subscribe preserves the replacement tab endpoint before it
       heldB.release();
       await tabB.close();
     }
-  }, { captures, browser });
+  }, { captures, browser, orchestration: { preservePeerEndpoint: true } });
 });
 
 test('a Web Push Enable delayed before worker readiness cannot steal a peer first PUT', () => runWorkerReadinessRace());
 
-test('a Web Push Enable delayed before worker readiness cannot steal a peer first PUT after shared account replacement', () => runWorkerReadinessRace({
+const replacementPushAccount = {
   ...account, id: 'ec5563c8-e086-4c91-98c5-98267d38adf6', name: 'Replacement owner', email: 'replacement@example.test',
-}));
+};
 
-async function runWorkerReadinessRace(replacementAccount) {
+test('a Web Push Enable delayed before worker readiness cannot steal a peer first PUT after shared account replacement', () =>
+  runWorkerReadinessRace(replacementPushAccount));
+
+test('a fresh same-account sign-in lets the formerly stale tab Enable Web Push without a reload', () =>
+  runWorkerReadinessRace(replacementPushAccount, { signBackIn: true }));
+
+test('a delayed positive Enable account check cannot revoke existing consent after peer sign-in', () =>
+  runPeerSignInPushRace());
+
+for (const withoutWebLocks of [false, true]) {
+  const mode = withoutWebLocks ? 'without Web Locks' : 'with Web Locks';
+  test(`Enable during peer sign-in preserves existing consent before the sign-in UI receives completion (${mode})`, () =>
+    runPeerSignInPushRace({ duringSignIn: true, withoutWebLocks }));
+
+  test(`a failed peer sign-in leaves existing Web Push consent available for a fresh explicit Retry (${mode})`, () =>
+    runPeerSignInPushRace({ failedSignIn: true, withoutWebLocks }));
+}
+
+test('Enable stays fenced after a second peer sign-in fails while the first remains pending', () =>
+  runPeerSignInPushRace({ duringSignIn: true, overlappingFailure: true }));
+
+test('Enable during a pending peer sign-in preserves consent at full storage and can retry after recovery', () =>
+  runPeerSignInPushRace({ duringSignIn: true, failedSignIn: true, storageFull: true }));
+
+test('Enable during a pending peer sign-in preserves consent when storage recovers before sign-in finishes', () =>
+  runPeerSignInPushRace({ duringSignIn: true, failedSignIn: true, storageFull: true, storageRecoversWhilePending: true }));
+
+test('Enable remains fenced when IndexedDB and localStorage recover during held peer sign-in', () =>
+  runPeerSignInPushRace({ duringSignIn: true, storageFull: true, storageRecoversWhilePending: true,
+    indexedDbRecoversWhilePending: true, successfulSignInAtFullStorage: true }));
+
+async function runPeerSignInPushRace({
+  duringSignIn = false, failedSignIn = false, withoutWebLocks = true, overlappingFailure = false, storageFull = false,
+  storageRecoversWhilePending = false, successfulSignInAtFullStorage = false, indexedDbRecoversWhilePending = false,
+} = {}) {
+  const browser = { permission: 'granted', withoutWebLocks };
+  const prefix = '/api/account/push/subscriptions/';
+  const currentUrl = new URL('/api/account/current', baseUrl).href;
+  const loginUrl = new URL('/api/account/login', baseUrl).href;
+  const originalGeneration = 'a'.repeat(64);
+  const returningGeneration = 'c'.repeat(64);
+  const password = 'TimeTag synthetic account only';
+  const capturesA = [];
+  const capturesB = [];
+  const subscriptionRecords = new Map();
+  const subscriptionMutations = (captures) => captures.filter(({ path, method }) => path.startsWith(prefix) && method !== 'GET');
+  const enable = (settings) => settings.getByRole('button', { name: 'Enable Web Push', exact: true });
+  const enabled = (settings) => settings.getByText('Web Push is enabled on this device.', { exact: true });
+  const readConsent = (tab) => tab.evaluate(() => Object.keys(localStorage)
+    .filter((key) => key === 'timetag-web-push-installation' || key === 'timetag-web-push-cleanup'
+      || key.startsWith('timetag-web-push-pending:'))
+    .sort().map((key) => [key, localStorage.getItem(key)]));
+  const readEndpoint = (tab) => tab.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    return [(await registration.pushManager.getSubscription())?.endpoint ?? null, window.sharedPushUnsubscriptions()];
+  });
+  const browserEffects = (tab) => tab.evaluate(() => ({
+    permissions: window.__timetagPushBrowserFixture.permissionRequests(),
+    registrations: window.__timetagPushBrowserFixture.registrations(),
+    subscriptions: window.sharedPushSubscriptions(),
+    unsubscriptions: window.sharedPushUnsubscriptions(),
+  }));
+  const currentProfile = (owner, generation) => ({
+    ...(generation && { headers: { 'x-timetag-session-generation': generation } }),
+    json: { account: owner, capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: owner !== null } },
+  });
+  let reportCheck;
+  let releaseCheck;
+  const checkStarted = new Promise((resolve) => { reportCheck = resolve; });
+  const checkHeld = new Promise((resolve) => { releaseCheck = resolve; });
+  let observeEnable = false;
+  let heldRequest;
+  let signIns = 0;
+  let signedInB = false;
+  let warmingStorage = storageFull;
+  let reportLogin;
+  let releaseLogin;
+  const loginStarted = new Promise((resolve) => { reportLogin = resolve; });
+  const loginHeld = new Promise((resolve) => { releaseLogin = resolve; });
+  let configStatusB = 200;
+  const installationId = '2a6a0d20-e2b7-48dd-96a7-6d2129602dcc';
+  const subscriptionPath = `${prefix}${installationId}`;
+  const existingConsent = {
+    accountId: replacementPushAccount.id, installationId, consent: true,
+    fingerprint: createHash('sha256').update(subscription.endpoint).digest('hex'),
+    expiresAt: '2035-02-01T00:00:00.000Z', subscriptionVersion: 1,
+  };
+  const staleSubscriptionRejections = [];
+  const staleConsoleErrors = [];
+
+  await withPage(async (tabA) => {
+    const tabB = await tabA.context().newPage();
+    tabB.setDefaultTimeout(5_000);
+    const peerErrors = [];
+    let freshProfile;
+    let login;
+    let tabC;
+    tabB.on('pageerror', (error) => peerErrors.push(error.message));
+    const expectedPeerConsole = [];
+    const expectedPeerHttp = [];
+    tabB.on('console', (message) => {
+      if (message.type() !== 'error') return;
+      if (failedSignIn && message.text() === 'Failed to load resource: the server responded with a status of 401 (Unauthorized)') {
+        expectedPeerConsole.push(401);
+      } else if ((duringSignIn || failedSignIn) && message.text() === 'Failed to load resource: the server responded with a status of 503 (Service Unavailable)') {
+        expectedPeerConsole.push(503);
+      } else peerErrors.push(message.text());
+    });
+    tabB.on('requestfailed', (request) => peerErrors.push(`${request.method()} ${request.url()}: ${request.failure()?.errorText}`));
+    tabB.on('response', (response) => {
+      if (failedSignIn && response.url() === loginUrl && response.request().method() === 'POST' && response.status() === 401) {
+        expectedPeerHttp.push(401);
+      } else if ((duringSignIn || failedSignIn) && response.url() === new URL('/api/account/push/config', baseUrl).href
+        && response.request().method() === 'GET' && response.status() === 503) {
+        expectedPeerHttp.push(503);
+      } else if (response.status() >= 400 && new URL(response.url()).pathname !== '/favicon.ico') {
+        peerErrors.push(`${response.request().method()} ${response.url()} ${response.status()}`);
+      }
+    });
+    try {
+      await blockUninterceptedRequests(tabB);
+      await tabB.addInitScript(installPushBrowserFixture, browser);
+      if (duringSignIn && !storageFull) {
+        // The browser receives the HTTP result, but app code cannot consume it until released.
+        await tabB.addInitScript((url) => {
+          const fetchFromBrowser = window.fetch.bind(window);
+          const completion = new Promise((resolve) => { window.releaseTestLoginCompletion = resolve; });
+          window.fetch = async (input, options) => {
+            const response = await fetchFromBrowser(input, options);
+            if (response.url === url && options?.method === 'POST') {
+              document.documentElement.dataset.testLoginReceived = String(response.status);
+              await completion;
+            }
+            return response;
+          };
+        }, loginUrl);
+      }
+      await installAccountAndPushRoutes(tabB, { captures: capturesB, subscriptionRecords, configStatus: () => configStatusB });
+      await routeFixtureCurrent(tabB, currentUrl, (route) => route.fulfill(signedInB
+        ? (warmingStorage ? currentProfile(account, originalGeneration) : currentProfile(replacementPushAccount, returningGeneration))
+        : currentProfile(null, null)));
+      await tabB.route('**/api/account/sync', async (route) => {
+        const request = route.request();
+        const body = request.postDataJSON();
+        assert.equal(request.method(), 'POST');
+        const owner = warmingStorage ? account : replacementPushAccount;
+        assert.equal(await request.headerValue('X-TimeTag-Account'), encodeURIComponent(owner.id));
+        assert.equal(body.expectedUid, owner.id);
+        assert.deepEqual(body.operations, []);
+        return route.fulfill({ json: {
+          protocolVersion: 1, requestId: body.requestId, deviceId: body.deviceId, expectedUid: body.expectedUid,
+          cursor: 'browser-sync-existing-owner', changes: [], acknowledgements: [], conflicts: [], rejected: [],
+        } });
+      });
+      await routeFixtureLogin(tabB, loginUrl, () => warmingStorage ? originalGeneration : returningGeneration, async (route) => {
+        const request = route.request();
+        assert.equal(request.method(), 'POST');
+        assert.equal(signedInB, false);
+        assert.deepEqual(request.postDataJSON(), { email: warmingStorage ? account.email : replacementPushAccount.email, password });
+        if (warmingStorage) {
+          signedInB = true;
+          return route.fulfill({ status: 204 });
+        }
+        if (!duringSignIn && !failedSignIn) assert.ok(heldRequest, 'B submits sign-in after A has reached the held account check');
+        signIns += 1;
+        if (duringSignIn && (!storageFull || signIns === 1)) {
+          reportLogin(request);
+          await waitForFixtureSignal(loginHeld, 'release B’s pending sign-in response', 15_000);
+        }
+        if (failedSignIn && signIns === 1) return route.fulfill({ status: 401, json: { error: 'invalid-credentials' } });
+        signedInB = true;
+        return route.fulfill({ status: 204 });
+      });
+      await tabB.goto(baseUrl, { waitUntil: 'networkidle' });
+      await installSharedPushRegistration(tabB);
+      for (const tab of [tabA, tabB]) {
+        assert.equal(await tab.evaluate(() => Boolean(navigator.locks)), !withoutWebLocks);
+      }
+      const guestProfile = tabB.getByRole('banner').getByRole('button', { name: 'Open profile', exact: true });
+      const dialog = tabB.getByRole('dialog', { name: 'TimeTag account', exact: true });
+      const fillSignIn = async () => {
+        await guestProfile.click();
+        await dialog.getByLabel('Email', { exact: true }).fill(warmingStorage ? account.email : replacementPushAccount.email);
+        await dialog.getByLabel('Password', { exact: true }).fill(password);
+      };
+      const submit = dialog.getByRole('button', { name: 'Sign in', exact: true }).last();
+      const loginResponse = () => tabB.waitForResponse((response) => response.url() === loginUrl && response.request().method() === 'POST');
+      if (storageFull) {
+        // A normal prior sign-in allocates browser state before the shared origin runs out of space.
+        await fillSignIn();
+        login = loginResponse();
+        const syncUrl = new URL('/api/account/sync', baseUrl).href;
+        // The dialog can close while this initial account sync is still in flight.
+        const warmSync = tabB.waitForEvent('requestfinished', (request) => request.url() === syncUrl
+          && request.method() === 'POST' && request.postDataJSON()?.expectedUid === account.id);
+        const [completedSync] = await Promise.all([
+          warmSync,
+          login.then((response) => assert.equal(response.status(), 204)),
+          submit.click(),
+        ]);
+        assert.equal((await completedSync.response())?.status(), 200, 'the warm account sync completes before reload');
+        await dialog.waitFor({ state: 'hidden' });
+        warmingStorage = false;
+        signedInB = false;
+        await tabB.reload({ waitUntil: 'networkidle' });
+        await installSharedPushRegistration(tabB);
+        await tabA.reload({ waitUntil: 'networkidle' });
+      }
+      await fillSignIn();
+
+      const capturesC = [];
+      let secondCredentials;
+      if (overlappingFailure) {
+        // Hydrate the second guest document before seeding the shared subscription.
+        tabC = await tabA.context().newPage();
+        tabC.setDefaultTimeout(5_000);
+        await blockUninterceptedRequests(tabC);
+        await tabC.addInitScript(installPushBrowserFixture, browser);
+        await installAccountAndPushRoutes(tabC, { signedIn: false, captures: capturesC });
+        await routeFixtureLogin(tabC, loginUrl, () => returningGeneration, async (route) => {
+          const request = route.request();
+          assert.equal(request.method(), 'POST');
+          assert.deepEqual(request.postDataJSON(), { email: replacementPushAccount.email, password });
+          assert.equal(signedInB, false, 'C’s rejection precedes B’s held success');
+          await route.fulfill({ status: 401, json: { error: 'invalid-credentials' } });
+        });
+        await tabC.goto(baseUrl, { waitUntil: 'networkidle' });
+        await installSharedPushRegistration(tabC);
+        await tabC.getByRole('banner').getByRole('button', { name: 'Open profile', exact: true }).click();
+        secondCredentials = tabC.getByRole('dialog', { name: 'TimeTag account', exact: true });
+        await secondCredentials.getByLabel('Email', { exact: true }).fill(replacementPushAccount.email);
+        await secondCredentials.getByLabel('Password', { exact: true }).fill(password);
+      }
+
+      await tabA.bringToFront();
+      await installSharedPushRegistration(tabA, null, 'https://push.invalid/subscription/stale-account-a');
+      const settingsA = await openNotificationSettings(tabA);
+      // Both app documents are hydrated. Seed the already confirmed consent and
+      // its matching browser/server subscription without another Enable action.
+      subscriptionRecords.set(subscriptionPath, { state: 'active', version: 1 });
+      await tabB.evaluate(({ consent, endpoint }) => {
+        localStorage.setItem('timetag-test-shared-push-endpoint', endpoint);
+        localStorage.setItem('timetag-web-push-installation', JSON.stringify(consent));
+      }, { consent: existingConsent, endpoint: subscription.endpoint });
+      const consentBefore = await readConsent(tabA);
+      const recordsBefore = structuredClone([...subscriptionRecords]);
+      const registrationsBefore = await tabA.evaluate(() => window.__timetagPushBrowserFixture.registrations());
+      assert.deepEqual(consentBefore, [['timetag-web-push-installation', JSON.stringify(existingConsent)]]);
+      assert.deepEqual(await readEndpoint(tabA), [subscription.endpoint, 0]);
+      const readBothBrowserEffects = () => Promise.all([browserEffects(tabA), browserEffects(tabB)]);
+      const browserEffectsBefore = indexedDbRecoversWhilePending ? await readBothBrowserEffects() : null;
+      if (indexedDbRecoversWhilePending) {
+        assert.deepEqual(await readEndpoint(tabB), [subscription.endpoint, 0]);
+        assert.deepEqual(browserEffectsBefore.map(({ permissions, subscriptions, unsubscriptions }) =>
+          [permissions, subscriptions, unsubscriptions]), [[0, 0, 0], [0, 0, 0]]);
+        assert.deepEqual(recordsBefore, [[subscriptionPath, { state: 'active', version: 1 }]]);
+      }
+      const watchProfileResponse = () => {
+        freshProfile = tabB.waitForResponse((response) => response.url() === currentUrl && response.request().method() === 'GET');
+        freshProfile.catch(() => {});
+      };
+      const finishSignIn = async () => {
+        const signedIn = await freshProfile;
+        assert.equal(signedIn.status(), 200);
+        assert.equal((await signedIn.json()).account.id, replacementPushAccount.id);
+        assert.equal(await signedIn.headerValue('x-timetag-session-generation'), returningGeneration);
+        assert.equal(await signedIn.finished(), null);
+        await dialog.waitFor({ state: 'hidden' });
+        const returningSettings = await openNotificationSettings(tabB);
+        await enabled(returningSettings).waitFor();
+        await returningSettings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+        return returningSettings;
+      };
+      const retryUnderCurrentOwner = async (returningSettings) => {
+        // Reuse the ordinary unavailable → explicit Retry path for the same installation.
+        configStatusB = 503;
+        await tabB.evaluate(() => window.dispatchEvent(new Event('online')));
+        await returningSettings.getByText('Web Push is temporarily unavailable. Try again later.', { exact: true }).waitFor();
+        configStatusB = 200;
+        const put = tabB.waitForResponse((response) => response.url() === new URL(subscriptionPath, baseUrl).href
+          && response.request().method() === 'PUT');
+        await returningSettings.getByRole('button', { name: 'Retry Web Push', exact: true }).click();
+        const renewed = await put;
+        assert.equal(renewed.status(), 200);
+        assert.equal(await renewed.finished(), null);
+        await enabled(returningSettings).waitFor();
+        assert.deepEqual(subscriptionMutations(capturesB).map(({ method, path, accountHeader, body }) => ({ method, path, accountHeader, body })), [{
+          method: 'PUT', path: subscriptionPath, accountHeader: encodeURIComponent(replacementPushAccount.id),
+          body: { consent: true, subscription },
+        }]);
+        assert.deepEqual([...subscriptionRecords], [[subscriptionPath, { state: 'active', version: 2 }]]);
+        const [[key, payload]] = await readConsent(tabB);
+        assert.equal(key, 'timetag-web-push-installation');
+        assert.deepEqual(JSON.parse(payload), { ...existingConsent, subscriptionVersion: 2 });
+        assert.deepEqual(await readEndpoint(tabB), [subscription.endpoint, 0]);
+        assert.deepEqual(peerErrors, []);
+        assert.deepEqual(expectedPeerHttp, failedSignIn ? [401, 503] : [503]);
+        assert.deepEqual(expectedPeerConsole, expectedPeerHttp);
+      };
+      if (failedSignIn && !storageFull) {
+        login = loginResponse();
+        await submit.click();
+        assert.equal((await login).status(), 401);
+        await dialog.getByText('Sign in failed.', { exact: true }).waitFor();
+        assert.deepEqual(await readConsent(tabB), consentBefore);
+        assert.deepEqual(await readEndpoint(tabA), [subscription.endpoint, 0]);
+        assert.deepEqual([...subscriptionRecords], recordsBefore);
+        assert.deepEqual(subscriptionMutations(capturesB), []);
+        await dialog.getByLabel('Password', { exact: true }).fill(password);
+        login = loginResponse();
+        watchProfileResponse();
+        await submit.click();
+        assert.equal((await login).status(), 204);
+        const returningSettings = await finishSignIn();
+        assert.equal(signIns, 2);
+        assert.deepEqual(subscriptionMutations(capturesA), []);
+        assert.deepEqual(subscriptionMutations(capturesB), [], 'sign-in retry does not renew consent');
+        await retryUnderCurrentOwner(returningSettings);
+        return;
+      }
+      await enable(settingsA).evaluate((button) => button.addEventListener('click', (event) => {
+        document.documentElement.dataset.staleEnableClicked = String(event.isTrusted);
+      }, { once: true }));
+      await routeFixtureCurrent(tabA, currentUrl, async (route) => {
+        const request = route.request();
+        assert.equal(request.method(), 'GET');
+        assert.equal(request.postData(), null);
+        if (observeEnable && !heldRequest) {
+          assert.equal(await request.headerValue('X-TimeTag-Session-Contract'), '1');
+          assert.equal(signedInB, false, 'the held positive check belongs to the session before B signs in');
+          heldRequest = request;
+          reportCheck(request);
+          await waitForFixtureSignal(checkHeld, 'release A’s pre-sign-in positive account check', 15_000);
+          return route.fulfill(currentProfile(account, originalGeneration));
+        }
+        return route.fulfill(signedInB ? currentProfile(replacementPushAccount, returningGeneration) : currentProfile(account, originalGeneration));
+      });
+      const assertNewStorageKeyRejected = async (tab, message) => {
+        const probe = await tab.evaluate(() => {
+          const key = 'timetag-test-quota-probe-new';
+          try {
+            let failedWrite;
+            try { localStorage.setItem(key, 'probe'); }
+            catch (error) { failedWrite = error.name; }
+            return [failedWrite, localStorage.getItem(key)];
+          } finally {
+            localStorage.removeItem(key);
+          }
+        });
+        assert.deepEqual(probe, ['QuotaExceededError', null], message);
+      };
+      if (storageFull) {
+        for (const tab of [tabA, tabB]) {
+          const probe = await tab.evaluate(() => {
+            const key = 'timetag-test-quota-probe';
+            localStorage.setItem(key, 'a');
+            const { setItem } = Storage.prototype;
+            Storage.prototype.setItem = function (name, value) {
+              const previous = this.getItem(name);
+              if (this === localStorage && (previous === null || String(value).length > previous.length)) {
+                throw new DOMException('fixture local storage is full', 'QuotaExceededError');
+              }
+              setItem.call(this, name, value);
+            };
+            window.restoreTestStorage = () => { Storage.prototype.setItem = setItem; };
+            try {
+              localStorage.setItem(key, 'b');
+              let failedWrite;
+              try { localStorage.setItem(`${key}-new`, 'c'); }
+              catch (error) { failedWrite = error.name; }
+              return [localStorage.getItem(key), failedWrite, localStorage.getItem(`${key}-new`)];
+            } finally {
+              localStorage.removeItem(key);
+              localStorage.removeItem(`${key}-new`);
+            }
+          });
+          assert.deepEqual(probe, ['b', 'QuotaExceededError', null], 'full storage allows same-size updates and rejects new keys');
+          if (indexedDbRecoversWhilePending) {
+            const probe = await tab.evaluate(async () => {
+              const descriptor = Object.getOwnPropertyDescriptor(window, 'indexedDB');
+              const readable = Array.isArray(await indexedDB.databases());
+              Object.defineProperty(window, 'indexedDB', { configurable: true, value: undefined });
+              window.restoreTestIndexedDb = () => {
+                if (descriptor) Object.defineProperty(window, 'indexedDB', descriptor);
+                else delete window.indexedDB;
+              };
+              return [readable, typeof window.indexedDB, typeof navigator.locks?.request];
+            });
+            assert.deepEqual(probe, [true, 'undefined', 'undefined'], 'each tab loses IndexedDB and lacks Web Locks before the login');
+          }
+        }
+      }
+      if (duringSignIn) {
+        login = loginResponse();
+        await submit.click();
+        await waitForFixtureSignal(loginStarted, 'B starts signing in before A clicks Enable');
+        await dialog.getByRole('button', { name: 'Working…', exact: true }).waitFor();
+        if (storageRecoversWhilePending || successfulSignInAtFullStorage) {
+          for (const tab of [tabA, tabB]) {
+            await assertNewStorageKeyRejected(tab, 'new localStorage keys are rejected while B’s login response is held');
+          }
+        }
+        if (storageRecoversWhilePending) {
+          for (const tab of [tabA, tabB]) {
+            const probe = await tab.evaluate(() => {
+              window.restoreTestStorage();
+              const key = 'timetag-test-quota-probe-recovered';
+              localStorage.setItem(key, 'available');
+              try { return localStorage.getItem(key); }
+              finally { localStorage.removeItem(key); }
+            });
+            assert.equal(probe, 'available', 'storage can allocate new entries while B is still signing in');
+            if (indexedDbRecoversWhilePending) {
+              const probe = await tab.evaluate(async () => {
+                const unavailableWhileHeld = typeof indexedDB;
+                window.restoreTestIndexedDb();
+                return [unavailableWhileHeld, Array.isArray(await indexedDB.databases()), typeof navigator.locks?.request];
+              });
+              assert.deepEqual(probe, ['undefined', true, 'undefined'], 'IndexedDB is restored while the peer login response is still held and Web Locks remain absent');
+            }
+          }
+          if (indexedDbRecoversWhilePending) {
+            assert.equal(signIns, 1, 'the account POST was admitted during the combined outage');
+            assert.equal(signedInB, false, 'the route has not completed the held account POST');
+            await dialog.getByRole('button', { name: 'Working…', exact: true }).waitFor();
+          }
+        }
+        if (overlappingFailure) {
+          const rejected = tabC.waitForResponse((response) => response.url() === loginUrl && response.request().method() === 'POST');
+          rejected.catch(() => {});
+          await secondCredentials.getByRole('button', { name: 'Sign in', exact: true }).last().click();
+          assert.equal((await rejected).status(), 401);
+          await secondCredentials.getByText('Sign in failed.', { exact: true }).waitFor();
+          assert.deepEqual(subscriptionMutations(capturesC), []);
+          assert.deepEqual(await readConsent(tabC), consentBefore);
+          await dialog.getByRole('button', { name: 'Working…', exact: true }).waitFor();
+        }
+        await tabA.bringToFront();
+      }
+      await enable(settingsA).click({ trial: true });
+      observeEnable = true;
+      await enable(settingsA).click();
+      const settledA = settingsA.getByRole('button', { name: /^(Enable|Retry|Disable) Web Push$/ }).and(tabA.locator(':enabled'));
+      const retryable = settingsA.getByRole('button', { name: 'Retry Web Push', exact: true }).and(tabA.locator(':enabled'))
+        .or(settingsA.getByText(/^(Web Push could not be enabled\. Try again\.|Web Push is temporarily unavailable\. Try again later\.)$/));
+      const check = await (duringSignIn
+        ? Promise.race([checkStarted, retryable.first().waitFor().then(() => null)])
+        : waitForFixtureSignal(checkStarted, 'the explicit Enable makes its account check'));
+      if (check) assert.equal(await settledA.count(), 0, 'the explicit Enable remains pending');
+      assert.equal(await tabA.locator('html').getAttribute('data-stale-enable-clicked'), 'true');
+      if (storageFull) {
+        releaseCheck();
+        if (check) {
+          const checkedProfile = await check.response();
+          assert.equal(checkedProfile?.status(), 200);
+          assert.equal((await checkedProfile.json()).account.id, account.id);
+          assert.equal(await checkedProfile.finished(), null);
+        }
+        await settledA.first().waitFor();
+        await dialog.getByRole('button', { name: 'Working…', exact: true }).waitFor();
+        if (indexedDbRecoversWhilePending) {
+          assert.equal(signedInB, false, 'B remains held through the stale Enable result');
+        }
+        assert.deepEqual({
+          consent: await readConsent(tabA),
+          browserA: await readEndpoint(tabA),
+          browserB: await readEndpoint(tabB),
+          registrationsA: await tabA.evaluate(() => window.__timetagPushBrowserFixture.registrations()),
+          acquiredA: await tabA.locator('html').getAttribute('data-shared-push-subscribe-returned'),
+          records: [...subscriptionRecords],
+          mutationsA: subscriptionMutations(capturesA),
+          mutationsB: subscriptionMutations(capturesB),
+          ...(indexedDbRecoversWhilePending && { browserEffects: await readBothBrowserEffects() }),
+        }, {
+          consent: consentBefore,
+          browserA: [subscription.endpoint, 0],
+          browserB: [subscription.endpoint, 0],
+          registrationsA: registrationsBefore,
+          acquiredA: null,
+          records: recordsBefore,
+          mutationsA: [],
+          mutationsB: [],
+          ...(indexedDbRecoversWhilePending && { browserEffects: browserEffectsBefore }),
+        }, 'while sign-in remains pending, another Enable leaves the current device unchanged');
+        assert.equal(await enabled(settingsA).count(), 0, 'A never presents B’s device consent as its own');
+        await retryable.first().waitFor();
+        if (successfulSignInAtFullStorage) {
+          watchProfileResponse();
+          releaseLogin();
+          assert.equal((await login).status(), 204);
+          const returningSettings = await finishSignIn();
+          assert.equal(signIns, 1, indexedDbRecoversWhilePending ? 'B completes its one held sign-in after recovery'
+            : 'B completes sign-in without restoring storage or resubmitting credentials');
+          assert.deepEqual(await readConsent(tabB), consentBefore);
+          assert.deepEqual(await readEndpoint(tabA), [subscription.endpoint, 0]);
+          assert.deepEqual(await readEndpoint(tabB), [subscription.endpoint, 0]);
+          assert.equal(await tabA.locator('html').getAttribute('data-shared-push-subscribe-returned'), null);
+          assert.deepEqual([...subscriptionRecords], recordsBefore);
+          assert.deepEqual(subscriptionMutations([...capturesA, ...capturesB]), [], 'A’s stale Enable does not run after B signs in');
+          for (const tab of [tabA, tabB]) {
+            if (!indexedDbRecoversWhilePending) await assertNewStorageKeyRejected(tab, 'the origin remains full through the successful account result');
+            await tab.evaluate(() => window.restoreTestStorage());
+          }
+          if (indexedDbRecoversWhilePending) assert.deepEqual(await readBothBrowserEffects(), browserEffectsBefore);
+          await retryUnderCurrentOwner(returningSettings);
+          if (indexedDbRecoversWhilePending) assert.deepEqual(await readBothBrowserEffects(), browserEffectsBefore,
+            'the explicit Retry reuses the confirmed browser endpoint without permission, registration or replacement effects');
+          return;
+        }
+        releaseLogin();
+        assert.equal((await login).status(), 401);
+        await dialog.getByText('Sign in failed.', { exact: true }).waitFor();
+        assert.deepEqual(await readConsent(tabB), consentBefore);
+        assert.deepEqual(await readEndpoint(tabB), [subscription.endpoint, 0]);
+        assert.deepEqual([...subscriptionRecords], recordsBefore);
+        assert.deepEqual(subscriptionMutations(capturesB), []);
+        for (const tab of [tabA, tabB]) await tab.evaluate(() => window.restoreTestStorage());
+        await dialog.getByLabel('Password', { exact: true }).fill(password);
+        login = loginResponse();
+        watchProfileResponse();
+        await submit.click();
+        assert.equal((await login).status(), 204);
+        const returningSettings = await finishSignIn();
+        assert.equal(signIns, 2);
+        assert.deepEqual(subscriptionMutations(capturesA), [], 'peer sign-in completion does not renew consent from A');
+        assert.deepEqual(subscriptionMutations(capturesB), [], 'signing in again does not renew consent');
+        assert.deepEqual(await readConsent(tabB), consentBefore);
+        assert.deepEqual(await readEndpoint(tabB), [subscription.endpoint, 0]);
+        await retryUnderCurrentOwner(returningSettings);
+        return;
+      }
+      assert.deepEqual(await readConsent(tabA), consentBefore);
+      assert.deepEqual(await readEndpoint(tabA), [subscription.endpoint, 0]);
+
+      if (duringSignIn) releaseLogin();
+      else {
+        login = loginResponse();
+        watchProfileResponse();
+        await submit.click();
+      }
+      assert.equal((await login).status(), 204);
+      if (duringSignIn) {
+        await tabB.locator('html[data-test-login-received="204"]').waitFor();
+        await dialog.getByRole('button', { name: 'Working…', exact: true }).waitFor();
+      } else await finishSignIn();
+      assert.equal(signIns, 1);
+      assert.deepEqual(subscriptionMutations(capturesB), [], 'normal sign-in does not request new device consent');
+      assert.deepEqual(await readConsent(tabB), consentBefore);
+      assert.deepEqual(await readEndpoint(tabB), [subscription.endpoint, 0]);
+      if (check) assert.equal(await settledA.count(), 0, 'A has yet to settle after the browser receives B’s sign-in');
+
+      releaseCheck();
+      if (check) {
+        const staleProfile = await check.response();
+        assert.equal(staleProfile?.status(), 200);
+        assert.equal((await staleProfile.json()).account.id, account.id);
+        assert.equal(await staleProfile.headerValue('x-timetag-session-generation'), originalGeneration);
+        assert.equal(await staleProfile.finished(), null);
+      }
+      await settledA.first().waitFor();
+      if (duringSignIn) await dialog.getByRole('button', { name: 'Working…', exact: true }).waitFor();
+      assert.deepEqual(peerErrors, []);
+      const observed = {
+        consentUnchanged: JSON.stringify(await readConsent(tabB)) === JSON.stringify(consentBefore),
+        browserA: await readEndpoint(tabA),
+        browserB: await readEndpoint(tabB),
+        serverUnchanged: JSON.stringify([...subscriptionRecords]) === JSON.stringify(recordsBefore),
+        mutationsA: subscriptionMutations(capturesA).map(({ path, method, accountHeader }) => ({ path, method, accountHeader })),
+        mutationsB: subscriptionMutations(capturesB).length,
+        staleSubscriptionRejections,
+        staleConsoleErrors,
+      };
+      assert.deepEqual(observed, {
+        consentUnchanged: true,
+        browserA: [subscription.endpoint, 0],
+        browserB: [subscription.endpoint, 0],
+        serverUnchanged: true,
+        mutationsA: [],
+        mutationsB: 0,
+        staleSubscriptionRejections: [],
+        staleConsoleErrors: [],
+      }, 'the stale Enable leaves B’s already confirmed subscription and consent intact after the browser receives normal sign-in');
+      if (duringSignIn) {
+        assert.equal(await enabled(settingsA).count(), 0, 'A never presents B’s subscription as enabled for A');
+        await retryable.first().waitFor();
+        watchProfileResponse();
+        await tabB.evaluate(() => window.releaseTestLoginCompletion());
+        await retryUnderCurrentOwner(await finishSignIn());
+      }
+    } finally {
+      releaseCheck();
+      releaseLogin();
+      login?.catch(() => {});
+      if (duringSignIn) await tabB.evaluate(() => window.releaseTestLoginCompletion?.()).catch(() => {});
+      if (storageFull) {
+        for (const tab of [tabA, tabB]) await tab.evaluate(() => {
+          window.restoreTestStorage?.();
+          window.restoreTestIndexedDb?.();
+        }).catch(() => {});
+      }
+      await tabC?.close();
+      await tabB.close();
+    }
+  }, {
+    browser, onlyFixtureRequests: true, captures: capturesA, sessionGeneration: originalGeneration, subscriptionRecords,
+    orchestration: { preventPush: () => observeEnable && (signedInB || (duringSignIn && signIns === 1 && !failedSignIn)) },
+    subscriptionStatus: (request) => request.method() === 'PUT' && signedInB ? 403 : 200,
+    allowHttpError: ({ responseLabel, url }) => {
+      if (responseLabel !== `PUT ${new URL(url).pathname} 403` || !new URL(url).pathname.startsWith(prefix)) return false;
+      staleSubscriptionRejections.push(responseLabel);
+      return true;
+    },
+    allowConsoleError: (message) => {
+      if (message !== 'Failed to load resource: the server responded with a status of 403 (Forbidden)') return false;
+      staleConsoleErrors.push(message);
+      return true;
+    },
+  });
+}
+
+test('Enable during held successful peer sign-in preserves consent at persistent full storage without Web Locks', () =>
+  runPeerSignInPushRace({ duringSignIn: true, storageFull: true, successfulSignInAtFullStorage: true }));
+
+for (const operation of ['subscribe', 'unsubscribe']) {
+  const scenario = operation === 'subscribe' ? 'first consent' : 'replacement Enable';
+  test(`a held browser ${operation} during ${scenario} cannot mutate the device after peer sign-in commits (without Web Locks)`, () =>
+    runHeldBrowserMutationAndPeerSignIn(operation));
+}
+
+test('a pending peer sign-in blocks withdrawal until it settles (without Web Locks)', () =>
+  runHeldBrowserMutationAndPeerSignIn('pending-withdrawal'));
+
+test('pagehide aborts a pending peer sign-in and permits a fresh explicit opt-in (without Web Locks)', () =>
+  runHeldBrowserMutationAndPeerSignIn('pagehide'));
+
+for (const withoutWebLocks of [false, true]) {
+  const mode = withoutWebLocks ? 'fallback' : 'Web Locks';
+  for (const operation of ['subscribe', 'unsubscribe']) {
+    test(`sign-in order (${mode}): live sign-in waits for held ${operation}`, () =>
+      runHeldBrowserMutationAndPeerSignIn(operation, { withoutWebLocks, order: 'live' }));
+    test(`sign-in order (${mode}): timed-out sign-in never sends after held ${operation}`, () =>
+      runHeldBrowserMutationAndPeerSignIn(operation, { withoutWebLocks, order: 'timeout' }));
+  }
+}
+
+test('sign-in order: account access survives unavailable cross-tab coordination and defers unsafe Enable', () =>
+  runHeldBrowserMutationAndPeerSignIn('unavailable', { order: 'unavailable' }));
+
+test('sign-in order: Header sign-out escapes while browser subscribe stays held', () =>
+  runHeldBrowserMutationAndPeerSignIn('subscribe', { withoutWebLocks: false, order: 'header' }));
+
+test('sign-in order: Header sign-out escapes its own held Push revocation', async () => {
+  const captures = [];
+  const history = [];
+  const logoutUrl = new URL('/api/account/logout', baseUrl).href;
+  let releaseRevocation;
+  let finishRevocation;
+  const revocationHeld = new Promise((resolve) => { releaseRevocation = resolve; });
+  const revocationFinished = new Promise((resolve) => { finishRevocation = resolve; });
+  await withPage(async (page) => {
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).waitFor();
+    const created = captures.filter(({ method, path }) => method === 'PUT' && path.startsWith('/api/account/push/subscriptions/'));
+    const installationPaths = new Set(created.map(({ path }) => path));
+    assert.equal(installationPaths.size, 1, 'Header starts with one confirmed installation identity');
+    assert.ok(created.every(({ accountHeader }) => accountHeader === account.id));
+    const [installationPath] = installationPaths;
+    let signedOut = false;
+    await routeFixtureCurrent(page, '**/api/account/current', (route) => route.fulfill({
+      ...(signedOut ? {} : { headers: { 'x-timetag-session-generation': 'a'.repeat(64) } }),
+      json: { account: signedOut ? null : account, capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: !signedOut } },
+    }));
+    await page.route(new URL(installationPath, baseUrl).href, async (route) => {
+      const request = route.request();
+      if (request.method() === 'GET') return route.fallback();
+      try {
+        history.push([request.method(), await request.headerValue('X-TimeTag-Account')]);
+        await revocationHeld;
+        await route.fulfill({ status: 204 });
+      } finally {
+        finishRevocation();
+      }
+    });
+    await page.route(logoutUrl, async (route) => {
+      history.push([route.request().method(), 'logout']);
+      signedOut = true;
+      await route.fulfill({ status: 204 });
+    });
+    try {
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+      const banner = page.getByRole('banner');
+      await banner.getByRole('button', { name: 'Profile', exact: true }).click();
+      const logout = page.waitForResponse((response) => response.url() === logoutUrl
+        && response.request().method() === 'POST', { timeout: 2_500 });
+      logout.catch(() => {});
+      await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+      assert.equal((await logout).status(), 204);
+      await banner.getByRole('button', { name: 'Open profile', exact: true }).waitFor();
+      assert.deepEqual(history, [['DELETE', account.id], ['POST', 'logout']],
+        'the authenticated revocation entered first and remains unresolved when bounded logout finishes');
+      releaseRevocation();
+      await waitForFixtureSignal(revocationFinished, 'Header revocation route drains');
+    } finally {
+      releaseRevocation();
+    }
+  }, { browser: { permission: 'granted' }, onlyFixtureRequests: true, captures, sessionGeneration: 'a'.repeat(64) });
+});
+
+test('integrated admission: a Header sign-out started for A cannot log out a replacement generation of the same UID', { timeout: 20_000 }, async () => {
+  const generationA = 'a'.repeat(64);
+  const generationB = 'b'.repeat(64);
+  const replacement = { ...account, name: 'Replacement session of the same account' };
+  const entered = deferFixture();
+  const release = deferFixture();
+  const logout = [];
+  const captures = [];
+  let selected = { profile: account, generation: generationA };
+  await withPage(async (page) => {
+    await routeFixtureCurrent(page, '**/api/account/current', (route) => route.fulfill({
+      headers: selected ? { 'x-timetag-session-generation': selected.generation } : {},
+      json: { account: selected?.profile ?? null, capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: Boolean(selected) } },
+    }));
+    const settings = await openNotificationSettings(page);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+    const puts = captures.filter(({ method, path }) => method === 'PUT' && path.startsWith('/api/account/push/subscriptions/'));
+    assert.equal(puts.length, 1);
+    const installationPath = puts[0].path;
+    await page.route(new URL(installationPath, baseUrl).href, async (route) => {
+      const request = route.request();
+      if (request.method() !== 'DELETE') return route.fallback();
+      assert.equal(await request.headerValue('x-timetag-account'), encodeURIComponent(account.id));
+      assert.equal(await request.headerValue('x-timetag-session-generation'), generationA);
+      entered.resolve(request);
+      await waitForFixtureSignal(release.promise, 'release A’s held DELETE after Header has had its grace interval');
+      return route.fulfill({ status: 204 });
+    });
+    await page.route('**/api/account/logout', async (route) => {
+      assert.equal(route.request().method(), 'POST');
+      const body = route.request().postDataJSON();
+      logout.push(body);
+      if (body.expectedAccountId === selected?.profile.id && body.expectedSessionGeneration === selected.generation) selected = null;
+      return route.fulfill({ status: 204 });
+    });
+    try {
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+      const banner = page.getByRole('banner');
+      const launcher = banner.getByRole('button', { name: 'Profile', exact: true });
+      await launcher.click();
+      const signOut = page.getByRole('menuitem', { name: 'Sign out', exact: true });
+      await signOut.evaluate((element) => element.addEventListener('click', () => {
+        window.fixtureHeaderSignOutAt = performance.now();
+      }, { capture: true, once: true }));
+      await signOut.click();
+      const held = await waitForFixtureSignal(entered.promise, 'Header starts the exact generation A revocation');
+      selected = { profile: replacement, generation: generationB };
+      const current = nextFixtureResponse(page, '/current', 'GET', (response) =>
+        response.headers()['x-timetag-session-generation'] === generationB);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      const authoritative = await current;
+      assert.equal((await authoritative.json()).account.name, replacement.name);
+      assert.equal(await authoritative.finished(), null);
+      // The Alert/Account menu can remain open during Sign out. Settings reads
+      // the same Profile state and exposes the replacement without another sign-out click.
+      await page.keyboard.press('Escape');
+      await launcher.waitFor();
+      await launcher.click();
+      await page.getByRole('menu', { name: 'Account', exact: true }).getByText(replacement.name, { exact: true }).waitFor();
+      assert.ok(await page.evaluate(() => performance.now() - window.fixtureHeaderSignOutAt < 1_200),
+        'generation B was rendered while A was still inside the cleanup grace interval');
+      assert.deepEqual(logout, []);
+      await page.waitForFunction(() => performance.now() - window.fixtureHeaderSignOutAt >= 1_250);
+      assert.ok(logout.length <= 1);
+      assert.ok(logout.every((body) => body.expectedAccountId === account.id && body.expectedSessionGeneration === generationA),
+        'a stale sign-out may be cancelled or remain bound to generation A');
+      assert.deepEqual(selected, { profile: replacement, generation: generationB });
+      const peerConsent = await browserPushState(page);
+      const late = page.waitForResponse((response) => response.request() === held);
+      release.resolve();
+      assert.equal((await late).status(), 204);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.deepEqual(selected, { profile: replacement, generation: generationB });
+      assert.deepEqual(await browserPushState(page), peerConsent);
+      assert.ok(logout.every((body) => body.expectedSessionGeneration === generationA));
+      assert.equal(captures.filter(({ method, path }) => method === 'PUT' && path === installationPath).length, 1);
+    } finally { release.resolve(); }
+  }, { captures, browser: { permission: 'granted' }, sessionGeneration: generationA, onlyFixtureRequests: true });
+});
+
+async function runHeldBrowserMutationAndPeerSignIn(operation, { withoutWebLocks = true, order } = {}) {
+  const reverse = operation === 'subscribe' || operation === 'unsubscribe';
+  const replace = operation === 'unsubscribe';
+  const withdraw = operation === 'pending-withdrawal';
+  const abort = operation === 'pagehide';
+  const unavailable = order === 'unavailable';
+  const header = order === 'header';
+  const browser = { permission: 'granted', withoutWebLocks };
+  const records = new Map();
+  const captures = [];
+  const browserCalls = [];
+  const loginRequests = [];
+  const loginUrl = new URL('/api/account/login', baseUrl).href;
+  const logoutUrl = new URL('/api/account/logout', baseUrl).href;
+  const currentUrl = new URL('/api/account/current', baseUrl).href;
+  const password = 'TimeTag synthetic account only';
+  const loginCredentials = { email: replacementPushAccount.email, password };
+  const freshLoginCredentials = { ...loginCredentials, password: 'Fresh TimeTag synthetic password' };
+  const mutations = () => captures.filter(({ method, path }) => method !== 'GET' && path.startsWith('/api/account/push/subscriptions/'));
+  const history = [];
+  const gate = () => {
+    let release;
+    const promise = new Promise((resolve) => { release = resolve; });
+    return { promise, release };
+  };
+  const browserEntered = gate();
+  const browserReturned = gate();
+  const releaseBrowser = gate();
+  const loginEntered = gate();
+  const releaseLogin = gate();
+  const loginHandlerExited = gate();
+  let owner = account;
+  let atAccountCommit;
+
+  await withPage(async (tabA) => {
+    const tabB = await tabA.context().newPage();
+    const peerErrors = [];
+    const peerFailures = [];
+    const device = async () => ({
+      ...await tabA.evaluate(async () => {
+        const registration = await navigator.serviceWorker.getRegistration();
+        return {
+          endpoint: (await registration?.pushManager.getSubscription())?.endpoint ?? null,
+          consent: Object.keys(localStorage).filter((key) => key === 'timetag-web-push-installation'
+            || key === 'timetag-web-push-cleanup' || key.startsWith('timetag-web-push-pending:'))
+            .sort().map((key) => [key, localStorage.getItem(key)]),
+        };
+      }),
+      browserCalls: browserCalls.slice(),
+      remote: structuredClone([...records]),
+      mutations: structuredClone(mutations()),
+    });
+    const profile = (current) => ({
+      ...(current && { headers: { 'x-timetag-session-generation': (current === account ? 'a' : 'c').repeat(64) } }),
+      json: { account: current, capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: Boolean(current) } },
+    });
+    const getLoginResponse = () => tabB.waitForResponse((response) => response.url() === loginUrl
+      && response.request().method() === 'POST');
+    const expectReplacementProfile = () => tabB.waitForResponse(async (response) => response.url() === currentUrl
+      && response.request().method() === 'GET' && (await response.json()).account?.id === replacementPushAccount.id);
+    tabB.setDefaultTimeout(5_000);
+    tabB.on('pageerror', (error) => peerErrors.push(error.message));
+    tabB.on('requestfailed', (request) => peerFailures.push([request.method(), request.url(), request.failure()?.errorText]));
+    let releaseTimer;
+    let loginResponse;
+    let profileResponse;
+    const watchLoginOutcome = () => {
+      loginResponse = getLoginResponse();
+      profileResponse = expectReplacementProfile();
+      loginResponse.catch(() => {});
+      profileResponse.catch(() => {});
+    };
+    try {
+      await blockUninterceptedRequests(tabB);
+      await tabB.addInitScript(installPushBrowserFixture, browser);
+      await installAccountAndPushRoutes(tabB, { captures, subscriptionRecords: records, orchestration: { waitForNative: reverse },
+        subscriptionStatus: (request) => request.method() === 'DELETE' ? 204 : 200 });
+      for (const tab of [tabA, tabB]) {
+        await routeFixtureCurrent(tab, currentUrl, (route) => route.fulfill(profile(tab === tabA || header || owner !== account ? owner : null)));
+        await tab.route('**/api/account/sync', async (route) => {
+          const request = route.request();
+          const body = request.postDataJSON();
+          assert.equal(request.method(), 'POST');
+          assert.equal(await request.headerValue('X-TimeTag-Account'), encodeURIComponent(body.expectedUid));
+          assert.ok([account.id, replacementPushAccount.id].includes(body.expectedUid));
+          assert.deepEqual(body.operations, []);
+          await route.fulfill({ json: {
+            protocolVersion: 1, requestId: body.requestId, expectedUid: body.expectedUid, deviceId: body.deviceId,
+            cursor: 'peer-device-ordering', changes: [], acknowledgements: [], conflicts: [], rejected: [],
+          } });
+        });
+        await tab.exposeFunction('recordTestBrowserMutation', async (kind, boundary) => {
+          if (boundary !== 'returned') browserCalls.push(`${kind}:${boundary}`);
+          history.push(`${kind}:${boundary}`);
+          if (reverse && operation === kind && boundary === 'returned') browserReturned.release();
+          if (reverse && operation === kind && boundary === 'entered') {
+            browserEntered.release();
+            await releaseBrowser.promise;
+          }
+        });
+        if (unavailable) await tab.addInitScript(() => {
+          for (const name of ['BroadcastChannel', 'SharedWorker', 'indexedDB']) {
+            Object.defineProperty(window, name, { configurable: true, value: undefined });
+          }
+          for (const method of ['setItem', 'removeItem', 'clear']) {
+            const original = Storage.prototype[method];
+            Storage.prototype[method] = function (...args) {
+              if (this === localStorage) throw new DOMException('fixture local storage is unavailable', 'QuotaExceededError');
+              return original.apply(this, args);
+            };
+          }
+        });
+      }
+      await routeFixtureLogin(tabB, loginUrl, () => 'c'.repeat(64), async (route) => {
+        try {
+          const request = route.request();
+          loginRequests.push([request.method(), request.postDataJSON()]);
+          history.push('login:request');
+          loginEntered.release();
+          if (!unavailable && (!reverse || order)) await releaseLogin.promise;
+          if (abort) return;
+          atAccountCommit = await device();
+          history.push('login:commit');
+          owner = replacementPushAccount;
+          await route.fulfill({ status: 204 });
+        } finally {
+          if (reverse && !order) releaseBrowser.release();
+          loginHandlerExited.release();
+        }
+      });
+      const logoutRequests = [];
+      if (header) await tabB.route(logoutUrl, async (route) => {
+        assert.deepEqual(route.request().postDataJSON(), {
+          expectedAccountId: account.id, expectedSessionGeneration: 'a'.repeat(64),
+        });
+        logoutRequests.push(route.request().method());
+        history.push('logout:request');
+        owner = null;
+        await route.fulfill({ status: 204 });
+      });
+      if (unavailable) await tabA.reload({ waitUntil: 'networkidle' });
+      await tabB.goto(baseUrl, { waitUntil: 'networkidle' });
+      for (const tab of [tabA, tabB]) {
+        assert.equal(await tab.evaluate(() => typeof navigator.locks?.request), withoutWebLocks ? 'undefined' : 'function');
+        if (unavailable) {
+          assert.deepEqual(await tab.evaluate(() => {
+            let storage = 'writable';
+            try { localStorage.setItem('timetag-test-coordination-probe', 'value'); }
+            catch (error) { storage = error.name; }
+            return [typeof BroadcastChannel, typeof SharedWorker, typeof indexedDB, storage];
+          }), ['undefined', 'undefined', 'undefined', 'QuotaExceededError']);
+        }
+        await installSharedPushRegistration(tab, null, replace && tab === tabA
+          ? 'https://push.invalid/subscription/replacement-from-stale-enable' : subscription.endpoint);
+        await tab.evaluate(async () => {
+          const { pushManager } = await navigator.serviceWorker.ready;
+          const subscribe = pushManager.subscribe.bind(pushManager);
+          const getSubscription = pushManager.getSubscription.bind(pushManager);
+          pushManager.subscribe = async (...args) => {
+            await window.recordTestBrowserMutation('subscribe', 'entered');
+            const before = (await getSubscription())?.endpoint;
+            const result = await subscribe(...args);
+            if ((await getSubscription())?.endpoint !== before) await window.recordTestBrowserMutation('subscribe', 'effect');
+            await window.recordTestBrowserMutation('subscribe', 'returned');
+            return result;
+          };
+          pushManager.getSubscription = async () => {
+            const current = await getSubscription();
+            if (!current) return null;
+            const unsubscribe = current.unsubscribe.bind(current);
+            current.unsubscribe = async () => {
+              await window.recordTestBrowserMutation('unsubscribe', 'entered');
+              const before = (await getSubscription())?.endpoint;
+              const result = await unsubscribe();
+              if ((await getSubscription())?.endpoint !== before) await window.recordTestBrowserMutation('unsubscribe', 'effect');
+              await window.recordTestBrowserMutation('unsubscribe', 'returned');
+              return result;
+            };
+            return current;
+          };
+        });
+      }
+      const dialog = tabB.getByRole('dialog', { name: 'TimeTag account', exact: true });
+      const banner = tabB.getByRole('banner');
+      if (!header) {
+        await banner.getByRole('button', { name: 'Open profile', exact: true }).click();
+        await dialog.getByLabel('Email', { exact: true }).fill(loginCredentials.email);
+        await dialog.getByLabel('Password', { exact: true }).fill(loginCredentials.password);
+      }
+      const signIn = dialog.getByRole('button', { name: 'Sign in', exact: true }).last();
+      const settings = await openNotificationSettings(tabA);
+      const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true });
+      const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+      const settled = settings.getByRole('button', { name: /^(Enable|Retry|Disable) Web Push$/ }).and(tabA.locator(':enabled')).first();
+      if (withdraw) {
+        await enable.click();
+        await disable.waitFor();
+        const installed = await device();
+        assert.equal(installed.endpoint, subscription.endpoint);
+        assert.deepEqual(installed.mutations.map(({ method, accountHeader }) => [method, accountHeader]), [['PUT', account.id]]);
+        assert.equal(installed.consent.length, 1);
+        assert.equal(JSON.parse(installed.consent[0][1]).consent, true);
+      } else {
+        await enable.waitFor();
+      }
+      if (replace) {
+        // A has never opted in. Its Enable encounters the existing installation
+        // that belongs to the peer signing into a different account.
+        const installationId = '2a6a0d20-e2b7-48dd-96a7-6d2129602dcc';
+        const existingConsent = {
+          accountId: replacementPushAccount.id, installationId, consent: true,
+          fingerprint: createHash('sha256').update(subscription.endpoint).digest('hex'),
+          expiresAt: '2035-02-01T00:00:00.000Z', subscriptionVersion: 1,
+        };
+        const path = `/api/account/push/subscriptions/${installationId}`;
+        records.set(path, { state: 'active', version: 1 });
+        await tabB.evaluate(({ consent, endpoint }) => {
+          localStorage.setItem('timetag-test-shared-push-endpoint', endpoint);
+          localStorage.setItem('timetag-web-push-installation', JSON.stringify(consent));
+        }, { consent: existingConsent, endpoint: subscription.endpoint });
+        const installed = await device();
+        assert.equal(installed.endpoint, subscription.endpoint);
+        assert.deepEqual(installed.consent, [['timetag-web-push-installation', JSON.stringify(existingConsent)]]);
+        assert.deepEqual(installed.remote, [[path, { state: 'active', version: 1 }]]);
+        assert.deepEqual(installed.mutations, []);
+      }
+      const before = await device();
+      const action = withdraw ? disable : enable;
+      if (reverse) {
+        await action.press('Space');
+        await waitForFixtureSignal(browserEntered.promise, `${operation} entered before peer sign-in`);
+        const held = await device();
+        assert.equal(held.endpoint, before.endpoint, 'the held browser call has not changed the endpoint');
+        assert.deepEqual(held.mutations, before.mutations, 'the held browser call has not sent a subscription mutation');
+        if (replace) assert.deepEqual(held.consent, before.consent, 'the held Enable has not changed the other account’s consent');
+        assert.equal(history.includes(`${operation}:returned`), false, 'the browser call remains inside its fixture gate');
+      }
+      if (header) {
+        await banner.getByRole('button', { name: 'Profile', exact: true }).click();
+        const logout = tabB.waitForResponse((response) => response.url() === logoutUrl
+          && response.request().method() === 'POST', { timeout: 2_500 });
+        logout.catch(() => {});
+        await tabB.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+        assert.equal((await logout).status(), 204);
+        await banner.getByRole('button', { name: 'Open profile', exact: true }).waitFor();
+        assert.deepEqual(logoutRequests, ['POST']);
+        assert.deepEqual(history, ['subscribe:entered', 'logout:request'], 'Header reaches signed-out UI while subscribe is still held');
+        const admission = fixtureAdmission.get(tabA.context());
+        const checkpoint = admission.events.length;
+        const lateLocalDenied = nextFixtureResponse(tabA, '/admission/push/effect', 'POST', (response) => {
+          const body = response.request().postDataJSON();
+          return body?.action === 'begin' && body.kind === 'local' && response.status() === 401;
+        });
+        releaseBrowser.release();
+        await waitForFixtureSignal(browserReturned.promise, 'subscribe returns after Header logout');
+        assert.deepEqual(await (await lateLocalDenied).json(), { error: 'unauthenticated' });
+        await settled.waitFor();
+        const denied = admission.events.slice(checkpoint).filter(({ page, action, body, headers }) =>
+          page === tabA && action === 'push/effect' && body?.action === 'begin'
+          && headers['x-timetag-session-generation'] === 'a'.repeat(64));
+        assert.deepEqual(denied.map(({ body }) => body.kind), ['local', 'unsubscribe'],
+          'the late result and its cleanup reach the protected continuations for retired A');
+        assert.deepEqual(mutations(), before.mutations, 'the late result cannot write a remote subscription after logout');
+        assert.deepEqual(peerFailures, []);
+        assert.deepEqual(peerErrors, []);
+        return;
+      }
+      if (unavailable && await action.isEnabled()) {
+        await action.press('Space');
+        await settled.waitFor();
+      }
+      if (!abort && order !== 'live' && order !== 'timeout') watchLoginOutcome();
+      await signIn.click();
+      if (order === 'live' || order === 'timeout') {
+        await dialog.getByRole('button', { name: 'Working…', exact: true }).waitFor({ timeout: 1_000 });
+        assert.deepEqual(loginRequests, [], 'sign-in must be visibly pending with zero POSTs while the browser mutation is held');
+        assert.ok(!history.includes(`${operation}:returned`), 'the browser mutation is still held');
+        if (order === 'timeout') {
+          const notice = dialog.getByText('The account service is unavailable. Try again later.', { exact: true });
+          const tryAgain = dialog.getByRole('button', { name: 'Try again', exact: true });
+          await Promise.race([notice.waitFor({ timeout: 12_000 }), loginEntered.promise]);
+          assert.deepEqual(loginRequests, [], 'the admission timeout sends no login POST');
+          await tryAgain.waitFor();
+          assert.ok(await tryAgain.isEnabled(), 'timed-out sign-in exposes the localized recovery action');
+          releaseBrowser.release();
+          await waitForFixtureSignal(browserReturned.promise, `${operation} returns after admission timeout`);
+          await settled.waitFor();
+          assert.ok(await notice.isVisible(), 'late settlement retains the timeout outcome');
+          assert.deepEqual(loginRequests, [], 'settling the held operation does not send the timed-out credentials');
+          await dialog.getByLabel('Email', { exact: true }).fill(freshLoginCredentials.email);
+          await dialog.getByLabel('Password', { exact: true }).fill(freshLoginCredentials.password);
+          assert.deepEqual(loginRequests, [], 'entering credentials does not dispatch another attempt');
+          watchLoginOutcome();
+          await tryAgain.click();
+        } else {
+          watchLoginOutcome();
+          releaseBrowser.release();
+          await waitForFixtureSignal(browserReturned.promise, `${operation} returns before live sign-in`);
+        }
+        releaseLogin.release();
+      } else if (reverse) {
+        // A bounded fixture release permits an implementation to queue the login
+        // behind the device action. Assertions use the observed commit order.
+        releaseTimer = setTimeout(releaseBrowser.release, 1_000);
+      }
+      await waitForFixtureSignal(loginEntered.promise, 'peer login POST is admitted');
+      const expectedLogin = order === 'timeout' ? freshLoginCredentials : loginCredentials;
+      assert.deepEqual(loginRequests, [['POST', expectedLogin]]);
+      if (!reverse && !unavailable) {
+        await dialog.getByRole('button', { name: 'Working…', exact: true }).waitFor();
+        if (await action.isEnabled()) {
+          await action.press('Space');
+          await settled.waitFor();
+        }
+        assert.deepEqual(await device(), before, `the device stays unchanged while login is still pending (${operation})`);
+      }
+      if (abort) {
+        await tabB.evaluate(() => window.addEventListener('pagehide', () => {
+          localStorage.setItem('timetag-test-peer-pagehide', 'observed');
+        }, { once: true }));
+        const cancelled = tabB.waitForEvent('requestfailed', (request) => request.url() === loginUrl);
+        cancelled.catch(() => {});
+        await tabB.goto('about:blank');
+        assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED');
+        assert.equal(await tabA.evaluate(() => localStorage.getItem('timetag-test-peer-pagehide')), 'observed');
+        releaseLogin.release();
+        await waitForFixtureSignal(loginHandlerExited.promise, 'aborted peer fixture drained');
+        assert.deepEqual(await device(), before, 'aborting the peer does not queue the earlier Enable');
+        await settled.click();
+        await disable.waitFor();
+        const enabled = await device();
+        assert.equal(enabled.endpoint, subscription.endpoint);
+        assert.deepEqual(enabled.browserCalls, ['subscribe:entered', 'subscribe:effect']);
+        assert.deepEqual(enabled.mutations.map(({ method, accountHeader, body }) => [method, accountHeader, body]),
+          [['PUT', account.id, { consent: true, subscription }]]);
+        assert.equal(enabled.consent.length, 1);
+        assert.equal(JSON.parse(enabled.consent[0][1]).accountId, account.id);
+        assert.deepEqual(peerFailures, [['POST', loginUrl, 'net::ERR_ABORTED']]);
+        await disable.press('Space');
+        await enable.and(tabA.locator(':enabled')).waitFor();
+        const withdrawn = await device();
+        assert.equal(withdrawn.endpoint, null);
+        assert.deepEqual(withdrawn.consent, []);
+        assert.deepEqual(withdrawn.browserCalls, ['subscribe:entered', 'subscribe:effect', 'unsubscribe:entered', 'unsubscribe:effect']);
+        assert.deepEqual(withdrawn.mutations.map(({ method, path, accountHeader }) => [method, path, accountHeader]),
+          [['PUT', enabled.mutations[0].path, account.id], ['DELETE', enabled.mutations[0].path, account.id]]);
+        assert.deepEqual(withdrawn.remote, [[enabled.mutations[0].path, { state: 'inactive', version: 2 }]]);
+        await enable.press('Space');
+        await disable.waitFor();
+        const reenabled = await device();
+        assert.equal(reenabled.endpoint, subscription.endpoint);
+        assert.deepEqual(reenabled.browserCalls, [...withdrawn.browserCalls, 'subscribe:entered', 'subscribe:effect']);
+        assert.equal(reenabled.mutations.length, 3);
+        assert.deepEqual(reenabled.mutations.slice(0, 2), withdrawn.mutations);
+        assert.deepEqual(reenabled.mutations.slice(2).map(({ method, accountHeader, body }) => [method, accountHeader, body]),
+          [['PUT', account.id, { consent: true, subscription }]]);
+        assert.equal(reenabled.consent.length, 1);
+        assert.equal(JSON.parse(reenabled.consent[0][1]).consent, true);
+      } else {
+        releaseLogin.release();
+        assert.equal((await loginResponse).status(), 204);
+        assert.equal((await (await profileResponse).json()).account.id, replacementPushAccount.id);
+        await dialog.waitFor({ state: 'hidden' });
+        await tabB.getByRole('banner').getByRole('button', { name: 'Profile', exact: true }).waitFor();
+        if (reverse) await waitForFixtureSignal(browserReturned.promise, `${operation} returned after the fixture release`);
+        await settled.waitFor();
+        const after = await device();
+        assert.ok(atAccountCommit, 'the successful account transition sampled the shared device');
+        const mutationIndex = history.indexOf(`${operation}:entered`);
+        const commitIndex = history.indexOf('login:commit');
+        assert.ok(commitIndex >= 0);
+        if (reverse) assert.ok(mutationIndex >= 0 && mutationIndex < history.indexOf('login:request'), history.join(' → '));
+        if (order === 'live' || order === 'timeout') {
+          assert.ok(history.indexOf(`${operation}:returned`) < history.indexOf('login:request'), history.join(' → '));
+          assert.deepEqual(loginRequests, [['POST', expectedLogin]], 'only the live explicit submission reaches the account endpoint');
+        }
+        assert.deepEqual(after, atAccountCommit,
+          `no endpoint, consent, installation, browser mutation attempt or remote mutation may land after login commits (${history.join(' → ')})`);
+        if (!reverse) assert.deepEqual(after, before, unavailable
+          ? 'unavailable coordination leaves endpoint, consent, and remote state unchanged across sign-in'
+          : 'settling sign-in must not run the earlier withdrawal');
+        assert.deepEqual(peerFailures, []);
+      }
+      assert.deepEqual(peerErrors, []);
+    } finally {
+      clearTimeout(releaseTimer);
+      releaseBrowser.release();
+      releaseLogin.release();
+      await tabB.close();
+    }
+  }, {
+    browser, onlyFixtureRequests: true, captures, subscriptionRecords: records, sessionGeneration: 'a'.repeat(64),
+    orchestration: {
+      preventPush: () => unavailable,
+      ...(header && { selectedGeneration: () => owner === account ? 'a'.repeat(64) : null }),
+    },
+    ...(header && {
+      expectedErrors: Array(2).fill('POST /api/account/admission/push/effect 401'),
+      expectedErrorUrls: Array(2).fill(`${target.origin}/api/account/admission/push/effect`),
+      expectedConsoleErrors: Array(2).fill('Failed to load resource: the server responded with a status of 401 (Unauthorized)'),
+    }),
+    subscriptionStatus: (request) => request.method() === 'DELETE' ? 204 : 200,
+  });
+}
+
+async function runWorkerReadinessRace(replacementAccount, { signBackIn = false } = {}) {
   const browser = { permission: 'granted', withoutWebLocks: true };
   const prefix = '/api/account/push/subscriptions/';
   const capturesA = [];
   const capturesB = [];
+  const subscriptionResponsesA = [];
   const subscriptionRecords = new Map();
   let currentAccount = account;
+  const initialSession = 'a'.repeat(64);
+  const replacementSession = 'b'.repeat(64);
+  const freshSession = 'c'.repeat(64);
+  let currentSession = initialSession;
   let accountReadsA = 0;
+  let observedFreshEnable;
+  const freshEndpoint = 'https://push.invalid/subscription/fresh-account-a';
+  const password = 'TimeTag synthetic account only';
+  const authActions = [];
   const puts = (captures) => captures.filter(({ method, path }) => method === 'PUT' && path.startsWith(prefix));
   let reportReady;
   let releaseReady;
@@ -5177,6 +7076,9 @@ async function runWorkerReadinessRace(replacementAccount) {
   const putStarted = new Promise((resolve) => { reportPut = resolve; });
   const putHeld = new Promise((resolve) => { releasePut = resolve; });
   let holdProfileRefreshA = false;
+  let passiveRefreshStarted = false;
+  let staleClickStarted = false;
+  const staleProbeOwners = [];
   let profileRefreshResponsesA = 0;
   let reportProfileRefresh;
   let releaseProfileRefresh;
@@ -5197,7 +7099,33 @@ async function runWorkerReadinessRace(replacementAccount) {
     };
   });
 
+  const statusUrl = new URL('/api/account/admission/push/status', baseUrl).href;
+  const commitStatusReads = new Map();
+  let confirmingPeerConsent = false;
+  let cancelledStatus = null;
   await withPage(async (tabA) => {
+    if (!replacementAccount) {
+      tabA.on('request', (request) => {
+        if (confirmingPeerConsent && request.url() === statusUrl && request.method() === 'POST'
+          && request.postData() === null && request.frame() === tabA.mainFrame()) {
+          let settle;
+          const settled = new Promise((resolve) => { settle = resolve; });
+          commitStatusReads.set(request, { order: commitStatusReads.size, finished: false, settled, settle });
+        }
+      });
+      tabA.on('requestfinished', (request) => {
+        const read = commitStatusReads.get(request);
+        if (confirmingPeerConsent && read) {
+          read.finished = true;
+          read.settle();
+        }
+      });
+    }
+    if (signBackIn) tabA.on('response', (response) => {
+      if (response.request().method() === 'PUT' && new URL(response.url()).pathname.startsWith(prefix)) {
+        subscriptionResponsesA.push([response.url(), response.status()]);
+      }
+    });
     const tabB = await tabA.context().newPage();
     tabB.setDefaultTimeout(5_000);
     const peerErrors = [];
@@ -5212,11 +7140,7 @@ async function runWorkerReadinessRace(replacementAccount) {
       }
     });
     try {
-      await tabB.route('**/*', (route) => {
-        if (new URL(route.request().url()).origin === target.origin) return route.fallback();
-        peerErrors.push(`off-origin request: ${route.request().url()}`);
-        return route.abort();
-      });
+      await blockUninterceptedRequests(tabB);
       await tabB.addInitScript(installPushBrowserFixture, browser);
       await installAccountAndPushRoutes(tabB, {
         captures: capturesB,
@@ -5231,17 +7155,27 @@ async function runWorkerReadinessRace(replacementAccount) {
       });
       if (replacementAccount) {
         for (const tab of [tabA, tabB]) {
-          await tab.route('**/api/account/current', async (route) => {
+          await routeFixtureCurrent(tab, '**/api/account/current', async (route) => {
+            const request = route.request();
+            assert.equal(request.url(), new URL('/api/account/current', baseUrl).href);
+            assert.equal(request.method(), 'GET');
+            assert.equal(request.postData(), null);
+            const observeA = tab === tabA && holdProfileRefreshA;
             if (tab === tabA) accountReadsA += 1;
-            const held = tab === tabA && holdProfileRefreshA;
+            const held = observeA && !passiveRefreshStarted;
             if (held) {
+              passiveRefreshStarted = true;
               reportProfileRefresh();
               await profileRefreshHeld;
+            } else if (observeA) {
+              assert.equal(staleClickStarted, true, 'only deliberate Enable may probe current while the passive profile read is held');
+              assert.equal(currentAccount?.id, replacementAccount.id, 'an explicit probe sees the live B session');
+              staleProbeOwners.push(currentAccount.id);
             }
-            await route.fulfill({ json: {
-              account: currentAccount,
-              capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: true },
-            } });
+            await route.fulfill({
+              ...(signBackIn && currentSession ? { headers: { 'x-timetag-session-generation': currentSession } } : {}),
+              json: { account: currentAccount, capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: currentAccount !== null } },
+            });
             if (held) profileRefreshResponsesA += 1;
           });
           await tab.route('**/api/account/sync', async (route) => {
@@ -5258,10 +7192,34 @@ async function runWorkerReadinessRace(replacementAccount) {
           });
         }
       }
+      if (signBackIn) {
+        await tabA.route('**/api/account/logout', async (route) => {
+          const request = route.request();
+          assert.equal(request.url(), new URL('/api/account/logout', baseUrl).href);
+          assert.equal(request.method(), 'POST');
+          assert.equal(currentAccount?.id, account.id);
+          assert.deepEqual(request.postDataJSON(), { expectedAccountId: account.id, expectedSessionGeneration: initialSession });
+          authActions.push('logout:A');
+          currentAccount = null;
+          currentSession = null;
+          await route.fulfill({ status: 204 });
+        });
+        await routeFixtureLogin(tabA, '**/api/account/login', () => freshSession, async (route) => {
+          const request = route.request();
+          assert.equal(request.url(), new URL('/api/account/login', baseUrl).href);
+          assert.equal(request.method(), 'POST');
+          assert.equal(currentAccount, null);
+          assert.deepEqual(request.postDataJSON(), { email: account.email, password });
+          authActions.push('login:A');
+          currentAccount = account;
+          currentSession = freshSession;
+          await route.fulfill({ status: 204 });
+        });
+      }
       await tabB.goto(baseUrl, { waitUntil: 'networkidle' });
       const settingsA = await openNotificationSettings(tabA);
       for (const tab of [tabA, tabB]) {
-        await installSharedPushRegistration(tab);
+        await installSharedPushRegistration(tab, null, signBackIn && tab === tabA ? freshEndpoint : subscription.endpoint);
         assert.deepEqual(await readBrowserPush(tab), { endpoint: null, unsubscriptions: 0 });
         assert.deepEqual(await tab.evaluate(() => [Notification.permission, Boolean(navigator.locks)]), ['granted', false]);
       }
@@ -5288,6 +7246,7 @@ async function runWorkerReadinessRace(replacementAccount) {
       if (replacementAccount) {
         // Both tabs share the authenticated session. Only B refreshes its profile here.
         currentAccount = replacementAccount;
+        currentSession = replacementSession;
         await tabB.evaluate(() => window.dispatchEvent(new Event('focus')));
         await tabB.getByRole('banner').getByRole('button', { name: 'Profile', exact: true }).click();
         await tabB.getByRole('menu', { name: 'Account', exact: true }).getByText(replacementAccount.name, { exact: true }).waitFor();
@@ -5314,15 +7273,39 @@ async function runWorkerReadinessRace(replacementAccount) {
       await settledA.first().waitFor();
       assert.deepEqual(puts(capturesA), [], 'late A must not launch a competing PUT');
       assert.deepEqual(await readBrowserPush(tabA), expectedBrowserPush, 'A leaves B’s shared endpoint live');
-      const successB = tabB.waitForResponse((response) => new URL(response.url()).pathname === put.path
-        && response.request().method() === 'PUT' && response.status() === 200);
+      const successB = tabB.waitForResponse((response) => {
+        const accepted = response.url() === new URL(put.path, baseUrl).href
+          && response.request().method() === 'PUT' && response.status() === 200;
+        if (accepted && !replacementAccount) confirmingPeerConsent = true;
+        return accepted;
+      });
       releasePut();
       assert.equal(await (await successB).finished(), null);
       await assertActive(settingsB);
       if (!replacementAccount) {
+        await assertActive(settingsA);
+        await waitForFixtureSignal(Promise.all([...commitStatusReads.values()].map(({ settled }) => settled)),
+          'consent-change status reads settle before the online recheck');
+        if (cancelledStatus) {
+          // Request starts establish successor order even if the earlier failure is reported later.
+          const cancelledOrder = commitStatusReads.get(cancelledStatus).order;
+          const isSuccessor = (request) => {
+            const read = commitStatusReads.get(request);
+            return read && read.order > cancelledOrder;
+          };
+          const finished = [...commitStatusReads].find(([request, read]) => read.finished && isSuccessor(request));
+          const replacement = finished?.[0] ?? await tabA.waitForEvent('requestfinished', isSuccessor);
+          const response = await replacement.response();
+          assert.equal(response?.status(), 200);
+          assert.deepEqual(await response.json(), { state: 'idle' });
+        }
+        confirmingPeerConsent = false;
+        const admissionStatus = nextFixtureResponse(tabA, '/admission/push/status', 'POST', (response) =>
+          response.request().postData() === null && response.status() === 200);
         const peerRecheck = tabA.waitForResponse((response) => new URL(response.url()).pathname === put.path
           && response.request().method() === 'GET' && response.status() === 200);
         await tabA.evaluate(() => window.dispatchEvent(new Event('online')));
+        assert.deepEqual(await (await admissionStatus).json(), { state: 'idle' });
         assert.equal((await (await peerRecheck).json()).state, 'active', 'A reads B’s committed installation');
         await assertActive(settingsA);
         await assertActive(settingsB);
@@ -5342,11 +7325,14 @@ async function runWorkerReadinessRace(replacementAccount) {
         };
         const recheckVisibleTabA = async () => {
           for (const eventType of ['online', 'visibilitychange', 'online', 'visibilitychange']) {
+            const status = nextFixtureResponse(tabA, '/admission/push/status', 'POST', (response) =>
+              response.request().postData() === null && response.status() === 200);
             await tabA.evaluate((type) => {
               if (document.visibilityState !== 'visible') throw new Error('Tab A must be visible during the Push recheck');
               (type === 'online' ? window : document).dispatchEvent(new Event(type));
-              return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             }, eventType);
+            assert.deepEqual(await (await status).json(), { state: 'idle' });
+            await tabA.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
           }
         };
 
@@ -5361,7 +7347,7 @@ async function runWorkerReadinessRace(replacementAccount) {
         assert.deepEqual(mutationsA(), [], 'A sends no Push mutation while its profile refresh is pending');
 
         // A still shows its own opt-in control after B has confirmed the shared
-        // endpoint. Exercise the explicit action before serving B’s profile to A.
+        // endpoint. Exercise the explicit action while its passive profile read is held.
         const readConsent = () => tabA.evaluate(() => Object.keys(localStorage)
           .filter((key) => key === 'timetag-web-push-installation' || key === 'timetag-web-push-cleanup'
             || key.startsWith('timetag-web-push-pending:'))
@@ -5377,6 +7363,7 @@ async function runWorkerReadinessRace(replacementAccount) {
           }, { once: true });
         });
         assert.equal(await tabA.evaluate(() => document.documentElement.dataset.sharedPushSubscribeReturned ?? null), null);
+        staleClickStarted = true;
         await enable(settingsA).click();
         await tabA.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         await settledA.first().waitFor();
@@ -5388,12 +7375,99 @@ async function runWorkerReadinessRace(replacementAccount) {
         assert.deepEqual(await readConsent(), consentBeforeClick, 'A leaves shared installation, cleanup, and pending consent unchanged');
         assert.deepEqual([...subscriptionRecords], serverBeforeClick, 'A leaves the confirmed server installation unchanged');
         assert.deepEqual(mutationsA(), [], 'A sends no Push mutation after clicking Enable during its profile refresh');
+        assert.ok(staleProbeOwners.length <= 1, 'the stale click may make one read-only session check');
 
         const refreshed = tabA.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/current'
           && response.request().method() === 'GET' && response.status() === 200);
+        if (signBackIn) {
+          // Restore the shared server session to A before submitting A’s owner-bound logout.
+          // The browser document never adopts B’s profile, even though a fresh probe saw B.
+          currentAccount = account;
+          currentSession = initialSession;
+          holdProfileRefreshA = false;
+          releaseProfileRefresh();
+          assert.equal((await (await refreshed).json()).account.id, account.id);
+          await assertReplacementPreserved('after the passive profile confirms A again');
+          assert.deepEqual(await readConsent(), consentBeforeClick);
+          await settingsA.getByRole('button', { name: 'Close settings', exact: true }).click();
+          const profileLauncher = tabA.getByRole('banner').getByRole('button', { name: 'Profile', exact: true });
+          await profileLauncher.click();
+          const menu = tabA.getByRole('menu', { name: 'Account', exact: true });
+          await menu.getByText(account.name, { exact: true }).waitFor();
+          const currentResponse = (owner) => tabA.waitForResponse(async (response) => response.request().method() === 'GET'
+            && response.url() === new URL('/api/account/current', baseUrl).href && response.status() === 200
+            && ((await response.json()).account?.id ?? null) === owner);
+          const logout = tabA.waitForResponse((response) => response.request().method() === 'POST'
+            && response.url() === new URL('/api/account/logout', baseUrl).href && response.status() === 204);
+          const guest = currentResponse(null);
+          await menu.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+          await logout;
+          assert.equal((await (await guest).json()).account, null);
+          const guestLauncher = tabA.getByRole('banner').getByRole('button', { name: 'Open profile', exact: true });
+          await guestLauncher.waitFor();
+          assert.deepEqual(authActions, ['logout:A']);
+          assert.deepEqual(mutationsA(), [], 'signing out does not send any Push mutation for B');
+
+          await guestLauncher.click();
+          const dialog = tabA.getByRole('dialog', { name: 'TimeTag account', exact: true });
+          await dialog.getByLabel('Email', { exact: true }).fill(account.email);
+          await dialog.getByLabel('Password', { exact: true }).fill(password);
+          const login = tabA.waitForResponse((response) => response.request().method() === 'POST'
+            && response.url() === new URL('/api/account/login', baseUrl).href && response.status() === 204);
+          const readmitted = currentResponse(account.id);
+          await dialog.getByRole('button', { name: 'Sign in', exact: true }).last().click();
+          await login;
+          const freshProfile = await readmitted;
+          assert.equal((await freshProfile.json()).account.id, account.id);
+          assert.equal(await freshProfile.headerValue('X-TimeTag-Session-Generation'), freshSession);
+          await dialog.waitFor({ state: 'hidden' });
+          await profileLauncher.waitFor();
+          assert.deepEqual(authActions, ['logout:A', 'login:A']);
+          const signedInSettings = await openNotificationSettings(tabA);
+          await enable(signedInSettings).waitFor();
+          assert.equal(await active(signedInSettings).count(), 0);
+          assert.deepEqual(mutationsA(), [], 'fresh sign-in leaves consent to the explicit Enable action');
+          assert.deepEqual(puts(capturesB), [put]);
+          assert.deepEqual([...subscriptionRecords], serverBeforeClick, 'signing in as A does not alter B’s server consent');
+
+          await enable(signedInSettings).evaluate((button) => button.addEventListener('click', (event) => {
+            document.documentElement.dataset.freshPushEnableClicked = String(event.isTrusted);
+          }, { once: true }));
+          await enable(signedInSettings).click();
+          await tabA.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          await settledA.first().waitFor();
+          assert.deepEqual(await tabA.evaluate(() => [
+            document.documentElement.dataset.stalePushEnableClicked, document.documentElement.dataset.freshPushEnableClicked,
+          ]), ['true', 'true'], 'stale and fresh Enable are real clicks in the same document');
+          observedFreshEnable = { active: await active(signedInSettings).isVisible(), putCount: puts(capturesA).length };
+          if (observedFreshEnable.active) {
+            await assertActive(signedInSettings);
+            const [freshPut] = puts(capturesA);
+            assert.match(freshPut?.path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
+            assert.notEqual(freshPut.path, put.path, 'A acquires a new installation identity');
+            assert.equal(freshPut.accountHeader, encodeURIComponent(account.id));
+            assert.ok(freshPut.idempotencyKey);
+            assert.deepEqual(freshPut.body, { consent: true, subscription: { ...subscription, endpoint: freshEndpoint } });
+            assert.deepEqual(subscriptionResponsesA, [[new URL(freshPut.path, baseUrl).href, 200]]);
+            assert.equal((await readBrowserPush(tabA)).endpoint, freshEndpoint);
+            const installation = await tabA.evaluate(() => JSON.parse(localStorage.getItem('timetag-web-push-installation')));
+            assert.deepEqual([installation?.accountId, installation?.consent, `${prefix}${installation?.installationId}`],
+              [account.id, true, freshPut.path]);
+            assert.equal(subscriptionRecords.get(freshPut.path)?.state, 'active');
+          } else {
+            assert.deepEqual(subscriptionResponsesA, []);
+          }
+          assert.deepEqual(subscriptionRecords.get(put.path), serverBeforeClick.find(([path]) => path === put.path)[1]);
+          assert.deepEqual([...capturesA, ...capturesB].filter(({ method }) => method === 'DELETE'), []);
+          assert.deepEqual(puts(capturesB), [put]);
+          assert.equal(await tabA.evaluate(() => window.__timetagPushBrowserFixture.permissionRequests()), 0);
+          assert.deepEqual(peerErrors, []);
+          return;
+        }
         const synced = tabA.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/sync'
           && response.request().method() === 'POST' && response.request().postDataJSON()?.expectedUid === replacementAccount.id
           && response.status() === 200);
+        holdProfileRefreshA = false;
         releaseProfileRefresh();
         const [profile, sync] = await Promise.all([refreshed, synced]);
         assert.equal((await profile.json()).account.id, replacementAccount.id);
@@ -5418,7 +7492,22 @@ async function runWorkerReadinessRace(replacementAccount) {
       releaseProfileRefresh();
       await tabB.close();
     }
-  }, { browser, captures: capturesA, subscriptionRecords });
+  }, {
+    browser, captures: capturesA, subscriptionRecords, onlyFixtureRequests: signBackIn,
+    sessionGeneration: signBackIn ? initialSession : undefined,
+    allowRequestFailure: ({ request, failure }) => {
+      const read = commitStatusReads.get(request);
+      read?.settle();
+      if (!confirmingPeerConsent || cancelledStatus || !read || failure?.errorText !== 'net::ERR_ABORTED') return false;
+      cancelledStatus = request;
+      return true;
+    },
+    get expectedRequestFailureCount() { return cancelledStatus ? 1 : 0; },
+  });
+  if (signBackIn) {
+    assert.deepEqual(observedFreshEnable, { active: true, putCount: 1 },
+      'fresh explicit Enable must confirm one A installation without reloading the formerly stale tab');
+  }
 }
 
 test('a first Web Push pending quota failure releases the endpoint without a PUT', async () => {
@@ -5486,7 +7575,7 @@ test('missing restored server installation and absent browser subscription can b
     await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).click();
     const response = await missing;
     assert.deepEqual(await response.json(), { error: 'subscription-not-found' }, 'the empty store returns the actual missing-installation contract');
-    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).and(page.locator(':enabled')).waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null);
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null);
     await page.reload({ waitUntil: 'networkidle' });
@@ -5526,6 +7615,7 @@ test('rejected first opt-in can finish cleanup after browser drops its endpoint'
     await page.waitForFunction(() => window.__timetagPushBrowserFixture.unsubscriptions() === 1);
     assert.equal(await page.evaluate(async () => (await (await navigator.serviceWorker.getRegistration()).pushManager.getSubscription())?.endpoint), subscription.endpoint, 'failed unsubscribe retains the attempted endpoint');
     assert.equal(captures.filter((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/account/push/subscriptions/')).length, 1);
+    await settings.getByText('Web Push could not be disabled. Try again.', { exact: true }).waitFor();
     assert.ok(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), 'failed browser release retains cleanup');
     await page.evaluate(() => window.__timetagPushBrowserFixture.dropSubscription());
     await page.reload({ waitUntil: 'networkidle' });
@@ -5534,7 +7624,7 @@ test('rejected first opt-in can finish cleanup after browser drops its endpoint'
     const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
     await disable.waitFor();
     await disable.click();
-    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click({ trial: true });
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null);
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null);
     assert.equal(captures.filter((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/account/push/subscriptions/')).length, 1, 'no automatic PUT follows rejection or reload');
@@ -5617,7 +7707,7 @@ test('a failed remote and browser revocation remains retryable without retaining
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null, 'failed revocation removes active consent immediately');
     assert.ok(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), 'failed revocation retains only a private cleanup record for retry');
     const retryDisable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
-    await retryDisable.waitFor();
+    await retryDisable.click({ trial: true });
     assert.equal(await retryDisable.isDisabled(), false, 'the user can retry a failed revocation');
     assert.equal(await settings.getByRole('button', { name: 'Retry Web Push', exact: true }).count(), 0, 'a failed opt-out never exposes the action that could re-enable consent');
     assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), 1, 'the browser endpoint release was attempted even while the remote DELETE failed');
@@ -5625,7 +7715,7 @@ test('a failed remote and browser revocation remains retryable without retaining
     deleteStatus = 204;
     await page.evaluate(() => window.__timetagPushBrowserFixture.setUnsubscribeAllowed(true));
     await retryDisable.click();
-    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click({ trial: true });
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null, 'a successful retry clears the cleanup record');
     assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), 2, 'the retry releases the original browser subscription');
     assertMutationsBoundTo(account.id, captures, 'failed revocation retry');
@@ -5658,7 +7748,7 @@ test('a reload after failed remote and browser revocation preserves cleanup-only
     await page.reload({ waitUntil: 'networkidle' });
     settings = await openNotificationSettings(page);
     const retryDisable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
-    await retryDisable.waitFor();
+    await retryDisable.click({ trial: true });
     assert.equal(await retryDisable.isDisabled(), false, 'the persisted cleanup-only identity remains retryable after reload');
     assert.equal(await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).count(), 0, 'cleanup-only recovery cannot expose a new opt-in');
     assert.equal(await settings.getByRole('button', { name: 'Retry Web Push', exact: true }).count(), 0, 'cleanup-only recovery cannot expose an opt-in retry');
@@ -5670,7 +7760,7 @@ test('a reload after failed remote and browser revocation preserves cleanup-only
     const retryDeleteFinished = page.waitForEvent('requestfinished', (request) => request.method() === 'DELETE'
       && request.url().includes('/api/account/push/subscriptions/'));
     await retryDisable.click();
-    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click({ trial: true });
     await retryDeleteFinished;
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-cleanup')), null, 'the explicit cleanup retry clears its durable identity after either channel succeeds');
     assertMutationsBoundTo(account.id, captures, 'reloaded cleanup-only revocation');
@@ -5720,8 +7810,10 @@ test('a recovered cleanup store lets the Disable retry unsubscribe the retained 
       window.__timetagPushBrowserFixture.setUnsubscribeAllowed(true);
     });
     deleteStatus = 204;
-    await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).click();
-    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    const retryDisable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+    await retryDisable.click({ trial: true });
+    await retryDisable.click();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click({ trial: true });
     assert.equal(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()), 2, 'the recovered retry invokes the browser unsubscription instead of only clearing UI state');
     assert.equal(captures.filter((entry) => entry.method === 'DELETE').length, 2, 'the recovered retry also retries remote revocation');
     assert.equal(await page.evaluate(() => localStorage.getItem('timetag-web-push-installation')), null, 'no active consent remains after the recovered retry');
@@ -5734,6 +7826,110 @@ test('a recovered cleanup store lets the Disable retry unsubscribe the retained 
     allowHttpError: ({ responseLabel }) => responseLabel.startsWith('DELETE /api/account/push/subscriptions/') && responseLabel.endsWith(' 503'),
     allowConsoleError: (message) => message.includes('503 (Service Unavailable)'),
   });
+});
+
+test('a recovered cleanup store offers a fresh Disable retry only after the failed withdrawal closes', async () => {
+  const captures = [];
+  const deleteResponses = [];
+  const expectedErrors = [];
+  const expectedErrorUrls = [];
+  const subscriptionWrites = () => captures
+    .filter(({ method, path }) => ['PUT', 'DELETE'].includes(method) && path.startsWith('/api/account/push/subscriptions/'))
+    .map(({ method, path }) => [method, path]);
+  let deleteStatus = 503;
+  let retryWasActionableWhileHeld;
+
+  await withPage(async (page) => {
+    page.on('response', (response) => {
+      if (response.request().method() === 'DELETE') deleteResponses.push([response.url(), response.status()]);
+    });
+    const settings = await openNotificationSettings(page);
+    const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true });
+    const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+    await enable.click();
+    await disable.click({ trial: true });
+    const enabledState = await browserPushState(page);
+    assert.equal(enabledState.endpoint, subscription.endpoint);
+    assert.ok(enabledState.consent.some(([key]) => key === 'timetag-web-push-installation'));
+    const [[method, installationPath]] = subscriptionWrites();
+    assert.deepEqual(subscriptionWrites(), [['PUT', installationPath]]);
+    assert.equal(method, 'PUT');
+    const installationUrl = target.origin + installationPath;
+    expectedErrors.push(`DELETE ${installationPath} 503`);
+    expectedErrorUrls.push(installationUrl);
+
+    const admission = fixtureAdmission.get(page.context());
+    assert.ok(admission, 'observe grants for the actual browser page');
+    const checkpoint = admission.events.length;
+    const withdrawals = () => admission.events.slice(checkpoint)
+      .filter((entry) => entry.page === page && entry.action === 'push/withdraw');
+    const holdReached = deferFixture();
+    const releaseClose = deferFixture();
+    let held = false;
+    await page.route(target.origin + '/api/account/admission/push/settle', async (route) => {
+      const request = route.request();
+      const firstWithdrawal = withdrawals()[0];
+      if (!held && request.method() === 'POST' && request.postData() === null
+        && firstWithdrawal?.grant?.token
+        && request.headers()['x-timetag-push-permit'] === firstWithdrawal.grant.token) {
+        held = true;
+        holdReached.resolve();
+        await releaseClose.promise;
+      }
+      await route.fallback();
+    });
+
+    await page.evaluate(() => window.__timetagPushBrowserFixture.setUnsubscribeAllowed(false));
+    const firstClose = nextFixtureWriteClosure(page, 'DELETE', 'settle', installationPath);
+    const failedState = { ...enabledState, unsubscribes: enabledState.unsubscribes + 1 };
+    try {
+      await disable.click();
+      await waitForFixtureSignal(holdReached.promise, 'first failed Disable parent settlement');
+      assert.deepEqual(withdrawals().map(({ body }) => body.installationId), [installationPath.split('/').at(-1)]);
+      assert.deepEqual(deleteResponses, [[installationUrl, 503]]);
+      assert.deepEqual(await browserPushState(page), failedState);
+      await page.evaluate(() => {
+        window.__timetagPushBrowserFixture.setCleanupStorageFails(false);
+        window.__timetagPushBrowserFixture.setUnsubscribeAllowed(true);
+      });
+      deleteStatus = 204;
+      // Let Chrome paint the UI with the first settlement still withheld.
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      retryWasActionableWhileHeld = await disable.isVisible() && await disable.isEnabled();
+      assert.equal(withdrawals().length, 1, 'recovery cannot start a withdrawal while the first close is held');
+      assert.deepEqual(subscriptionWrites(), [['PUT', installationPath], ['DELETE', installationPath]]);
+      assert.deepEqual(await browserPushState(page), failedState);
+    } finally {
+      releaseClose.resolve();
+    }
+
+    assert.equal(await (await firstClose).finished(), null, 'the exact first withdrawal closes before retry');
+    await disable.click({ trial: true });
+    assert.equal(withdrawals().length, 1, 'settlement cannot replay the withdrawal without a fresh action');
+    assert.deepEqual(subscriptionWrites(), [['PUT', installationPath], ['DELETE', installationPath]]);
+    assert.deepEqual(await browserPushState(page), failedState);
+
+    const retryClose = nextFixtureWriteClosure(page, 'DELETE', 'settle', installationPath);
+    await disable.click();
+    assert.equal(await (await retryClose).finished(), null);
+    await enable.click({ trial: true });
+    assert.equal(withdrawals().length, 2, 'one fresh explicit action starts one retry');
+    assert.deepEqual(deleteResponses, [[installationUrl, 503], [installationUrl, 204]]);
+    assert.deepEqual(subscriptionWrites(), [['PUT', installationPath], ['DELETE', installationPath], ['DELETE', installationPath]]);
+    assert.deepEqual(await browserPushState(page), {
+      ...enabledState, endpoint: null, consent: [], unsubscribes: enabledState.unsubscribes + 2,
+    });
+    assertMutationsBoundTo(account.id, captures, 'recovered cleanup after the failed withdrawal settles');
+  }, {
+    captures,
+    browser: { cleanupStorageFails: true },
+    onlyFixtureRequests: true,
+    subscriptionStatus: (request) => request.method() === 'DELETE' ? deleteStatus : 200,
+    expectedErrors,
+    expectedErrorUrls,
+    expectedConsoleErrors: ['Failed to load resource: the server responded with a status of 503 (Service Unavailable)'],
+  });
+  assert.equal(retryWasActionableWhileHeld, false, 'Disable retry must not be actionable while the previous withdrawal is still closing');
 });
 
 test('Focus delivery retries its first unavailable update and keeps the initiating account binding', async () => {
@@ -6673,6 +8869,22 @@ test('temporary configuration and account outages cannot bypass the account-boun
   });
 });
 
+function nextFixtureWriteClosure(page, method, action, installationPath) {
+  const admission = fixtureAdmission.get(page.context());
+  assert.ok(admission);
+  const checkpoint = admission.events.length;
+  return nextFixtureResponse(page, `/admission/push/${action}`, 'POST', (response) => {
+    const permit = response.request().headers()['x-timetag-push-permit'];
+    return response.status() === 204 && admission.events.slice(checkpoint).some((entry) => {
+      if (entry.page !== page) return false;
+      if (method === 'DELETE') return entry.action === 'push/withdraw' && entry.grant?.token === permit
+        && `/api/account/push/subscriptions/${entry.body.installationId}` === installationPath;
+      return entry.action === 'push/authorize-write' && entry.headers['x-timetag-push-method'] === method
+        && entry.headers['x-timetag-push-permit'] === permit;
+    });
+  });
+}
+
 for (const scenario of ['committed', 'missing retry', 'missing disable']) {
   const committed = scenario === 'committed';
   test(`uncertain first Web Push opt-in after reload (${scenario})`, async () => {
@@ -6718,8 +8930,10 @@ for (const scenario of ['committed', 'missing retry', 'missing disable']) {
         && new URL(response.url()).pathname.startsWith('/api/account/push/subscriptions/') && response.status() === 503);
       const finished = page.waitForEvent('requestfinished', (request) => request.method() === 'PUT'
         && new URL(request.url()).pathname.startsWith('/api/account/push/subscriptions/'));
+      const putClosed = nextFixtureWriteClosure(page, 'PUT', 'cancel');
       await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
       await Promise.all([failed, finished]);
+      assert.equal(await (await putClosed).finished(), null);
       const initial = subscriptionCalls.filter((entry) => entry.method === 'PUT');
       assert.equal(initial.length, 1);
       assert.match(initial[0].path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
@@ -6734,12 +8948,15 @@ for (const scenario of ['committed', 'missing retry', 'missing disable']) {
       assert.equal(records.size, committed ? 1 : 0, 'reload cannot create a duplicate server installation');
       const retry = settings.getByRole('button', { name: 'Retry Web Push', exact: true });
       const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true });
+      const enable = () => settings.getByRole('button', { name: 'Enable Web Push', exact: true }).and(page.locator(':enabled'));
       if (scenario === 'missing disable') {
         await disable.waitFor();
         const removed = page.waitForResponse((value) => value.request().method() === 'DELETE' && new URL(value.url()).pathname === initial[0].path && value.status() === 204);
+        const withdrawalClosed = nextFixtureWriteClosure(page, 'DELETE', 'settle', initial[0].path);
         await disable.click();
         await removed;
-        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+        assert.equal(await (await withdrawalClosed).finished(), null);
+        await enable().waitFor();
         const deletes = subscriptionCalls.filter((entry) => entry.method === 'DELETE');
         assert.equal(deletes.length, 1);
         assert.equal(deletes[0].pending, '1', 'unconfirmed creation is fenced even when no server record exists');
@@ -6772,9 +8989,11 @@ for (const scenario of ['committed', 'missing retry', 'missing disable']) {
           await disable.waitFor();
         }
         const removed = page.waitForResponse((value) => value.request().method() === 'DELETE' && new URL(value.url()).pathname === initial[0].path && value.status() === 204);
+        const withdrawalClosed = nextFixtureWriteClosure(page, 'DELETE', 'settle', initial[0].path);
         await disable.click();
         await removed;
-        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+        assert.equal(await (await withdrawalClosed).finished(), null);
+        await enable().waitFor();
         const deletes = subscriptionCalls.filter((entry) => entry.method === 'DELETE');
         assert.equal(deletes.length, 1);
         assert.equal(deletes[0].path, initial[0].path, 'withdrawal revokes the original committed installation');
@@ -6800,6 +9019,291 @@ for (const scenario of ['committed', 'missing retry', 'missing disable']) {
   });
 }
 
+test('Header sign-out during held peer login permits a fresh Push opt-in without reloading', async () => {
+  const nextAccount = { ...account, id: 'ec5563c8-e086-4c91-98c5-98267d38adf6',
+    name: 'Fresh Push owner', email: 'fresh-push-owner@example.test' };
+  const replacementEndpoint = 'https://push.invalid/subscription/device-0002';
+  const browser = { permission: 'granted', withoutWebLocks: true };
+  const prefix = '/api/account/push/subscriptions/';
+  const currentUrl = new URL('/api/account/current', baseUrl).href;
+  const loginUrl = new URL('/api/account/login', baseUrl).href;
+  const logoutUrl = new URL('/api/account/logout', baseUrl).href;
+  const password = 'TimeTag synthetic account only';
+  const records = new Map();
+  const calls = [];
+  const accountHistory = [];
+  const mutations = () => calls.filter(({ method }) => method !== 'GET');
+  const active = { state: 'active', subscriptionVersion: 1, expiresAt: '2035-02-01T00:00:00.000Z', quietUntil: null };
+  const missing = { state: 'missing', subscriptionVersion: null, expiresAt: null, quietUntil: null };
+  const profile = (owner, generation) => ({
+    ...(owner && { headers: { 'x-timetag-session-generation': generation.repeat(64) } }),
+    json: { account: owner, capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: owner !== null } },
+  });
+  let ownerA = account;
+  let ownerB = null;
+  let reportPeerLogin;
+  let releasePeerLogin;
+  const peerLoginEntered = new Promise((resolve) => { reportPeerLogin = resolve; });
+  const peerLoginHeld = new Promise((resolve) => { releasePeerLogin = resolve; });
+
+  await withPage(async (tabA) => {
+    const tabB = await tabA.context().newPage();
+    tabB.setDefaultTimeout(5_000);
+    const peerErrors = [];
+    const peerReads = new Map();
+    const statusUrl = new URL('/api/account/admission/push/status', baseUrl).href;
+    tabB.on('pageerror', (error) => peerErrors.push(error.message));
+    tabB.on('console', (message) => { if (message.type() === 'error') peerErrors.push(message.text()); });
+    tabB.on('request', (request) => {
+      if (request.url() === statusUrl && request.method() === 'POST' && request.postData() === null) {
+        peerReads.set(request, { after: accountHistory.at(-1), startedAt: performance.now(), result: null });
+      }
+    });
+    tabB.on('requestfinished', (request) => {
+      const read = peerReads.get(request);
+      if (read) read.result = 'finished';
+    });
+    tabB.on('requestfailed', (request) => {
+      const failure = request.failure()?.errorText;
+      const read = peerReads.get(request);
+      if (read) {
+        read.result = failure;
+        read.elapsedMs = performance.now() - read.startedAt;
+      }
+      peerErrors.push(`${request.method()} ${request.url()} ${failure}`);
+    });
+    tabB.on('response', (response) => {
+      if (response.status() >= 400 && new URL(response.url()).pathname !== '/favicon.ico') {
+        peerErrors.push(`${response.request().method()} ${response.url()} ${response.status()}`);
+      }
+    });
+    const browserState = () => Promise.all([tabA, tabB].map((tab) => tab.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      return {
+        endpoint: (await registration.pushManager.getSubscription())?.endpoint ?? null,
+        subscriptions: window.sharedPushSubscriptions(),
+        unsubscriptions: window.sharedPushUnsubscriptions(),
+      };
+    })));
+    const accountActionResponse = (tab, url) => {
+      const response = tab.waitForResponse((result) => result.url() === url && result.request().method() === 'POST');
+      response.catch(() => {});
+      return response;
+    };
+    const watchOwner = (tab, owner) => {
+      const response = tab.waitForResponse(async (result) => result.url() === currentUrl
+        && result.request().method() === 'GET' && result.status() === 200 && (await result.json()).account?.id === owner.id);
+      response.catch(() => {});
+      return response;
+    };
+    const enterCredentials = async (tab, owner) => {
+      await tab.getByRole('banner').getByRole('button', { name: 'Open profile', exact: true }).click();
+      const dialog = tab.getByRole('dialog', { name: 'TimeTag account', exact: true });
+      await dialog.getByLabel('Email', { exact: true }).fill(owner.email);
+      await dialog.getByLabel('Password', { exact: true }).fill(password);
+      return dialog;
+    };
+    const postCredentials = (dialog) => dialog.getByRole('button', { name: 'Sign in', exact: true }).last().click();
+    const pendingKeys = () => tabA.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('timetag-web-push-pending:')));
+
+    try {
+      await blockUninterceptedRequests(tabB);
+      await tabB.addInitScript(installPushBrowserFixture, browser);
+      await installAccountAndPushRoutes(tabB, { signedIn: false });
+      // Each tab consumes its own mocked account response. The Push endpoint
+      // and persistent consent remain shared across the browser context.
+      for (const [tab, readOwner] of [[tabA, () => ownerA], [tabB, () => ownerB]]) {
+        await routeFixtureCurrent(tab, currentUrl, (route) => route.fulfill(profile(readOwner(), tab === tabB ? 'b' : ownerA === account ? 'a' : 'c')));
+        await tab.route('**/api/account/sync', async (route) => {
+          if (tab === tabA && ownerA === account) return route.fallback();
+          const request = route.request();
+          const body = request.postDataJSON();
+          assert.equal(request.method(), 'POST');
+          assert.equal(body.expectedUid, readOwner()?.id);
+          assert.equal(await request.headerValue('X-TimeTag-Account'), encodeURIComponent(body.expectedUid));
+          assert.deepEqual(body.operations, []);
+          return route.fulfill({ json: {
+            protocolVersion: 1, requestId: body.requestId, deviceId: body.deviceId, expectedUid: body.expectedUid,
+            cursor: 'browser-sync-fresh-push-owner', changes: [], acknowledgements: [], conflicts: [], rejected: [],
+          } });
+        });
+        await tab.route(`**${prefix}**`, async (route) => {
+          const request = route.request();
+          const sessionId = readOwner()?.id;
+          const method = request.method();
+          const path = new URL(request.url()).pathname;
+          const accountHeader = await request.headerValue('X-TimeTag-Account');
+          const key = await request.headerValue('Idempotency-Key');
+          const body = request.postDataJSON?.() ?? null;
+          calls.push({ method, path, sessionId, accountHeader, key, body });
+          if (!sessionId || accountHeader !== encodeURIComponent(sessionId)) return route.fulfill({ status: 403 });
+          const recordKey = `${sessionId}:${path}`;
+          if (method === 'GET') return route.fulfill({ json: records.has(recordKey) ? active : missing });
+          if (method === 'PUT') {
+            records.set(recordKey, body?.subscription?.endpoint);
+            return sessionId === account.id
+              ? route.fulfill({ status: 503, json: { error: 'push-unavailable' } })
+              : route.fulfill({ json: active });
+          }
+          if (method === 'DELETE') {
+            records.delete(recordKey);
+            return route.fulfill({ status: 204 });
+          }
+          return route.fulfill({ status: 405 });
+        });
+      }
+      await routeFixtureLogin(tabB, loginUrl, () => 'b'.repeat(64), async (route) => {
+        assert.equal(route.request().method(), 'POST');
+        assert.deepEqual(route.request().postDataJSON(), { email: replacementPushAccount.email, password });
+        accountHistory.push('B login request');
+        reportPeerLogin();
+        await waitForFixtureSignal(peerLoginHeld, 'release B after A reaches signed-out UI', 15_000);
+        accountHistory.push('B login result');
+        ownerB = replacementPushAccount;
+        await route.fulfill({ status: 204 });
+      });
+      await tabA.route(logoutUrl, async (route) => {
+        assert.equal(route.request().method(), 'POST');
+        accountHistory.push('A Header logout');
+        ownerA = null;
+        await route.fulfill({ status: 204 });
+      });
+      await routeFixtureLogin(tabA, loginUrl, () => 'c'.repeat(64), async (route) => {
+        assert.equal(route.request().method(), 'POST');
+        assert.deepEqual(route.request().postDataJSON(), { email: nextAccount.email, password });
+        accountHistory.push('A fresh login request');
+        ownerA = nextAccount;
+        await route.fulfill({ status: 204 });
+      });
+      await tabB.goto(baseUrl, { waitUntil: 'networkidle' });
+      await installSharedPushRegistration(tabA, null, subscription.endpoint, replacementEndpoint);
+      await installSharedPushRegistration(tabB);
+      await tabA.evaluate(() => { window.testPushDocument = 'original mounted tab'; });
+
+      let settings = await openNotificationSettings(tabA);
+      const firstPut = tabA.waitForResponse((response) => response.request().method() === 'PUT'
+        && new URL(response.url()).pathname.startsWith(prefix) && response.status() === 503);
+      firstPut.catch(() => {});
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      assert.equal(await (await firstPut).finished(), null);
+      await settings.getByText(/^(Web Push could not be enabled\. Try again\.|Web Push is temporarily unavailable\. Try again later\.)$/).waitFor();
+      assert.equal(mutations().length, 1);
+      const [putA] = mutations();
+      assert.match(putA.path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
+      assert.equal(putA.accountHeader, encodeURIComponent(account.id));
+      assert.ok(putA.key, 'the uncertain first PUT has an idempotency key');
+      assert.deepEqual(putA.body, { consent: true, subscription });
+      const remoteBefore = [[`${account.id}:${putA.path}`, subscription.endpoint]];
+      assert.deepEqual([...records], remoteBefore, 'the service committed the first installation despite the uncertain response');
+      const pendingBefore = await pendingKeys();
+      assert.equal(pendingBefore.length, 1, 'the first opt-in left a pending installation');
+      const browserBefore = [
+        { endpoint: subscription.endpoint, subscriptions: 1, unsubscriptions: 0 },
+        { endpoint: subscription.endpoint, subscriptions: 0, unsubscriptions: 0 },
+      ];
+      assert.deepEqual(await browserState(), browserBefore);
+
+      const peerDialog = await enterCredentials(tabB, replacementPushAccount);
+      const loginB = accountActionResponse(tabB, loginUrl);
+      const profileB = watchOwner(tabB, replacementPushAccount);
+      await postCredentials(peerDialog);
+      await waitForFixtureSignal(peerLoginEntered, 'B sends sign-in before A uses Header sign-out');
+      await peerDialog.getByRole('button', { name: 'Working…', exact: true }).waitFor();
+      await tabA.bringToFront();
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+      const banner = tabA.getByRole('banner');
+      await banner.getByRole('button', { name: 'Profile', exact: true }).click();
+      const logoutA = accountActionResponse(tabA, logoutUrl);
+      await tabA.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+      assert.equal((await logoutA).status(), 204);
+      await banner.getByRole('button', { name: 'Open profile', exact: true }).waitFor();
+      await peerDialog.getByRole('button', { name: 'Working…', exact: true }).waitFor();
+      assert.deepEqual(accountHistory, ['B login request', 'A Header logout'], 'A completes Header logout before B can settle');
+      assert.deepEqual(await browserState(), browserBefore, 'no browser subscription change is admitted during peer sign-in');
+      assert.deepEqual(mutations(), [putA], 'no new subscription write is admitted during peer sign-in');
+      assert.deepEqual([...records], remoteBefore);
+
+      const peerStatus = nextFixtureResponse(tabB, '/admission/push/status', 'POST', (response) =>
+        response.request().postData() === null && response.status() === 200);
+      releasePeerLogin();
+      assert.equal((await loginB).status(), 204);
+      assert.equal(await (await profileB).finished(), null);
+      await peerDialog.waitFor({ state: 'hidden' });
+      await tabB.getByRole('banner').getByRole('button', { name: 'Profile', exact: true }).waitFor();
+      assert.deepEqual(await (await peerStatus).json(), { state: 'idle' }, 'B finishes its signed-in status read before A starts a new transition');
+
+      const nextDialog = await enterCredentials(tabA, nextAccount);
+      const loginA = accountActionResponse(tabA, loginUrl);
+      const profileA = watchOwner(tabA, nextAccount);
+      await postCredentials(nextDialog);
+      assert.equal((await loginA).status(), 204);
+      assert.equal(await (await profileA).finished(), null);
+      await nextDialog.waitFor({ state: 'hidden' });
+      assert.deepEqual(accountHistory, ['B login request', 'A Header logout', 'B login result', 'A fresh login request']);
+      assert.equal(await tabA.evaluate(() => window.testPushDocument), 'original mounted tab');
+      settings = await openNotificationSettings(tabA);
+      const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true });
+      await enable.waitFor();
+      assert.deepEqual(mutations(), [putA], 'neither account settlement nor signing in under a different account enables Push');
+      assert.deepEqual((await browserState()).map(({ subscriptions }) => subscriptions), [1, 0], 'no browser subscription is created implicitly');
+
+      await enable.click();
+      const enabled = settings.getByText('Web Push is enabled on this device.', { exact: true });
+      const recoverable = settings.getByText(/^(Web Push could not be enabled\. Try again\.|Web Push is temporarily unavailable\. Try again later\.)$/);
+      await enabled.or(recoverable).waitFor();
+      const after = await browserState();
+      assert.deepEqual({
+        enabled: await enabled.isVisible(),
+        puts: mutations().filter(({ method }) => method === 'PUT').length,
+        endpoints: after.map(({ endpoint }) => endpoint),
+        subscriptions: after.map(({ subscriptions }) => subscriptions),
+        unsubscriptions: after[0].unsubscriptions + after[1].unsubscriptions,
+      }, {
+        enabled: true, puts: 2, endpoints: [replacementEndpoint, replacementEndpoint], subscriptions: [2, 0], unsubscriptions: 1,
+      }, 'fresh explicit Enable must release the old endpoint and confirm one new installation');
+      assert.equal(mutations().length, 2, 'neither later account may write the original owner’s installation');
+      const [, putNext] = mutations();
+      assert.equal(putNext.method, 'PUT');
+      assert.equal(putNext.accountHeader, encodeURIComponent(nextAccount.id));
+      assert.equal(putNext.sessionId, nextAccount.id);
+      assert.match(putNext.path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
+      assert.notEqual(putNext.path, putA.path);
+      assert.ok(putNext.key);
+      assert.notEqual(putNext.key, putA.key);
+      assert.deepEqual(putNext.body, { consent: true, subscription: { ...subscription, endpoint: replacementEndpoint } });
+      assert.deepEqual([...records], [...remoteBefore, [`${nextAccount.id}:${putNext.path}`, replacementEndpoint]]);
+      const consent = await tabA.evaluate(() => JSON.parse(localStorage.getItem('timetag-web-push-installation')));
+      assert.equal(consent?.accountId, nextAccount.id);
+      assert.equal(consent?.consent, true);
+      assert.equal(putNext.path, `${prefix}${consent?.installationId}`);
+      assert.equal(await tabA.evaluate(() => window.testPushDocument), 'original mounted tab');
+      const reads = [...peerReads];
+      const cancelled = reads.filter(([, read]) => read.result === 'net::ERR_ABORTED');
+      assert.ok(cancelled.length <= 1, `peer status reads: ${JSON.stringify(reads.map(([, read]) => read))}`);
+      if (cancelled.length === 0) assert.deepEqual(peerErrors, []);
+      else {
+        const [[request, read]] = cancelled;
+        assert.equal(read.after, 'A fresh login request');
+        assert.ok(read.elapsedMs < 750, 'the superseded read is cancelled before the bounded status timeout');
+        const replacement = reads.slice(reads.findIndex(([item]) => item === request) + 1)
+          .find(([, next]) => next.after === read.after && next.result === 'finished');
+        assert.ok(replacement, 'the same peer completes a later status read after the cancellation');
+        const response = await replacement[0].response();
+        assert.equal(response?.status(), 200);
+        assert.deepEqual(await response.json(), { state: 'idle' });
+        assert.deepEqual(peerErrors, [`${request.method()} ${request.url()} net::ERR_ABORTED`]);
+      }
+    } finally {
+      releasePeerLogin();
+      await tabB.close();
+    }
+  }, {
+    browser, onlyFixtureRequests: true, sessionGeneration: 'a'.repeat(64),
+    allowHttpError: ({ responseLabel }) => /^PUT \/api\/account\/push\/subscriptions\/[0-9a-f-]{36} 503$/i.test(responseLabel),
+    expectedConsoleErrors: ['Failed to load resource: the server responded with a status of 503 (Service Unavailable)'],
+  });
+});
+
 test('cold account replacement after an uncertain first Web Push opt-in uses a fresh endpoint', async () => {
   const accountB = { ...account, id: 'ec5563c8-e086-4c91-98c5-98267d38adf6', name: 'Replacement owner', email: 'replacement@example.test' };
   const replacementEndpoint = 'https://push.invalid/subscription/device-0002';
@@ -6819,7 +9323,7 @@ test('cold account replacement after an uncertain first Web Push opt-in uses a f
         focusResponses.push(response);
       }
     });
-    await page.route('**/api/account/current', (route) => route.fulfill({ json: {
+    await routeFixtureCurrent(page, '**/api/account/current', (route) => route.fulfill({ json: {
       account: currentAccount,
       capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: true },
     } }));
@@ -6935,7 +9439,7 @@ test('cold account replacement after an uncertain first Web Push opt-in uses a f
     const withdrawn = subscriptionResponse('DELETE', 204);
     await disable.click();
     assert.equal(await (await withdrawn).finished(), null);
-    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).and(page.locator(':enabled')).waitFor();
     assert.deepEqual(mutations().map(({ method, path, sessionId, accountHeader }) => [method, path, sessionId, accountHeader]), [
       ['PUT', putA.path, account.id, encodeURIComponent(account.id)],
       ['PUT', putB.path, accountB.id, encodeURIComponent(accountB.id)],
@@ -6960,6 +9464,10 @@ test('two tabs finish disabling the same pending Web Push creation after the fir
   const expectedAccount = encodeURIComponent(account.id);
   const calls = [];
   const errors = [];
+  const ownerDeleteEntered = deferFixture();
+  const peerDeleteEntered = deferFixture();
+  const committed = deferFixture();
+  let withdrawalReceipt;
   const held = new Map();
   const release = new Map();
   for (const name of ['A', 'B']) {
@@ -6982,9 +9490,21 @@ test('two tabs finish disabling the same pending Web Push creation after the fir
     } });
     if (call.method === 'PUT') return route.fulfill({ status: 503, json: { error: 'push-unavailable' } });
     if (call.method !== 'DELETE' || call.pending !== '1' || !call.key) return route.fulfill({ status: 400 });
+    if (name === 'A') {
+      ownerDeleteEntered.resolve(call);
+      await waitForFixtureSignal(peerDeleteEntered.promise, 'peer DELETE reaches the server before the receipt commits');
+      assert.equal(withdrawalReceipt, undefined, 'only the owner creates the withdrawal receipt');
+      withdrawalReceipt = { key: call.key, path: call.path, pending: call.pending, accountHeader: call.accountHeader };
+      inactive = true;
+      committed.resolve(withdrawalReceipt);
+    } else {
+      assert.equal(withdrawalReceipt, undefined, 'the receipt-only DELETE actually arrives before commit');
+      peerDeleteEntered.resolve(call);
+      const receipt = await waitForFixtureSignal(committed.promise, 'the receipt-only DELETE waits for the exact committed owner receipt', 2_500);
+      assert.deepEqual(receipt, { key: call.key, path: call.path, pending: call.pending, accountHeader: call.accountHeader });
+    }
     release.get(`seen${name}`)(call);
-    await waitForFixtureSignal(release.get(name), `release tab ${name} withdrawal`, 15_000);
-    inactive = true;
+    await waitForFixtureSignal(release.get(name), `release tab ${name} withdrawal response`, 15_000);
     return route.fulfill({ status: 204 });
   });
 
@@ -7032,7 +9552,15 @@ test('two tabs finish disabling the same pending Web Push creation after the fir
       await tabB.goto(seedUrl);
       await tabB.evaluate(([key, value]) => sessionStorage.setItem(key, value), [fixtureKey, pending.subscription]);
       await tabB.addInitScript(installPushBrowserFixture);
-      await installAccountAndPushRoutes(tabB);
+      await installAccountAndPushRoutes(tabB, { orchestration: {
+        async beforeWithdrawal({ installationId, key, pendingCreate }) {
+          const ownerDelete = await waitForFixtureSignal(ownerDeleteEntered.promise, 'assign A the owner role while the two explicit clicks overlap');
+          assert.equal(ownerDelete.path, prefix + installationId);
+          assert.equal(ownerDelete.key, key);
+          assert.equal(pendingCreate, true);
+          assert.equal(withdrawalReceipt, undefined, 'peer admission does not wait for the receipt');
+        },
+      } });
       await installSubscriptionRoute(tabB, 'B');
       await tabB.goto(baseUrl, { waitUntil: 'networkidle' });
       const settingsB = await openNotificationSettings(tabB);
@@ -7045,13 +9573,30 @@ test('two tabs finish disabling the same pending Web Push creation after the fir
         });
       }, pendingKey);
       const disable = (settings) => settings.getByRole('button', { name: 'Disable Web Push', exact: true });
-      await Promise.all([disable(settingsA).click(), disable(settingsB).click()]);
+      const installationId = initial.path.slice(prefix.length);
+      const admission = fixtureAdmission.get(tabA.context());
+      const authorizedPut = admission.writes.get(installationId);
+      assert.equal(authorizedPut?.method, 'PUT');
+      assert.equal(authorizedPut.key, initial.key);
+      // Start both explicit actions together and keep the peer's single DELETE open until the owner commits.
+      const bothClicks = Promise.all([disable(settingsA).click(), disable(settingsB).click()]);
+      bothClicks.catch(() => {});
+      const first = await waitForFixtureSignal(held.get('A'), 'owner DELETE reaches its held response');
+      await bothClicks;
       const withdrawals = await Promise.all([...held].map(([name, signal]) => waitForFixtureSignal(signal, `tab ${name} withdrawal reached`)));
       for (const withdrawal of withdrawals) {
         assert.equal(withdrawal.path, initial.path);
         assert.equal(withdrawal.accountHeader, expectedAccount);
         assert.equal(withdrawal.pending, '1');
-        assert.notEqual(withdrawal.key, initial.key);
+        assert.equal(withdrawal.key, `withdraw-${initial.key}`);
+      }
+      assert.equal(authorizedPut.fencedBy, JSON.stringify([installationId, first.key, true]));
+      const grants = admission.events.filter(({ action, body }) => action === 'push/withdraw' && body?.installationId === installationId);
+      assert.equal(grants.length, 2, 'one withdrawal grant per tab');
+      for (const [page, role] of [[tabA, 'owner'], [tabB, 'remote-only']]) {
+        const event = grants.find((grant) => grant.page === page);
+        assert.equal(event?.grant?.role, role);
+        assert.equal(event.headers['idempotency-key'], first.key);
       }
       assert.equal(await tabB.evaluate((key) => localStorage.getItem(key) !== null, pendingKey), true, 'pending identity still exists while both responses are held');
       const isWithdrawal = (response) => response.url() === `${target.origin}${initial.path}`
@@ -7067,7 +9612,7 @@ test('two tabs finish disabling the same pending Web Push creation after the fir
       for (const [tab, settings] of [[tabA, settingsA], [tabB, settingsB]]) {
         await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true });
-        await enable.waitFor();
+        await enable.and(tab.locator(':enabled')).waitFor();
         assert.equal(await enable.isEnabled(), true, 'withdrawal settles and a fresh user opt-in is available');
         assert.equal(await disable(settings).count(), 0);
         assert.equal(await settings.getByText('Web Push is enabled on this device.', { exact: true }).count(), 0);
@@ -7076,6 +9621,9 @@ test('two tabs finish disabling the same pending Web Push creation after the fir
       }
       assert.equal(calls.filter(({ method }) => method === 'DELETE').length, 2);
       assert.equal(puts().length, 1, 'neither tab automatically opts back in');
+      assert.deepEqual(await Promise.all([tabA, tabB].map((tab) =>
+        tab.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()))), [1, 0],
+      'only the owner performs native withdrawal');
       assert.deepEqual(errors, [`PUT ${target.origin}${initial.path} 503`]);
       assert.deepEqual(tabBErrors, []);
     } finally {
@@ -7130,8 +9678,10 @@ for (const scenario of ['pending storage failure', 'withdrawal response lost']) 
       let settings = await openNotificationSettings(page);
       const putFinished = page.waitForEvent('requestfinished', (request) => request.method() === 'PUT' && new URL(request.url()).pathname.startsWith('/api/account/push/subscriptions/'));
       const putFailed = page.waitForResponse((response) => response.request().method() === 'PUT' && response.status() === 503 && new URL(response.url()).pathname.startsWith('/api/account/push/subscriptions/'));
+      const putClosed = nextFixtureWriteClosure(page, 'PUT', 'cancel');
       await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
       await Promise.all([putFinished, putFailed]);
+      assert.equal(await (await putClosed).finished(), null);
       const puts = calls.filter((entry) => entry.method === 'PUT');
       assert.equal(puts.length, 1);
       assert.match(puts[0].path, /^\/api\/account\/push\/subscriptions\/[0-9a-f-]{36}$/i);
@@ -7158,8 +9708,10 @@ for (const scenario of ['pending storage failure', 'withdrawal response lost']) 
       const firstStatus = scenario === 'withdrawal response lost' ? 503 : 204;
       const deleteFinished = page.waitForEvent('requestfinished', (request) => request.method() === 'DELETE' && new URL(request.url()).pathname === puts[0].path);
       const deleted = page.waitForResponse((response) => response.request().method() === 'DELETE' && new URL(response.url()).pathname === puts[0].path && response.status() === firstStatus);
+      const withdrawalClosed = nextFixtureWriteClosure(page, 'DELETE', 'settle', puts[0].path);
       await disable.click();
       await Promise.all([deleteFinished, deleted]);
+      assert.equal(await (await withdrawalClosed).finished(), null);
       assert.ok(await page.evaluate(() => window.__timetagPushBrowserFixture.unsubscriptions()) > 0, 'explicit withdrawal attempts browser unsubscribe');
       if (scenario === 'withdrawal response lost') {
         await page.reload({ waitUntil: 'networkidle' });
@@ -7171,10 +9723,12 @@ for (const scenario of ['pending storage failure', 'withdrawal response lost']) 
         await retryDisable.waitFor();
         const retryFinished = page.waitForEvent('requestfinished', (request) => request.method() === 'DELETE' && new URL(request.url()).pathname === puts[0].path);
         const retryResponse = page.waitForResponse((response) => response.request().method() === 'DELETE' && new URL(response.url()).pathname === puts[0].path && response.status() === 204);
+        const retryClosed = nextFixtureWriteClosure(page, 'DELETE', 'settle', puts[0].path);
         await retryDisable.click();
         await Promise.all([retryFinished, retryResponse]);
+        assert.equal(await (await retryClosed).finished(), null);
       }
-      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).waitFor();
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).and(page.locator(':enabled')).waitFor();
       const deletes = calls.filter((entry) => entry.method === 'DELETE');
       assert.equal(deletes.length, scenario === 'withdrawal response lost' ? 2 : 1);
       assert.ok(deletes[0].key);
@@ -7195,3 +9749,3146 @@ for (const scenario of ['pending storage failure', 'withdrawal response lost']) 
     });
   });
 }
+
+const availabilityCredentials = { email: 'admission-retry@example.test', password: 'synthetic test password' };
+
+function browserAccountRequest(page, path, options) {
+  return page.evaluate(async ({ path, options }) => {
+    const response = await fetch('/api/account' + path, {
+      ...options, cache: 'no-store', signal: AbortSignal.timeout(5_000),
+    });
+    return { status: response.status, body: response.status === 204 ? null : await response.json() };
+  }, { path, options });
+}
+
+async function withAdmissionAvailability(run) {
+  const { randomBytes } = require('node:crypto');
+  const { once } = require('node:events');
+  const fs = require('node:fs/promises');
+  const { createServer } = require('node:http');
+  const { tmpdir } = require('node:os');
+  const path = require('node:path');
+  const { createAuthService } = require('../../backend/auth/service.cjs');
+  const { handleAccountRequest } = require('../../backend/auth/http.cjs');
+  const { createAdmission } = require('../../backend/auth/admission.cjs');
+  const { createSqliteAdmissionStore } = require('../../backend/auth/admission-store.cjs');
+
+  const tempRoot = await fs.realpath(tmpdir());
+  const directory = await fs.mkdtemp(path.join(tempRoot, 'timetag-admission-chrome-'));
+  const databasePath = path.join(directory, 'admission.sqlite');
+  const scope = randomBytes(32).toString('base64url');
+  const initialCredentials = { ...availabilityCredentials, email: 'admission-current@example.test' };
+  const wire = [];
+  const unexpectedOrigins = [];
+  const fixtureErrors = [];
+  let origin, service, store, admission, browser;
+  let seedLogin = true;
+  const server = createServer(async (incoming, outgoing) => {
+    try {
+      if (incoming.method === 'GET' && incoming.url === '/') {
+        outgoing.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
+        return outgoing.end('<!doctype html><title>Admission availability fixture</title>');
+      }
+      if (incoming.method === 'POST' && incoming.url === '/fixture/scope') {
+        outgoing.writeHead(204, {
+          'set-cookie': 'timetag_admission_proof=' + scope + '; Path=/api/account; HttpOnly; SameSite=Strict',
+        });
+        return outgoing.end();
+      }
+      if (!incoming.url.startsWith('/api/account/')) return outgoing.writeHead(404).end();
+      const chunks = [];
+      for await (const chunk of incoming) chunks.push(chunk);
+      const request = new Request(origin + incoming.url, {
+        method: incoming.method, headers: incoming.headers,
+        body: chunks.length ? Buffer.concat(chunks) : undefined,
+      });
+      const legacyLogin = seedLogin && incoming.method === 'POST' && incoming.url === '/api/account/login';
+      if (legacyLogin) seedLogin = false;
+      const response = await handleAccountRequest(request, legacyLogin ? { service } : { service, admission });
+      const cookies = response.headers.getSetCookie();
+      const headers = Object.fromEntries(response.headers);
+      if (cookies.length) headers['set-cookie'] = cookies;
+      wire.push([
+        incoming.method, incoming.url.slice('/api/account'.length), response.status,
+        (incoming.headers.cookie ?? '').split(/;\s*/).includes('timetag_admission_proof=' + scope),
+        cookies.some((cookie) => cookie.startsWith('timetag_auth_session=')),
+      ]);
+      outgoing.writeHead(response.status, headers);
+      outgoing.end(Buffer.from(await response.arrayBuffer()));
+    } catch (error) {
+      fixtureErrors.push(error);
+      outgoing.writeHead(500).end();
+    }
+  });
+
+  async function restoreAdmission() {
+    store = createSqliteAdmissionStore({ databasePath });
+    await store.initialize();
+    admission = createAdmission({ store });
+  }
+  async function stopAdmission() {
+    if (!store) return;
+    await store.close();
+    store = undefined;
+  }
+
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    origin = 'http://127.0.0.1:' + server.address().port;
+    service = createAuthService({ origin, dataDir: directory });
+    await restoreAdmission();
+    await store.createScope({ origin, scope });
+    for (const credentials of [initialCredentials, availabilityCredentials]) {
+      assert.equal((await service.register(credentials)).state, 'verification-required');
+      const message = service.readLocalOutbox().find((entry) => entry.recipientEmail === credentials.email);
+      assert.ok(message, 'local verification uses the disposable outbox');
+      const token = new URLSearchParams(new URL(message.verificationUrl).hash.slice(1)).get('token');
+      assert.equal(service.verify({ email: credentials.email, token }).state, 'verified');
+    }
+
+    browser = await chromium.launch({ channel: 'chrome', headless: true });
+    const context = await browser.newContext();
+    async function newTab() {
+      const page = await context.newPage();
+      await page.route('**/*', (route) => {
+        const requestOrigin = new URL(route.request().url()).origin;
+        if (requestOrigin === origin) return route.fallback();
+        unexpectedOrigins.push(requestOrigin);
+        return route.abort();
+      });
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'locks', { value: undefined });
+        Object.defineProperty(window, 'indexedDB', { get() { throw new DOMException('fixture storage fault', 'InvalidStateError'); } });
+        Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('fixture storage fault', 'SecurityError'); } });
+      });
+      await page.goto(origin, { waitUntil: 'load', timeout: 5_000 });
+      assert.deepEqual(await page.evaluate(() => {
+        const errors = ['indexedDB', 'localStorage'].map((name) => {
+          try { void window[name]; return null; } catch (error) { return error.name; }
+        });
+        return { errors, noLocks: navigator.locks === undefined, pushCapable: isSecureContext && Boolean(window.PushManager && navigator.serviceWorker) };
+      }), { errors: ['InvalidStateError', 'SecurityError'], noLocks: true, pushCapable: true });
+      return page;
+    }
+    const tab = await newTab();
+    const peer = await newTab();
+    assert.equal(await tab.evaluate(async () => (await fetch('/fixture/scope', { method: 'POST' })).status), 204);
+    await submitAdmissionLogin(tab, initialCredentials, null, 204);
+    await assertAvailabilityCurrent(peer, initialCredentials.email);
+
+    await run({ tab, peer, wire, stopAdmission, restoreAdmission, service });
+    assert.deepEqual(unexpectedOrigins, []);
+    assert.deepEqual(fixtureErrors, []);
+  } finally {
+    try {
+      await browser?.close();
+    } finally {
+      try {
+        if (server.listening) {
+          await new Promise((resolve, reject) => {
+            server.close((error) => error ? reject(error) : resolve());
+            server.closeAllConnections();
+          });
+        }
+        await stopAdmission();
+      } finally {
+        service?.close();
+        assert.equal(path.dirname(directory), tempRoot);
+        await fs.rm(directory, { recursive: true, force: true });
+      }
+    }
+  }
+}
+
+async function assertAvailabilityCurrent(page, email) {
+  const current = await browserAccountRequest(page, '/current');
+  assert.equal(current.status, 200);
+  assert.equal(current.body.account?.email, email);
+  assert.equal(current.body.account?.emailVerified, true);
+}
+
+async function submitAdmissionLogin(page, credentials, ticket, expectedStatus) {
+  const headers = { 'content-type': 'application/json' };
+  if (ticket) headers['x-timetag-admission-ticket'] = ticket;
+  const result = await browserAccountRequest(page, '/login', { method: 'POST', headers, body: JSON.stringify(credentials) });
+  assert.deepEqual(result, {
+    status: expectedStatus,
+    body: expectedStatus === 204 ? null : { error: 'invalid-credentials' },
+  });
+}
+
+function requestAdmissionTicket(page) {
+  return browserAccountRequest(page, '/admission/sign-in', { method: 'POST' });
+}
+
+async function getAdmissionTicket(page) {
+  const result = await requestAdmissionTicket(page);
+  assert.equal(result.status, 200);
+  assert.ok(typeof result.body.ticket === 'string' && result.body.ticket.length > 0);
+  return result.body.ticket;
+}
+
+test('admission availability: healthy authority permits idle sign-in without browser coordination stores', { timeout: 30_000 }, async () => {
+  await withAdmissionAvailability(async ({ tab, peer, wire }) => {
+    const rejectedTicket = await getAdmissionTicket(tab);
+    await submitAdmissionLogin(tab, { ...availabilityCredentials, password: 'incorrect synthetic password' }, rejectedTicket, 401);
+    await assertAvailabilityCurrent(peer, 'admission-current@example.test');
+    const freshTicket = await getAdmissionTicket(tab);
+    assert.notEqual(freshTicket, rejectedTicket);
+    await submitAdmissionLogin(tab, availabilityCredentials, freshTicket, 204);
+    await assertAvailabilityCurrent(peer, availabilityCredentials.email);
+    assert.deepEqual(wire, [
+      ['POST', '/login', 204, true, true],
+      ['GET', '/current', 200, true, false],
+      ['POST', '/admission/sign-in', 200, true, false],
+      ['POST', '/login', 401, true, false],
+      ['GET', '/current', 200, true, false],
+      ['POST', '/admission/sign-in', 200, true, false],
+      ['POST', '/login', 204, true, true],
+      ['GET', '/current', 200, true, false],
+    ]);
+  });
+});
+
+for (const held of [false, true]) {
+  test('admission availability: authority loss with ' + (held ? 'a peer-held browser effect' : 'an idle browser'), { timeout: 30_000 }, async () => {
+    await withAdmissionAvailability(async ({ tab, peer, wire, stopAdmission, restoreAdmission, service }) => {
+      const heldReply = { status: 409, body: { error: 'push-held' } };
+      const unavailableReply = { status: 503, body: { error: 'admission-unavailable' } };
+      const push = (page, action, permit) => browserAccountRequest(page, '/admission/push/' + action, {
+        method: 'POST', headers: permit ? { 'x-timetag-push-permit': permit } : undefined,
+      });
+      const loginStatuses = () => wire.filter(([, route]) => route === '/login').map(([, , status]) => status);
+      let permit;
+      if (held) {
+        const armed = await push(peer, 'arm');
+        assert.equal(armed.status, 200);
+        permit = armed.body.permit;
+        assert.ok(typeof permit === 'string' && permit.length > 0);
+        const invoked = await peer.evaluate(() => {
+          const effect = { calls: 0, settled: false };
+          const pushManager = {
+            subscribe() {
+              effect.calls += 1;
+              return new Promise((resolve) => { effect.release = resolve; });
+            },
+          };
+          effect.completion = pushManager.subscribe().then(() => { effect.settled = true; });
+          window.admissionFixtureEffect = effect;
+          return { calls: effect.calls, settled: effect.settled };
+        });
+        assert.deepEqual(invoked, { calls: 1, settled: false });
+        assert.deepEqual(await push(peer, 'start', permit), { status: 204, body: null });
+        assert.deepEqual(await requestAdmissionTicket(tab), heldReply);
+      }
+
+      await stopAdmission();
+      // Independent local auth control, outside the HTTP admission path.
+      assert.equal((await service.login(availabilityCredentials)).state, 'authenticated');
+      await assertAvailabilityCurrent(tab, 'admission-current@example.test');
+      assert.deepEqual(await requestAdmissionTicket(tab), unavailableReply);
+      assert.deepEqual(await push(tab, 'arm'), unavailableReply);
+      assert.deepEqual(loginStatuses(), [204], 'admission loss sends no new credential POST');
+
+      await restoreAdmission();
+      if (held) {
+        assert.deepEqual(await requestAdmissionTicket(tab), heldReply, 'a fresh connection sees the persisted active owner');
+        const effect = await peer.evaluate(() => {
+          const { calls, settled } = window.admissionFixtureEffect;
+          return { calls, settled };
+        });
+        assert.deepEqual(effect, { calls: 1, settled: false });
+        await peer.evaluate(async () => {
+          const effect = window.admissionFixtureEffect;
+          effect.release();
+          await effect.completion;
+        });
+        assert.deepEqual(await push(peer, 'settle', permit), { status: 204, body: null });
+      }
+
+      assert.deepEqual(loginStatuses(), [204], 'recovery and settlement send no credential POST');
+      await submitAdmissionLogin(tab, availabilityCredentials, await getAdmissionTicket(tab), 204);
+      await assertAvailabilityCurrent(peer, availabilityCredentials.email);
+      assert.deepEqual(wire, [
+        ['POST', '/login', 204, true, true],
+        ['GET', '/current', 200, true, false],
+        ...(held ? [
+          ['POST', '/admission/push/arm', 200, true, false],
+          ['POST', '/admission/push/start', 204, true, false],
+          ['POST', '/admission/sign-in', 409, true, false],
+        ] : []),
+        ['GET', '/current', 200, true, false],
+        ['POST', '/admission/sign-in', 503, true, false],
+        ['POST', '/admission/push/arm', 503, true, false],
+        ...(held ? [
+          ['POST', '/admission/sign-in', 409, true, false],
+          ['POST', '/admission/push/settle', 204, true, false],
+        ] : []),
+        ['POST', '/admission/sign-in', 200, true, false],
+        ['POST', '/login', 204, true, true],
+        ['GET', '/current', 200, true, false],
+      ]);
+    });
+  });
+}
+
+const publicationPrefix = 'timetag_session_';
+const publicationScopeCookie = 'timetag_admission_proof';
+const publicationNamePattern = /^timetag_session_[0-9a-f]{12}_[01]$/;
+const publicationAdmissionLifetimeMs = 2_500;
+const publicationProviderTokenLifetimeMs = 30 * 60 * 1_000;
+const emptyAccountReply = { status: 204, body: null };
+const publicationPendingReply = { status: 409, body: { error: 'sign-in-pending' } };
+const invalidPublicationTicket = { status: 409, body: { error: 'invalid-admission-ticket' } };
+const duplicatePublicationReply = { status: 202, body: { state: 'accepted' } };
+const requiredAppFixture = { application: true, coldAdmission: true };
+
+const accountUi = {
+  en: {
+    settings: 'Settings', sections: 'Settings sections', profile: 'Profile', account: 'Account', guest: 'Open profile', dialog: 'TimeTag account',
+    email: 'Email', password: 'Password', submit: 'Sign in', working: 'Working…', retry: 'Try again',
+    unavailable: 'The account service is unavailable. Try again later.', expired: 'Your session expired. Sign in again.',
+    recovery: 'Sign in without Web Push in this browser', dismiss: 'Cancel', confirm: 'Pause Web Push and continue to sign in',
+    warning: 'Web Push changes will be paused in this browser. The browser operation that already started may still finish.',
+  },
+  ru: {
+    settings: 'Настройки', sections: 'Разделы настроек', profile: 'Профиль', account: 'Аккаунт', guest: 'Открыть профиль', dialog: 'Аккаунт TimeTag',
+    email: 'Электронная почта', password: 'Пароль', submit: 'Войти', working: 'Выполняется…', retry: 'Повторить',
+    unavailable: 'Сейчас сервис аккаунтов недоступен. Попробуйте позже.', expired: 'Сессия завершилась. Войдите снова.',
+    recovery: 'Войти без Web Push в этом браузере', dismiss: 'Отмена', confirm: 'Приостановить Web Push и перейти ко входу',
+    warning: 'Изменения Web Push в этом браузере будут приостановлены. Уже начатая операция браузера ещё может завершиться.',
+  },
+};
+
+async function openAdmissionCredentials(page, { language = 'en', surface = 'Header' } = {}) {
+  const strings = accountUi[language];
+  await page.locator('header [data-header-ready="true"]').waitFor();
+  if (surface === 'Header') {
+    const launcher = page.getByRole('banner').getByRole('button', { name: strings.guest, exact: true });
+    await launcher.and(page.locator('[aria-haspopup="dialog"]')).press('Enter');
+    const dialog = page.getByRole('dialog', { name: strings.dialog, exact: true });
+    await dialog.waitFor();
+    return dialog;
+  }
+  await page.getByRole('button', { name: strings.settings, exact: true }).press('Enter');
+  const settings = page.locator('#timetag-settings-panel');
+  await settings.getByRole('navigation', { name: strings.sections, exact: true })
+    .getByRole('button', { name: strings.profile, exact: true }).press('Enter');
+  await settings.getByRole('tablist', { name: strings.profile, exact: true })
+    .getByRole('tab', { name: strings.account, exact: true }).press('Enter');
+  return settings;
+}
+
+async function fillAdmissionCredentials(surface, identity, language = 'en') {
+  const strings = accountUi[language];
+  await surface.getByLabel(strings.email, { exact: true }).fill(identity.email);
+  await surface.getByLabel(strings.password, { exact: true }).fill(identity.password);
+  return surface.locator('button[type="submit"]').filter({ hasText: strings.submit });
+}
+
+function appProfileLauncher(page, language = 'en') {
+  return page.getByRole('banner').getByRole('button', { name: accountUi[language].profile, exact: true })
+    .and(page.locator('[aria-haspopup="menu"]'));
+}
+
+function deferFixture() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function nextFixtureResponse(page, pathname, method, match = () => true) {
+  const pending = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account' + pathname
+    && response.request().method() === method && match(response));
+  pending.catch(() => {});
+  return pending;
+}
+
+function appCredentialTraffic(fixture, checkpoint) {
+  return credentialWire(fixture.wire.slice(checkpoint)).map(({ route, method, status, requestBody, ticket }) => ({
+    route, method, status, email: requestBody?.email, ticket,
+  }));
+}
+
+function appPushWrites(fixture, checkpoint) {
+  return fixture.wire.slice(checkpoint).filter(({ route, method, fixtureProbe }) =>
+    route.startsWith('/push/') && method !== 'GET' && fixtureProbe === null);
+}
+
+function appSubscriptionPuts(fixture, checkpoint) {
+  return appPushWrites(fixture, checkpoint).filter(({ route, method }) => route.startsWith('/push/subscriptions/') && method === 'PUT');
+}
+
+async function browserPushState(page) {
+  return page.evaluate(async () => {
+    const native = window.__timetagPushBrowserFixture;
+    const registration = await navigator.serviceWorker.getRegistration();
+    const endpoint = (await registration?.pushManager.getSubscription())?.endpoint ?? null;
+    const consent = Object.keys(localStorage).filter((key) => key === 'timetag-web-push-installation'
+      || key === 'timetag-web-push-cleanup' || key.startsWith('timetag-web-push-pending:'))
+      .sort().map((key) => [key, localStorage.getItem(key)]);
+    return { endpoint, consent, requests: native.permissionRequests(), workers: native.registrations(),
+      subscribes: window.sharedPushSubscriptions?.() ?? native.subscriptions(),
+      unsubscribes: window.sharedPushUnsubscriptions?.() ?? native.unsubscriptions() };
+  });
+}
+
+async function appSignIn(fixture, page, control, identity, language = 'en') {
+  const checkpoint = fixture.wire.length;
+  const password = page.getByLabel(accountUi[language].password, { exact: true }).and(page.locator(':visible'));
+  await password.fill(identity.password);
+  assert.deepEqual(appCredentialTraffic(fixture, checkpoint), [], 'entering the password alone does not submit credentials');
+  const login = nextFixtureResponse(page, '/login', 'POST');
+  await control.press('Enter');
+  assert.equal((await login).status(), 204);
+  await appProfileLauncher(page, language).waitFor();
+  const calls = appCredentialTraffic(fixture, checkpoint);
+  assert.equal(calls.length, 1);
+  assert.deepEqual({ ...calls[0], ticket: Boolean(calls[0].ticket) }, {
+    route: '/login', method: 'POST', status: 204, email: identity.email, ticket: true,
+  });
+  const [issued] = credentialWire(fixture.wire.slice(checkpoint));
+  const selected = await publicationCurrent(fixture, page, identity, { generation: issued.generation });
+  assert.match(selected.generation ?? '', /^[0-9a-f]{64}$/);
+  return selected;
+}
+
+async function establishAppOwner(fixture, page, identity) {
+  const owner = await confirmPublication(fixture, '/login', identity, page);
+  const account = nextFixtureResponse(page, '/current', 'GET', (response) =>
+    response.request().headers()['x-timetag-session-contract'] === '1');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const visible = await account;
+  assert.equal(visible.status(), 200);
+  assert.equal(await visible.headerValue('x-timetag-session-generation'), owner.generation);
+  assert.equal((await visible.json()).account?.email, identity.email);
+  await appProfileLauncher(page).waitFor();
+  return owner;
+}
+
+async function appPushStatus(page) {
+  const reply = await publicationPost(page, '/admission/push/status');
+  assert.equal(reply.status, 200);
+  return reply.body;
+}
+
+async function bootstrapRequiredApp(page) {
+  const issued = await coldBootstrap(page);
+  assert.deepEqual(issued, coldCandidateReply, 'a fresh browser receives a candidate before preparing credentials');
+  assert.deepEqual(await coldBootstrap(page), coldConfirmedReply, 'the browser reads back its confirmed scope');
+}
+
+async function loseAppCoordinationStorage(page) {
+  const state = await page.evaluate(async () => {
+    const original = Object.getOwnPropertyDescriptor(window, 'indexedDB');
+    const { setItem } = Storage.prototype;
+    if (Array.isArray(await indexedDB.databases())) {
+      Object.defineProperty(window, 'indexedDB', { configurable: true, value: undefined });
+      Storage.prototype.setItem = function (name, value) {
+        const prior = this.getItem(name);
+        if (this === localStorage && (prior === null || String(value).length > prior.length)) {
+          throw new DOMException('fixture full browser storage', 'QuotaExceededError');
+        }
+        return setItem.call(this, name, value);
+      };
+      window.restoreAdmissionTestStores = () => {
+        Storage.prototype.setItem = setItem;
+        if (original) Object.defineProperty(window, 'indexedDB', original);
+        else delete window.indexedDB;
+      };
+    }
+    let write;
+    try { localStorage.setItem('admission-test-quota-probe', 'new'); }
+    catch (error) { write = error.name; }
+    finally { localStorage.removeItem('admission-test-quota-probe'); }
+    return [typeof navigator.locks, typeof indexedDB, write];
+  });
+  assert.deepEqual(state, ['undefined', 'undefined', 'QuotaExceededError']);
+}
+
+async function restoreAppCoordinationStorage(page) {
+  assert.deepEqual(await page.evaluate(async () => {
+    window.restoreAdmissionTestStores();
+    const probe = 'admission-test-recovered-quota-probe';
+    try {
+      localStorage.setItem(probe, 'recovered');
+      return [typeof navigator.locks, Array.isArray(await indexedDB.databases()), localStorage.getItem(probe)];
+    } finally { localStorage.removeItem(probe); }
+  }), ['undefined', true, 'recovered']);
+}
+
+async function holdAppSubscribe(page) {
+  const entered = deferFixture();
+  const release = deferFixture();
+  await page.exposeFunction('holdAdmissionBrowserSubscribe', async () => {
+    entered.resolve();
+    await waitForFixtureSignal(release.promise, 'release the real UI native-subscribe segment', 20_000);
+  });
+  await page.evaluate(async () => {
+    const { pushManager } = await navigator.serviceWorker.ready;
+    const subscribe = pushManager.subscribe.bind(pushManager);
+    pushManager.subscribe = async (...args) => {
+      await window.holdAdmissionBrowserSubscribe();
+      return subscribe(...args);
+    };
+  });
+  return { entered: entered.promise, release: release.resolve };
+}
+
+async function startHeldAppEnable(fixture, page) {
+  const native = await holdAppSubscribe(page);
+  const settings = await openNotificationSettings(page);
+  const start = nextFixtureResponse(page, '/admission/push/effect', 'POST', (response) => {
+    const body = response.request().postDataJSON();
+    return body?.action === 'started' && fixture.wire.some((entry) =>
+      entry.requestBody?.action === 'begin' && entry.requestBody?.kind === 'subscribe'
+      && entry.requestBody.segment === body.segment);
+  });
+  const pulse = nextFixtureResponse(page, '/admission/push/effect', 'POST', (response) => {
+    const body = response.request().postDataJSON();
+    return body?.action === 'pulse' && fixture.wire.some((entry) =>
+      entry.requestBody?.action === 'begin' && entry.requestBody?.kind === 'subscribe'
+      && entry.requestBody.segment === body.segment);
+  });
+  await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+  await waitForFixtureSignal(native.entered, 'Enable invoked the synthetic native subscription');
+  assert.equal((await start).status(), 200);
+  assert.equal((await pulse).status(), 204, 'real admission acknowledged the live started native owner');
+  const status = await appPushStatus(page);
+  assert.equal(status.state, 'held');
+  assert.equal(typeof status.owner, 'string');
+  assert.match(status.segment, /^[0-9a-f-]{36}$/);
+  return { ...native, status, settings };
+}
+
+async function watchAccountSubmission(surface, button, language = 'en') {
+  const strings = accountUi[language];
+  await button.evaluate((control, labels) => {
+    control.addEventListener('click', () => {
+      const form = control.closest('form');
+      const submittedAt = performance.now();
+      const sample = { pendingAt: null, retryAt: null };
+      window.admissionUiDeadline = sample;
+      const observe = () => {
+        const label = control.textContent.trim();
+        if (label === labels.working && form.getAttribute('aria-busy') === 'true') sample.pendingAt ??= performance.now() - submittedAt;
+        if (label === labels.retry && !control.disabled && control.getClientRects().length !== 0) {
+          sample.retryAt = performance.now() - submittedAt;
+          observer.disconnect();
+        }
+      };
+      const observer = new MutationObserver(observe);
+      observer.observe(form, { subtree: true, childList: true, attributes: true, characterData: true });
+      observe();
+    }, { capture: true, once: true });
+  }, { working: strings.working, retry: strings.retry });
+  await button.press('Enter');
+  const retry = surface.getByRole('button', { name: strings.retry, exact: true });
+  await retry.waitFor();
+  assert.equal(await retry.isEnabled(), true);
+  await surface.getByRole('alert').filter({ hasText: strings.unavailable }).waitFor();
+  const elapsed = await surface.page().evaluate(() => window.admissionUiDeadline);
+  assert.ok(elapsed?.pendingAt !== null && elapsed.pendingAt < 250, `pending begins with submission: ${JSON.stringify(elapsed)}`);
+  // The service deadline is 2,500 ms. The DOM observer has two frames to see React commit it.
+  assert.ok(elapsed.retryAt !== null && elapsed.retryAt <= 2_534, `Retry reached the DOM at ${elapsed.retryAt} ms`);
+  return retry;
+}
+
+test('integrated admission: a real HELD subscribe refuses replacement until the native owner settles', { timeout: 35_000 }, async (t) => {
+  await withPublicationBrowser(async (fixture) => {
+    const { tab, wire } = fixture;
+    const guest = await fixture.appTab();
+    const credentials = await openAdmissionCredentials(guest);
+    const submit = await fillAdmissionCredentials(credentials, publicationIdentity.next);
+    await bootstrapRequiredApp(tab);
+    const selected = await establishAppOwner(fixture, tab, publicationIdentity.original);
+    const held = await startHeldAppEnable(fixture, tab);
+    try {
+      const checkpoint = wire.length;
+      const providerBefore = [...fixture.providerCalls];
+      const states = await Promise.all([browserPushState(tab), browserPushState(guest)]);
+      const retry = await watchAccountSubmission(credentials, submit);
+      const denied = wire.slice(checkpoint).filter(({ route }) => route === '/admission/sign-in');
+      assert.ok(denied.length > 0, 'the UI reaches the real fence at least once');
+      assert.ok(denied.every(({ status, body, requestBody }) => status === 409 && body?.error === 'push-held' && requestBody === null));
+      assert.equal(await credentials.getByRole('button', { name: accountUi.en.recovery, exact: true }).count(), 0);
+      assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+      assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+      assert.deepEqual(fixture.providerCalls, providerBefore);
+      assert.deepEqual(await Promise.all([browserPushState(tab), browserPushState(guest)]), states);
+      assert.deepEqual(await appPushStatus(tab), held.status, 'retry cannot retire or replace the running owner');
+      await publicationCurrent(fixture, tab, publicationIdentity.original, selected);
+
+      const settled = nextFixtureResponse(tab, '/admission/push/settle', 'POST', (response) => response.status() === 204
+        && wire.some(({ route, requestBody, permit }) => route === '/admission/push/effect'
+          && requestBody?.action === 'terminal' && requestBody?.segment === held.status.segment
+          && permit === response.request().headers()['x-timetag-push-permit']));
+      held.release();
+      await settled;
+      await held.settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+      assert.deepEqual(await appPushStatus(tab), { state: 'idle' });
+      assert.deepEqual(appCredentialTraffic(fixture, checkpoint), [], 'terminal proof does not send the timed-out credentials');
+      await appSignIn(fixture, guest, retry, publicationIdentity.next);
+      const puts = appSubscriptionPuts(fixture, checkpoint);
+      assert.equal(puts.length, 1, 'only the original explicit Enable reaches an installation PUT');
+      assert.equal(puts[0].accountBinding, encodeURIComponent(publicationIdentity.original.uid));
+      assert.equal(puts[0].requestGeneration, selected.generation);
+      assert.deepEqual(puts[0].requestBody, { consent: true, subscription: fixture.fixtureSubscription });
+      t.diagnostic(`real HELD denials=${denied.length}; credentials while held=0; original PUT after terminal=1`);
+    } finally {
+      held.release();
+    }
+  }, requiredAppFixture);
+});
+
+test('integrated admission: recovering both browser stores cannot renew consent during a real held login', { timeout: 35_000 }, async (t) => {
+  await withPublicationBrowser(async (fixture) => {
+    const { tab, wire } = fixture;
+    const peer = await fixture.appTab();
+    const surface = await openAdmissionCredentials(peer);
+    const submit = await fillAdmissionCredentials(surface, publicationIdentity.next);
+    t.diagnostic('peer negotiated Current and opened its sign-in form');
+    await bootstrapRequiredApp(tab);
+    const selected = await establishAppOwner(fixture, tab, publicationIdentity.original);
+    t.diagnostic('initiating tab rendered the original selected generation');
+    for (const page of [tab, peer]) {
+      await waitForFixtureSignal(installSharedPushRegistration(page, null, fixture.fixtureSubscription.endpoint, undefined,
+        fixture.fixtureSubscription), 'install the shared synthetic Push registration');
+    }
+    const settings = await openNotificationSettings(tab);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+    const installed = await waitForFixtureSignal(browserPushState(tab), 'observe the original endpoint and consent');
+    assert.equal(installed.endpoint, fixture.fixtureSubscription.endpoint);
+    assert.equal(installed.consent.length, 1);
+    assert.equal(JSON.parse(installed.consent[0][1]).accountId, publicationIdentity.original.uid);
+    const created = appSubscriptionPuts(fixture, 0);
+    assert.equal(created.length, 1);
+    const initialPut = created[0];
+    assert.equal(initialPut.requestGeneration, selected.generation);
+    assert.equal(initialPut.status, 200);
+    t.diagnostic('original Enable settled with one exact-generation PUT and a persisted endpoint');
+
+    const configUrl = '**/api/account/push/config';
+    const temporarilyUnavailable = (route) => route.fulfill({ status: 503, json: { error: 'push-unavailable' } });
+    await tab.route(configUrl, temporarilyUnavailable);
+    await waitForFixtureSignal(tab.evaluate(() => window.dispatchEvent(new Event('online'))), 'dispatch the configuration outage refresh');
+    await settings.getByText('Web Push is temporarily unavailable. Try again later.', { exact: true }).waitFor();
+    await waitForFixtureSignal(tab.unroute(configUrl, temporarilyUnavailable), 'restore the real Push configuration route');
+    t.diagnostic('temporary config outage reached Retry and the real configuration route was restored');
+    const retry = settings.getByRole('button', { name: 'Retry Web Push', exact: true });
+    const heldLogin = fixture.holdResponse('/login');
+    const checkpoint = wire.length;
+    try {
+      for (const [role, page] of [['Push owner', tab], ['signing-in peer', peer]]) {
+        await waitForFixtureSignal(loseAppCoordinationStorage(page), `inject full storage and absent IndexedDB for ${role}`);
+      }
+      t.diagnostic('both tabs verified quota failure and unavailable IndexedDB');
+      const login = nextFixtureResponse(peer, '/login', 'POST');
+      await submit.press('Enter');
+      const admitted = await waitForFixtureSignal(heldLogin.ready, 'real provider issued the held peer login through unavailable browser storage');
+      assert.equal(admitted.status, 204);
+      assert.ok(admitted.ticket);
+      assert.equal(admitted.headersOrder, null);
+      await surface.getByRole('button', { name: accountUi.en.working, exact: true }).waitFor();
+      t.diagnostic('the application shows the real admitted Login pending while its response remains held');
+      for (const [role, page] of [['Push owner', tab], ['signing-in peer', peer]]) {
+        await waitForFixtureSignal(restoreAppCoordinationStorage(page), `recover both stores for ${role}`);
+      }
+      assert.equal(admitted.headersOrder, null);
+      t.diagnostic('both stores are verified recovered while the same Login response stays held');
+      await waitForFixtureSignal(publicationCurrent(fixture, tab, publicationIdentity.original, selected),
+        'the original selected credential remains usable while the newer publication is pending');
+      assert.equal(admitted.headersOrder, null);
+      const rejected = nextFixtureResponse(tab, '/admission/push/arm', 'POST', (response) =>
+        response.url() === `${fixture.origin}/api/account/admission/push/arm`
+        && response.request().headers()['x-timetag-push-purpose'] === 'retry');
+      await retry.click();
+      const denied = await rejected;
+      assert.equal(denied.status(), 409);
+      const arms = wire.slice(checkpoint).filter(({ route, method, purpose }) =>
+        route === '/admission/push/arm' && method === 'POST' && purpose === 'retry');
+      assert.equal(arms.length, 1);
+      const [arm] = arms;
+      assert.equal(arm.requestGeneration, selected.generation);
+      assert.equal(arm.requestBody, null);
+      assert.equal(arm.status, denied.status());
+      assert.deepEqual(arm.body, { error: 'invalid-push-permit' });
+      assert.ok(admitted.requestOrder < arm.requestOrder && arm.headersOrder !== null);
+      await settings.getByText('Web Push could not be enabled. Try again.', { exact: true }).waitFor();
+      assert.equal(admitted.headersOrder, null, 'both stores recover and the stale click completes before Chrome sees the login');
+      assert.deepEqual(await waitForFixtureSignal(browserPushState(tab), 'observe the unchanged device through Stale Retry'), installed);
+      assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+      t.diagnostic('stale Retry completed without endpoint, consent or remote mutation while the Login stayed held');
+      heldLogin.release();
+      assert.equal((await login).status(), 204);
+      await appProfileLauncher(peer).waitFor();
+      await waitForFixtureSignal(publicationCurrent(fixture, peer, publicationIdentity.next, admitted), 'read the selected peer generation');
+      assert.equal(appCredentialTraffic(fixture, checkpoint).length, 1);
+      assert.deepEqual(appSubscriptionPuts(fixture, checkpoint), [], 'the denied intent does not replay after the peer settles');
+      t.diagnostic('real Login held after issue; quota and IndexedDB recovered before receipt; stale Retry received exact admission denial');
+    } catch (error) {
+      t.diagnostic(`browser-handler wire after the hold checkpoint: ${JSON.stringify(appAdmissionTrace(wire, checkpoint))}`);
+      throw error;
+    } finally {
+      heldLogin.release();
+      for (const page of [tab, peer]) {
+        if (page.isClosed()) continue;
+        await waitForFixtureSignal(
+          page.evaluate(() => window.restoreAdmissionTestStores?.()), 'restore browser fixture storage before disposal',
+        );
+      }
+    }
+  }, { ...requiredAppFixture, signal: t.signal });
+});
+
+for (const heldPeer of [false, true]) {
+  const history = heldPeer ? 'H1 started subscribe' : 'H0 idle scope';
+  test(`integrated admission: ${history} outage shows bounded Retry and needs a fresh sign-in`, { timeout: 40_000 }, async (t) => {
+    await withPublicationBrowser(async (fixture) => {
+      const { tab, wire } = fixture;
+      const guest = await fixture.appTab();
+      const credentials = await openAdmissionCredentials(guest);
+      const submit = await fillAdmissionCredentials(credentials, publicationIdentity.next);
+      await bootstrapRequiredApp(tab);
+      const selected = await establishAppOwner(fixture, tab, publicationIdentity.original);
+      const held = heldPeer ? await startHeldAppEnable(fixture, tab) : null;
+      if (!heldPeer) assert.deepEqual(await appPushStatus(tab), { state: 'idle' });
+
+      const states = await Promise.all([browserPushState(tab), browserPushState(guest)]);
+      const checkpoint = wire.length;
+      const providerBefore = [...fixture.providerCalls];
+      try {
+        await fixture.stopAdmission();
+        await publicationCurrent(fixture, tab, publicationIdentity.original, selected);
+        const retry = await watchAccountSubmission(credentials, submit);
+        const denied = wire.slice(checkpoint).filter(({ route }) => route === '/admission/bootstrap');
+        assert.ok(denied.length > 0, 'the outage fixture is reached at the real application bootstrap boundary');
+        assert.ok(denied.every(({ status, body, requestBody }) => status === 503 && body?.error === 'admission-unavailable' && requestBody === null));
+        assert.equal(await credentials.getByRole('button', { name: accountUi.en.recovery, exact: true }).count(), 0);
+        assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+        assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+        assert.deepEqual(fixture.providerCalls, providerBefore);
+        assert.deepEqual(await Promise.all([browserPushState(tab), browserPushState(guest)]), states);
+
+        await fixture.restoreAdmission();
+        assert.deepEqual(await appPushStatus(tab), held?.status ?? { state: 'idle' });
+        if (held) {
+          const terminal = nextFixtureResponse(tab, '/admission/push/effect', 'POST', (response) => {
+            const body = response.request().postDataJSON();
+            return body?.action === 'terminal' && body.segment === held.status.segment;
+          });
+          const settle = nextFixtureResponse(tab, '/admission/push/settle', 'POST', (response) => response.status() === 204);
+          held.release();
+          assert.equal((await terminal).status(), 204);
+          await settle;
+          assert.deepEqual(await appPushStatus(tab), { state: 'idle' });
+          await held.settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+        }
+        assert.deepEqual(appCredentialTraffic(fixture, checkpoint), [], 'restoration and terminal work do not replay a denied attempt');
+        await appSignIn(fixture, guest, retry, publicationIdentity.next);
+        t.diagnostic(`${history}; observed real unavailable replies=${denied.length}; credential POSTs after explicit Retry=1`);
+      } finally {
+        held?.release();
+      }
+    }, requiredAppFixture);
+  });
+}
+
+async function installSettlementTransportFault(page, { kind, action, loseReply }) {
+  await page.evaluate(({ kind, action, loseReply }) => {
+    const originalFetch = window.fetch;
+    const transport = originalFetch.bind(window);
+    const effect = '/api/account/admission/push/effect';
+    const phases = { segment: null, attempted: null, replyStatus: null, offline: false };
+    let releaseReply;
+    const heldReply = new Promise((resolve) => { releaseReply = resolve; });
+    window.admissionSettlementFault = {
+      phases,
+      reconnect() {
+        phases.offline = false;
+        releaseReply();
+
+      },
+      dispose() {
+        releaseReply();
+        window.fetch = originalFetch;
+        delete window.admissionSettlementFault;
+      },
+    };
+    window.fetch = async (input, options) => {
+      const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
+      const body = path === effect && typeof options?.body === 'string' ? JSON.parse(options.body) : null;
+      if (phases.segment === null && body?.action === 'begin' && body.kind === kind) {
+        phases.segment = body.segment;
+        if (action === 'cancel') {
+          const response = await transport(input, options);
+          phases.offline = true;
+          phases.replyStatus = response.status;
+          throw new TypeError('Fixture lost the committed begin reply');
+        }
+      }
+      if (phases.segment !== null && body?.segment === phases.segment && body.action === action && !phases.attempted) {
+        phases.attempted = body;
+        if (loseReply) {
+          const response = await transport(input, options);
+          phases.replyStatus = response.status;
+          await heldReply;
+          throw new TypeError('Fixture lost the committed terminal reply');
+        }
+        phases.offline = true;
+      }
+      if (phases.offline && path.startsWith('/api/account/admission/')) {
+        throw new TypeError('Fixture disconnected the owner before transport');
+      }
+      return transport(input, options);
+    };
+  }, { kind, action, loseReply });
+}
+
+for (const { scenario, kind, action, loseReply = false } of [
+  { scenario: 'lost begin and unreachable no-start cancel', kind: 'worker-register', action: 'cancel' },
+  { scenario: 'unreachable known native terminal', kind: 'worker-register', action: 'terminal' },
+  { scenario: 'unreachable known local terminal', kind: 'local', action: 'terminal' },
+  { scenario: 'committed terminal with a lost reply', kind: 'worker-register', action: 'terminal', loseReply: true },
+]) {
+  test('integrated admission: mounted settlement after ' + scenario, { timeout: 35_000 }, async (t) => {
+    await withPublicationBrowser(async (fixture) => {
+      const { tab, wire, fixtureSubscription } = fixture;
+      const guest = await fixture.appTab();
+      const credentials = await openAdmissionCredentials(guest);
+      const submit = await fillAdmissionCredentials(credentials, publicationIdentity.next);
+      await bootstrapRequiredApp(tab);
+      const selected = await establishAppOwner(fixture, tab, publicationIdentity.original);
+      const settings = await openNotificationSettings(tab);
+      const before = await browserPushState(tab);
+      const attemptMarker = () => tab.evaluate(() => localStorage.getItem('timetag-web-push-browser-attempt'));
+      assert.equal(await attemptMarker(), null);
+      assert.deepEqual(before, { endpoint: null, consent: [], requests: 0, workers: 0, subscribes: 0, unsubscribes: 0 });
+      const checkpoint = wire.length;
+      const providerBefore = [...fixture.providerCalls];
+      await installSettlementTransportFault(tab, { kind, action, loseReply });
+      try {
+        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+        await tab.waitForFunction((committed) => {
+          const { attempted, offline, replyStatus } = window.admissionSettlementFault.phases;
+          return attempted !== null && (committed ? replyStatus !== null : offline);
+        }, loseReply);
+        const { attempted, segment, replyStatus } = await tab.evaluate(() => window.admissionSettlementFault.phases);
+        assert.equal(replyStatus, loseReply ? 204 : action === 'cancel' ? 200 : null);
+        const effectRows = wire.slice(checkpoint).filter(({ route, requestBody }) =>
+          route === '/admission/push/effect' && requestBody?.segment === segment);
+        const begins = effectRows.filter(({ requestBody }) => requestBody.action === 'begin');
+        assert.equal(begins.length, 1);
+        const [begin] = begins;
+        assert.equal(begin.status, 200);
+        assert.deepEqual(begin.body, { segment });
+        assert.ok(begin.permit);
+        const arm = wire.find(({ route, body }) => route === '/admission/push/arm' && body?.permit === begin.permit);
+        assert.ok(arm?.body.owner);
+        const observed = await appPushStatus(guest);
+        assert.deepEqual(observed, { state: loseReply ? 'held' : 'indeterminate',
+          owner: arm.body.owner, segment, kind, terminal: loseReply });
+        const atServer = effectRows.filter(({ requestBody }) => requestBody.action === action);
+        assert.equal(atServer.length, loseReply ? 1 : 0, 'distinguish a committed settlement from one that has not reached the server');
+        if (loseReply) assert.equal(atServer[0].status, 204);
+
+        const interrupted = await browserPushState(tab);
+        assert.equal(interrupted.requests, 0);
+        assert.equal(interrupted.unsubscribes, 0);
+        assert.equal(interrupted.workers, action === 'cancel' ? 0 : 1);
+        assert.equal(interrupted.subscribes, 0);
+        assert.equal(interrupted.endpoint, null);
+        assert.deepEqual(interrupted.consent, []);
+        const interruptedMarker = await attemptMarker();
+        if (kind === 'local') {
+          assert.match(interruptedMarker ?? '', /^[0-9a-f-]{36}$/, 'the local bookkeeping operation actually ran');
+        } else {
+          assert.equal(interruptedMarker, null);
+        }
+        if (action === 'cancel') {
+          assert.deepEqual(effectRows.map(({ requestBody }) => requestBody.action), ['begin']);
+          assert.deepEqual(attempted, { action: 'cancel', segment });
+        } else {
+          assert.deepEqual(attempted, { action: 'terminal', segment, outcome: 'applied',
+            ...(kind === 'worker-register' && { observation: { worker: 'present' } }) });
+        }
+
+        let retry = submit;
+        if (!loseReply) {
+          retry = await watchAccountSubmission(credentials, submit);
+          assert.ok(wire.slice(checkpoint).some(({ route, status, body }) =>
+            route === '/admission/sign-in' && status === 409 && body?.error === 'push-held'));
+          assert.equal(await credentials.getByRole('button', { name: accountUi.en.recovery, exact: true }).count(), 0);
+          assert.deepEqual(await appPushStatus(guest), observed, 'the exact unsettled segment still protects the scope');
+        }
+        await publicationCurrent(fixture, tab, publicationIdentity.original, selected);
+        assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+        assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+        assert.deepEqual(fixture.providerCalls, providerBefore);
+        t.diagnostic(scenario + ': real begin and protective status observed, settlement commits before reconnect=' + atServer.length
+          + ', worker calls=' + interrupted.workers + ', subscribe calls=' + interrupted.subscribes + ', permission and credential calls=0');
+
+        const reconnect = wire.length;
+        // The guest polls after Retry appears. Let its own idle response finish before submitting again.
+        let observeGuestPoll = !loseReply;
+        const guestIdle = observeGuestPoll ? nextFixtureResponse(guest, '/admission/push/status', 'POST', async (response) =>
+          observeGuestPoll && response.status() === 200 && (await response.json()).state === 'idle') : null;
+        const closed = tab.waitForResponse((response) => {
+          const request = response.request();
+          return response.status() === 204 && request.method() === 'POST'
+            && request.headers()['x-timetag-push-permit'] === begin.permit
+            && /^\/api\/account\/admission\/push\/(cancel|settle)$/.test(new URL(response.url()).pathname);
+        });
+        closed.catch(() => {});
+        await tab.evaluate(() => window.admissionSettlementFault.reconnect());
+        await closed.catch(async (error) => {
+          observeGuestPoll = false; // Keep the direct failure readback out of the guest poll observation.
+          assert.deepEqual(await appPushStatus(guest), { state: 'idle' }, 'the mounted owner must clear its exact fence after connectivity returns');
+          throw error;
+        });
+        if (guestIdle) assert.equal(await (await guestIdle).finished(), null, 'the guest’s own recovery poll finishes with idle');
+        assert.deepEqual(await appPushStatus(guest), { state: 'idle' });
+        const settlement = wire.slice(loseReply ? checkpoint : reconnect).find(({ route, requestBody, status, permit }) =>
+          route === '/admission/push/effect' && requestBody?.action === action && requestBody.segment === segment
+          && status === 204 && permit === begin.permit);
+        assert.ok(settlement, 'the server accepted settlement for the original permit and segment');
+        assert.deepEqual(settlement.requestBody, attempted);
+        assert.equal(wire.slice(reconnect).some(({ purpose, requestBody }) =>
+          purpose === 'enable' || purpose === 'retry' || requestBody?.action === 'begin'), false, 'recovery starts no Push business action');
+        assert.deepEqual(await browserPushState(tab), interrupted);
+        assert.equal(await attemptMarker(), interruptedMarker, 'settlement does not repeat local bookkeeping');
+        assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+        assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+        assert.deepEqual(fixture.providerCalls, providerBefore);
+
+        const next = await appSignIn(fixture, guest, retry, publicationIdentity.next);
+        const notifications = await openNotificationSettings(guest);
+        const enable = notifications.getByRole('button', { name: 'Enable Web Push', exact: true });
+        await enable.waitFor();
+        assert.deepEqual(appPushWrites(fixture, checkpoint), [], 'sign-in does not opt the browser in');
+        const beforeOptIn = await browserPushState(guest);
+        assert.deepEqual(beforeOptIn, before, 'sign-in does not invoke permission, registration or subscription');
+        await enable.click();
+        await notifications.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+        const writes = appPushWrites(fixture, checkpoint);
+        const subscriptions = writes.filter(({ route }) => route.startsWith('/push/subscriptions/'));
+        assert.equal(subscriptions.length, 1);
+        const [put] = subscriptions;
+        assert.equal(put.method, 'PUT');
+        assert.match(put.route, /^\/push\/subscriptions\/[0-9a-f-]{36}$/);
+        assert.equal(put.accountBinding, encodeURIComponent(publicationIdentity.next.uid));
+        assert.equal(put.requestGeneration, next.generation);
+        assert.deepEqual(put.requestBody, { consent: true, subscription: fixtureSubscription });
+        assert.ok(writes.every((entry) => entry === put || (entry.method === 'PUT'
+          && entry.route === put.route.replace('/subscriptions/', '/focus/')
+          && entry.accountBinding === put.accountBinding)), 'only consent and its advisory focus update may reach Push after opt-in');
+        const optedIn = await browserPushState(guest);
+        assert.equal(optedIn.endpoint, fixtureSubscription.endpoint);
+        assert.equal(optedIn.subscribes, beforeOptIn.subscribes + 1);
+        assert.equal(optedIn.requests, 0);
+        assert.equal(appCredentialTraffic(fixture, checkpoint).length, 1);
+        assert.deepEqual(fixture.providerCalls, [...providerBefore, ['login', publicationIdentity.next.uid]]);
+        t.diagnostic('exact parent closed while mounted; fresh explicit login and subscription PUT each reached the server once');
+      } finally {
+        if (!tab.isClosed()) await waitForFixtureSignal(
+          tab.evaluate(() => window.admissionSettlementFault?.dispose()), 'restore the mounted settlement transport fixture',
+        );
+      }
+    }, { ...requiredAppFixture, signal: t.signal });
+  });
+}
+
+test('integrated admission: a delayed successful preparation cannot dispatch after the UI deadline', { timeout: 30_000 }, async () => {
+  await withPublicationBrowser(async (fixture) => {
+    const { tab, wire } = fixture;
+    await bootstrapRequiredApp(tab);
+    const credentials = await openAdmissionCredentials(tab);
+    const submit = await fillAdmissionCredentials(credentials, publicationIdentity.next);
+    const held = deferFixture();
+    const released = deferFixture();
+    await tab.exposeFunction('holdOldSuccessfulAdmissionReply', async () => {
+      held.resolve();
+      await waitForFixtureSignal(released.promise, 'deliver the already-received preparation after the deadline');
+    });
+    await tab.evaluate(() => {
+      const fetchNetwork = window.fetch.bind(window);
+      let heldOnce = false;
+      window.fetch = async (input, options) => {
+        const reply = await fetchNetwork(input, options);
+        if (!heldOnce && new URL(reply.url).pathname === '/api/account/admission/sign-in' && reply.status === 200) {
+          heldOnce = true;
+          const delivered = new Response(await reply.clone().text(), { status: 200, headers: reply.headers });
+          await window.holdOldSuccessfulAdmissionReply();
+          document.documentElement.dataset.oldAdmissionAborted = String(options?.signal?.aborted);
+          return delivered;
+        }
+        return reply;
+      };
+    });
+
+    try {
+      const checkpoint = wire.length;
+      const before = await browserPushState(tab);
+      const retryVisible = watchAccountSubmission(credentials, submit);
+      retryVisible.catch(() => {});
+      await waitForFixtureSignal(held.promise, 'the real successful preparation is held at the application fetch boundary');
+      const old = wire.slice(checkpoint).filter(({ route }) => route === '/admission/sign-in');
+      assert.equal(old.length, 1);
+      assertPublicationTicket(old[0]);
+      assert.equal(old[0].requestBody, null);
+      await fixture.stopAdmission();
+      const retry = await retryVisible;
+      assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+      await fixture.restoreAdmission();
+      fixture.advanceClock(publicationAdmissionLifetimeMs + 1);
+      released.resolve();
+      await tab.waitForFunction(() => document.documentElement.dataset.oldAdmissionAborted === 'true');
+      await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await retry.isEnabled(), true);
+      assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+      assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+      assert.deepEqual(await browserPushState(tab), before);
+
+      await appSignIn(fixture, tab, retry, publicationIdentity.next);
+      const [posted] = appCredentialTraffic(fixture, checkpoint);
+      assert.notEqual(posted.ticket, old[0].body.ticket, 'the only credential POST uses the fresh preparation');
+    } finally {
+      released.resolve();
+    }
+  }, requiredAppFixture);
+});
+
+async function exactAppLogout(page, identity, generation) {
+  const reply = await browserAccountRequest(page, '/logout', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ expectedAccountId: identity.uid, expectedSessionGeneration: generation }),
+  });
+  assert.deepEqual(reply, emptyAccountReply);
+}
+
+function appAdmissionTrace(wire, checkpoint) {
+  return wire.slice(checkpoint).map(({ method, route, status, headersOrder }) => ({ method, route, status, delivered: headersOrder !== null }));
+}
+
+test('integrated admission: H1 Header logout escapes while its unavailable cleanup response is held', { timeout: 35_000 }, async () => {
+  await withPublicationBrowser(async (fixture) => {
+    const { tab, wire, fixtureSubscription } = fixture;
+    const peer = await fixture.appTab();
+    await bootstrapRequiredApp(tab);
+    const selected = await establishAppOwner(fixture, tab, publicationIdentity.original);
+    for (const page of [tab, peer]) {
+      await installSharedPushRegistration(page, null, fixtureSubscription.endpoint, undefined, fixtureSubscription);
+    }
+    const settings = await openNotificationSettings(tab);
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+    const installed = await browserPushState(tab);
+    assert.equal(installed.endpoint, fixtureSubscription.endpoint);
+    assert.equal(installed.consent.length, 1);
+    const jar = await fixture.cookies();
+    const arm = await publicationPost(peer, '/admission/push/arm', {
+      'x-timetag-session-generation': selected.generation, 'x-timetag-push-purpose': 'maintenance',
+    });
+    assert.equal(arm.status, 200);
+    const { permit, owner } = arm.body;
+    assert.ok(permit && owner);
+    const segment = require('node:crypto').randomUUID();
+    const permitHeader = { 'x-timetag-push-permit': permit };
+    const effect = (body, headers = {}) => browserAccountRequest(peer, '/admission/push/effect', {
+      method: 'POST', headers: { 'content-type': 'application/json', ...permitHeader, ...headers }, body: JSON.stringify(body),
+    });
+    const fingerprint = createHash('sha256').update(fixtureSubscription.endpoint).digest('hex');
+    assert.deepEqual(await effect({ action: 'begin', kind: 'unsubscribe', segment, observation: { fingerprint } },
+      { 'x-timetag-session-generation': selected.generation }), { status: 200, body: { segment } });
+    await peer.evaluate(async () => {
+      const { pushManager } = await navigator.serviceWorker.getRegistration();
+      const subscription = await pushManager.getSubscription();
+      if (!subscription) throw new Error('peer must see the existing synthetic endpoint');
+      window.h1BrowserCall = new Promise((resolve) => { window.releaseH1BrowserCall = resolve; })
+        .then(() => subscription.unsubscribe());
+    });
+    const started = await effect({ action: 'started', segment });
+    assert.equal(started.status, 200);
+    assert.ok(started.body?.ack);
+    assert.deepEqual(await effect({ action: 'pulse', segment, ack: started.body.ack }), emptyAccountReply);
+    const held = await appPushStatus(peer);
+    assert.deepEqual([held.state, held.owner, held.segment], ['held', owner, segment]);
+
+    const cleanupStarted = deferFixture();
+    const releaseCleanup = deferFixture();
+    const seenLogout = deferFixture();
+    await tab.exposeFunction('holdUnavailableHeaderCleanup', async () => {
+      cleanupStarted.resolve();
+      await waitForFixtureSignal(releaseCleanup.promise, 'release the H1 cleanup response to its original Header caller');
+    });
+    await tab.exposeFunction('recordHeaderLogoutResponse', seenLogout.resolve);
+    await tab.evaluate(() => {
+      const browserFetch = window.fetch.bind(window);
+      window.fetch = async (input, options) => {
+        const response = await browserFetch(input, options);
+        const path = new URL(response.url).pathname;
+        if (path === '/api/account/logout' && options?.method === 'POST') {
+          await window.recordHeaderLogoutResponse({ status: response.status, elapsedMs: performance.now() - window.fixtureH1LogoutAt });
+        }
+        if (path === '/api/account/admission/push/withdraw' && response.status === 503) {
+          const copy = new Response(await response.clone().text(), { status: 503, headers: response.headers });
+          await window.holdUnavailableHeaderCleanup();
+          return copy;
+        }
+        return response;
+      };
+    });
+    try {
+      await fixture.stopAdmission();
+      await publicationCurrent(fixture, tab, publicationIdentity.original, selected);
+      const checkpoint = wire.length;
+      await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+      const banner = tab.getByRole('banner');
+      await appProfileLauncher(tab).click();
+      const signOut = tab.getByRole('menuitem', { name: 'Sign out', exact: true });
+      await signOut.click({ trial: true });
+      await signOut.evaluate((control) => control.addEventListener('click', () => {
+        window.fixtureH1LogoutAt = performance.now();
+      }, { capture: true, once: true }));
+      await signOut.click();
+      await waitForFixtureSignal(cleanupStarted.promise, 'real unavailable withdrawal reached Header and its response is held');
+      const logout = await waitForFixtureSignal(seenLogout.promise, 'Chrome receives the real logout response').catch((cause) => {
+        throw new Error(`No Header logout response during held cleanup. ${JSON.stringify(appAdmissionTrace(wire, checkpoint))}`, { cause });
+      });
+      assert.equal(logout.status, 204);
+      assert.ok(logout.elapsedMs <= 1_500,
+        `logout response took ${logout.elapsedMs} ms from click during the 1,200 ms cleanup escape`);
+      await banner.getByRole('button', { name: 'Open profile', exact: true }).waitFor();
+      const history = wire.slice(checkpoint);
+      const withdrawn = history.filter(({ route }) => route === '/admission/push/withdraw');
+      const loggedOut = history.filter(({ route }) => route === '/logout');
+      assert.equal(withdrawn.length, 1);
+      assert.equal(withdrawn[0].status, 503);
+      assert.equal(loggedOut.length, 1);
+      assert.ok(withdrawn[0].requestOrder < loggedOut[0].requestOrder);
+      assert.deepEqual(loggedOut[0].requestBody, { expectedAccountId: publicationIdentity.original.uid, expectedSessionGeneration: selected.generation });
+      assert.deepEqual(loggedOut[0].setCookies, []);
+      assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+      assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+      assert.deepEqual(await browserPushState(tab), installed);
+      await fixture.withReplayedJar(jar, (replay) => publicationCurrent(fixture, replay, null));
+
+      await fixture.restoreAdmission();
+      assert.deepEqual(await appPushStatus(peer), held);
+      releaseCleanup.resolve();
+      await peer.evaluate(async () => {
+        window.releaseH1BrowserCall();
+        if (await window.h1BrowserCall !== true) throw new Error('the exact synthetic native owner did not complete');
+      });
+      assert.deepEqual(await effect({ action: 'terminal', segment, outcome: 'applied', observation: { fingerprint: null } }), emptyAccountReply);
+      assert.deepEqual(await publicationPost(peer, '/admission/push/settle', permitHeader), emptyAccountReply);
+      assert.deepEqual(await appPushStatus(peer), { state: 'idle' });
+      await fixture.withReplayedJar(jar, (replay) => publicationCurrent(fixture, replay, null));
+      assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+      assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+    } finally {
+      releaseCleanup.resolve();
+      await peer.evaluate(() => window.releaseH1BrowserCall?.()).catch(() => {});
+    }
+  }, requiredAppFixture);
+});
+
+test('integrated admission: Settings reports a denied Disable and requires a fresh click', { timeout: 35_000 }, async (t) => {
+  await withPublicationBrowser(async (fixture) => {
+    const { tab, wire, fixtureSubscription, origin } = fixture;
+    const identity = publicationIdentity.original;
+    const withdraw = '/admission/push/withdraw';
+    const withdrawUrl = origin + '/api/account' + withdraw;
+    const unavailable = { error: 'admission-unavailable' };
+    const attempts = [];
+    const httpErrors = [];
+    const consoleErrors = [];
+    const pageErrors = [];
+    const requestFailures = [];
+    const checkErrors = () => {
+      assert.deepEqual(pageErrors, []);
+      assert.deepEqual(requestFailures, []);
+      assert.deepEqual(httpErrors, [['POST', withdrawUrl, 503]]);
+      assert.deepEqual(consoleErrors, [[withdrawUrl,
+        'Failed to load resource: the server responded with a status of 503 (Service Unavailable)']]);
+    };
+    tab.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/account' + withdraw) attempts.push(request);
+    });
+    tab.on('response', (response) => {
+      if (response.status() >= 400) httpErrors.push([response.request().method(), response.url(), response.status()]);
+    });
+    tab.on('console', (message) => {
+      if (message.type() === 'error') consoleErrors.push([message.location().url, message.text()]);
+    });
+    tab.on('pageerror', (error) => pageErrors.push(error.message));
+    tab.on('requestfailed', (request) => requestFailures.push([request.method(), request.url(), request.failure()?.errorText]));
+
+    await bootstrapRequiredApp(tab);
+    const selected = await establishAppOwner(fixture, tab, identity);
+    const settings = await openNotificationSettings(tab);
+    const enable = settings.getByRole('button', { name: 'Enable Web Push', exact: true });
+    const disable = settings.getByRole('button', { name: 'Disable Web Push', exact: true }).and(tab.locator(':enabled'));
+    const liveStatus = settings.locator('[role="status"], [aria-live]:not([aria-live="off"])');
+    await enable.click();
+    await liveStatus.filter({ hasText: /^Web Push is enabled on this device\.$/ }).waitFor();
+    await disable.click({ trial: true });
+    const installed = await browserPushState(tab);
+    assert.equal(installed.endpoint, fixtureSubscription.endpoint);
+    assert.equal(installed.subscribes, 1);
+    assert.equal(installed.unsubscribes, 0);
+    assert.equal(installed.consent.length, 1);
+    const [[consentKey, record]] = installed.consent;
+    assert.equal(consentKey, 'timetag-web-push-installation');
+    const { installationId, accountId, consent } = JSON.parse(record);
+    assert.match(installationId, /^[0-9a-f-]{36}$/);
+    assert.equal(accountId, identity.uid);
+    assert.equal(consent, true);
+    const installation = '/push/subscriptions/' + installationId;
+    const binding = encodeURIComponent(identity.uid);
+    const readInstallation = () => browserAccountRequest(tab, installation, {
+      headers: { 'x-timetag-account': binding, 'x-timetag-session-generation': selected.generation },
+    });
+    const active = await readInstallation();
+    assert.equal(active.status, 200);
+    assert.equal(active.body.state, 'active');
+    assert.ok(active.body.subscriptionVersion > 0);
+    assert.deepEqual(attempts, []);
+
+    const checkpoint = wire.length;
+    const refuse = (route) => route.request().method() === 'POST'
+      ? route.fulfill({ status: 503, json: unavailable }) : route.fallback();
+    await tab.route(withdrawUrl, refuse);
+    const denied = nextFixtureResponse(tab, withdraw, 'POST');
+    await disable.click();
+    const deniedResponse = await denied;
+    assert.equal(await deniedResponse.finished(), null);
+    assert.equal(deniedResponse.status(), 503);
+    assert.deepEqual(await deniedResponse.json(), unavailable);
+    assert.deepEqual(attempts.map((request) => [request.method(), request.url()]), [['POST', withdrawUrl]]);
+    const deniedRequest = deniedResponse.request();
+    assert.deepEqual(deniedRequest.postDataJSON(), { installationId, pendingCreate: false });
+    assert.ok(await deniedRequest.headerValue('idempotency-key'));
+    assert.equal(await deniedRequest.headerValue('x-timetag-session-generation'), selected.generation);
+    await disable.click({ trial: true });
+    assert.deepEqual(await readInstallation(), active, 'the permit denial leaves the exact remote installation active');
+    assert.deepEqual(await browserPushState(tab), installed, 'the permit denial leaves the browser and active consent intact');
+    assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+    checkErrors();
+    t.diagnostic('Chrome received one generation-bound withdrawal 503; the device and exact remote installation were unchanged');
+
+    const failure = liveStatus.filter({ hasText: /^Web Push could not be disabled\. Try again\.$/ });
+    await failure.waitFor().catch(async (cause) => {
+      const observed = await liveStatus.allTextContents();
+      throw new Error(`Denied Disable must announce “Web Push could not be disabled. Try again.” Live status: ${JSON.stringify(observed)}`, { cause });
+    });
+
+    await tab.unroute(withdrawUrl, refuse);
+    const recheck = async () => {
+      const status = nextFixtureResponse(tab, '/admission/push/status', 'POST');
+      await tab.evaluate(() => window.dispatchEvent(new Event('online')));
+      const reply = await status;
+      assert.equal(reply.status(), 200);
+      assert.deepEqual(await reply.json(), { state: 'idle' });
+      await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    await recheck();
+    await disable.click({ trial: true });
+    assert.equal(attempts.length, 1, 'recovery leaves withdrawal for a fresh explicit click');
+    assert.deepEqual(await browserPushState(tab), installed);
+    assert.deepEqual(await readInstallation(), active);
+    assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+
+    const granted = nextFixtureResponse(tab, withdraw, 'POST');
+    const deleted = nextFixtureResponse(tab, installation, 'DELETE');
+    await disable.click();
+    const grantResponse = await granted;
+    assert.equal(grantResponse.status(), 200);
+    const grant = await grantResponse.json();
+    assert.equal(grant.role, 'owner');
+    assert.ok(grant.permit);
+    const grantedRequest = grantResponse.request();
+    assert.deepEqual(grantedRequest.postDataJSON(), { installationId, pendingCreate: false });
+    const withdrawalKey = await grantedRequest.headerValue('idempotency-key');
+    assert.ok(withdrawalKey);
+    assert.equal(await grantedRequest.headerValue('x-timetag-session-generation'), selected.generation);
+    const deletion = await deleted;
+    assert.equal(await deletion.finished(), null);
+    assert.equal(deletion.status(), 204);
+    const deletionRequest = deletion.request();
+    assert.equal(await deletionRequest.headerValue('x-timetag-account'), binding);
+    assert.equal(await deletionRequest.headerValue('x-timetag-session-generation'), selected.generation);
+    assert.equal(await deletionRequest.headerValue('x-timetag-push-permit'), grant.permit);
+    assert.equal(await deletionRequest.headerValue('idempotency-key'), withdrawalKey);
+    await settings.getByText('Web Push is off.', { exact: true }).waitFor();
+    await enable.click({ trial: true });
+    await recheck();
+
+    const inactive = await readInstallation();
+    assert.equal(inactive.status, 200);
+    assert.equal(inactive.body.state, 'inactive');
+    assert.equal(inactive.body.subscriptionVersion, active.body.subscriptionVersion + 1);
+    assert.deepEqual(await browserPushState(tab), { ...installed, endpoint: null, consent: [], unsubscribes: 1 });
+    assert.deepEqual(attempts.map((request) => [request.method(), request.url()]),
+      [['POST', withdrawUrl], ['POST', withdrawUrl]], 'online rechecks do not replay either withdrawal');
+    assert.deepEqual(appPushWrites(fixture, checkpoint).map(({ method, route, status }) => [method, route, status]),
+      [['DELETE', installation, 204]]);
+    assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+    checkErrors();
+  }, { ...requiredAppFixture, signal: t.signal });
+});
+
+test('integrated admission: Header signs out the selected generation when admission mode is unknown', { timeout: 35_000 }, async (t) => {
+  const identity = publicationIdentity.original;
+  let selectedGeneration, observed;
+  await withPublicationBrowser(async (fixture) => {
+    const { tab, wire } = fixture;
+    await bootstrapRequiredApp(tab);
+    const selected = await establishAppOwner(fixture, tab, identity);
+    selectedGeneration = selected.generation;
+    const beforePush = await browserPushState(tab);
+    const providerCount = fixture.providerCalls.length;
+    const checkpoint = wire.length;
+
+    fixture.loseAdmissionMode();
+    const current = nextFixtureResponse(tab, '/current', 'GET', (response) =>
+      response.request().headers()['x-timetag-session-contract'] === '1');
+    await tab.reload({ waitUntil: 'load' });
+    const selectedCurrent = await current;
+    assert.equal(selectedCurrent.status(), 200);
+    assert.equal(await selectedCurrent.headerValue('x-timetag-push-admission'), null);
+    assert.equal(await selectedCurrent.headerValue('x-timetag-session-generation'), selectedGeneration);
+    assert.equal((await selectedCurrent.json()).account?.id, identity.uid);
+
+    const unavailable = { status: 503, body: { error: 'admission-unavailable' } };
+    await assertPublicationExclusion(fixture, tab, unavailable);
+    assert.deepEqual(await publicationPost(tab, '/admission/push/arm', {
+      'x-timetag-session-generation': selectedGeneration, 'x-timetag-push-purpose': 'enable',
+    }), unavailable);
+
+    await appProfileLauncher(tab).click();
+    const logout = nextFixtureResponse(tab, '/logout', 'POST');
+    await tab.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+    const response = await logout;
+    const signedOut = tab.getByRole('banner').getByRole('button', { name: 'Open profile', exact: true });
+    if (response.status() === 204) await signedOut.waitFor();
+    const readback = await browserAccountRequest(tab, '/current', { headers: { 'x-timetag-session-contract': '1' } });
+    observed = {
+      logout: wire.slice(checkpoint).filter(({ route }) => route === '/logout')
+        .map(({ method, requestBody, status, body }) => ({ method, requestBody, status, body })),
+      currentStatus: readback.status,
+      currentAccount: readback.body.account?.id ?? readback.body.account,
+      signedOutHeader: await signedOut.isVisible(),
+    };
+    assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+    assert.equal(fixture.providerCalls.length, providerCount);
+    assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+    assert.deepEqual(await browserPushState(tab), beforePush);
+  }, { ...requiredAppFixture, signal: t.signal });
+  assert.deepEqual(observed, {
+    logout: [{ method: 'POST', requestBody: { expectedAccountId: identity.uid, expectedSessionGeneration: selectedGeneration }, status: 204, body: null }],
+    currentStatus: 200,
+    currentAccount: null,
+    signedOutHeader: true,
+  });
+});
+
+for (const [control, admissionMode] of [
+  ['previous negotiated Current', null],
+  ['isolated disabled Current', 'disabled'],
+]) {
+  test(`integrated admission: Header sends UID-only logout for ${control}`, { timeout: 20_000 }, async () => {
+    const generation = 'a'.repeat(64);
+    const currentUrl = new URL('/api/account/current', baseUrl).href;
+    const logoutUrl = new URL('/api/account/logout', baseUrl).href;
+    const bootstrapUrl = new URL('/api/account/admission/bootstrap', baseUrl).href;
+    const modeHeaders = admissionMode ? { 'x-timetag-push-admission': admissionMode } : {};
+    const expectedLogout = { expectedAccountId: account.id };
+    const logoutRequests = [];
+    const unexpectedMutations = [];
+    let signedIn = true;
+    let initialCurrent;
+    await withPage(async (page) => {
+      const current = await initialCurrent;
+      assert.equal(current.status(), 200);
+      assert.equal(await current.request().headerValue('x-timetag-session-contract'), '1');
+      assert.equal(await current.headerValue('x-timetag-session-generation'), generation);
+      assert.equal(await current.headerValue('x-timetag-push-admission'), admissionMode);
+      assert.equal((await current.json()).account.id, account.id);
+
+      const beforePush = await browserPushState(page);
+      await appProfileLauncher(page).click();
+      const logout = nextFixtureResponse(page, '/logout', 'POST');
+      await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+      const response = await logout;
+      assert.deepEqual(logoutRequests, [{ method: 'POST', body: expectedLogout }]);
+      assert.equal(response.status(), 204);
+      assert.equal(await response.headerValue('set-cookie'), null);
+      await page.getByRole('banner').getByRole('button', { name: 'Open profile', exact: true }).waitFor();
+
+      const guest = await browserAccountRequest(page, '/current', { headers: { 'x-timetag-session-contract': '1' } });
+      assert.equal(guest.status, 200);
+      assert.equal(guest.body.account, null);
+      assert.deepEqual(logoutRequests, [{ method: 'POST', body: expectedLogout }]);
+      assert.deepEqual(unexpectedMutations, []);
+      assert.deepEqual(await browserPushState(page), beforePush);
+    }, {
+      browser: { permission: 'granted' },
+      onlyFixtureRequests: true,
+      beforeNavigation: async (page) => {
+        page.on('request', (request) => {
+          const path = new URL(request.url()).pathname;
+          if (path === '/api/account/login' || path === '/api/account/register'
+            || (request.method() !== 'GET' && /^\/api\/account\/(?:admission\/)?push\//.test(path))) {
+            unexpectedMutations.push(`${request.method()} ${path}`);
+          }
+        });
+        await page.route(currentUrl, (route) => {
+          if (route.request().method() !== 'GET') return route.abort();
+          return route.fulfill({
+            headers: signedIn ? { ...modeHeaders, 'x-timetag-session-generation': generation } : modeHeaders,
+            json: {
+              account: signedIn ? account : null,
+              capabilities: { passwordReset: false, sessionProof: 'local-v1', sync: signedIn },
+            },
+          });
+        });
+        await page.route(logoutUrl, (route) => {
+          const request = route.request();
+          const body = request.postDataJSON();
+          logoutRequests.push({ method: request.method(), body });
+          // Both compatibility contracts accept the UID alone even when Current carries a generation.
+          if (!signedIn || request.method() !== 'POST' || body?.expectedAccountId !== account.id
+            || Object.keys(body).length !== 1) {
+            return route.fulfill({ status: 412, json: { error: 'precondition-failed' } });
+          }
+          signedIn = false;
+          return route.fulfill({ status: 204 });
+        });
+        await page.route(`${target.origin}/api/account/admission/**`, (route) => {
+          const request = route.request();
+          if (request.url() !== bootstrapUrl || request.method() !== 'POST' || request.postData() !== null) return route.abort();
+          return admissionMode ? route.fulfill({ status: 204, headers: modeHeaders })
+            : route.fulfill({ status: 405, json: { error: 'method-not-allowed' } });
+        });
+        initialCurrent = nextFixtureResponse(page, '/current', 'GET');
+      },
+      allowHttpError: ({ responseLabel, url }) => admissionMode === null && url === bootstrapUrl
+        && responseLabel === 'POST /api/account/admission/bootstrap 405',
+      allowConsoleError: (message) => admissionMode === null
+        && message === 'Failed to load resource: the server responded with a status of 405 (Method Not Allowed)',
+    });
+  });
+}
+
+async function assertKeyboardFocus(control) {
+  await control.and(control.page().locator(':focus-visible')).waitFor().catch(async (cause) => {
+    throw new Error(`The expected control did not receive visible keyboard focus. ${JSON.stringify(await appFocusSnapshot(control.page()))}`, { cause });
+  });
+  assert.equal(await control.evaluate((element) => document.activeElement === element), true);
+}
+
+function appFocusSnapshot(page) {
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    return { tag: active?.tagName, id: active?.id, text: active?.matches('button') ? active.textContent.trim() : null,
+      focusVisible: active?.matches(':focus-visible'), inAccountDialog: Boolean(active?.closest('dialog[open]')) };
+  });
+}
+
+async function installOpenWarning(fixture, guest, credentialSurface, labels) {
+  const trigger = credentialSurface.getByRole('button', { name: labels.recovery, exact: true });
+  await trigger.waitFor();
+  const opening = fixture.wire.length;
+  await trigger.press('Enter');
+  const warning = credentialSurface.getByText(labels.warning, { exact: true });
+  await warning.waitFor();
+  const dismiss = credentialSurface.getByRole('button', { name: labels.dismiss, exact: true });
+  const confirm = credentialSurface.getByRole('button', { name: labels.confirm, exact: true });
+  await assertKeyboardFocus(dismiss);
+  assert.equal(await confirm.evaluate((element) => {
+    const id = element.getAttribute('aria-describedby');
+    return id ? document.getElementById(id)?.textContent?.trim() : null;
+  }), labels.warning, 'the exact warning supplies the confirmation description');
+  const openingStatus = fixture.wire.slice(opening).filter(({ route, status }) => route === '/admission/push/status' && status === 200);
+  assert.ok(openingStatus.some(({ body }) => body?.state === 'unknown'), 'opening takes a fresh real unknown-owner reading');
+  assert.deepEqual(appCredentialTraffic(fixture, opening), []);
+  assert.equal(fixture.wire.slice(opening).some(({ route }) => route === '/admission/push/recover'), false);
+  await guest.keyboard.press('Tab');
+  await assertKeyboardFocus(confirm);
+  await guest.keyboard.press('Shift+Tab');
+  await assertKeyboardFocus(dismiss);
+  return { trigger, warning, dismiss, confirm };
+}
+
+for (const surface of ['Header', 'Settings']) {
+  for (const language of ['en', 'ru']) {
+    test(`integrated admission: ${surface} ${language} keyboard warning preserves deliberate recovery`, { timeout: 40_000 }, async (t) => {
+      await withPublicationBrowser(async (fixture) => {
+        const { tab, wire, fixtureSubscription } = fixture;
+        const guest = await fixture.appTab({ language });
+        const labels = accountUi[language];
+        const controls = await openAdmissionCredentials(guest, { language, surface });
+        const submit = await fillAdmissionCredentials(controls, publicationIdentity.next, language);
+        await bootstrapRequiredApp(tab);
+        const selected = await establishAppOwner(fixture, tab, publicationIdentity.original);
+        const freshSubscription = { ...fixtureSubscription, endpoint: `${fixtureSubscription.endpoint}_reconciled` };
+        await installSharedPushRegistration(tab, null, fixtureSubscription.endpoint, undefined, fixtureSubscription);
+        await installSharedPushRegistration(guest, null, freshSubscription.endpoint, undefined, freshSubscription);
+        const held = await startHeldAppEnable(fixture, tab);
+        const intercepted = deferFixture();
+        const pulseUrl = '**/api/account/admission/push/effect';
+        const losePresence = async (route) => {
+          const body = route.request().postDataJSON();
+          if (body?.action !== 'pulse' || body.segment !== held.status.segment) return route.fallback();
+          intercepted.resolve();
+          return route.fulfill({ status: 204 });
+        };
+        try {
+          assert.equal((await appPushStatus(guest)).state, 'held');
+          await exactAppLogout(tab, publicationIdentity.original, selected.generation);
+          await tab.route(pulseUrl, losePresence);
+          await waitForFixtureSignal(intercepted.promise, 'the exact held owner stops reaching the real server');
+          fixture.advanceClock(1_501);
+          const status = await appPushStatus(guest);
+          assert.deepEqual([status.state, status.owner, status.segment], ['unknown', held.status.owner, held.status.segment]);
+          const checkpoint = wire.length;
+          const providerBefore = [...fixture.providerCalls];
+          const retry = await watchAccountSubmission(controls, submit, language);
+          const shown = await installOpenWarning(fixture, guest, controls, labels);
+          if (surface === 'Header') {
+            await guest.keyboard.press('Tab');
+            await guest.keyboard.press('Tab');
+            assert.equal(await controls.evaluate((element) => element.contains(document.activeElement)), true,
+              `the Header modal retains focus after tabbing beyond the two warning actions: ${JSON.stringify(await appFocusSnapshot(guest))}`);
+            await shown.dismiss.focus();
+          }
+          await shown.dismiss.press('Enter');
+          await shown.warning.waitFor({ state: 'hidden' });
+          await assertKeyboardFocus(shown.trigger);
+          assert.equal(await retry.isEnabled(), true);
+          assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+          assert.equal(wire.slice(checkpoint).some(({ route }) => route === '/admission/push/recover'), false);
+
+          if (language === 'ru') {
+            const reopened = await installOpenWarning(fixture, guest, controls, labels);
+            const live = nextFixtureResponse(tab, '/admission/push/effect', 'POST', (response) => {
+              const body = response.request().postDataJSON();
+              return body?.action === 'pulse' && body.segment === held.status.segment;
+            });
+            await tab.unroute(pulseUrl, losePresence);
+            assert.equal((await live).status(), 204);
+            await guest.keyboard.press('Tab');
+            await reopened.confirm.press('Enter');
+            await reopened.warning.waitFor({ state: 'hidden' });
+            await assertKeyboardFocus(retry);
+            assert.equal(wire.slice(checkpoint).some(({ route }) => route === '/admission/push/recover'), false,
+              'a responding exact owner returns to Retry without quarantine');
+            const terminal = nextFixtureResponse(tab, '/admission/push/effect', 'POST', (response) =>
+              response.request().postDataJSON()?.action === 'terminal' && response.request().postDataJSON()?.segment === held.status.segment);
+            held.release();
+            assert.equal((await terminal).status(), 204);
+            assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+            assert.deepEqual(fixture.providerCalls, providerBefore);
+            assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+            return;
+          }
+
+          const reopened = await installOpenWarning(fixture, guest, controls, labels);
+          const confirming = wire.length;
+          const recover = nextFixtureResponse(guest, '/admission/push/recover', 'POST');
+          await guest.keyboard.press('Tab');
+          await reopened.confirm.press('Enter');
+          assert.equal((await recover).status(), 204);
+          await reopened.warning.waitFor({ state: 'hidden' });
+          const password = controls.getByLabel(labels.password, { exact: true });
+          assert.equal(await password.inputValue(), '', 'the previous attempt cleared the password');
+          await assertKeyboardFocus(password);
+          const recoveryRows = wire.slice(checkpoint).filter(({ route }) => route === '/admission/push/recover');
+          assert.equal(recoveryRows.length, 1);
+          assert.deepEqual(recoveryRows[0].requestBody, { owner: held.status.owner, segment: held.status.segment });
+          assert.ok(wire.slice(confirming).some(({ route, body, requestOrder }) => route === '/admission/push/status'
+            && body?.state === 'unknown' && body.owner === held.status.owner && body.segment === held.status.segment
+            && requestOrder < recoveryRows[0].requestOrder));
+          assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+          assert.equal((await appPushStatus(guest)).state, 'paused');
+          assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+          const newSelection = await appSignIn(fixture, guest, submit, publicationIdentity.next, language);
+          assert.equal((await appPushStatus(guest)).terminal, false, 'quarantine persists without terminal native evidence');
+          assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+          const oldBegin = wire.find(({ requestBody }) => requestBody?.action === 'begin'
+            && requestBody.segment === held.status.segment);
+          assert.ok(oldBegin?.permit, 'the stale-write probe uses the exact quarantined native owner');
+          const probe = require('node:crypto').randomUUID();
+          const installation = '/push/subscriptions/' + require('node:crypto').randomUUID();
+          const binding = { 'x-timetag-account': encodeURIComponent(publicationIdentity.next.uid) };
+          const missing = await browserAccountRequest(guest, installation, { method: 'GET', headers: binding });
+          assert.equal(missing.status, 200);
+          assert.equal(missing.body.state, 'missing');
+          assert.deepEqual(await browserAccountRequest(guest, installation, {
+            method: 'PUT', headers: {
+              ...binding, 'x-timetag-session-generation': newSelection.generation, 'x-timetag-push-permit': oldBegin.permit,
+              'idempotency-key': probe, 'x-timetag-fixture-probe': probe, 'content-type': 'application/json',
+            },
+            body: JSON.stringify({ consent: true, subscription: fixtureSubscription }),
+          }), { status: 409, body: { error: 'invalid-push-permit' } });
+          assert.equal(wire.filter(({ fixtureProbe }) => fixtureProbe === probe).length, 1);
+          assert.deepEqual(await browserAccountRequest(guest, installation, { method: 'GET', headers: binding }), missing);
+          if (surface === 'Settings') {
+            await controls.getByRole('button', { name: 'Close settings', exact: true }).click();
+          }
+          const notificationSettings = await openNotificationSettings(guest);
+          const pausedRetry = notificationSettings.getByRole('button', { name: 'Retry Web Push', exact: true });
+          await pausedRetry.waitFor();
+          const pausedDevice = await browserPushState(guest);
+          await pausedRetry.click();
+          assert.equal((await appPushStatus(guest)).state, 'paused');
+          assert.deepEqual(await browserPushState(guest), pausedDevice);
+          assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+          const reconciliation = nextFixtureResponse(guest, '/admission/push/reconcile', 'POST');
+          const terminal = nextFixtureResponse(tab, '/admission/push/effect', 'POST', (response) =>
+            response.request().postDataJSON()?.action === 'terminal' && response.request().postDataJSON()?.segment === held.status.segment);
+          held.release();
+          assert.equal((await terminal).status(), 204);
+          assert.equal((await reconciliation).status(), 204);
+          const reconcileRows = wire.slice(checkpoint).filter(({ route, status }) => route === '/admission/push/reconcile' && status === 204);
+          assert.equal(reconcileRows.length, 1);
+          assert.equal(reconcileRows[0].requestGeneration, newSelection.generation);
+          assert.deepEqual(reconcileRows[0].requestBody, {
+            owner: held.status.owner, segment: held.status.segment,
+            observation: { fingerprint: createHash('sha256').update(fixtureSubscription.endpoint).digest('hex') },
+          });
+          assert.deepEqual(appPushWrites(fixture, checkpoint), [], 'old completion and reconciliation do not opt in');
+          const reconciledDevice = await browserPushState(guest);
+          assert.equal(reconciledDevice.endpoint, fixtureSubscription.endpoint, 'reconciliation observes the old endpoint without replacing it');
+          assert.deepEqual(reconciledDevice.consent, pausedDevice.consent, 'reconciliation does not create consent');
+          assert.equal(reconciledDevice.subscribes, pausedDevice.subscribes);
+          assert.equal(reconciledDevice.unsubscribes, pausedDevice.unsubscribes);
+          const enable = notificationSettings.getByRole('button', { name: 'Enable Web Push', exact: true });
+          await enable.click();
+          await notificationSettings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+          const puts = appSubscriptionPuts(fixture, checkpoint);
+          assert.equal(puts.length, 1);
+          assert.equal(puts[0].accountBinding, publicationIdentity.next.uid);
+          assert.equal(puts[0].requestGeneration, newSelection.generation);
+          assert.deepEqual(puts[0].requestBody, { consent: true, subscription: freshSubscription });
+          const optedIn = await browserPushState(guest);
+          assert.equal(optedIn.endpoint, freshSubscription.endpoint);
+          assert.equal(optedIn.subscribes, reconciledDevice.subscribes + 1);
+          assert.equal(optedIn.unsubscribes, reconciledDevice.unsubscribes + 1);
+          assert.equal(appCredentialTraffic(fixture, checkpoint).length, 1);
+          t.diagnostic(`${surface}/${language} exact recovery and reconciliation observed; opt-in PUT after explicit Enable=1`);
+        } finally {
+          held.release();
+          await tab.unroute(pulseUrl, losePresence);
+        }
+      }, requiredAppFixture);
+    });
+  }
+}
+
+test('integrated admission: lost native start acknowledgement stays indeterminate with no recovery action', { timeout: 30_000 }, async () => {
+  await withPublicationBrowser(async (fixture) => {
+    const { tab, wire } = fixture;
+    const guest = await fixture.appTab();
+    const surface = await openAdmissionCredentials(guest);
+    const submit = await fillAdmissionCredentials(surface, publicationIdentity.next);
+    await bootstrapRequiredApp(tab);
+    const selected = await establishAppOwner(fixture, tab, publicationIdentity.original);
+    const native = await holdAppSubscribe(tab);
+    const reached = deferFixture();
+    const release = deferFixture();
+    await tab.exposeFunction('holdIntegratedStartedAcknowledgement', async () => {
+      reached.resolve();
+      await waitForFixtureSignal(release.promise, 'finish the withheld start acknowledgement');
+    });
+    await tab.evaluate(() => {
+      const fetchNetwork = window.fetch.bind(window);
+      const subscribeSegments = new Set();
+      window.fetch = async (input, options) => {
+        const response = await fetchNetwork(input, options);
+        if (new URL(response.url).pathname !== '/api/account/admission/push/effect') return response;
+        const body = JSON.parse(options.body);
+        if (body.action === 'begin' && body.kind === 'subscribe') subscribeSegments.add(body.segment);
+        if (body.action === 'started' && subscribeSegments.has(body.segment)) {
+          const result = new Response(await response.clone().text(), { status: response.status, headers: response.headers });
+          await window.holdIntegratedStartedAcknowledgement();
+          return result;
+        }
+        return response;
+      };
+    });
+    try {
+      const settings = await openNotificationSettings(tab);
+      await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+      await waitForFixtureSignal(native.entered, 'actual app invokes the bounded synthetic native call');
+      await waitForFixtureSignal(reached.promise, 'actual Account handler committed the started response before it was withheld');
+      const indeterminate = await appPushStatus(guest);
+      assert.equal(indeterminate.state, 'indeterminate');
+      assert.equal(indeterminate.kind, 'subscribe');
+      assert.ok(indeterminate.segment && indeterminate.owner);
+      const observed = wire.filter(({ route, requestBody }) => route === '/admission/push/effect'
+        && requestBody?.action === 'started' && requestBody.segment === indeterminate.segment);
+      assert.equal(observed.length, 1);
+      assert.equal(observed[0].status, 200);
+      assert.ok(observed[0].body?.ack);
+      await exactAppLogout(tab, publicationIdentity.original, selected.generation);
+      fixture.advanceClock(5_000);
+      const checkpoint = wire.length;
+      await watchAccountSubmission(surface, submit);
+      assert.deepEqual(await appPushStatus(guest), indeterminate);
+      assert.ok(wire.slice(checkpoint).some(({ route, status, body }) => route === '/admission/sign-in' && status === 409 && body?.error === 'push-held'));
+      assert.equal(await surface.getByRole('button', { name: accountUi.en.recovery, exact: true }).count(), 0);
+      assert.equal(wire.some(({ requestBody }) => requestBody?.action === 'pulse' && requestBody.segment === indeterminate.segment), false);
+      assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+      assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+      const terminal = nextFixtureResponse(tab, '/admission/push/effect', 'POST', (response) =>
+        response.request().postDataJSON()?.action === 'terminal' && response.request().postDataJSON()?.segment === indeterminate.segment);
+      native.release();
+      release.resolve();
+      assert.equal((await terminal).status(), 204);
+      assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+    } finally {
+      native.release();
+      release.resolve();
+    }
+  }, requiredAppFixture);
+});
+
+for (const masked of [false, true]) {
+  test(`integrated admission: late session headers ${masked ? 'mask the exact credential and require explicit sign-in' : 'leave the selected credential and account UI intact'}`, { timeout: 35_000 }, async () => {
+    await withPublicationBrowser(async (fixture) => {
+      const { tab, wire } = fixture;
+      await bootstrapRequiredApp(tab);
+      const holdingTab = await fixture.appTab();
+      await confirmPublication(fixture, '/login', publicationIdentity.original, tab);
+      const delayed = await holdIssuingPublication(fixture, holdingTab, '/login', publicationIdentity.pending,
+        await publicationTicket(holdingTab, '/login'));
+      try {
+        await retireAbsentPublication(fixture, tab, delayed.credential);
+        let selected = await confirmPublication(fixture, '/login', publicationIdentity.next, tab);
+        if (!masked) selected = await confirmPublication(fixture, '/login', publicationIdentity.next, tab);
+        assert.equal(selected.name === delayed.credential.name, masked);
+        const banner = tab.getByRole('banner');
+        const launcher = appProfileLauncher(tab);
+        await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await launcher.waitFor();
+        await launcher.click();
+        await tab.getByRole('menu', { name: 'Account', exact: true }).getByText(publicationIdentity.next.name, { exact: true }).waitFor();
+        await tab.keyboard.press('Escape');
+        const settingsButton = tab.getByRole('button', { name: 'Settings', exact: true });
+        await settingsButton.click();
+        const settings = tab.locator('#timetag-settings-panel');
+        await settings.getByRole('navigation').getByRole('button', { name: 'Profile', exact: true }).click();
+        const selectedProfile = settings.getByText(`Email: ${publicationIdentity.next.email}`, { exact: true });
+        await selectedProfile.waitFor();
+        const checkpoint = wire.length;
+        const providerBefore = [...fixture.providerCalls];
+        const browserBefore = await browserPushState(tab);
+        const scopeBefore = (await fixture.cookies()).filter(({ name }) => !name.startsWith(publicationPrefix));
+        const pushBefore = await appPushStatus(tab);
+
+        assert.deepEqual(await delayed.release(), emptyAccountReply);
+        await assertChromePublication(fixture, delayed.credential);
+        assert.equal((await fixture.cookies()).some(({ name, value }) => name === selected.name && value === selected.value), !masked);
+        const current = await publicationCurrent(fixture, tab, masked ? null : publicationIdentity.next,
+          { generation: masked ? null : selected.generation, lost: masked });
+        assert.ok(delayed.entry.headersOrder < current.requestOrder);
+        const appCurrent = nextFixtureResponse(tab, '/current', 'GET', (response) =>
+          response.request().headers()['x-timetag-session-contract'] === '1');
+        await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+        const visibleRead = await appCurrent;
+        assert.equal(await visibleRead.headerValue('x-timetag-session-state'), masked ? 'credential-lost' : null);
+        if (masked) {
+          await settings.getByText(accountUi.en.expired, { exact: true }).waitFor();
+          await selectedProfile.waitFor({ state: 'hidden' });
+          await banner.getByRole('button', { name: 'Open profile', exact: true }).waitFor();
+        } else {
+          assert.equal(await visibleRead.headerValue('x-timetag-session-generation'), selected.generation);
+          await selectedProfile.waitFor();
+          await launcher.waitFor();
+        }
+        assert.equal(await settings.getByText(`Email: ${publicationIdentity.pending.email}`, { exact: true }).count(), 0);
+        assert.deepEqual((await fixture.cookies()).filter(({ name }) => !name.startsWith(publicationPrefix)), scopeBefore);
+        assert.deepEqual(await appPushStatus(tab), pushBefore, 'credential loss and stale cookie receipt preserve the Push scope state');
+        assert.deepEqual(await browserPushState(tab), browserBefore);
+        assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+        assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+        assert.deepEqual(fixture.providerCalls, providerBefore);
+        if (masked) {
+          const exactProof = await fixture.withReplayedJar(
+            [...scopeBefore, { name: selected.name, value: selected.value, domain: '127.0.0.1',
+              path: '/api/account', httpOnly: true, sameSite: 'Strict', secure: false }],
+            (replay) => publicationCurrent(fixture, replay, publicationIdentity.next, selected));
+          // Restoring the exact credential to an isolated jar proves the server retained the selected generation.
+          assert.equal(exactProof?.generation, selected.generation);
+          await settings.getByRole('button', { name: 'Close settings', exact: true }).click();
+          const header = await openAdmissionCredentials(tab);
+          await header.getByText(accountUi.en.expired, { exact: true }).waitFor();
+          await appSignIn(fixture, tab, await fillAdmissionCredentials(header, publicationIdentity.original), publicationIdentity.original);
+          assert.equal(appCredentialTraffic(fixture, checkpoint).length, 1);
+          assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+        }
+      } finally {
+        // A completed hold is idempotent.
+        await delayed.release().catch(() => {});
+      }
+    }, requiredAppFixture);
+  });
+}
+
+function syntheticPublicationIdentity(label, verified = true) {
+  return {
+    uid: `publication-${label}-uid`, email: `publication-${label}@example.test`,
+    password: availabilityCredentials.password, name: `Publication ${label}`, verified,
+  };
+}
+
+const publicationIdentity = {
+  original: syntheticPublicationIdentity('original'),
+  pending: syntheticPublicationIdentity('pending'),
+  next: syntheticPublicationIdentity('next'),
+  registered: syntheticPublicationIdentity('registered', false),
+};
+
+function createPublicationProvider(origin, calls, errors, issuedLoginTokens, now, additionalIdentities, requests) {
+  const { createFirebaseDevAuthService } = require('../../backend/auth/firebase-dev-service.cjs');
+  const projectId = 'timetag-publication-fixture';
+  const identities = new Map([...Object.values(publicationIdentity), ...additionalIdentities].map((identity) => [identity.email, identity]));
+  const accounts = new Map([...identities].filter(([, identity]) => identity.verified));
+  const tokens = new Map();
+
+  function idTokenFor(identity) {
+    const seconds = Math.floor(now() / 1_000);
+    const claims = Buffer.from(JSON.stringify({
+      aud: projectId, iss: `https://securetoken.google.com/${projectId}`, sub: identity.uid,
+      user_id: identity.uid, auth_time: seconds, exp: seconds + publicationProviderTokenLifetimeMs / 1_000,
+    })).toString('base64url');
+    const token = `eyJhbGciOiJub25lIn0.${claims}.fixture`;
+    tokens.set(token, identity);
+    return token;
+  }
+
+  const service = createFirebaseDevAuthService({
+    origin, projectId, webApiKey: 'synthetic-publication-key', now,
+    async fetchImpl(input, init) {
+      try {
+        const url = new URL(input);
+        assert.equal(url.origin, 'https://identitytoolkit.googleapis.com');
+        assert.equal(init.method, 'POST');
+        const operation = url.pathname.split('/').at(-1);
+        requests?.push(operation);
+        const payload = JSON.parse(init.body);
+        if (operation === 'accounts:signInWithPassword' || operation === 'accounts:signUp') {
+          const registering = operation === 'accounts:signUp';
+          const identity = identities.get(payload.email);
+          assert.ok(identity, 'provider work must name an explicitly submitted fixture identity');
+          const password = !registering && payload.password === 'incorrect synthetic password' ? payload.password : identity.password;
+          assert.deepEqual(payload, {
+            email: identity.email, password, returnSecureToken: true,
+            ...(registering ? { displayName: identity.name } : {}),
+          });
+          calls.push([registering ? 'register' : 'login', identity.uid]);
+          if (registering) {
+            if (accounts.has(identity.email)) return Response.json({ error: { message: 'EMAIL_EXISTS' } }, { status: 400 });
+            accounts.set(identity.email, identity);
+          } else if (password !== identity.password || !accounts.has(identity.email)) {
+            return Response.json({ error: { message: 'INVALID_LOGIN_CREDENTIALS' } }, { status: 400 });
+          }
+          return Response.json({ idToken: idTokenFor(identity) });
+        }
+        const identity = tokens.get(payload.idToken);
+        assert.ok(identity, 'the provider receives only an issued synthetic token');
+        if (operation === 'accounts:lookup') {
+          return Response.json({ users: [{
+            localId: identity.uid, email: identity.email, emailVerified: identity.verified, displayName: identity.name,
+            createdAt: '1', passwordUpdatedAt: '1',
+          }] });
+        }
+        assert.equal(operation, 'accounts:sendOobCode');
+        assert.deepEqual(payload, { requestType: 'VERIFY_EMAIL', idToken: payload.idToken });
+        assert.equal(identity.verified, false);
+        calls.push(['verify-request', identity.uid]);
+        return Response.json({ email: identity.email });
+      } catch (error) {
+        errors.push(error);
+        throw error;
+      }
+    },
+  });
+  return {
+    ...service,
+    async login(credentials) {
+      const result = await service.login(credentials);
+      if (result.state === 'authenticated') issuedLoginTokens.set(credentials.email, result.token);
+      return result;
+    },
+  };
+}
+
+function publicationValues(cookies) {
+  return Object.fromEntries(cookies.filter(({ name }) => name.startsWith(publicationPrefix)).map(({ name, value }) => [name, value]));
+}
+
+async function withPublicationBrowser(run, { providerNow, additionalIdentities = [], coldAdmission = false, application = false, signal } = {}) {
+  const { createECDH, randomBytes } = require('node:crypto');
+  const { once } = require('node:events');
+  const fs = require('node:fs/promises');
+  const { createServer } = require('node:http');
+  const { tmpdir } = require('node:os');
+  const path = require('node:path');
+  const { handleAccountRequest, withAccountProofContext } = require('../../backend/auth/http.cjs');
+  const { createAdmission, createBrowserAdmission, createPublication } = require('../../backend/auth/admission.cjs');
+  const { createSqliteAdmissionStore, createSqlitePublicationStore } = require('../../backend/auth/admission-store.cjs');
+
+  const tempRoot = await fs.realpath(tmpdir());
+  const directory = await fs.mkdtemp(path.join(tempRoot, 'timetag-publication-chrome-'));
+  assert.ok(!application || coldAdmission, 'the built app must negotiate a real browser scope');
+  const databasePath = path.join(directory, application ? 'timetag-push.sqlite' : 'proof.sqlite');
+  const secret = randomBytes(32).toString('base64url');
+  const scope = coldAdmission ? null : secret;
+  const wire = [];
+  const providerCalls = [];
+  const providerRequests = coldAdmission ? [] : undefined;
+  const issuedLoginTokens = new Map();
+  const fixtureErrors = [];
+  const unexpectedOrigins = [];
+  const requestFailures = [];
+  const expectedFailures = [];
+  const pageErrors = [];
+  const holds = [];
+  const usedSockets = new WeakSet();
+  let origin, service, admissionStore, admission, publicationStore, publication, browserAdmission, browser, pushService, handlePush, fixtureSubscription;
+  let closingBrowser;
+  const closeBrowser = () => browser && (closingBrowser ??= browser.close());
+  const stopPending = () => {
+    for (const hold of holds) hold.release('drop');
+    closeBrowser()?.catch((error) => fixtureErrors.push(error));
+  };
+  let nowMs = Math.floor(Date.now() / 1_000) * 1_000;
+  const now = () => nowMs;
+  let accountAdmissionMode = 'required';
+  let wireOrder = 0;
+  const server = createServer(async (incoming, outgoing) => {
+    try {
+      const { method, url } = incoming;
+      assert.ok(!usedSockets.has(incoming.socket), 'every request uses a fresh socket, including the one whose response is dropped');
+      usedSockets.add(incoming.socket);
+      outgoing.setHeader('connection', 'close');
+      const asset = new URL(url, target.origin);
+      if (application && method === 'GET' && (url === '/' || asset.pathname === '/icon.svg'
+        || url.startsWith('/_next/') || url.startsWith('/icons/'))) {
+        assert.equal(asset.origin, target.origin);
+        const response = await fetch(asset, { redirect: 'error' });
+        outgoing.writeHead(response.status, { 'content-type': response.headers.get('content-type') ?? 'application/octet-stream' });
+        return outgoing.end(Buffer.from(await response.arrayBuffer()));
+      }
+      if (method === 'GET' && url === '/') {
+        outgoing.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
+        return outgoing.end('<!doctype html><title>Account publication protocol fixture</title>');
+      }
+      if (method === 'POST' && url === '/fixture/scope') {
+        assert.equal(coldAdmission, false, 'the cold jar cannot use the warm fixture seed');
+        outgoing.writeHead(204, { 'set-cookie': `${publicationScopeCookie}=${scope}; Path=/api/account; HttpOnly; SameSite=Strict` });
+        return outgoing.end();
+      }
+      if (method === 'GET' && url === '/favicon.ico') return outgoing.writeHead(204).end();
+      assert.ok(url.startsWith('/api/account/'), `unexpected same-origin request: ${method} ${url}`);
+      const route = url.slice('/api/account'.length);
+      const hold = holds.find((candidate) => !candidate.claimed && candidate.route === route && method === 'POST');
+      if (hold) hold.claimed = true;
+      const cookieHeader = incoming.headers.cookie ?? '';
+      const pairs = cookieHeader.split(/;\s*/).filter(Boolean);
+      const cookies = Object.fromEntries(pairs.map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]));
+      const entry = {
+        route, method, requestOrder: ++wireOrder, headersOrder: null, dropOrder: null,
+        scoped: cookies[publicationScopeCookie] === scope, cookieValues: cookies, cookieBytes: Buffer.byteLength(cookieHeader),
+      };
+      wire.push(entry);
+      const chunks = [];
+      for await (const chunk of incoming) chunks.push(chunk);
+      const request = new Request(origin + url, {
+        method, headers: incoming.headers, body: chunks.length ? Buffer.concat(chunks) : undefined,
+      });
+      entry.requestBody = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+      entry.requestGeneration = request.headers.get('x-timetag-session-generation');
+      entry.sessionContract = request.headers.get('x-timetag-session-contract');
+      entry.ticket = request.headers.get('x-timetag-admission-ticket');
+      entry.permit = request.headers.get('x-timetag-push-permit');
+      entry.purpose = request.headers.get('x-timetag-push-purpose');
+      entry.idempotencyKey = request.headers.get('idempotency-key');
+      entry.pendingCreate = request.headers.get('x-timetag-pending-create');
+      entry.accountBinding = request.headers.get('x-timetag-account');
+      entry.fixtureProbe = request.headers.get('x-timetag-fixture-probe');
+      const proof = coldAdmission ? { service, admission, publication, browserAdmission } : { service, admission, publication };
+      if (application) Object.assign(proof, { subscriptionAdmission: true, mode: accountAdmissionMode, runtime: true, publicationStore });
+      const response = await withAccountProofContext(proof, () => {
+        if (application && route.startsWith('/push/')) return handlePush(request);
+        return handleAccountRequest(request);
+      });
+      entry.status = response.status;
+      entry.setCookies = response.headers.getSetCookie();
+      entry.generation = response.headers.get('x-timetag-session-generation');
+      entry.sessionState = response.headers.get('x-timetag-session-state');
+      const headers = Object.fromEntries(response.headers);
+      if (entry.setCookies.length) headers['set-cookie'] = entry.setCookies;
+      const body = Buffer.from(await response.arrayBuffer());
+      entry.body = body.length ? JSON.parse(body.toString('utf8')) : null;
+      if (hold) {
+        hold.reached(entry);
+        if (await hold.released === 'drop') {
+          assert.equal(outgoing.headersSent, false);
+          entry.dropOrder = ++wireOrder;
+          expectedFailures.push(`${method} ${url}`);
+          incoming.socket.destroy();
+          return;
+        }
+      }
+      entry.headersOrder = ++wireOrder;
+      outgoing.writeHead(response.status, headers);
+      outgoing.end(body);
+    } catch (error) {
+      fixtureErrors.push(error);
+      if (!outgoing.headersSent) outgoing.writeHead(500);
+      outgoing.end();
+    }
+  });
+  // Chrome can repeat even a POST when a reused connection dies before its headers.
+  server.maxRequestsPerSocket = 1;
+
+  async function restoreAdmission() {
+    assert.equal(admissionStore, undefined);
+    admissionStore = createSqliteAdmissionStore({ databasePath });
+    await admissionStore.initialize();
+    admission = createAdmission({ store: admissionStore, now, ...(application && { authority: secret }) });
+    if (coldAdmission && publicationStore) connectBrowserAdmission();
+  }
+  function connectBrowserAdmission() {
+    browserAdmission = createBrowserAdmission({ store: admissionStore, publicationStore, authority: secret, now });
+  }
+  async function stopAdmission() {
+    if (!admissionStore) return;
+    await admissionStore.close();
+    admissionStore = undefined;
+    if (application) {
+      admission = undefined;
+      browserAdmission = undefined;
+    }
+  }
+  function holdResponse(route) {
+    const hold = { route, claimed: false };
+    hold.ready = new Promise((resolve) => { hold.reached = resolve; });
+    hold.released = new Promise((resolve) => { hold.release = resolve; });
+    holds.push(hold);
+    return hold;
+  }
+
+  try {
+    signal?.addEventListener('abort', stopPending, { once: true });
+    signal?.throwIfAborted();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    origin = 'http://127.0.0.1:' + server.address().port;
+    service = createPublicationProvider(origin, providerCalls, fixtureErrors, issuedLoginTokens, providerNow ?? now, additionalIdentities, providerRequests);
+    await restoreAdmission();
+    publicationStore = createSqlitePublicationStore({ databasePath });
+    await publicationStore.initialize();
+    publication = createPublication({ store: publicationStore, now, ...(application && { runtime: true }) });
+    if (coldAdmission) {
+      await admissionStore.provisionBrowserAuthority({ origin, authority: secret });
+      connectBrowserAdmission();
+    } else {
+      await admissionStore.createScope({ origin, scope });
+      await publicationStore.createScope({ origin, scope });
+    }
+    if (application) {
+      const { createPushServiceForTest } = require('../../backend/push/service.cjs');
+      const { createPushHttpHandler } = require('../../backend/push/http.cjs');
+      pushService = createPushServiceForTest({ dataDir: directory, clock: now, sendPush: () => {
+        throw new Error('the browser fixture must not send Push');
+      } });
+      pushService.heartbeat();
+      const ecdh = createECDH('prime256v1');
+      ecdh.generateKeys();
+      fixtureSubscription = {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/timetag_synthetic_fixture_only',
+        expirationTime: null,
+        keys: { p256dh: ecdh.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') },
+      };
+      handlePush = createPushHttpHandler({ service: {
+        ...pushService,
+        async getConfig() { return { enabled: true, applicationServerKey }; },
+      } });
+    }
+
+    browser = await chromium.launch({ channel: 'chrome', headless: true });
+    signal?.throwIfAborted();
+    const context = await browser.newContext({ serviceWorkers: 'block', ...(application && { locale: 'en-US' }) });
+    async function newTab(cookieJar = context, options = {}) {
+      const page = await cookieJar.newPage();
+      if (application) page.setDefaultTimeout(5_000);
+      page.on('pageerror', (error) => pageErrors.push(error.message));
+      page.on('requestfailed', (request) => requestFailures.push({
+        request: `${request.method()} ${new URL(request.url()).pathname}`, reason: request.failure()?.errorText,
+      }));
+      await page.route('**/*', (route) => {
+        const requestOrigin = new URL(route.request().url()).origin;
+        if (requestOrigin === origin) return route.fallback();
+        unexpectedOrigins.push(requestOrigin);
+        return route.abort();
+      });
+      if (!application || options.storageFault) await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'locks', { value: undefined });
+        Object.defineProperty(window, 'indexedDB', { get() { throw new DOMException('fixture storage fault', 'InvalidStateError'); } });
+        Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('fixture storage fault', 'SecurityError'); } });
+      });
+      if (application) {
+        await page.addInitScript(installPushBrowserFixture, {
+          permission: 'granted', withoutWebLocks: true, subscriptionValue: fixtureSubscription,
+        });
+        if (options.language === 'ru') await page.addInitScript(() => {
+          Object.defineProperty(navigator, 'language', { value: 'ru-RU' });
+          Object.defineProperty(navigator, 'languages', { value: ['ru-RU'] });
+        });
+        await page.route('**/api/account/sync', async (route) => {
+          const request = route.request();
+          const body = request.postDataJSON();
+          assert.equal(request.method(), 'POST');
+          assert.ok(Object.values(publicationIdentity).some(({ uid }) => uid === body.expectedUid));
+          assert.equal(await request.headerValue('x-timetag-account'), encodeURIComponent(body.expectedUid));
+          assert.deepEqual(body.operations, []);
+          await route.fulfill({ json: { protocolVersion: 1, requestId: body.requestId, expectedUid: body.expectedUid,
+            deviceId: body.deviceId, cursor: 'fixture-account-projection', changes: [], acknowledgements: [], conflicts: [], rejected: [] } });
+        });
+      }
+      const current = application ? nextFixtureResponse(page, '/current', 'GET', (response) =>
+        response.request().headers()['x-timetag-session-contract'] === '1') : null;
+      current?.catch(() => {});
+      await page.goto(origin, { waitUntil: 'load', timeout: 5_000 });
+      if (current) {
+        const response = await current;
+        assert.equal(response.status(), 200, 'the built app reads real negotiated Current on first load');
+        assert.equal(await response.headerValue('x-timetag-push-admission'), 'required');
+        assert.ok(Object.hasOwn(await response.json(), 'account'));
+        await page.locator('header [data-header-ready="true"]').waitFor();
+      }
+      return page;
+    }
+    const tab = await newTab();
+    if (!application) assert.deepEqual(await tab.evaluate(() => {
+      const errors = ['indexedDB', 'localStorage'].map((name) => {
+        try { void window[name]; return null; } catch (error) { return error.name; }
+      });
+      return { errors, noLocks: navigator.locks === undefined, pushCapable: isSecureContext && Boolean(window.PushManager && navigator.serviceWorker) };
+    }), { errors: ['InvalidStateError', 'SecurityError'], noLocks: true, pushCapable: true });
+    if (!coldAdmission) {
+      assert.equal(await tab.evaluate(async () => (await fetch('/fixture/scope', { method: 'POST' })).status), 204);
+    }
+
+    await run({
+      tab, newTab, wire, providerCalls, service, issuedLoginTokens, stopAdmission, restoreAdmission, holdResponse, origin,
+      ...(application ? { appTab: (options) => newTab(context, options), context, fixtureSubscription,
+        loseAdmissionMode() { accountAdmissionMode = null; },
+      } : {}),
+      ...(coldAdmission ? { providerRequests, coldState: () => readColdAdmissionState(databasePath, origin) } : {}),
+      advanceClock(milliseconds) { nowMs += milliseconds; },
+      publicationState: () => publicationStore.read({ origin, scope }),
+      cookies: () => context.cookies(origin + '/api/account/current'),
+      async withReplayedJar(cookies, callback) {
+        const replay = await browser.newContext({ serviceWorkers: 'block', ...(application && { locale: 'en-US' }) });
+        try {
+          await replay.addCookies(cookies);
+          return await callback(await newTab(replay));
+        } finally { await replay.close(); }
+      },
+    });
+    assert.ok(wire.length > 0 && wire.every((entry) => entry.headersOrder !== null || entry.dropOrder !== null),
+      'each real response is delivered or deliberately dropped');
+    if (coldAdmission) {
+      assert.ok(wire.every(({ cookieValues }) => !Object.hasOwn(cookieValues, publicationScopeCookie)));
+    } else {
+      assert.ok(wire.every((entry) => entry.scoped), 'each real request carries the same seeded scope');
+    }
+    const allSlotNames = new Set(wire.flatMap(({ cookieValues, setCookies }) => [
+      ...Object.keys(cookieValues).filter((name) => name.startsWith(publicationPrefix)),
+      ...setCookies.filter((cookie) => cookie.startsWith(publicationPrefix)).map((cookie) => cookie.split('=', 1)[0]),
+    ]));
+    assert.ok(allSlotNames.size > 0 && allSlotNames.size <= 2);
+    for (const entry of wire) {
+      const issuing = (entry.route === '/login' && entry.status === 204) || (entry.route === '/register' && entry.status === 201);
+      const bootstrapIssue = coldAdmission && entry.route === '/admission/bootstrap' && entry.status === 202;
+      if (!issuing && !bootstrapIssue) assert.deepEqual(entry.setCookies, [], `${entry.method} ${entry.route} ${entry.status} must leave all slots intact`);
+    }
+    if (!coldAdmission) assert.ok(wire.every(({ cookieBytes }) => cookieBytes > 0 && cookieBytes <= 2_048));
+    assert.deepEqual(unexpectedOrigins, []);
+    assert.deepEqual(pageErrors, []);
+    assert.deepEqual(fixtureErrors, []);
+    assert.deepEqual(requestFailures.map(({ request }) => request), expectedFailures);
+    for (const { reason } of requestFailures) assert.match(reason, /^net::ERR_(EMPTY_RESPONSE|CONNECTION_(CLOSED|RESET))$/);
+  } finally {
+    signal?.removeEventListener('abort', stopPending);
+    for (const hold of holds) hold.release('drop');
+    try {
+      await closeBrowser();
+    } finally {
+      try {
+        if (server.listening) {
+          await new Promise((resolve, reject) => {
+            server.close((error) => error ? reject(error) : resolve());
+            server.closeAllConnections();
+          });
+        }
+      } finally {
+        try {
+          await stopAdmission();
+        } finally {
+          try {
+            await publicationStore?.close();
+          } finally {
+            pushService?.close();
+            service?.close();
+            assert.equal(path.dirname(directory), tempRoot);
+            await fs.rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+          }
+        }
+      }
+    }
+  }
+}
+
+function publicationPost(page, route, headers) {
+  return browserAccountRequest(page, route, { method: 'POST', headers });
+}
+
+function publicationPreparationRoute(route) {
+  return route === '/login' ? '/admission/sign-in' : '/admission/register';
+}
+
+function publicationCredentials(route, identity, ticket, password = identity.password) {
+  return {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-timetag-admission-ticket': ticket },
+    body: JSON.stringify({ email: identity.email, password, ...(route === '/register' ? { name: identity.name } : {}) }),
+  };
+}
+
+function assertPublicationTicket(response) {
+  assert.equal(response.status, 200);
+  assert.ok(typeof response.body?.ticket === 'string' && response.body.ticket.length > 0);
+  return response.body.ticket;
+}
+
+async function publicationTicket(page, route) {
+  return assertPublicationTicket(await publicationPost(page, publicationPreparationRoute(route)));
+}
+
+async function publicationCurrent(fixture, page, identity = null, { generation = null, lost = false, negotiated = true } = {}) {
+  const probe = require('node:crypto').randomUUID();
+  const response = await page.evaluate(async ({ negotiated, probe }) => {
+    const result = await fetch('/api/account/current', {
+      headers: { 'x-timetag-fixture-probe': probe, ...(negotiated && { 'x-timetag-session-contract': '1' }) },
+      cache: 'no-store', signal: AbortSignal.timeout(5_000),
+    });
+    return {
+      status: result.status, body: await result.json(),
+      generation: result.headers.get('x-timetag-session-generation'),
+      state: result.headers.get('x-timetag-session-state'),
+    };
+  }, { negotiated, probe });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.account, identity && {
+    id: identity.uid, email: identity.email, name: identity.name, emailVerified: identity.verified,
+  });
+  assert.equal(response.generation, generation);
+  if (lost || !identity || !negotiated) assert.equal(response.state, lost ? 'credential-lost' : null);
+  const entries = fixture.wire.filter(({ fixtureProbe }) => fixtureProbe === probe);
+  assert.equal(entries.length, 1, 'the exact Current probe reached the real handler once');
+  const [entry] = entries;
+  assert.equal(entry.route, '/current');
+  assert.deepEqual(entry.setCookies, [], 'Current cannot overwrite a session slot');
+  return entry;
+}
+
+function publicationCookie(entry) {
+  assert.equal(entry.setCookies.length, 1, 'every issuing reply writes exactly one cookie');
+  const [pair, ...attributes] = entry.setCookies[0].split(/;\s*/);
+  const separator = pair.indexOf('=');
+  const name = pair.slice(0, separator);
+  const value = pair.slice(separator + 1);
+  assert.match(name, publicationNamePattern);
+  assert.ok(value.length > 0);
+  assert.ok(attributes.some((attribute) => /^HttpOnly$/i.test(attribute)));
+  assert.ok(attributes.some((attribute) => /^Path=\/api\/account$/i.test(attribute)));
+  assert.ok(attributes.some((attribute) => /^SameSite=Strict$/i.test(attribute)));
+  assert.ok(!attributes.some((attribute) => /^Domain=/i.test(attribute)));
+  assert.ok(!attributes.some((attribute) => /^Max-Age=0$/i.test(attribute)));
+  assert.match(entry.generation ?? '', /^[0-9a-f]{64}$/);
+  return { name, value, generation: entry.generation, entry };
+}
+
+async function assertChromePublication(fixture, credential) {
+  const jar = await fixture.cookies();
+  const cookie = jar.find(({ name }) => name === credential.name);
+  assert.ok(cookie, 'Chrome must contain the slot delivered over HTTP');
+  assert.equal(cookie.value, credential.value, 'Chrome contains the exact new credential, including across slot reuse');
+  assert.equal(cookie.httpOnly, true);
+  assert.equal(cookie.path, '/api/account');
+  assert.equal(cookie.sameSite, 'Strict');
+  assert.equal(cookie.domain, new URL(fixture.origin).hostname);
+  assert.equal((await fixture.tab.evaluate(() => document.cookie)).includes(credential.name), false);
+  assert.ok(jar.filter(({ name }) => name.startsWith(publicationPrefix)).length <= 2);
+  return cookie;
+}
+
+function successfulPublicationReply(route) {
+  return route === '/login' ? emptyAccountReply : { status: 201, body: { state: 'verification-requested' } };
+}
+
+async function confirmPublication(fixture, route, identity, submitter = fixture.tab, reader = submitter, ticket) {
+  ticket ??= await publicationTicket(submitter, route);
+  assert.deepEqual(await browserAccountRequest(submitter, route, publicationCredentials(route, identity, ticket)), successfulPublicationReply(route));
+  const entries = fixture.wire.filter((entry) => entry.route === route && entry.ticket === ticket);
+  assert.equal(entries.length, 1, 'one issuing request used the newly prepared ticket');
+  const [entry] = entries;
+  const credential = publicationCookie(entry);
+  await assertChromePublication(fixture, credential);
+  const readback = await publicationCurrent(fixture, reader, identity, credential);
+  assert.equal(readback.cookieValues[credential.name], credential.value);
+  assert.ok(entry.headersOrder < readback.requestOrder);
+  return credential;
+}
+
+async function awaitingPublication(page) {
+  const response = await publicationPost(page, '/admission/publication/status');
+  assert.equal(response.status, 200);
+  assert.ok(typeof response.body?.publication === 'string' && response.body.publication.length > 0);
+  return response.body.publication;
+}
+
+function retirePublication(page, publication) {
+  return publicationPost(page, '/admission/publication/retire', { 'x-timetag-publication': publication });
+}
+
+async function assertNoAwaitingPublication(page) {
+  assert.deepEqual(await publicationPost(page, '/admission/publication/status'), { status: 200, body: { publication: null } });
+}
+
+async function retireAbsentPublication(fixture, page, credential) {
+  const pending = await awaitingPublication(page);
+  const status = fixture.wire.at(-1);
+  assert.notEqual(status.cookieValues[credential.name], credential.value, 'the exact issued value was absent on the status request');
+  assert.deepEqual(await retirePublication(page, pending), emptyAccountReply);
+  const retired = fixture.wire.at(-1);
+  assert.deepEqual(retired.setCookies, []);
+  assert.equal(retired.generation, null);
+  return { pending, retired };
+}
+
+async function holdPublicationRequest(fixture, page, route, options = { method: 'POST' }) {
+  const hold = fixture.holdResponse(route);
+  const result = page.evaluate(async ({ route, options }) => {
+    let response;
+    try {
+      response = await fetch('/api/account' + route, { ...options, cache: 'no-store', signal: AbortSignal.timeout(30_000) });
+    } catch (error) {
+      return { networkError: error.name };
+    }
+    const body = route === '/admission/bootstrap'
+      ? await response.text()
+      : response.status === 204 ? null : await response.json();
+    return { status: response.status, body };
+  }, { route, options });
+  result.catch(() => {});
+  const entry = await waitForFixtureSignal(hold.ready, `real ${route} handler prepared response`);
+  assert.equal(entry.headersOrder, null);
+  assert.equal(entry.dropOrder, null);
+  return {
+    entry,
+    async release() {
+      hold.release('deliver');
+      const reply = await result;
+      assert.ok(entry.headersOrder > entry.requestOrder);
+      assert.equal(entry.dropOrder, null);
+      return reply;
+    },
+    async drop() {
+      hold.release('drop');
+      assert.deepEqual(await result, { networkError: 'TypeError' });
+      assert.equal(entry.headersOrder, null);
+      assert.ok(entry.dropOrder > entry.requestOrder);
+    },
+  };
+}
+
+async function holdIssuingPublication(fixture, page, route, identity, ticket) {
+  const held = await holdPublicationRequest(fixture, page, route, publicationCredentials(route, identity, ticket));
+  assert.deepEqual({ status: held.entry.status, body: held.entry.body }, successfulPublicationReply(route));
+  const credential = publicationCookie(held.entry);
+  assert.notEqual(publicationValues(await fixture.cookies())[credential.name], credential.value, 'the held credential has not arrived at Chrome');
+  return { ...held, credential };
+}
+
+function credentialWire(wire) {
+  return wire.filter(({ method, route }) => method === 'POST' && (route === '/login' || route === '/register'));
+}
+
+const publicationPush = (page, action, permit) => publicationPost(page, '/admission/push/' + action,
+  permit ? { 'x-timetag-push-permit': permit } : undefined);
+
+async function startPublicationPush(page) {
+  const reply = await publicationPush(page, 'arm');
+  assert.equal(reply.status, 200);
+  const { permit } = reply.body;
+  assert.ok(typeof permit === 'string' && permit.length > 0);
+  await page.evaluate(() => {
+    const effect = { calls: 1, settled: false };
+    effect.completion = new Promise((resolve) => { effect.release = resolve; }).then(() => { effect.settled = true; });
+    window.publicationFixtureEffect = effect;
+  });
+  assert.deepEqual(await publicationPush(page, 'start', permit), emptyAccountReply);
+  return permit;
+}
+
+function observePublicationPush(page) {
+  return page.evaluate(() => {
+    const { calls, settled } = window.publicationFixtureEffect;
+    return { calls, settled };
+  });
+}
+
+async function settlePublicationPush(page, permit) {
+  assert.deepEqual(await observePublicationPush(page), { calls: 1, settled: false });
+  await page.evaluate(async () => {
+    window.publicationFixtureEffect.release();
+    await window.publicationFixtureEffect.completion;
+  });
+  assert.deepEqual(await observePublicationPush(page), { calls: 1, settled: true });
+  assert.deepEqual(await publicationPush(page, 'settle', permit), emptyAccountReply);
+}
+
+async function assertPublicationExclusion(fixture, page, expected = publicationPendingReply) {
+  const calls = fixture.providerCalls.length;
+  const credentials = credentialWire(fixture.wire).length;
+  for (const route of ['/login', '/register']) {
+    assert.deepEqual(await publicationPost(page, publicationPreparationRoute(route)), expected);
+    assert.deepEqual(fixture.wire.at(-1).setCookies, []);
+  }
+  assert.equal(credentialWire(fixture.wire).length, credentials);
+  assert.equal(fixture.providerCalls.length, calls);
+}
+
+async function assertPublicationScope(fixture, initialJar) {
+  const scope = initialJar.find(({ name }) => name === publicationScopeCookie);
+  assert.ok(scope);
+  assert.deepEqual((await fixture.cookies()).find(({ name }) => name === publicationScopeCookie), scope);
+  return scope;
+}
+
+function providerIssuanceCalls(route, identity) {
+  return [[route.slice(1), identity.uid], ...(route === '/register' ? [['verify-request', identity.uid]] : [])];
+}
+
+for (const route of ['/login', '/register']) {
+  const identity = route === '/login' ? publicationIdentity.pending : publicationIdentity.registered;
+
+  test(`session publication protocol: ${route.slice(1)} cookie applied with acknowledgement lost`, { timeout: 35_000 }, async () => {
+    await withPublicationBrowser(async (fixture) => {
+      const { tab, wire } = fixture;
+      const original = await confirmPublication(fixture, '/login', publicationIdentity.original);
+      const ticket = await publicationTicket(tab, route);
+      const calls = fixture.providerCalls.length;
+      await assertPublicationExclusion(fixture, tab);
+      assert.deepEqual(await publicationPush(tab, 'arm'), publicationPendingReply);
+      assert.equal(fixture.providerCalls.length, calls);
+
+      const responseObserved = tab.waitForResponse((response) => response.url() === fixture.origin + '/api/account' + route
+        && response.request().method() === 'POST', { timeout: 5_000 });
+      const [observed, acknowledgement] = await Promise.all([
+        responseObserved,
+        tab.evaluate(({ route, options }) => {
+          // Drain the actual reply in the transport observer, leaving the initiating caller without its acknowledgement.
+          window.publicationTransport = fetch('/api/account' + route, {
+            ...options, cache: 'no-store', signal: AbortSignal.timeout(5_000),
+          }).then(async (response) => ({
+            status: response.status, body: response.status === 204 ? null : await response.json(),
+          }));
+          void window.publicationTransport.catch(() => {});
+        }, { route, options: publicationCredentials(route, identity, ticket) }),
+      ]);
+      const expected = successfulPublicationReply(route);
+      assert.equal(acknowledgement, undefined);
+      assert.equal(observed.status(), expected.status);
+      assert.deepEqual(await tab.evaluate(() => window.publicationTransport), expected);
+      assert.equal(await observed.finished(), null);
+      const credential = publicationCookie(wire.at(-1));
+      await assertChromePublication(fixture, credential);
+      assert.notEqual(credential.name, original.name);
+      assert.notEqual(credential.generation, original.generation);
+
+      const peer = await fixture.newTab();
+      await assertPublicationExclusion(fixture, peer);
+      assert.deepEqual(await publicationPush(peer, 'arm'), publicationPendingReply);
+      const pending = await awaitingPublication(peer);
+      assert.deepEqual(await retirePublication(peer, pending), { status: 409, body: { error: 'publication-present' } });
+      assert.equal(wire.at(-1).cookieValues[credential.name], credential.value);
+      // An unnegotiated read must still use the old selected session and leave this exact owner pending.
+      await publicationCurrent(fixture, peer, publicationIdentity.original, { negotiated: false });
+      assert.equal(await awaitingPublication(peer), pending);
+      const readback = await publicationCurrent(fixture, peer, identity, credential);
+      assert.equal(readback.cookieValues[credential.name], credential.value);
+      assert.ok(credential.entry.headersOrder < readback.requestOrder);
+      await assertNoAwaitingPublication(peer);
+      await publicationCurrent(fixture, tab, identity, credential);
+      const next = await confirmPublication(fixture, '/login', publicationIdentity.next, peer, tab);
+      assert.notEqual(next.generation, credential.generation);
+      assert.deepEqual(credentialWire(wire).map(({ route, status }) => [route, status]), [
+        ['/login', 204], [route, expected.status], ['/login', 204],
+      ]);
+      assert.deepEqual(fixture.providerCalls, [
+        ['login', publicationIdentity.original.uid], ...providerIssuanceCalls(route, identity), ['login', publicationIdentity.next.uid],
+      ]);
+    });
+  });
+}
+
+for (const releaseOrder of [['/login', '/register'], ['/register', '/login']]) {
+  test(`session publication protocol: release old ${releaseOrder[0].slice(1)} then ${releaseOrder[1].slice(1)} across two slot reuses`, { timeout: 40_000 }, async (t) => {
+    await withPublicationBrowser(async (fixture) => {
+      const { tab, wire } = fixture;
+      const peer = await fixture.newTab();
+      const selectedIdentity = publicationIdentity.next;
+      const original = await confirmPublication(fixture, '/login', publicationIdentity.original, tab, peer);
+      const initialJar = await fixture.cookies();
+      const old = new Map();
+      for (const [route, identity] of [['/login', publicationIdentity.pending], ['/register', publicationIdentity.registered]]) {
+        const held = await holdIssuingPublication(fixture, tab, route, identity, await publicationTicket(tab, route));
+        assert.notEqual(held.credential.name, original.name);
+        await assertPublicationExclusion(fixture, peer);
+        const retirement = await retireAbsentPublication(fixture, peer, held.credential);
+        assert.deepEqual(await retirePublication(peer, retirement.pending), { status: 409, body: { error: 'invalid-publication' } });
+        old.set(route, { ...held, retirement });
+      }
+
+      const first = old.get(releaseOrder[0]);
+      const second = old.get(releaseOrder[1]);
+      assert.equal(first.credential.name, second.credential.name);
+      const middle = await confirmPublication(fixture, '/login', selectedIdentity, peer);
+      assert.equal(middle.name, first.credential.name);
+      const intact = await confirmPublication(fixture, '/login', selectedIdentity, peer);
+      assert.equal(intact.name, original.name);
+      const intactReadback = wire.at(-1);
+      assert.ok([...old.values()].every(({ entry }) => entry.headersOrder === null));
+      assert.deepEqual(await first.release(), successfulPublicationReply(releaseOrder[0]));
+      await assertChromePublication(fixture, first.credential);
+      for (const reader of [peer, tab]) {
+        const mixed = await publicationCurrent(fixture, reader, selectedIdentity, intact);
+        assert.equal(mixed.cookieValues[intact.name], intact.value);
+        assert.equal(mixed.cookieValues[first.credential.name], first.credential.value);
+        assert.ok(intactReadback.headersOrder < first.entry.headersOrder && first.entry.headersOrder < mixed.requestOrder);
+      }
+
+      const displaced = await confirmPublication(fixture, '/login', selectedIdentity, peer);
+      assert.equal(displaced.name, second.credential.name);
+      assert.notEqual(displaced.value, second.credential.value);
+      const displacedReadback = wire.at(-1);
+      const beforeMask = await fixture.cookies();
+      const permit = await startPublicationPush(peer);
+      const persistedSelection = (await fixture.publicationState()).selected;
+      assert.ok(persistedSelection);
+      assert.deepEqual(await second.release(), successfulPublicationReply(releaseOrder[1]));
+      const lateCookie = await assertChromePublication(fixture, second.credential);
+      const masked = (await fixture.cookies()).find(({ name }) => name === displaced.name);
+      assert.equal(masked.value, second.credential.value);
+      assert.notEqual(masked.value, displaced.value);
+      for (const reader of [tab, peer]) {
+        const lossReadback = await publicationCurrent(fixture, reader, null, { lost: true });
+        assert.equal(lossReadback.cookieValues[displaced.name], second.credential.value);
+        assert.equal(lossReadback.cookieValues[intact.name], intact.value, 'the prior account credential is still on the wire');
+        assert.ok(displacedReadback.headersOrder < second.entry.headersOrder && second.entry.headersOrder < lossReadback.requestOrder);
+      }
+      await publicationCurrent(fixture, peer, null, { negotiated: false });
+
+      const scope = await assertPublicationScope(fixture, initialJar);
+      const liveCookie = beforeMask.find(({ name, value }) => name === displaced.name && value === displaced.value);
+      assert.ok(liveCookie);
+      await fixture.withReplayedJar([scope, liveCookie], async (replay) => {
+        const readback = await publicationCurrent(fixture, replay, selectedIdentity, displaced);
+        assert.deepEqual(Object.keys(readback.cookieValues).sort(), [scope.name, liveCookie.name].sort());
+        assert.equal(readback.cookieValues[liveCookie.name], liveCookie.value);
+      });
+      await fixture.withReplayedJar([scope], async (replay) => {
+        const readback = await publicationCurrent(fixture, replay, null, { lost: true });
+        assert.deepEqual(Object.keys(readback.cookieValues), [scope.name]);
+      });
+      await fixture.withReplayedJar([scope, lateCookie], async (replay) => {
+        const readback = await publicationCurrent(fixture, replay, null, { lost: true });
+        assert.deepEqual(Object.keys(readback.cookieValues).sort(), [scope.name, lateCookie.name].sort());
+        assert.equal(readback.cookieValues[lateCookie.name], lateCookie.value);
+      });
+      assert.deepEqual((await fixture.publicationState()).selected, persistedSelection, 'absence and masking leave the newer server selection intact');
+      assert.deepEqual(await observePublicationPush(peer), { calls: 1, settled: false });
+      await assertPublicationExclusion(fixture, tab, { status: 409, body: { error: 'push-held' } });
+      assert.deepEqual(credentialWire(wire).map(({ route }) => route), [
+        '/login', '/login', '/register', '/login', '/login', '/login',
+      ]);
+      assert.deepEqual(fixture.providerCalls, [
+        ['login', publicationIdentity.original.uid], ...providerIssuanceCalls('/login', publicationIdentity.pending),
+        ...providerIssuanceCalls('/register', publicationIdentity.registered), ...Array.from({ length: 3 }, () => ['login', selectedIdentity.uid]),
+      ]);
+      await settlePublicationPush(peer, permit);
+      const recovered = await confirmPublication(fixture, '/login', publicationIdentity.pending, peer, tab);
+      assert.notEqual(recovered.generation, displaced.generation);
+      assert.equal(credentialWire(wire).length, 7);
+      assert.deepEqual(fixture.providerCalls.at(-1), ['login', publicationIdentity.pending.uid]);
+      assert.equal(fixture.providerCalls.length, 8);
+      assert.ok(old.get('/login').entry.requestOrder < old.get('/register').entry.requestOrder);
+      assert.ok(first.entry.headersOrder < second.entry.headersOrder);
+      assert.ok([...old.values()].every(({ entry, retirement }) => entry.requestOrder < retirement.retired.requestOrder
+        && retirement.retired.headersOrder < middle.entry.requestOrder));
+      await assertPublicationScope(fixture, initialJar);
+      t.diagnostic(`late header order=${releaseOrder.join(',')}; jar slots=${Object.keys(publicationValues(await fixture.cookies())).length}; Cookie header peak=${Math.max(...wire.map(({ cookieBytes }) => cookieBytes))} bytes`);
+    });
+  });
+}
+
+test('session publication protocol: expired retired response is inert when the selected slot is intact', { timeout: 35_000 }, async () => {
+  let providerTime = Math.floor(Date.now() / 1_000) * 1_000;
+  await withPublicationBrowser(async (fixture) => {
+    const { tab, wire, service, issuedLoginTokens } = fixture;
+    const peer = await fixture.newTab();
+    await confirmPublication(fixture, '/login', publicationIdentity.original);
+    const delayed = await holdIssuingPublication(fixture, tab, '/login', publicationIdentity.pending, await publicationTicket(tab, '/login'));
+    const delayedToken = issuedLoginTokens.get(publicationIdentity.pending.email);
+    assert.ok(delayedToken);
+    assert.equal((await service.current(delayedToken)).account.id, publicationIdentity.pending.uid);
+    await retireAbsentPublication(fixture, peer, delayed.credential);
+
+    providerTime += publicationProviderTokenLifetimeMs / 2;
+    await confirmPublication(fixture, '/login', publicationIdentity.next, peer);
+    const selected = await confirmPublication(fixture, '/login', publicationIdentity.next, peer);
+    assert.notEqual(selected.name, delayed.credential.name);
+    const newerReadback = wire.at(-1);
+    const selectedToken = issuedLoginTokens.get(publicationIdentity.next.email);
+    assert.ok(selectedToken);
+    providerTime += publicationProviderTokenLifetimeMs / 2 + 1_000;
+    assert.equal((await service.current(delayedToken)).account, null);
+    assert.equal((await service.current(selectedToken)).account.id, publicationIdentity.next.uid);
+
+    assert.deepEqual(await delayed.release(), emptyAccountReply);
+    await assertChromePublication(fixture, delayed.credential);
+    const mixed = await publicationCurrent(fixture, peer, publicationIdentity.next, selected);
+    assert.equal(mixed.cookieValues[selected.name], selected.value);
+    assert.equal(mixed.cookieValues[delayed.credential.name], delayed.credential.value);
+    assert.ok(newerReadback.headersOrder < delayed.entry.headersOrder && delayed.entry.headersOrder < mixed.requestOrder);
+    await assertNoAwaitingPublication(peer);
+    const recovered = await confirmPublication(fixture, '/login', publicationIdentity.pending, peer, tab);
+    assert.notEqual(recovered.generation, selected.generation);
+    assert.equal(credentialWire(wire).length, 5);
+    assert.deepEqual(fixture.providerCalls.map(([, uid]) => uid), [
+      publicationIdentity.original.uid, publicationIdentity.pending.uid, publicationIdentity.next.uid,
+      publicationIdentity.next.uid, publicationIdentity.pending.uid,
+    ]);
+  }, { providerNow: () => providerTime });
+});
+
+for (const route of ['/login', '/register']) {
+  const identity = route === '/login' ? publicationIdentity.pending : publicationIdentity.registered;
+
+  test(`session publication protocol: ${route.slice(1)} lost preparation replies expire and fresh Retry succeeds`, { timeout: 60_000 }, async (t) => {
+    await withPublicationBrowser(async (fixture) => {
+      const { tab, wire } = fixture;
+      const peer = await fixture.newTab();
+      const original = await confirmPublication(fixture, '/login', publicationIdentity.original, tab, peer);
+      const steadyState = await fixture.publicationState();
+      assert.ok(steadyState.selected && !steadyState.pending);
+      const initialJar = await fixture.cookies();
+      const preparation = publicationPreparationRoute(route);
+      const dropped = [];
+      const tickets = new Set();
+      let peakStateBytes = 0;
+
+      for (let index = 0; index < 12; index += 1) {
+        const held = await holdPublicationRequest(fixture, tab, preparation);
+        const ticket = assertPublicationTicket(held.entry);
+        assert.ok(!tickets.has(ticket), 'each explicit preparation reserves a different ticket');
+        tickets.add(ticket);
+        assert.deepEqual(held.entry.setCookies, []);
+        await held.drop();
+        dropped.push(held.entry);
+        fixture.advanceClock(publicationAdmissionLifetimeMs - 1);
+        await assertPublicationExclusion(fixture, peer);
+        assert.deepEqual(await publicationPush(peer, 'arm'), publicationPendingReply);
+        const state = await fixture.publicationState();
+        assert.deepEqual(state.selected, steadyState.selected);
+        assert.ok(!state.pending, 'unconsumed reservations create no credential candidate');
+        peakStateBytes = Math.max(peakStateBytes, Buffer.byteLength(JSON.stringify(state)));
+        assert.deepEqual(await fixture.cookies(), initialJar);
+        fixture.advanceClock(1);
+      }
+      assert.equal(credentialWire(wire).length, 1);
+      assert.deepEqual(fixture.providerCalls, [['login', publicationIdentity.original.uid]]);
+      assert.equal(dropped.length, 12);
+      assert.ok(dropped.every(({ headersOrder, dropOrder }) => headersOrder === null && dropOrder > 0));
+
+      // Model the isolated caller reaching its deadline. Integrated UI owns visible Retry and automatic dispatch behavior.
+      const expired = await holdPublicationRequest(fixture, tab, preparation);
+      const expiredTicket = assertPublicationTicket(expired.entry);
+      await assertPublicationExclusion(fixture, peer);
+      fixture.advanceClock(publicationAdmissionLifetimeMs);
+      const next = await publicationTicket(peer, route);
+      const successor = wire.at(-1);
+      assert.notEqual(next, expiredTicket);
+      assert.ok(!tickets.has(next));
+      assert.deepEqual(await expired.release(), { status: 200, body: { ticket: expiredTicket } });
+      assert.ok(expired.entry.requestOrder < successor.requestOrder && successor.headersOrder < expired.entry.headersOrder);
+      assert.equal(credentialWire(wire).length, 1, 'late successful preparation has not caused a credential POST');
+      assert.deepEqual(await browserAccountRequest(tab, route, publicationCredentials(route, identity, expiredTicket)), invalidPublicationTicket);
+      assert.deepEqual(wire.at(-1).setCookies, []);
+      assert.deepEqual(fixture.providerCalls, [['login', publicationIdentity.original.uid]]);
+      await assertPublicationExclusion(fixture, tab);
+      await publicationCurrent(fixture, tab, publicationIdentity.original, original);
+      const recovered = await confirmPublication(fixture, route, identity, peer, tab, next);
+      assert.notEqual(recovered.generation, original.generation);
+      assert.deepEqual(credentialWire(wire).map(({ route, status }) => [route, status]), [
+        ['/login', 204], [route, 409], [route, successfulPublicationReply(route).status],
+      ]);
+      assert.deepEqual(fixture.providerCalls, [['login', publicationIdentity.original.uid], ...providerIssuanceCalls(route, identity)]);
+      assert.ok(peakStateBytes > 0 && peakStateBytes <= 2_048);
+      await assertPublicationScope(fixture, initialJar);
+      t.diagnostic(`lost preparations=${dropped.length}, publication state peak=${peakStateBytes} bytes`);
+    });
+  });
+
+  test(`session publication protocol: 100 lost ${route.slice(1)} replies leave room for explicit Retry`, { timeout: 150_000 }, async (t) => {
+    const registering = route === '/register';
+    const batch = registering
+      ? Array.from({ length: 100 }, (_, index) => syntheticPublicationIdentity(`lost-register-${index + 1}`, false))
+      : Array.from({ length: 100 }, () => identity);
+    const recoveryIdentity = registering ? syntheticPublicationIdentity('fresh-register', false) : publicationIdentity.next;
+    await withPublicationBrowser(async (fixture) => {
+      const { tab, wire } = fixture;
+      const peer = await fixture.newTab();
+      const original = await confirmPublication(fixture, '/login', publicationIdentity.original, tab, peer);
+      const initialJar = await fixture.cookies();
+      const initialState = await fixture.publicationState();
+      assert.ok(initialState.selected && !initialState.pending);
+      const issued = [original];
+      let peakStateCount = 0;
+      let peakStateBytes = 0;
+
+      for (const submitted of batch) {
+        const held = await holdIssuingPublication(fixture, tab, route, submitted, await publicationTicket(tab, route));
+        const credential = held.credential;
+        issued.push(credential);
+        assert.notEqual(credential.name, original.name);
+        await held.drop();
+        assert.deepEqual(await fixture.cookies(), initialJar, 'no cookie from a dropped reply reached Chrome');
+        const state = await fixture.publicationState();
+        assert.deepEqual(state.selected, initialState.selected);
+        assert.ok(state.pending, 'a real cookie-issuing response made one pending candidate');
+        assert.deepEqual(Object.keys(state).filter((key) => state[key] != null).sort(), ['pending', 'selected']);
+        peakStateCount = Math.max(peakStateCount, Number(Boolean(state.selected)) + Number(Boolean(state.pending)));
+        peakStateBytes = Math.max(peakStateBytes, Buffer.byteLength(JSON.stringify(state)));
+        await publicationCurrent(fixture, peer, publicationIdentity.original, original);
+        const retirement = await retireAbsentPublication(fixture, peer, credential);
+        assert.ok(held.entry.dropOrder < retirement.retired.requestOrder);
+        assert.deepEqual(await fixture.publicationState(), initialState, 'Retry discards only its absent candidate without retained history');
+      }
+
+      const expectedWork = [['login', publicationIdentity.original.uid], ...batch.flatMap((submitted) => providerIssuanceCalls(route, submitted))];
+      const lostEntries = credentialWire(wire).slice(1);
+      assert.equal(lostEntries.length, 100);
+      assert.ok(lostEntries.every(({ status, headersOrder, dropOrder }) => status === successfulPublicationReply(route).status
+        && headersOrder === null && dropOrder > 0));
+      assert.deepEqual(fixture.providerCalls, expectedWork);
+      if (registering) assert.equal(new Set(batch.map(({ uid }) => uid)).size, 100);
+      assert.equal(peakStateCount, 2);
+      assert.ok(peakStateBytes > 0 && peakStateBytes <= 2_048);
+
+      const fresh = await confirmPublication(fixture, route, recoveryIdentity, peer, tab);
+      issued.push(fresh);
+      assert.equal(new Set(issued.map(({ name }) => name)).size, 2);
+      assert.equal(new Set(issued.map(({ generation }) => generation)).size, 102);
+      assert.equal(new Set(issued.map(({ value }) => value)).size, 102);
+      assert.equal(Object.keys(publicationValues(await fixture.cookies())).length, 2);
+      assert.deepEqual(fixture.providerCalls, [...expectedWork, ...providerIssuanceCalls(route, recoveryIdentity)]);
+      if (registering) {
+        const previous = batch[0];
+        const ticket = await publicationTicket(peer, route);
+        assert.deepEqual(await browserAccountRequest(peer, route, publicationCredentials(route, previous, ticket)), duplicatePublicationReply);
+        assert.deepEqual(wire.at(-1).setCookies, []);
+        assert.equal(wire.at(-1).generation, null);
+        await assertNoAwaitingPublication(peer);
+        await publicationCurrent(fixture, tab, recoveryIdentity, fresh);
+        assert.deepEqual(fixture.providerCalls, [...expectedWork, ...providerIssuanceCalls(route, recoveryIdentity), ['register', previous.uid]]);
+      }
+      assert.equal(credentialWire(wire).length, registering ? 103 : 102);
+      await assertPublicationScope(fixture, initialJar);
+      t.diagnostic(`lost issuing replies=${lostEntries.length}; jar peak=2; state peak=${peakStateCount} records, ${peakStateBytes} bytes; Cookie header peak=${Math.max(...wire.map(({ cookieBytes }) => cookieBytes))} bytes`);
+    }, { additionalIdentities: registering ? [...batch, recoveryIdentity] : [] });
+  });
+
+  test(`session publication protocol: terminal ${route.slice(1)} releases only its owner before delayed no-cookie reply`, { timeout: 40_000 }, async () => {
+    await withPublicationBrowser(async (fixture) => {
+      const { tab, wire } = fixture;
+      const peer = await fixture.newTab();
+      const registering = route === '/register';
+      if (registering) await confirmPublication(fixture, route, identity, tab, peer);
+      const original = await confirmPublication(fixture, '/login', publicationIdentity.original, tab, peer);
+      const selectedJar = await fixture.cookies();
+      const ticket = await publicationTicket(tab, route);
+      await assertPublicationExclusion(fixture, peer);
+      assert.deepEqual(await publicationPush(peer, 'arm'), publicationPendingReply);
+      const options = publicationCredentials(route, identity, ticket, registering ? identity.password : 'incorrect synthetic password');
+      const terminal = await holdPublicationRequest(fixture, tab, route, options);
+      const expected = registering ? duplicatePublicationReply : { status: 401, body: { error: 'invalid-credentials' } };
+      assert.deepEqual({ status: terminal.entry.status, body: terminal.entry.body }, expected);
+      assert.deepEqual(terminal.entry.setCookies, []);
+      assert.equal(terminal.entry.generation, null);
+      await assertNoAwaitingPublication(peer);
+      await publicationCurrent(fixture, peer, publicationIdentity.original, original);
+      const retry = await publicationTicket(peer, '/login');
+      const successor = wire.at(-1);
+      assert.notEqual(retry, ticket);
+      assert.deepEqual(await terminal.release(), expected);
+      assert.ok(terminal.entry.requestOrder < successor.requestOrder && successor.headersOrder < terminal.entry.headersOrder);
+      assert.deepEqual(await fixture.cookies(), selectedJar);
+      const callsBeforeReplay = [...fixture.providerCalls];
+      assert.deepEqual(await browserAccountRequest(tab, route, options), invalidPublicationTicket);
+      assert.deepEqual(wire.at(-1).setCookies, []);
+      assert.deepEqual(fixture.providerCalls, callsBeforeReplay);
+      await assertPublicationExclusion(fixture, tab);
+      assert.deepEqual(await publicationPush(tab, 'arm'), publicationPendingReply);
+      assert.deepEqual(fixture.providerCalls, [
+        ...(registering ? providerIssuanceCalls(route, identity) : []),
+        ['login', publicationIdentity.original.uid], [route.slice(1), identity.uid],
+      ]);
+      await publicationCurrent(fixture, tab, publicationIdentity.original, original);
+      const recovered = await confirmPublication(fixture, '/login', publicationIdentity.next, peer, tab, retry);
+      assert.notEqual(recovered.generation, original.generation);
+      assert.deepEqual(credentialWire(wire).map(({ route, status }) => [route, status]), [
+        ...(registering ? [['/register', 201]] : []), ['/login', 204], [route, expected.status], [route, 409], ['/login', 204],
+      ]);
+      assert.deepEqual(fixture.providerCalls, [...callsBeforeReplay, ['login', publicationIdentity.next.uid]]);
+    });
+  });
+}
+
+for (const held of [false, true]) {
+  test(`session publication protocol: ${held ? 'H1' : 'H0'} Current and logout during admission outage`, { timeout: 40_000 }, async () => {
+    await withPublicationBrowser(async (fixture) => {
+      const { tab, wire, service } = fixture;
+      const peer = await fixture.newTab();
+      const retired = await confirmPublication(fixture, '/login', publicationIdentity.original, tab, peer);
+      const late = await holdIssuingPublication(fixture, tab, '/login', publicationIdentity.pending, await publicationTicket(tab, '/login'));
+      await retireAbsentPublication(fixture, peer, late.credential);
+      const selected = await confirmPublication(fixture, '/login', publicationIdentity.next, peer, tab);
+      const selectedToken = fixture.issuedLoginTokens.get(publicationIdentity.next.email);
+      assert.ok(selectedToken);
+      const savedJar = await fixture.cookies();
+      await assertChromePublication(fixture, retired);
+      await assertChromePublication(fixture, selected);
+      assert.notEqual(selected.name, retired.name);
+      assert.notEqual(selected.generation, retired.generation);
+
+      const pushHeld = { status: 409, body: { error: 'push-held' } };
+      const unavailable = { status: 503, body: { error: 'admission-unavailable' } };
+      const permit = held ? await startPublicationPush(peer) : null;
+      if (permit) await assertPublicationExclusion(fixture, tab, pushHeld);
+
+      const outageStart = wire.length;
+      await fixture.stopAdmission();
+      const providerControl = await service.login(publicationIdentity.pending);
+      assert.equal(providerControl.state, 'authenticated', 'the provider itself is healthy with admission disconnected');
+      assert.equal((await service.current(providerControl.token)).account.id, publicationIdentity.pending.uid);
+      assert.equal((await service.current(selectedToken)).account.id, publicationIdentity.next.uid);
+      const readback = await publicationCurrent(fixture, peer, publicationIdentity.next, selected);
+      assert.equal(readback.cookieValues[selected.name], selected.value);
+      assert.equal(readback.cookieValues[retired.name], retired.value);
+      await assertPublicationExclusion(fixture, tab, unavailable);
+      assert.deepEqual(await publicationPush(tab, 'arm'), unavailable);
+      assert.deepEqual(await browserAccountRequest(tab, '/logout', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedAccountId: publicationIdentity.next.uid, expectedSessionGeneration: selected.generation }),
+      }), emptyAccountReply);
+      const logout = wire.at(-1);
+      assert.deepEqual(logout.setCookies, [], 'generation-specific revocation must leave Chrome slots untouched');
+      assert.deepEqual(await fixture.cookies(), savedJar);
+      assert.equal((await service.current(selectedToken)).account, null);
+      assert.equal((await service.current(providerControl.token)).account.id, publicationIdentity.pending.uid);
+      await publicationCurrent(fixture, peer);
+      const assertOldJarSignedOut = () => fixture.withReplayedJar(savedJar, async (replay) => {
+        const replayed = await publicationCurrent(fixture, replay);
+        assert.equal(replayed.cookieValues[selected.name], selected.value);
+        assert.equal(replayed.cookieValues[retired.name], retired.value);
+      });
+      await assertOldJarSignedOut();
+      assert.deepEqual(await late.release(), emptyAccountReply);
+      assert.ok(logout.headersOrder < late.entry.headersOrder);
+      await assertChromePublication(fixture, late.credential);
+      const lateReadback = await publicationCurrent(fixture, peer);
+      assert.equal(lateReadback.cookieValues[late.credential.name], late.credential.value);
+      assert.equal(lateReadback.cookieValues[retired.name], retired.value);
+      assert.ok(late.entry.headersOrder < lateReadback.requestOrder);
+      if (permit) assert.deepEqual(await observePublicationPush(peer), { calls: 1, settled: false });
+      assert.equal(credentialWire(wire).length, 3, 'fault, logout and late delivery send no credential requests');
+
+      await fixture.restoreAdmission();
+      await assertOldJarSignedOut();
+      if (permit) {
+        await assertPublicationExclusion(fixture, tab, pushHeld);
+        await settlePublicationPush(peer, permit);
+      }
+      assert.equal(credentialWire(wire).length, 3);
+      const recovered = await confirmPublication(fixture, '/login', publicationIdentity.pending, tab, peer);
+      assert.notEqual(recovered.generation, selected.generation);
+      assert.deepEqual(wire.slice(outageStart).map(({ method, route, status }) => [method, route, status]), [
+        ['GET', '/current', 200], ['POST', '/admission/sign-in', 503], ['POST', '/admission/register', 503],
+        ['POST', '/admission/push/arm', 503], ['POST', '/logout', 204],
+        ['GET', '/current', 200], ['GET', '/current', 200], ['GET', '/current', 200], ['GET', '/current', 200],
+        ...(permit ? [['POST', '/admission/sign-in', 409], ['POST', '/admission/register', 409], ['POST', '/admission/push/settle', 204]] : []),
+        ['POST', '/admission/sign-in', 200], ['POST', '/login', 204], ['GET', '/current', 200],
+      ]);
+      assert.deepEqual(fixture.providerCalls, [
+        ['login', publicationIdentity.original.uid], ['login', publicationIdentity.pending.uid], ['login', publicationIdentity.next.uid],
+        ['login', publicationIdentity.pending.uid], ['login', publicationIdentity.pending.uid],
+      ], 'only the explicit healthy-provider control bypassed the real HTTP path');
+      await assertPublicationScope(fixture, savedJar);
+    });
+  });
+}
+
+
+const coldBootstrapRoute = '/admission/bootstrap';
+const coldCandidateReply = { status: 202, body: '' };
+const coldConfirmedReply = { status: 204, body: '' };
+const coldScopeRequired = { status: 409, body: { error: 'invalid-admission-scope' } };
+const coldPushHeld = { status: 409, body: { error: 'push-held' } };
+
+function readColdAdmissionState(databasePath, origin) {
+  const { DatabaseSync } = require('node:sqlite');
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    return database.prepare(
+      'SELECT '
+      + '(SELECT count(*) FROM timetag_browser_admission_authorities WHERE origin = ?) AS authorities, '
+      + '(SELECT count(*) FROM timetag_browser_admission_roots WHERE origin = ?) AS roots, '
+      + '(SELECT count(*) FROM timetag_browser_admission_aliases WHERE origin = ?) AS aliases, '
+      + '(SELECT count(*) FROM timetag_admission_proof_scopes WHERE origin = ?) AS scopes, '
+      + '(SELECT count(*) FROM timetag_account_publications WHERE origin = ?) AS publications',
+    ).get(origin, origin, origin, origin, origin);
+  } finally {
+    database.close();
+  }
+}
+
+function assertColdState(fixture, roots, aliases) {
+  assert.deepEqual({ ...fixture.coldState() }, { authorities: 1, roots, aliases, scopes: roots, publications: roots });
+}
+
+function coldAdmissionCookie(fixture, entry) {
+  assert.equal(entry.method, 'POST');
+  assert.equal(entry.route, coldBootstrapRoute);
+  assert.equal(entry.status, 202);
+  assert.equal(entry.body, null);
+  assert.equal(entry.generation, null);
+  assert.equal(entry.setCookies.length, 1);
+  const [pair, ...attributes] = entry.setCookies[0].split(/;\s*/);
+  const separator = pair.indexOf('=');
+  assert.ok(separator > 0);
+  const name = pair.slice(0, separator);
+  const value = pair.slice(separator + 1);
+  const originHash = createHash('sha256').update(fixture.origin).digest('hex').slice(0, 12);
+  assert.match(name, new RegExp('^timetag_admission_' + originHash + '_.+$'));
+  assert.ok(value.length > 0);
+  assert.ok(attributes.some((attribute) => /^HttpOnly$/i.test(attribute)));
+  assert.ok(attributes.some((attribute) => /^Path=\/api\/account$/i.test(attribute)));
+  assert.ok(attributes.some((attribute) => /^SameSite=Strict$/i.test(attribute)));
+  assert.ok(!attributes.some((attribute) => /^Domain=/i.test(attribute)));
+  return { name, value };
+}
+
+function coldAdmissionValues(cookies) {
+  return Object.fromEntries(cookies.filter(({ name }) => /^timetag_admission_[a-f0-9]{12}_/.test(name))
+    .map(({ name, value }) => [name, value]));
+}
+
+async function assertColdJar(fixture, candidates) {
+  const jar = await fixture.cookies();
+  assert.deepEqual(coldAdmissionValues(jar), Object.fromEntries(candidates.map(({ name, value }) => [name, value])));
+  for (const { name } of candidates) {
+    const cookie = jar.find((item) => item.name === name);
+    assert.deepEqual(
+      { httpOnly: cookie.httpOnly, sameSite: cookie.sameSite, path: cookie.path, domain: cookie.domain },
+      { httpOnly: true, sameSite: 'Strict', path: '/api/account', domain: new URL(fixture.origin).hostname },
+    );
+  }
+}
+
+async function holdColdPair(fixture, peer) {
+  assert.deepEqual(await fixture.cookies(), []);
+  // Keep the first fetch in flight when the peer sends its request, before either tab can receive a cookie.
+  const first = await holdPublicationRequest(fixture, fixture.tab, coldBootstrapRoute);
+  const second = await holdPublicationRequest(fixture, peer, coldBootstrapRoute);
+  for (const { entry } of [first, second]) {
+    assert.equal(entry.cookieBytes, 0);
+    assert.deepEqual(entry.cookieValues, {});
+  }
+  const candidates = [first, second].map(({ entry }) => coldAdmissionCookie(fixture, entry));
+  assert.notEqual(candidates[0].name, candidates[1].name);
+  assert.notEqual(candidates[0].value, candidates[1].value);
+  assert.ok(first.entry.requestOrder < second.entry.requestOrder);
+  assert.deepEqual(await fixture.cookies(), [], 'neither response reached the shared jar');
+  return [first, second].map((hold, index) => ({ ...hold, cookie: candidates[index] }));
+}
+
+function coldBootstrap(page) {
+  return page.evaluate(async (path) => {
+    const response = await fetch('/api/account' + path, {
+      method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(5_000),
+    });
+    return { status: response.status, body: await response.text() };
+  }, coldBootstrapRoute);
+}
+
+async function confirmColdAdmission(fixture, page, candidates) {
+  assert.deepEqual(await coldBootstrap(page), coldConfirmedReply);
+  const entry = fixture.wire.at(-1);
+  assert.equal(entry.route, coldBootstrapRoute);
+  for (const { name, value } of candidates) assert.equal(entry.cookieValues[name], value);
+  assert.deepEqual(entry.setCookies, []);
+  await assertColdJar(fixture, candidates);
+  return entry;
+}
+
+async function assertColdAdmissionDenied(fixture, page) {
+  await publicationCurrent(fixture, page, null, { negotiated: false });
+  await assertPublicationExclusion(fixture, page, coldScopeRequired);
+  assert.deepEqual(await publicationPush(page, 'arm'), coldScopeRequired);
+  assert.deepEqual(fixture.providerRequests, []);
+  assert.deepEqual(credentialWire(fixture.wire), []);
+}
+
+for (const firstIndex of [0, 1]) {
+  const order = firstIndex === 0 ? 'request order' : 'reverse request order';
+  test('cold admission: delayed candidate in ' + order + ' preserves the first held owner', { timeout: 40_000 }, async () => {
+    await withPublicationBrowser(async (fixture) => {
+      const { tab, wire } = fixture;
+      const peer = await fixture.newTab();
+      const initial = await holdColdPair(fixture, peer);
+      assertColdState(fixture, 0, 0);
+      await assertColdAdmissionDenied(fixture, peer);
+      const first = initial[firstIndex];
+      const delayed = initial[1 - firstIndex];
+      assert.deepEqual(await first.release(), coldCandidateReply);
+      assert.ok(initial.every(({ entry }) => entry.requestOrder < first.entry.headersOrder));
+      await assertColdJar(fixture, [first.cookie]);
+      await assertColdAdmissionDenied(fixture, peer);
+      assertColdState(fixture, 0, 0);
+      const confirmed = await confirmColdAdmission(fixture, peer, [first.cookie]);
+      assertColdState(fixture, 1, 1);
+      assert.deepEqual(fixture.providerRequests, []);
+      assert.deepEqual(credentialWire(wire), []);
+
+      const selected = await confirmPublication(fixture, '/login', publicationIdentity.original, tab, peer);
+      const permit = await startPublicationPush(tab);
+      const start = wire.at(-1);
+      assert.equal(start.route, '/admission/push/start');
+      assert.ok(confirmed.headersOrder < start.requestOrder);
+      await assertPublicationExclusion(fixture, peer, coldPushHeld);
+      assert.equal(delayed.entry.headersOrder, null);
+      assert.deepEqual(await delayed.release(), coldCandidateReply);
+      assert.ok(start.headersOrder < delayed.entry.headersOrder);
+      const aliases = [first.cookie, delayed.cookie];
+      await assertColdJar(fixture, aliases);
+      const attached = await confirmColdAdmission(fixture, peer, aliases);
+      assert.ok(delayed.entry.headersOrder < attached.requestOrder);
+      assertColdState(fixture, 1, 2);
+
+      await publicationCurrent(fixture, peer, publicationIdentity.original, selected);
+      await assertPublicationExclusion(fixture, peer, coldPushHeld);
+      assert.deepEqual(await observePublicationPush(tab), { calls: 1, settled: false });
+      assert.deepEqual(fixture.providerCalls, [['login', publicationIdentity.original.uid]]);
+      assert.equal(credentialWire(wire).length, 1);
+      await settlePublicationPush(tab, permit);
+      const next = await confirmPublication(fixture, '/login', publicationIdentity.next, peer, tab);
+      assert.notEqual(next.generation, selected.generation);
+      assert.deepEqual(fixture.providerCalls, [['login', publicationIdentity.original.uid], ['login', publicationIdentity.next.uid]]);
+      assert.deepEqual(credentialWire(wire).map(({ status }) => status), [204, 204]);
+      assertColdState(fixture, 1, 2);
+    }, { coldAdmission: true });
+  });
+}
+
+test('cold admission: dropped replies recover in a fresh attempt, with exact binding after reconnect', { timeout: 45_000 }, async () => {
+  await withPublicationBrowser(async (fixture) => {
+    const { tab, wire } = fixture;
+    const peer = await fixture.newTab();
+    const lost = await holdColdPair(fixture, peer);
+    for (const hold of lost) await hold.drop();
+    assert.deepEqual(await fixture.cookies(), []);
+    assertColdState(fixture, 0, 0);
+    await assertColdAdmissionDenied(fixture, peer);
+
+    const fresh = await holdColdPair(fixture, peer);
+    assert.ok(lost.every(({ entry }) => entry.dropOrder < fresh[0].entry.requestOrder));
+    for (const hold of fresh) {
+      assert.ok(lost.every(({ cookie }) => cookie.name !== hold.cookie.name && cookie.value !== hold.cookie.value));
+      assert.deepEqual(await hold.release(), coldCandidateReply);
+    }
+    const received = fresh.map(({ cookie }) => cookie);
+    await assertColdJar(fixture, received);
+    assertColdState(fixture, 0, 0);
+    await confirmColdAdmission(fixture, peer, received);
+    assertColdState(fixture, 1, 2);
+    assert.deepEqual(fixture.providerRequests, []);
+    assert.deepEqual(credentialWire(wire), []);
+
+    const identity = publicationIdentity.original;
+    const selected = await confirmPublication(fixture, '/login', identity, tab, peer);
+    const permit = await startPublicationPush(tab);
+    await fixture.stopAdmission();
+    await fixture.restoreAdmission();
+    await assertPublicationExclusion(fixture, peer, coldPushHeld);
+    for (const { name } of received) await tab.context().clearCookies({ name });
+    assert.deepEqual(coldAdmissionValues(await fixture.cookies()), {});
+    const readback = await publicationCurrent(fixture, peer, identity, selected);
+    assert.deepEqual(readback.cookieValues, { [selected.name]: selected.value });
+    await assertPublicationExclusion(fixture, peer, coldPushHeld);
+
+    assert.deepEqual(await coldBootstrap(peer), coldCandidateReply);
+    const replacement = coldAdmissionCookie(fixture, wire.at(-1));
+    assert.ok(received.every(({ name, value }) => name !== replacement.name && value !== replacement.value));
+    await assertColdJar(fixture, [replacement]);
+    await confirmColdAdmission(fixture, peer, [replacement]);
+    assert.equal(fixture.coldState().roots, 1, 'backfill preserves the original root');
+    await publicationCurrent(fixture, peer, identity, selected);
+    await assertPublicationExclusion(fixture, peer, coldPushHeld);
+
+    await fixture.withReplayedJar([], async (other) => {
+      const separate = { ...fixture, tab: other, cookies: () => other.context().cookies(fixture.origin + '/api/account/current') };
+      assert.deepEqual(await separate.cookies(), []);
+      assert.deepEqual(await coldBootstrap(other), coldCandidateReply);
+      const otherCandidate = coldAdmissionCookie(separate, wire.at(-1));
+      assert.equal(wire.at(-1).cookieBytes, 0);
+      await confirmColdAdmission(separate, other, [otherCandidate]);
+
+      fixture.advanceClock(1_000);
+      const otherSelected = await confirmPublication(separate, '/login', identity);
+      assert.notEqual(otherSelected.generation, selected.generation);
+      assert.equal(fixture.coldState().roots, 2, 'the same account in a separate jar has its own root');
+      const otherPermit = await startPublicationPush(other);
+      await settlePublicationPush(other, otherPermit);
+      await assertPublicationExclusion(fixture, peer, coldPushHeld);
+      assert.deepEqual(await observePublicationPush(tab), { calls: 1, settled: false });
+      assert.deepEqual(fixture.providerCalls, [['login', identity.uid], ['login', identity.uid]]);
+    });
+    await publicationCurrent(fixture, peer, identity, selected);
+    assert.deepEqual(credentialWire(wire).map(({ status }) => status), [204, 204]);
+    await settlePublicationPush(tab, permit);
+    await confirmPublication(fixture, '/login', publicationIdentity.next, peer, tab);
+    assert.deepEqual(fixture.providerCalls, [['login', identity.uid], ['login', identity.uid], ['login', publicationIdentity.next.uid]]);
+    assert.deepEqual(credentialWire(wire).map(({ status }) => status), [204, 204, 204]);
+  }, { coldAdmission: true });
+});

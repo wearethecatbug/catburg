@@ -16,6 +16,44 @@ For local development, set `TIMETAG_PUSH_DATA_DIR` to an existing, private absol
 
 For Firebase production, `TIMETAG_SYNC_DATABASE_URL` is mandatory: startup fails closed rather than selecting SQLite. For other environments, setting that URL selects PostgreSQL for both API and worker; without it, the existing private-directory SQLite path remains development-only. Every process validates all three VAPID values before it creates a service. Never place their values, the database URL, account identifiers, endpoints, subscriptions, or push payloads in logs, health checks, supervisor configuration, or this runbook.
 
+## Browser admission setup
+
+Before starting the API, set the exact `TIMETAG_AUTH_ORIGIN` and explicit
+`TIMETAG_PUSH_ADMISSION_MODE=required`. Set the server-only
+`TIMETAG_PUSH_ADMISSION_AUTHORITY` to a stable, independently generated
+32-byte random value encoded as base64url without padding. Keep it private
+and consistent across API processes sharing the same origin and store.
+
+Use the same PostgreSQL database or private `timetag-push.sqlite` as the
+Push API. After verifying the target and before starting the API, provision
+the admission schema and authority from `apps/timetag`:
+
+```sh
+node -e "require('./backend/auth/admission-store.cjs').provisionBrowserAdmissionFromEnvironment().catch(() => { console.error('TIMETAG_ADMISSION_PROVISION_FAILED'); process.exitCode = 1 })"
+```
+
+The command takes settings from the server environment and reports only a
+fixed failure code. Run it for first setup on the verified target. A partial
+schema or mismatched authority requires investigation. Request handling
+checks the configured authority and schema independently of VAPID and worker
+readiness. It does not provision or repair them. Loss or replacement of the
+store requires an authorized recovery procedure and continuity verification
+before the API serves new admission.
+
+Before admitting existing browser sessions, verify a cutover boundary that
+prevents earlier app tabs from invoking native subscription mutations and
+rejects their unguarded subscription requests. Verify browser and session
+compatibility separately before rollout.
+
+Use `TIMETAG_PUSH_ADMISSION_MODE=disabled` only for an explicitly configured,
+isolated loopback Auth-only fixture with no configured Push bindings,
+protected-session cookies, eligible old clients or outstanding Push work.
+It does not require an admission store. The Push API denies requests before
+opening its runtime. Missing or invalid mode leaves Login and managed
+registration without credential authorization.
+
+## Worker startup
+
 Start the API and a separate worker from `apps/timetag` with the same validated PostgreSQL URL and VAPID environment: `node backend/push/worker.cjs`. Both await the idempotent database migration before serving or polling. The worker writes a redacted operational failure code to stderr if a polling cycle fails; the process supervisor must collect that output, restart unexpected exits, and send `SIGTERM` or `SIGINT` for deploys. On either signal it stops claiming new rows, waits for the active provider call to finish, closes its runtime-owned PostgreSQL pool, and then exits. Do not kill it mid-flight: an already-started provider delivery is intentionally retained as `unknown` rather than replayed. The worker health record contains only heartbeat, age of the oldest queued occurrence, number of unknown outcomes, and a redacted error code; it is internal operational state, not a public endpoint or metric.
 
 PostgreSQL Push and account Sync initialize the same schema and serialize mutations with the same account lock. A command that activates a linked reminder carries a positive integer `taskRevision` from a confirmed live task. The revision must belong to the task's current lifetime. Ordinary edits keep that lifetime, and a restored or recreated task starts a new one. The service rejects an unconfirmed or stale linked activation with `422 task_not_confirmed`, including an exact replay of an earlier successful command.
@@ -24,7 +62,7 @@ For tasks created before Push tracked lifetimes, the service establishes the fir
 
 A committed Sync task deletion cancels queued and leased deliveries on all installations for that task. In-flight and settled outcomes retain their dispatch state. Undo restores task eligibility for an explicit Push command using the new confirmed revision. A still-future occurrence cancelled before dispatch can receive a new lease. Installations still need active consent, and manually disabled reminders remain disabled on Undo.
 
-A worker is healthy after a successful heartbeat no older than 45 seconds, provided its latest health state has no polling failure. `PUSH_RUNTIME_UNAVAILABLE` makes the worker unhealthy immediately when the database can record the failure. If the database is unavailable, the last successful heartbeat ages out and the supervisor still receives the failure code. A successful poll clears the polling failure. Configuration and new subscription enablement are unavailable while the worker is unhealthy. Revocation remains available while the store is reachable.
+A worker is healthy after a successful heartbeat no older than 45 seconds, provided its latest health state has no polling failure. `PUSH_RUNTIME_UNAVAILABLE` makes the worker unhealthy immediately when the database can record the failure. If the database is unavailable, the last successful heartbeat ages out and the supervisor still receives the failure code. A successful poll clears the polling failure. Configuration and new subscription enablement are unavailable while the worker is unhealthy. Subscription revocation requires a reachable store and an exact authorized withdrawal, even when the worker is unhealthy.
 
 PostgreSQL workers use short `SKIP LOCKED` leases before an outbound call. Expired undispatched leases can be reclaimed. The worker commits `in_flight` before invoking the provider and holds the account lock on the same database session through the start of the call. After the commit it rechecks occurrence freshness, subscription expiry, and the dispatch lease before invoking the provider. Sync deletion and unsubscribe serialize with that start and can commit while the provider response is pending. An abandoned `in_flight` row, a transport timeout or reset, a malformed or lost result, and an explicit 5xx all leave the outcome `unknown`. An explicit 429 permits bounded retries. Other explicit 4xx responses are terminal failures, and 404/410 also deactivate the subscription used for the send. Generic notification payloads contain no task text.
 
@@ -42,9 +80,11 @@ Configuration exposes only the public VAPID application server key. No endpoint,
 
 Run SQLite import offline from an operator-controlled maintenance process. Stop the old SQLite API and worker, and keep the destination API and worker stopped throughout the import. Use a trusted absolute directory containing the original quiesced SQLite database or a consistent backup. If the source still has an uncheckpointed WAL, keep its matching SQLite sidecars with it so the importer can read the committed snapshot. Keep the backup private.
 
-SQLite import into the shared Sync schema keeps legacy linked history within the account's delivery retention policy and cancels its unattempted queued deliveries. A newly confirmed linked command is required to schedule again. If the confirmed task's live revision history starts above revision 1, its imported reminder requires an explicit undo-deletion command or a new schedule for the same task. An imported lease has an unknown outcome and returns `pending` to fallback.
+SQLite import into the shared Sync schema keeps legacy linked history within the account's delivery retention policy and cancels its unattempted queued deliveries. A newly confirmed linked command is required to schedule again. If the confirmed task's live revision history starts above revision 1, its imported reminder requires an explicit undo-deletion command or a new schedule for the same task.
 
-An imported linked retry retains its attempt count as durable unknown history and returns `remote` to fallback, even when SQLite cancelled the occurrence before import. SQLite used the same retry state for definite refusals and ambiguous provider outcomes, so Push excludes the attempted occurrence from both local delivery and requeue. Unknown history is outside the ordinary terminal cap. A reactivation chooses a strictly future eligible occurrence. A recurring schedule can advance to the next eligible occurrence, while an attempted one-time schedule with no eligible occurrence cannot be activated.
+SQLite recorded definite refusals and ambiguous sends with the same retry counter. A queued, cancelled, failed, missed or suppressed occurrence with a recorded retry attempt is imported as durable unknown history with its attempt count. This applies to both standalone and linked reminders. An imported retry returns `remote` to local fallback. An imported lease also becomes unknown and returns `pending`. Unknown occurrences cannot be requeued, and the ordinary terminal cap excludes them.
+
+When an imported queued retry or lease matches the current generation and exact occurrence of an active standalone reminder, import retires the one-time occurrence or queues the next eligible future recurrence. With shared Sync, linked reminders still need a confirmed activation. A recurring schedule can then advance to the next eligible future occurrence. An attempted one-time occurrence cannot be activated again.
 
 The import retains evidence for local fallback when the source shows an exact enabled linked occurrence that is still future, queued and never attempted. This requires the matching Sync task to be active and provably in its first lifetime at import. A lifetime starting above revision 1 can reflect earlier deletion or purged history and is excluded. Imports made before this evidence was recorded also remain outside this handoff.
 
@@ -52,6 +92,6 @@ From the due time through the next 75 seconds, the browser can obtain a local gr
 
 Initialize a fresh PostgreSQL push schema with the current runtime and await its migration before calling `importLegacy({ dataDir })`. For this initial migration, use a fresh target schema even if an earlier pre-release schema exists in a test environment. The importer preserves case-sensitive installation IDs and computes its digest from the ordered rows of a single SQLite read transaction. A retry of the same completed snapshot returns `already-imported`. A different snapshot requires an empty PostgreSQL push store, and a conflicting insert rolls back the entire import.
 
-Imported idempotency receipts replay their original results and reject a changed request using the same key. Any legacy leased delivery becomes `unknown`. Investigate import failures with redacted diagnostics and keep the destination API and worker stopped until the maintenance process has confirmed success.
+Imported idempotency receipts replay their original results and reject a changed request using the same key. Investigate import failures with redacted diagnostics and keep the destination API and worker stopped until the maintenance process has confirmed success.
 
 Push credentials, worker state, queued deliveries, subscriptions, and installation identities are excluded from account backup restore. A restore starts with an empty worker state; clients must establish a newly authenticated, verified account session, renew consent and subscription, and schedule only future occurrences before remote delivery can resume.

@@ -4,8 +4,13 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffec
 import type { FormEvent, KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { profileEditorMessages } from '@/features/language/translations';
+import { profileEditorMessages, profilePushRecoveryMessages } from '@/features/language/translations';
 import { ProfileSyncIntegration } from './GuestTransferDialog';
+import {
+  ACCOUNT_CURRENT_URL, SESSION_CONTRACT_HEADER, PublicationReadbackNeeded, SignInAdmissionTimeout,
+  dispatchProfileCredentials, quarantinePush, readAccountAdmission, readPushStatus, readSessionGeneration, samePushEffect,
+} from './sessionTransition';
+import type { AccountAdmission, PushEffectReference } from './sessionTransition';
 import styles from './ProfileSettings.module.css';
 
 type Account = {
@@ -29,20 +34,31 @@ type ProfileDraft = AccountProfile;
 type AccountState =
   | { kind: 'loading' }
   | { kind: 'unavailable' }
-  | { kind: 'signed-out'; capabilities: AccountCapabilities }
-  | { kind: 'ready'; account: Account; capabilities: AccountCapabilities; syncSessionGeneration: number; profile?: AccountProfile };
+  | { kind: 'signed-out'; capabilities: AccountCapabilities; admission: AccountAdmission; credentialLost: boolean }
+  | {
+      kind: 'ready';
+      account: Account;
+      capabilities: AccountCapabilities;
+      admission: AccountAdmission;
+      generation: string | null;
+      requiresLogoutGeneration: boolean;
+      syncSessionGeneration: number;
+      profile?: AccountProfile;
+    };
 
-type Notice = { kind: 'error' | 'status'; message: string } | null;
+type Notice = { kind: 'error' | 'status'; message: string; retrySignIn?: boolean; recoverPublication?: boolean; probePushRecovery?: boolean } | null;
 type ProfileTab = 'account' | 'security';
 export type CurrentAccountRefresh = 'ready' | 'signed-out' | 'unavailable' | 'superseded';
 
-const ACCOUNT_CURRENT_URL = '/api/account/current';
-const SESSION_CONTRACT_HEADER = { 'X-TimeTag-Session-Contract': '1' };
-const SESSION_GENERATION = /^[a-f0-9]{64}$/;
-
 export type ProfileAccountState =
-  | { kind: 'loading' | 'unavailable' | 'signed-out' }
-  | { kind: 'ready'; account: Pick<Account, 'id' | 'name' | 'email' | 'emailVerified'>; profile?: Pick<AccountProfile, 'displayName' | 'avatar'> };
+  | { kind: 'loading' | 'unavailable' }
+  | { kind: 'signed-out'; admission: AccountAdmission; credentialLost: boolean }
+  | { kind: 'ready'; account: Pick<Account, 'id' | 'name' | 'email' | 'emailVerified'>; admission: AccountAdmission; generation: string | null; profile?: Pick<AccountProfile, 'displayName' | 'avatar'> };
+
+interface CredentialReadback {
+  expectedGeneration: string | null;
+  confirm: () => void;
+}
 
 export interface ProfileSettingsHandle {
   refreshAccount: () => Promise<CurrentAccountRefresh>;
@@ -77,11 +93,6 @@ function readCapabilities(value: unknown): AccountCapabilities {
     sync: capabilities.sync === true,
     sessionProof: proof === 'local-v1' || proof === 'firebase-dev-v1' || proof === 'firebase-production-v1' ? proof : null,
   };
-}
-
-function readSessionGeneration(response: Response): string | null {
-  const value = response.headers.get('x-timetag-session-generation');
-  return value !== null && SESSION_GENERATION.test(value) ? value : null;
 }
 
 function hasVerifiedSyncSession(account: Account, capabilities: AccountCapabilities): boolean {
@@ -160,7 +171,11 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   const [pendingAction, setPendingAction] = useState<'sign-in' | 'register' | 'reset' | 'resend' | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [registrationOutcome, setRegistrationOutcome] = useState<'delivered' | 'delivery-unavailable' | null>(null);
-  const [credentialFocusTarget, setCredentialFocusTarget] = useState<'email' | 'name' | null>(null);
+  const [credentialFocusTarget, setCredentialFocusTarget] = useState<'email' | 'name' | 'password' | 'submit' | null>(null);
+  const [unknownPushEffect, setUnknownPushEffect] = useState<PushEffectReference | null>(null);
+  const [recoveryWarning, setRecoveryWarning] = useState<PushEffectReference | null>(null);
+  const [recoveryPending, setRecoveryPending] = useState(false);
+  const [pushRecoveryConfirmed, setPushRecoveryConfirmed] = useState(false);
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [conflictProfile, setConflictProfile] = useState<AccountProfile | null>(null);
   const [profilePending, setProfilePending] = useState(false);
@@ -170,6 +185,10 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   const modalEmailRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const credentialSubmitRef = useRef<HTMLButtonElement>(null);
+  const recoveryTriggerRef = useRef<HTMLButtonElement>(null);
+  const recoveryDismissRef = useRef<HTMLButtonElement>(null);
+  const recoveryAbortRef = useRef<AbortController | null>(null);
   const requestVersionRef = useRef(0);
   const accountRequestVersionRef = useRef(0);
   const syncSessionGenerationRef = useRef(0);
@@ -181,6 +200,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   const profilePendingRef = useRef(false);
   const logoutPendingRef = useRef(false);
   const accountOwnerRef = useRef<string | null>(null);
+  const accountGenerationRef = useRef<string | null>(null);
   const committedReadyAccountRef = useRef<Extract<AccountState, { kind: 'ready' }> | null>(null);
   const isOpenRef = useRef(isOpen);
   const actionAbortRef = useRef<AbortController | null>(null);
@@ -214,7 +234,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     if (!accountModalOpen) modalInitialFocusDoneRef.current = false;
   }, [accountModalOpen]);
 
-  const loadCurrentAccount = useCallback(async (signal?: AbortSignal, preserveSignedOut = false, preserveReady = false): Promise<CurrentAccountRefresh> => {
+  const loadCurrentAccount = useCallback(async (signal?: AbortSignal, preserveSignedOut = false, preserveReady = false, readback?: CredentialReadback): Promise<CurrentAccountRefresh> => {
     const requestVersion = ++accountRequestVersionRef.current;
     const profileStateVersion = profileStateVersionRef.current;
     setAccountState((current) => (preserveReady && current.kind === 'ready') || (current.kind === 'signed-out' && preserveSignedOut) ? current : { kind: 'loading' });
@@ -234,8 +254,9 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       return 'unavailable';
     };
 
-    const setSignedOut = (capabilities: AccountCapabilities): CurrentAccountRefresh => {
+    const setSignedOut = (capabilities: AccountCapabilities, admission: AccountAdmission, credentialLost = false): CurrentAccountRefresh => {
       accountOwnerRef.current = null;
+      accountGenerationRef.current = null;
       profileOperationVersionRef.current += 1;
       logoutOperationVersionRef.current += 1;
       profilePendingRef.current = false;
@@ -244,7 +265,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       setLogoutPending(false);
       setDraft(null);
       setConflictProfile(null);
-      setAccountState({ kind: 'signed-out', capabilities });
+      setAccountState({ kind: 'signed-out', capabilities, admission, credentialLost });
       return 'signed-out';
     };
 
@@ -252,7 +273,8 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     try {
       response = await fetch(ACCOUNT_CURRENT_URL, { signal, cache: 'no-store', headers: SESSION_CONTRACT_HEADER });
       if (signal?.aborted || requestVersion !== accountRequestVersionRef.current) return 'superseded';
-      if (response.status === 401 || response.status === 403) return setSignedOut({ passwordReset: false, sync: false, sessionProof: null });
+      const admission = readAccountAdmission(response);
+      if (response.status === 401 || response.status === 403) return setSignedOut({ passwordReset: false, sync: false, sessionProof: null }, admission);
       if (!response.ok) {
         if (response.status >= 500 && response.status <= 599) return preserveReadyOrSetUnavailable();
         setAccountState({ kind: 'unavailable' });
@@ -269,7 +291,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       const capabilities = readCapabilities((body as { capabilities?: unknown }).capabilities);
       const sessionGeneration = readSessionGeneration(response);
       if (current === null) {
-        return setSignedOut(capabilities);
+        return setSignedOut(capabilities, admission, response.headers.get('x-timetag-session-state') === 'credential-lost');
       }
       if (isAccount(current)) {
         const responseProfile = (body as { profile?: unknown }).profile;
@@ -278,7 +300,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         // may carry the prior profile revision. Do not let it overwrite the
         // profile response we have already installed for this same account.
         if (accountOwnerRef.current === current.id && profileStateVersion !== profileStateVersionRef.current) return 'superseded';
-        if (accountOwnerRef.current !== current.id) {
+        if (accountOwnerRef.current !== current.id || accountGenerationRef.current !== sessionGeneration) {
           const changedOwner = accountOwnerRef.current !== null;
           profileOperationVersionRef.current += 1;
           logoutOperationVersionRef.current += 1;
@@ -297,6 +319,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
           }
         }
         accountOwnerRef.current = current.id;
+        accountGenerationRef.current = sessionGeneration;
         // Do not churn healthy scopes on passive focus refresh. A new UID/proof,
         // server-confirmed session, or confirmation requested after a scoped
         // 401/403 denial is a new identity generation.
@@ -309,7 +332,14 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
           syncSessionGenerationRef.current += 1;
         }
         const syncSessionGeneration = syncSessionGenerationRef.current;
-        setAccountState({ kind: 'ready', account: current, capabilities, syncSessionGeneration, profile });
+        if (readback && (readback.expectedGeneration === null || readback.expectedGeneration === sessionGeneration)) readback.confirm();
+        // Keep required-mode compatibility with Current responses that predate the logout marker.
+        const requiresLogoutGeneration = response.headers.get('x-timetag-logout-contract') === 'generation'
+          || admission.mode === 'required';
+        setAccountState({
+          kind: 'ready', account: current, capabilities, admission, generation: sessionGeneration,
+          requiresLogoutGeneration, syncSessionGeneration, profile,
+        });
         return 'ready';
       }
       setAccountState({ kind: 'unavailable' });
@@ -358,6 +388,12 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     setPassword('');
     setPasswordVisible(false);
     setNotice(null);
+    recoveryAbortRef.current?.abort();
+    recoveryAbortRef.current = null;
+    setRecoveryWarning(null);
+    setUnknownPushEffect(null);
+    setRecoveryPending(false);
+    setPushRecoveryConfirmed(false);
     setRegistrationOutcome(null);
     setCredentialFocusTarget(null);
   }, [isOpen]);
@@ -386,7 +422,11 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         name: accountState.account.name,
         email: accountState.account.email,
         emailVerified: accountState.account.emailVerified,
-      }, profile: accountState.profile ? { displayName: accountState.profile.displayName, avatar: accountState.profile.avatar } : undefined });
+      }, admission: accountState.admission, generation: accountState.generation, profile: accountState.profile ? { displayName: accountState.profile.displayName, avatar: accountState.profile.avatar } : undefined });
+      return;
+    }
+    if (accountState.kind === 'signed-out') {
+      onAccountStateChange?.({ kind: 'signed-out', admission: accountState.admission, credentialLost: accountState.credentialLost });
       return;
     }
     onAccountStateChange?.({ kind: accountState.kind });
@@ -430,9 +470,10 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
 
   useLayoutEffect(() => {
     if (!isOpen || !credentialFocusTarget) return;
-    const target = credentialFocusTarget === 'name'
-      ? nameRef.current
-      : (accountModalOpen ? modalEmailRef : settingsEmailRef).current;
+    const target = {
+      name: nameRef, email: accountModalOpen ? modalEmailRef : settingsEmailRef,
+      password: passwordRef, submit: credentialSubmitRef,
+    }[credentialFocusTarget].current;
     target?.focus();
     setCredentialFocusTarget(null);
     onFocusRequestHandled?.();
@@ -440,7 +481,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
 
   const submitCredentials = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (pendingAction) return;
+    if (actionAbortRef.current || pendingAction || recoveryWarning || recoveryPending || accountState.kind !== 'signed-out') return;
     if (!email || !password || (mode === 'register' && !name.trim())) {
       setNotice({ kind: 'error', message: mode === 'register' ? t('profile.enterRegistrationFields') : t('profile.enterCredentials') });
       (!name.trim() && mode === 'register' ? nameRef : !email ? (accountModalOpen ? modalEmailRef : settingsEmailRef) : passwordRef).current?.focus();
@@ -457,43 +498,63 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     const requestVersion = ++requestVersionRef.current;
     const submittedMode = mode;
     const submittedEmail = email;
-    const cloudRegistration = submittedMode === 'register'
-      && accountState.kind === 'signed-out'
-      && accountState.capabilities.passwordReset;
+    const recoverPublication = notice?.recoverPublication === true;
     const controller = new AbortController();
     actionAbortRef.current = controller;
     setPendingAction(pendingKind);
     setNotice(null);
     try {
-      const response = await fetch(`/api/account/${action}`, {
+      const { response, admission, registration } = await dispatchProfileCredentials(controller, action, accountState.admission, recoverPublication, (signal, ticket) => fetch(`/api/account/${action}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...(ticket ? { 'x-timetag-admission-ticket': ticket } : {}) },
         cache: 'no-store',
+        credentials: 'same-origin',
+        redirect: 'error',
         body: JSON.stringify({ email: submittedEmail, password, ...(submittedMode === 'register' ? { name: name.trim() } : {}) }),
-        signal: controller.signal,
-      });
+        signal,
+      }));
       const responseBody = await readJson(response);
       if (requestVersion !== requestVersionRef.current) return;
       setPassword('');
+      const expectedGeneration = readSessionGeneration(response);
+      if ((response.status === 201 || response.status === 204) && admission === 'required' && !expectedGeneration) {
+        throw new PublicationReadbackNeeded();
+      }
       if (submittedMode === 'register' && response.status === 201) {
         const deliveryUnavailable = responseBody
           && typeof responseBody === 'object'
           && (responseBody as { state?: unknown }).state === 'verification-unavailable';
         const registrationNotice = { kind: deliveryUnavailable ? 'error' as const : 'status' as const, message: t(deliveryUnavailable ? 'profile.verificationDeliveryFailed' : 'profile.verificationEmailSent') };
-        if (accountModalOpen) setRegistrationOutcome(deliveryUnavailable ? 'delivery-unavailable' : 'delivered');
-        setNotice(registrationNotice);
-        await loadCurrentAccount();
-        if (requestVersion !== requestVersionRef.current) return;
+        let confirmed = false;
+        await loadCurrentAccount(controller.signal, true, true, { expectedGeneration, confirm: () => {
+          if (requestVersion !== requestVersionRef.current) return;
+          confirmed = true;
+          if (accountModalOpen) setRegistrationOutcome(deliveryUnavailable ? 'delivery-unavailable' : 'delivered');
+          setNotice(registrationNotice);
+        } });
+        if (!confirmed && requestVersion === requestVersionRef.current) {
+          setNotice({ kind: 'error', message: t('profile.accountUnavailable'), retrySignIn: true, recoverPublication: true });
+        }
       } else if (submittedMode === 'register' && response.status === 202) {
-        setNotice({ kind: 'status', message: t(cloudRegistration ? 'profile.registrationContinue' : 'profile.verificationRequested') });
+        setNotice({ kind: 'status', message: t((registration === 'managed' || (registration === null && accountState.capabilities.passwordReset)) ? 'profile.registrationContinue' : 'profile.verificationRequested') });
       } else if (submittedMode === 'sign-in' && response.status === 204) {
-        await loadCurrentAccount();
+        let confirmed = false;
+        await loadCurrentAccount(controller.signal, true, true, { expectedGeneration, confirm: () => { confirmed = true; } });
+        if (!confirmed && requestVersion === requestVersionRef.current) {
+          setNotice({ kind: 'error', message: t('profile.accountUnavailable'), retrySignIn: true, recoverPublication: true });
+        }
       } else {
         setNotice({ kind: 'error', message: submittedMode === 'sign-in' ? t('profile.signInFailed') : t('profile.registrationFailed') });
       }
-    } catch {
-      if (requestVersion !== requestVersionRef.current) return;
-      setNotice({ kind: 'error', message: t('profile.accountUnavailable') });
+    } catch (error) {
+      if (controller.signal.aborted || requestVersion !== requestVersionRef.current) return;
+      if (error instanceof PublicationReadbackNeeded && await loadCurrentAccount(controller.signal, true, true) === 'ready') return;
+      if (controller.signal.aborted || requestVersion !== requestVersionRef.current) return;
+      setNotice({
+        kind: 'error', message: t('profile.accountUnavailable'), retrySignIn: true,
+        recoverPublication: error instanceof SignInAdmissionTimeout ? error.publication : true,
+        probePushRecovery: error instanceof SignInAdmissionTimeout && error.pushHeld,
+      });
     } finally {
       if (requestVersion === requestVersionRef.current) {
         actionAbortRef.current = null;
@@ -639,7 +700,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
           if (accountOwnerRef.current !== owner) return current;
           if (current.kind === 'ready' && current.account.id === owner) return { ...current, account: nextAccount, profile: nextProfile };
           return current.kind === 'loading'
-            ? { kind: 'ready', account: nextAccount, capabilities: accountState.capabilities, syncSessionGeneration: syncSessionGenerationRef.current, profile: nextProfile }
+            ? { ...accountState, account: nextAccount, syncSessionGeneration: syncSessionGenerationRef.current, profile: nextProfile }
             : current;
         });
         setDraft(profileDraft(nextProfile));
@@ -670,8 +731,11 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   }, [accountState, draft, loadCurrentAccount, profilePending, t]);
 
   const logout = useCallback(async (): Promise<boolean> => {
-    if (logoutPending || accountState.kind !== 'ready') return false;
+    if (logoutPendingRef.current || logoutPending || accountState.kind !== 'ready') return false;
     const owner = accountState.account.id;
+    const generation = accountState.generation;
+    if (accountState.requiresLogoutGeneration && generation === null) return false;
+    if (accountOwnerRef.current !== owner || accountGenerationRef.current !== generation) return false;
     const operationVersion = ++logoutOperationVersionRef.current;
     logoutPendingRef.current = true;
     setLogoutPending(true);
@@ -681,9 +745,14 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         cache: 'no-store',
-        body: JSON.stringify({ expectedAccountId: owner }),
+        credentials: 'same-origin',
+        redirect: 'error',
+        body: JSON.stringify({
+          expectedAccountId: owner,
+          ...(accountState.requiresLogoutGeneration ? { expectedSessionGeneration: generation } : {}),
+        }),
       });
-      if (operationVersion !== logoutOperationVersionRef.current || accountOwnerRef.current !== owner) return false;
+      if (operationVersion !== logoutOperationVersionRef.current || accountOwnerRef.current !== owner || accountGenerationRef.current !== generation) return false;
       if (response.status !== 204) {
         setNotice({ kind: 'error', message: t('profile.signOutFailed') });
         return false;
@@ -697,7 +766,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
       setConflictProfile(null);
       return true;
     } catch {
-      if (operationVersion === logoutOperationVersionRef.current && accountOwnerRef.current === owner) {
+      if (operationVersion === logoutOperationVersionRef.current && accountOwnerRef.current === owner && accountGenerationRef.current === generation) {
         setNotice({ kind: 'error', message: t('profile.signOutFailed') });
       }
       return false;
@@ -748,6 +817,11 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
 
   const selectCredentialMode = (nextMode: 'sign-in' | 'register' | 'password-reset') => {
     if (formBusy) return;
+    recoveryAbortRef.current?.abort();
+    recoveryAbortRef.current = null;
+    setUnknownPushEffect(null);
+    setRecoveryWarning(null);
+    setRecoveryPending(false);
     onFocusRequestHandled?.();
     setMode(nextMode);
     setNotice(null);
@@ -762,9 +836,119 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     actionAbortRef.current = null;
     setPendingAction(null);
     setNotice(null);
+    recoveryAbortRef.current?.abort();
+    recoveryAbortRef.current = null;
+    setUnknownPushEffect(null);
+    setRecoveryWarning(null);
+    setRecoveryPending(false);
     setRegistrationOutcome(null);
     setCredentialFocusTarget(null);
     onAccountModalClose?.();
+  };
+
+  const onAccountDialogKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeAccountSurface();
+      return;
+    }
+    if (event.key !== 'Tab' || event.defaultPrevented) return;
+
+    const dialog = event.currentTarget;
+    const controls = Array.from(dialog.querySelectorAll<HTMLElement>('button:enabled, input:enabled'))
+      .filter((control) => control.tabIndex >= 0);
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (!first || !last || dialog.ownerDocument.activeElement !== (event.shiftKey ? first : last)) return;
+
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  };
+
+  const canObservePushRecovery = isOpen && accountState.kind === 'signed-out'
+    && accountState.admission.mode !== 'disabled'
+    && mode === 'sign-in' && notice?.probePushRecovery === true && !pushRecoveryConfirmed;
+  useEffect(() => {
+    if (!canObservePushRecovery) {
+      setUnknownPushEffect(null);
+      return;
+    }
+    const controller = new AbortController();
+    let timer = 0;
+    const probe = async () => {
+      const status = await readPushStatus(controller.signal);
+      if (controller.signal.aborted) return;
+      const effect = status?.state === 'unknown' ? status.effect : null;
+      setUnknownPushEffect((current) => samePushEffect(current, effect) ? current : effect);
+      if (status?.state === 'held' || status?.state === 'indeterminate' || status?.state === 'unknown') {
+        timer = window.setTimeout(() => void probe(), 500);
+      }
+    };
+    void probe();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [canObservePushRecovery]);
+
+  useLayoutEffect(() => {
+    if (recoveryWarning) recoveryDismissRef.current?.focus();
+  }, [accountModalOpen, recoveryWarning]);
+
+  const restoreRecoveryFocus = (preferTrigger: boolean) => {
+    requestAnimationFrame(() => {
+      const trigger = preferTrigger ? recoveryTriggerRef.current : null;
+      (trigger ?? credentialSubmitRef.current)?.focus();
+    });
+  };
+
+  const dismissPushRecovery = () => {
+    recoveryAbortRef.current?.abort();
+    recoveryAbortRef.current = null;
+    setRecoveryPending(false);
+    setRecoveryWarning(null);
+    restoreRecoveryFocus(true);
+  };
+
+  const verifyPushRecovery = async (effect: PushEffectReference, confirm: boolean) => {
+    if (recoveryAbortRef.current || !canObservePushRecovery) return;
+    const controller = new AbortController();
+    recoveryAbortRef.current = controller;
+    const requestVersion = requestVersionRef.current;
+    const timer = window.setTimeout(() => controller.abort(), 2_500);
+    const current = () => requestVersion === requestVersionRef.current && recoveryAbortRef.current === controller;
+    setRecoveryPending(true);
+    let accepted = false;
+    try {
+      const status = await readPushStatus(controller.signal);
+      if (status?.state !== 'unknown' || !samePushEffect(effect, status.effect) || !current() || controller.signal.aborted) return;
+      if (!confirm) {
+        accepted = true;
+        setRecoveryWarning(effect);
+        return;
+      }
+      if (!await quarantinePush(effect, controller.signal) || !current() || controller.signal.aborted) return;
+      accepted = true;
+      setPushRecoveryConfirmed(true);
+      setRecoveryWarning(null);
+      setNotice(null);
+      const emailInput = accountModalOpen ? modalEmailRef.current : settingsEmailRef.current;
+      setCredentialFocusTarget(!emailInput?.value ? 'email' : !passwordRef.current?.value ? 'password' : 'submit');
+    } catch {
+      // Recovery is available again only from a fresh authoritative status.
+    } finally {
+      window.clearTimeout(timer);
+      if (current()) {
+        recoveryAbortRef.current = null;
+        setRecoveryPending(false);
+        if (!accepted) {
+          setRecoveryWarning(null);
+          setUnknownPushEffect(null);
+          restoreRecoveryFocus(false);
+        }
+      }
+    }
   };
 
   useEffect(() => {
@@ -790,6 +974,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     const fieldClass = modal ? 'timetag-account-field' : `timetag-settings-row ${styles.settingsField}`;
     const inputClass = modal ? 'timetag-account-input' : styles.settingsInput;
     const canResetPassword = accountState.kind === 'signed-out' && accountState.capabilities.passwordReset;
+    const recoveryText = profilePushRecoveryMessages[i18n.resolvedLanguage?.startsWith('ru') ? 'ru' : 'en'];
     const secondaryActionClass = modal
       ? `timetag-account-resend ${styles.modalRecoveryAction}`
       : `timetag-settings-inline-button ${styles.authControl} ${styles.secondaryAction} ${styles.recoveryAction}`;
@@ -817,11 +1002,22 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
           <label className={fieldClass}><span>{t('profile.email')}</span><input className={inputClass} ref={modal ? modalEmailRef : settingsEmailRef} name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} aria-describedby={errorId} disabled={formBusy} required /></label>
           <label className={fieldClass}><span>{t('profile.password')}</span><span className={modal ? 'timetag-account-password' : undefined}><input className={inputClass} ref={passwordRef} name="password" type={passwordVisible ? 'text' : 'password'} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} aria-describedby={mode === 'register' ? `timetag-profile-password-hint${errorId ? ` ${errorId}` : ''}` : errorId} disabled={formBusy} minLength={mode === 'register' ? 12 : undefined} maxLength={mode === 'register' ? 256 : undefined} required />{modal && <button type="button" className="timetag-account-password-toggle" aria-label={passwordVisible ? t('profile.hidePassword') : t('profile.showPassword')} aria-pressed={passwordVisible} disabled={formBusy} onClick={() => setPasswordVisible((visible) => !visible)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.3-5.5 9.5-5.5S21.5 12 21.5 12 18.2 17.5 12 17.5 2.5 12 2.5 12Z" />{passwordVisible ? <path d="M4 4l16 16" /> : <circle cx="12" cy="12" r="2.5" />}</svg></button>}</span></label>
           {mode === 'register' && <p id="timetag-profile-password-hint" className={modal ? 'timetag-account-hint' : 'timetag-settings-hint'}>{t('profile.passwordHint')}</p>}
-          <button type="submit" className={modal ? 'timetag-account-submit' : `timetag-settings-inline-button ${styles.authControl} ${styles.primaryAction}`} disabled={isCredentialPending}>{isCredentialPending ? t('profile.working') : mode === 'register' ? t('profile.createAccount') : t('profile.signIn')}</button>
+          <button ref={credentialSubmitRef} type="submit" className={modal ? 'timetag-account-submit' : `timetag-settings-inline-button ${styles.authControl} ${styles.primaryAction}`} disabled={isCredentialPending || recoveryWarning !== null || recoveryPending}>{isCredentialPending ? t('profile.working') : notice?.retrySignIn ? t('profile.tryAgain') : mode === 'register' ? t('profile.createAccount') : t('profile.signIn')}</button>
         </form>
         {mode === 'sign-in' && canResetPassword && <button type="button" className={secondaryActionClass} disabled={formBusy} onClick={() => selectCredentialMode('password-reset')}>{t('profile.forgotPassword')}</button>}
         {mode === 'register' && email.trim() && !canResetPassword && <button type="button" className={secondaryActionClass} aria-busy={pendingAction === 'resend'} disabled={pendingAction !== null} onClick={() => void requestVerification()}>{pendingAction === 'resend' ? t('profile.requesting') : t('profile.requestVerification')}</button>}
         {notice && <p id={errorId} className={modal ? 'timetag-account-notice' : `${styles.note} ${notice.kind === 'error' ? styles.alertNote : ''}`} role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.message}</p>}
+        {!notice && accountState.kind === 'signed-out' && accountState.credentialLost && <p className={modal ? 'timetag-account-notice' : styles.note} role="status">{t('profile.sessionExpired')}</p>}
+        {canObservePushRecovery && unknownPushEffect && !recoveryWarning && <button ref={recoveryTriggerRef} type="button" className={secondaryActionClass} disabled={recoveryPending} onClick={() => void verifyPushRecovery(unknownPushEffect, false)}>{recoveryText.action}</button>}
+        {recoveryWarning && <div className={styles.stateAction} onKeyDown={(event) => {
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismissPushRecovery(); }
+        }}>
+          <p id="timetag-push-sign-in-warning" className={modal ? 'timetag-account-notice' : styles.note} role="status">{recoveryText.warning}</p>
+          <div className={styles.actionRow}>
+            <button ref={recoveryDismissRef} type="button" className={secondaryActionClass} onClick={dismissPushRecovery}>{recoveryText.dismiss}</button>
+            <button type="button" className={secondaryActionClass} aria-describedby="timetag-push-sign-in-warning" disabled={recoveryPending} onClick={() => void verifyPushRecovery(recoveryWarning, true)}>{recoveryText.confirm}</button>
+          </div>
+        </div>}
       </>
     );
   };
@@ -919,7 +1115,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
           </div>}
           {accountState.kind === 'signed-out' && <div className={styles.credentials}>{!accountModalOpen && credentialForm('settings')}</div>}
       </section>
-      {mounted && accountModalHost && createPortal(<dialog ref={accountModalRef} className="timetag-account-dialog" aria-labelledby="timetag-account-title" onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeAccountSurface(); } }} onPointerDown={(event) => {
+      {mounted && accountModalHost && createPortal(<dialog ref={accountModalRef} className="timetag-account-dialog" aria-labelledby="timetag-account-title" onKeyDown={onAccountDialogKeyDown} onPointerDown={(event) => {
         const dialog = accountModalRef.current;
         const bounds = dialog?.getBoundingClientRect();
         const onBackdrop = event.target === event.currentTarget && bounds && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom);
@@ -935,7 +1131,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         <div className="timetag-account-header"><h2 id="timetag-account-title">{t('profile.accountTitle')}</h2><button type="button" className="timetag-account-close" onClick={closeAccountSurface} aria-label={t('profile.closeAccount')}>×</button></div>
         {accountState.kind === 'loading' && <p className="timetag-account-notice" role="status" aria-busy="true">{t('profile.loadingStatus')}</p>}
         {accountState.kind === 'unavailable' && <div role="alert"><p className="timetag-account-notice">{t('profile.unavailable')}</p><button type="button" className="timetag-account-resend" onClick={() => void loadCurrentAccount()}>{t('profile.tryAgain')}</button></div>}
-        {accountState.kind === 'signed-out' && !registrationOutcome && credentialForm('modal')}
+        {accountModalOpen && accountState.kind === 'signed-out' && !registrationOutcome && credentialForm('modal')}
         {registrationOutcome && <div className={styles.modalOutcome}>
           {notice && <p className="timetag-account-notice" role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.message}</p>}
           {registrationOutcome === 'delivery-unavailable' && accountState.kind === 'ready' && accountState.capabilities.passwordReset && !accountState.account.emailVerified && <button type="button" className={`timetag-account-resend ${styles.modalRecoveryAction}`} aria-busy={pendingAction === 'resend'} disabled={pendingAction !== null} onClick={() => void requestVerification()}>{pendingAction === 'resend' ? t('profile.requesting') : t('profile.resendVerification')}</button>}

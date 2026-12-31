@@ -1,9 +1,17 @@
-const { requireCurrentAccount, requireVerifiedAccount, RequestRejectedError, UnauthenticatedError } = require('../auth/http.cjs');
+const { setTimeout: delay } = require('node:timers/promises');
+const {
+  requireCurrentAccount, requireVerifiedAccount, requireSubscriptionWriteGuard, subscriptionAdmissionEnabled,
+  pushRuntimeAllowed, RequestRejectedError, UnauthenticatedError,
+} = require('../auth/http.cjs');
+const { AdmissionUnavailableError } = require('../auth/admission.cjs');
 const { createPushRuntimeFromEnvironment } = require('./runtime.cjs');
+const { WITHDRAWAL_RECEIPT_PENDING } = require('./service.cjs');
 
 const MAX_JSON_BYTES = 8 * 1024;
 const PREFIX = '/api/account/push';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const WITHDRAWAL_RECEIPT_WAIT_MS = 2_500;
+const WITHDRAWAL_RECEIPT_POLL_MS = 50;
 
 function json(status, value, headers = {}) {
   return new Response(value === null ? null : JSON.stringify(value), {
@@ -13,6 +21,27 @@ function json(status, value, headers = {}) {
 }
 
 function methodNotAllowed(allow) { return json(405, { error: 'method-not-allowed' }, { allow }); }
+
+async function waitForWithdrawalReceipt(attempt, signal) {
+  let result = await attempt();
+  const deadline = performance.now() + WITHDRAWAL_RECEIPT_WAIT_MS;
+  while (result === WITHDRAWAL_RECEIPT_PENDING && !signal.aborted) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    // Each attempt has released its transaction before waiting for the owner.
+    try {
+      await delay(Math.min(remaining, WITHDRAWAL_RECEIPT_POLL_MS), undefined, { signal });
+    } catch (error) {
+      if (error.name === 'AbortError' && signal.aborted) break;
+      throw error;
+    }
+    if (signal.aborted || performance.now() >= deadline) break;
+    result = await attempt();
+  }
+  return result === WITHDRAWAL_RECEIPT_PENDING
+    ? { status: 409, body: { error: 'invalid-push-permit' } }
+    : result;
+}
 
 async function readJson(request) {
   const contentType = request.headers.get('content-type');
@@ -86,14 +115,18 @@ function requestIsBoundToAccount(request, accountId) {
   return request.headers.get('x-timetag-account') === encodeURIComponent(accountId);
 }
 
-function createPushHttpHandler({ service, requireCurrentAccount: account = requireCurrentAccount }) {
+function createPushHttpHandler({ service, requireCurrentAccount: account = requireCurrentAccount, requireAdmission = false }) {
   return async function handleRequest(request) {
     try {
       const path = parsePath(request);
       if (!path) return json(404, { error: 'not-found' });
-      const current = await account(request, { mutation: request.method !== 'GET' });
-      if (!current?.accountId) return json(401, { error: 'unauthenticated' });
       const [area, target, trailing] = path;
+      const guardedSubscription = area === 'subscriptions' && (request.method === 'PUT' || request.method === 'DELETE') &&
+        (requireAdmission || subscriptionAdmissionEnabled());
+      const accountOptions = { mutation: request.method !== 'GET' };
+      if (guardedSubscription) accountOptions.subscriptionWrite = true;
+      const current = await account(request, accountOptions);
+      if (!current?.accountId) return json(401, { error: 'unauthenticated' });
 
       if (area === 'config' && !target) {
         if (request.method !== 'GET') return methodNotAllowed('GET');
@@ -113,10 +146,13 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
           if (!requestIsBoundToAccount(request, current.accountId)) return json(403, { error: 'account-mismatch' });
           const key = idempotencyKey(request);
           if (!key) return json(400, { error: 'invalid-idempotency-key' });
+          const guard = guardedSubscription ? [requireSubscriptionWriteGuard(current)] : [];
           if (request.method === 'DELETE') {
             const pendingCreate = request.headers.get('x-timetag-pending-create');
             if (pendingCreate !== null && pendingCreate !== '1') return json(400, { error: 'invalid-pending-create' });
-            const result = await service.deleteSubscription(current.accountId, target, key, pendingCreate === '1');
+            const result = await waitForWithdrawalReceipt(
+              () => service.deleteSubscription(current.accountId, target, key, pendingCreate === '1', ...guard), request.signal,
+            );
             return json(result.status, result.body);
           }
           if (!await isHealthy(service)) return json(503, { error: 'push-unavailable' });
@@ -129,7 +165,7 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
           }
           const body = await readJson(request);
           if (!body || Object.keys(body).length !== 2 || !Object.hasOwn(body, 'consent') || !Object.hasOwn(body, 'subscription')) return json(400, { error: 'invalid-request' });
-          const result = await service.putSubscription(current.accountId, target, body, key, expectedVersion);
+          const result = await service.putSubscription(current.accountId, target, body, key, expectedVersion, ...guard);
           return json(result.status, result.body);
         }
         if (request.method !== 'PUT') return methodNotAllowed('PUT');
@@ -166,6 +202,7 @@ function createPushHttpHandler({ service, requireCurrentAccount: account = requi
     } catch (error) {
       if (error instanceof UnauthenticatedError) return json(401, { error: 'unauthenticated' });
       if (error instanceof RequestRejectedError) return json(403, { error: 'forbidden' });
+      if (error instanceof AdmissionUnavailableError) return json(503, { error: 'admission-unavailable' });
       return json(503, { error: 'push-unavailable' });
     }
   };
@@ -176,11 +213,13 @@ let cachedHandlerPromise;
 let cachedRuntime;
 async function handlePushRequest(request) {
   try {
+    if (!pushRuntimeAllowed(request)) return json(503, { error: 'admission-unavailable' });
     if (!cachedHandlerPromise) cachedHandlerPromise = (async () => {
       const runtime = await createPushRuntimeFromEnvironment();
       cachedRuntime = runtime;
       cachedHandler = createPushHttpHandler({
         service: runtime.service,
+        requireAdmission: true,
         requireCurrentAccount: runtime.database === 'postgres' ? requireVerifiedAccount : requireCurrentAccount,
       });
       return cachedHandler;

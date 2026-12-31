@@ -89,7 +89,8 @@ export interface SyncCoordinator {
   getStatus(): SyncStatus;
   getDurableState(): SyncDurableState | null;
   getConfirmedTaskRevision(uid: string, taskId: string): number | undefined;
-  isTaskRevisionSuperseded(uid: string, taskId: string, revision: number): boolean;
+  /** An unpinned legacy receipt becomes ineligible once any authoritative deletion is observed. */
+  isTaskRevisionSuperseded(uid: string, taskId: string, revision?: number): boolean;
   getGuestTransferCompletion(input: { uid: string; generation: number; transferId: string }): { uid: string; generation: number; transferId: string; acknowledgements: readonly GuestTransferAck[] } | null;
   getGuestTransferCompletionForCurrent(snapshot: SyncSnapshot, input: { uid: string; generation: number; transferId: string }): Promise<{ uid: string; generation: number; transferId: string; acknowledgements: readonly GuestTransferAck[] } | null>;
   /** Starts an explicitly confirmed, create-only guest import. It never reads or deletes guest storage. */
@@ -209,14 +210,15 @@ function observedTaskConflictDeletions(conflicts: readonly RecordedSyncConflict[
   }));
 }
 
-function wasTaskRevisionSuperseded(state: SyncDurableState, taskId: string, revision: number): boolean {
+function wasTaskRevisionSuperseded(state: SyncDurableState, taskId: string, revision: number | undefined): boolean {
   const deletedAtRevision = state.taskDeletionRevisions?.[key('task', taskId)];
-  if (typeof deletedAtRevision === 'number' && Number.isSafeInteger(deletedAtRevision) && deletedAtRevision >= revision) return true;
+  if (typeof deletedAtRevision === 'number' && Number.isSafeInteger(deletedAtRevision) && deletedAtRevision > 0
+    && (revision === undefined || deletedAtRevision >= revision)) return true;
   // A conflict persisted before deletion boundaries were recorded still
   // carries the validated task identity and server tombstone.
   return (state.conflicts ?? []).some((conflict) => {
     const tombstone = taskConflictTombstone(conflict);
-    return tombstone?.entityId === taskId && tombstone.revision >= revision;
+    return tombstone?.entityId === taskId && (revision === undefined || tombstone.revision >= revision);
   });
 }
 
@@ -1053,7 +1055,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
   let status: SyncStatus = { kind: 'idle', uid: null, generation: 0 };
   const publish = (next: SyncStatus) => { status = next; listeners.forEach((listener) => listener(status)); };
   const current = () => !disposed && identity.verified && durable?.uid === identity.uid && durable.generation === identity.generation;
-  const isTaskRevisionSuperseded = (uid: string, taskId: string, revision: number): boolean => {
+  const isTaskRevisionSuperseded = (uid: string, taskId: string, revision?: number): boolean => {
     if (!current() || durable?.uid !== uid) return false;
     return wasTaskRevisionSuperseded(durable, taskId, revision)
       || (persisted?.uid === uid && wasTaskRevisionSuperseded(persisted, taskId, revision));

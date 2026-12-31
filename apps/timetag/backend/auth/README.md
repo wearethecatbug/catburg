@@ -61,6 +61,11 @@ host. It returns a non-diagnostic 403 for a mismatch and 503 for an
 unconfigured/unavailable local store. It has no network delivery, no fallback
 data path, and no need for real credentials.
 
+Set `TIMETAG_PUSH_ADMISSION_MODE` before startup. Use `required` with the
+[separate admission setup](../push/README.md#browser-admission-setup) for a
+Push-capable target. Only an isolated loopback Auth-only fixture that meets
+the linked conditions may use `disabled`.
+
 ## Firebase Dev provider
 
 Set `TIMETAG_AUTH_PROVIDER=firebase-dev` to select the separate TimeTag Dev
@@ -89,6 +94,11 @@ host and port and use project `demo-timetag-auth`. The provider rejects any
 other emulator project so a real TimeTag Dev project cannot redirect its
 authentication traffic to an emulator.
 
+For Dev and the Auth Emulator, set `TIMETAG_PUSH_ADMISSION_MODE` before startup
+and follow the [separate admission setup](../push/README.md#browser-admission-setup)
+for `required`. An emulator setting alone does not qualify a target for
+`disabled`.
+
 ## Firebase production provider
 
 `TIMETAG_AUTH_PROVIDER=firebase-production` is a separate, fail-closed path;
@@ -99,6 +109,10 @@ it never falls back to local or Firebase Dev. It requires the exact HTTPS
 credential, an HTTP origin, an unapproved direct `Host`/mutation `Origin`, or
 an unavailable database/Admin verifier produces a non-diagnostic 503/403.
 Forwarded headers are never trusted.
+
+Set `TIMETAG_PUSH_ADMISSION_MODE=required` and complete the
+[separate admission setup](../push/README.md#browser-admission-setup) before
+starting the API.
 
 The provider validates every Firebase ID token through Admin
 `verifyIdToken(token, true)`, then checks subject/localId, project audience and

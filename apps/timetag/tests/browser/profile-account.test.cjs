@@ -4,6 +4,8 @@ const test = require('node:test');
 const { chromium } = require('playwright');
 const { createAuthService } = require('../../backend/auth/service.cjs');
 const { handleAccountRequest, closeCachedAuthService } = require('../../backend/auth/http.cjs');
+const { handleSyncRequest } = require('../../backend/sync/http.cjs');
+const { createSyncPostgresFixture } = require('../../backend/sync/tests/postgres-fixture.cjs');
 
 // This suite intentionally receives only a disposable URL and directories. It
 // never starts TimeTag, targets the protected :3003 listener, or prints a test
@@ -30,7 +32,13 @@ const account = {
   password: crypto.randomBytes(24).toString('base64url'),
 };
 const trustedLocalMailbox = createAuthService({ origin: isolatedOrigin.origin, dataDir: authDataDir });
-test.after(() => trustedLocalMailbox.close?.());
+test.after(async () => {
+  try {
+    if (process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS === '1') await closeCachedAuthService();
+  } finally {
+    trustedLocalMailbox.close?.();
+  }
+});
 
 function apiUrl(pathname) {
   return new URL(pathname, baseUrl).href;
@@ -51,14 +59,14 @@ function responseKey(response) {
   return `${request.method()} ${new URL(response.url()).pathname} ${response.status()}`;
 }
 
-async function installOptInInProcessAccountApi(context) {
+async function installOptInInProcessAccountApi(context, syncService) {
   if (process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS !== '1') return false;
   // This route keeps browser assertions on the public HTTP handler while the
   // test-owned disposable auth directory remains outside the user service.
   process.env.TIMETAG_AUTH_PROVIDER = 'local';
   process.env.TIMETAG_AUTH_ORIGIN = isolatedOrigin.origin;
   process.env.TIMETAG_AUTH_DATA_DIR = authDataDir;
-  closeCachedAuthService();
+  await closeCachedAuthService();
 
   await context.route('**/api/account/**', async (route) => {
     const request = route.request();
@@ -67,12 +75,15 @@ async function installOptInInProcessAccountApi(context) {
     const headers = new Headers(await request.allHeaders());
     if (!headers.has('host')) headers.set('host', requestUrl.host);
     const body = request.postDataBuffer();
-    const response = await handleAccountRequest(new Request(request.url(), {
+    const handlerRequest = new Request(request.url(), {
       method: request.method(),
       headers,
       body: body?.byteLength ? body : undefined,
       duplex: body?.byteLength ? 'half' : undefined,
-    }));
+    });
+    const response = syncService && handlerRequest.method === 'POST' && handlerRequest.url === apiUrl('/api/account/sync')
+      ? await handleSyncRequest(handlerRequest, { service: syncService })
+      : await handleAccountRequest(handlerRequest);
     const responseHeaders = Object.fromEntries(response.headers.entries());
     await route.fulfill({ status: response.status, headers: responseHeaders, body: Buffer.from(await response.arrayBuffer()) });
   });
@@ -83,7 +94,7 @@ async function withPage(run, options = {}) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: options.locale ?? 'en-US' });
   if (options.language) await context.addInitScript((language) => localStorage.setItem('timetag-language', language), options.language);
-  if (process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS === '1') await installOptInInProcessAccountApi(context);
+  if (process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS === '1') await installOptInInProcessAccountApi(context, options.syncService);
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
@@ -162,32 +173,41 @@ async function waitForHeaderHydration(page) {
   await page.waitForFunction(() => Boolean(document.querySelector('time.timetag-header-date')?.getAttribute('datetime')));
 }
 
-async function installStaleProfileRenderSignal(page, profile, expectedResponses) {
+const lateCurrentHeader = 'x-timetag-test-late-current';
+
+async function installStaleProfileRenderSignal(page, staleText) {
   const signalKey = '__timetagStaleProfileSignal';
-  await page.evaluate(({ signalKey: key, displayName, revision, expected }) => {
-    const signal = { consumed: 0, renderSettled: 0, staleTextRendered: false, expected };
+  await page.evaluate(({ key, header, text }) => {
+    const signal = { delivered: [], renderSettled: [], staleTextRendered: false };
     window[key] = signal;
-    const responseJson = Response.prototype.json;
-    Response.prototype.json = async function (...args) {
-      const body = await responseJson.apply(this, args);
-      if (body?.profile?.displayName === displayName && body.profile.revision === revision) {
-        signal.consumed += 1;
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          signal.staleTextRendered = document.body?.textContent?.includes(displayName) ?? false;
-          signal.renderSettled += 1;
-        }));
-      }
-      return body;
+    const fetch = window.fetch;
+    const observeRender = () => { signal.staleTextRendered ||= document.body.textContent.includes(text); };
+    window.fetch = function (...args) {
+      const pending = fetch.apply(this, args);
+      // Observe delivery without replacing the app's promise or reading its response body.
+      pending.then((response) => {
+        const id = response.headers.get(header);
+        if (id === null) return;
+        signal.delivered.push(id);
+        const observer = new MutationObserver(observeRender);
+        observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+        requestAnimationFrame(() => {
+          observeRender();
+          requestAnimationFrame(() => {
+            observeRender();
+            observer.disconnect();
+            signal.renderSettled.push(id);
+          });
+        });
+      }, () => {});
+      return pending;
     };
-  }, { signalKey, displayName: profile.displayName, revision: profile.revision, expected: expectedResponses });
+  }, { key: signalKey, header: lateCurrentHeader, text: staleText });
   return signalKey;
 }
 
-async function waitForStaleProfileRenderSettlement(page, signalKey) {
-  await page.waitForFunction((key) => {
-    const signal = window[key];
-    return signal?.expected > 0 && signal.consumed === signal.expected && signal.renderSettled === signal.expected;
-  }, signalKey);
+async function waitForStaleProfileRenderSettlement(page, signalKey, expected) {
+  await page.waitForFunction(({ key, count }) => window[key]?.renderSettled.length >= count, { key: signalKey, count: expected });
   return page.evaluate((key) => window[key], signalKey);
 }
 
@@ -796,7 +816,18 @@ async function signInAndReadAccountId(page, dialog, password) {
   return payload.account.id;
 }
 
-test('opt-in in-process account handler persists a profile and logs out only the current browser session', { skip: process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS !== '1' }, async () => {
+async function verifySyncForAccount(page, syncService, accountId) {
+  if (!syncService) return;
+  const sync = await page.waitForResponse((response) => response.request().method() === 'POST'
+    && response.url() === apiUrl('/api/account/sync'));
+  assert.equal(await sync.request().headerValue('origin'), isolatedOrigin.origin, 'Sync is a same-origin account mutation');
+  assert.equal(await sync.request().headerValue('x-timetag-account'), encodeURIComponent(accountId), 'Sync binds to the verified account from this sign-in');
+  assert.equal(sync.status(), 200, 'the real Sync handler accepts the verified account request');
+  assert.equal(await sync.finished(), null, 'the real Sync response finishes in the verified browser session');
+}
+
+test('opt-in in-process account handler persists a profile and logs out only the current browser session', { skip: process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS !== '1' }, async (t) => {
+  const { service: syncService } = await createSyncPostgresFixture(t);
   const runId = crypto.randomBytes(12).toString('hex');
   const fixture = { email: `inprocess-${runId}@example.test`, password: crypto.randomBytes(24).toString('base64url'), name: 'In-process account' };
   await trustedLocalMailbox.register(fixture);
@@ -812,8 +843,11 @@ test('opt-in in-process account handler persists a profile and logs out only the
     await dialog.getByLabel('Password', { exact: true }).fill(fixture.password);
     const login = page.waitForResponse((response) => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/account/login' && response.status() === 204);
-    await dialog.getByRole('button', { name: 'Sign in', exact: true }).last().click();
-    await login;
+    await Promise.all([
+      login,
+      verifySyncForAccount(page, syncService, message.accountId),
+      dialog.getByRole('button', { name: 'Sign in', exact: true }).last().click(),
+    ]);
     const launcher = page.getByRole('banner').getByRole('button', { name: 'Profile', exact: true });
     await assert.doesNotReject(launcher.waitFor());
     await launcher.click();
@@ -842,11 +876,12 @@ test('opt-in in-process account handler persists a profile and logs out only the
     await confirmedGuest;
     await assert.doesNotReject(page.getByRole('button', { name: 'Open profile', exact: true }).waitFor());
     assert.equal(await page.evaluate(() => Object.keys(localStorage).some((key) => /profile|account|session|revision/i.test(key))), false, 'the real handler result leaves no account data in browser storage');
-  });
-  closeCachedAuthService();
+  }, { syncService });
+  await closeCachedAuthService();
 });
 
-test('local registration, one explicit confirmation, and a fresh verified sign-in preserve one account', async () => {
+test('local registration, one explicit confirmation, and a fresh verified sign-in preserve one account', async (t) => {
+  const syncService = process.env.TIMETAG_PROFILE_ACCOUNT_INPROCESS === '1' ? (await createSyncPostgresFixture(t)).service : undefined;
   let registeredAccountId;
   let outboxCountAfterVerificationRequest;
   await withPage(async ({ page, context }) => {
@@ -905,7 +940,10 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
     await dialog.getByLabel('Password', { exact: true }).fill(crypto.randomBytes(24).toString('base64url'));
     await dialog.getByRole('button', { name: 'Sign in', exact: true }).last().click();
     await assert.doesNotReject(dialog.locator('#timetag-profile-error').waitFor());
-    const firstSignedInId = await signInAndReadAccountId(page, dialog, account.password);
+    const [firstSignedInId] = await Promise.all([
+      signInAndReadAccountId(page, dialog, account.password),
+      verifySyncForAccount(page, syncService, registeredAccountId),
+    ]);
     assert.equal(firstSignedInId, registeredAccountId, 'the first sign-in resolves the verified registration account');
     assert.equal(trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length, outboxCountAfterVerificationRequest, 'sign-in does not issue a verification message');
     const profile = await openReadyProfileFromHeader(page);
@@ -919,19 +957,23 @@ test('local registration, one explicit confirmation, and a fresh verified sign-i
     await assert.doesNotReject(security.waitFor({ state: 'visible' }));
     assert.equal(await security.getByRole('button').count(), 0, 'Security exposes no unapproved controls');
   }, {
+    syncService,
     expectedResponses: [['POST /api/account/login 401', 1]],
     expectedConsoleErrors: [['/api/account/login 401', 1]],
   });
 
   await withPage(async ({ page }) => {
     const { dialog } = await openAccountModal(page);
-    const secondSignedInId = await signInAndReadAccountId(page, dialog, account.password);
+    const [secondSignedInId] = await Promise.all([
+      signInAndReadAccountId(page, dialog, account.password),
+      verifySyncForAccount(page, syncService, registeredAccountId),
+    ]);
     assert.equal(secondSignedInId, registeredAccountId, 'the second fresh sign-in resolves the same verified account');
     assert.equal(trustedLocalMailbox.readLocalOutbox().filter((message) => message.recipientEmail === account.email).length, outboxCountAfterVerificationRequest, 'repeat sign-in does not issue a verification message');
     const profile = await openReadyProfileFromHeader(page);
     await assert.equal(await profile.locator('#timetag-profile-account-panel').evaluate((panel, email) => panel.textContent?.includes(email) ?? false, account.email), true, 'the same account email is rendered after a fresh sign-in');
     await assert.doesNotReject(profile.getByText('Email verified', { exact: true }).waitFor());
-  });
+  }, { syncService });
 });
 
 test('Account renders fixture-only unavailable, unverified, and signed-out source states without expanding auth access', async () => {
@@ -1495,25 +1537,40 @@ test('a delayed stale account response cannot replace a freshly opened Account p
 
 test('closing during a delayed Profile refresh leaves the next account opening authoritative', async () => {
   await withPage(async ({ page }) => {
+    const staleEmail = 'stale-after-close@example.test';
+    const lateId = 'closed-refresh';
     let currentCalls = 0;
     let releaseClosedRefresh;
+    let heldRequest;
     const closedRefresh = new Promise((resolve) => { releaseClosedRefresh = resolve; });
-    await page.route('**/api/account/current', async (route) => {
+    await page.route(apiUrl('/api/account/current'), async (route) => {
       currentCalls += 1;
       if (currentCalls === 1) {
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: { id: 'cached', email: 'cached@example.test', emailVerified: true } }) });
       }
       if (currentCalls === 2) {
+        heldRequest = route.request();
         await closedRefresh;
-        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: { id: 'stale', email: 'stale-after-close@example.test', emailVerified: true } }) });
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { [lateCurrentHeader]: lateId },
+          body: JSON.stringify({ account: { id: 'stale', email: staleEmail, emailVerified: true } }),
+        });
       }
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account: null }) });
     });
 
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await waitForHeaderHydration(page);
+    await assert.doesNotReject(page.getByRole('button', { name: 'Profile', exact: true }).waitFor());
+    const signalKey = await installStaleProfileRenderSignal(page, staleEmail);
+    const openingRefresh = page.waitForRequest((request) => request.method() === 'GET'
+      && request.url() === apiUrl('/api/account/current'));
     const profile = await openProfileInSettings(page);
-    await assert.doesNotReject(profile.getByText('Checking your account…', { exact: true }).waitFor());
+    const openingRequest = await openingRefresh;
+    assert.ok(heldRequest === openingRequest, 'opening Settings starts the exact held Current request');
+    await assert.doesNotReject(profile.locator('#timetag-profile-account-panel').getByText(/cached@example\.test/).waitFor(), 'the ready identity stays visible during the held refresh');
     await profile.getByRole('button', { name: 'Close settings', exact: true }).click();
     await assert.doesNotReject(profile.waitFor({ state: 'hidden' }));
 
@@ -1521,9 +1578,18 @@ test('closing during a delayed Profile refresh leaves the next account opening a
     await assert.doesNotReject(reopened.getByRole('tablist', { name: 'Open profile', exact: true }).waitFor());
     assert.equal(currentCalls, 3, 'reopening while the closed refresh is pending starts a newer authoritative account read');
 
+    const lateResponse = page.waitForResponse((response) => response.request() === heldRequest);
     releaseClosedRefresh();
-    await page.waitForTimeout(50);
-    assert.equal(await reopened.locator('#timetag-profile-account-panel').evaluate((panel) => panel.textContent?.includes('stale-after-close@example.test') ?? false), false, 'the response that resolved after Settings closed cannot overwrite the newer signed-out account state');
+    const late = await lateResponse;
+    assert.equal(late.status(), 200, 'the exact closed refresh returns a successful late response');
+    assert.equal(await late.finished(), null, 'the closed refresh response finishes after reopening');
+    assert.equal((await late.json()).account.email, staleEmail, 'the delayed response carries the old identity');
+    const signal = await waitForStaleProfileRenderSettlement(page, signalKey, 1);
+    assert.deepEqual(signal.delivered, [lateId], 'the browser fetch receives the exact closed refresh');
+    assert.deepEqual(signal.renderSettled, [lateId], 'the browser renders through two frames after that response');
+    assert.equal(signal.staleTextRendered, false, 'the reopened UI never shows the delayed account');
+    assert.equal(await reopened.getByRole('tablist', { name: 'Open profile', exact: true }).isVisible(), true, 'the newer signed-out state survives late delivery');
+    assert.equal(await reopened.locator('#timetag-profile-account-panel').evaluate((panel, email) => panel.textContent?.includes(email) ?? false, staleEmail), false, 'the response that resolved after Settings closed cannot overwrite the newer signed-out account state');
   });
 });
 
@@ -1536,20 +1602,18 @@ async function runStaleSameOwnerProfileRevisionTest(refreshScenario) {
   let notifySave;
   let releaseStaleRefresh;
   let notifyStaleRefreshRequest;
-  let notifyStaleRefresh;
   const saveHeld = new Promise((resolve) => { releaseSave = resolve; });
   const saveStarted = new Promise((resolve) => { notifySave = resolve; });
   const staleRefreshHeld = new Promise((resolve) => { releaseStaleRefresh = resolve; });
   const staleRefreshRequested = new Promise((resolve) => { notifyStaleRefreshRequest = resolve; });
-  const staleRefreshFinished = new Promise((resolve) => { notifyStaleRefresh = resolve; });
 
   await withPage(async ({ page }) => {
     let currentCalls = 0;
     let saveSucceeded = false;
     let staleRefreshCalls = 0;
-    let staleRefreshCallsStartedWhileSavePending = 0;
+    const heldReads = [];
     let confirmedRevisionRead = false;
-    await page.route('**/api/account/current', async (route) => {
+    await page.route(apiUrl('/api/account/current'), async (route) => {
       currentCalls += 1;
       if (currentCalls <= 2) {
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: staleProfile }) });
@@ -1558,8 +1622,11 @@ async function runStaleSameOwnerProfileRevisionTest(refreshScenario) {
 
       staleRefreshCalls += 1;
       const beganWhileSavePending = !saveSucceeded;
+      let headers;
       if (beganWhileSavePending) {
-        staleRefreshCallsStartedWhileSavePending += 1;
+        const id = String(staleRefreshCalls);
+        heldReads.push({ id, request: route.request() });
+        headers = { [lateCurrentHeader]: id };
         notifyStaleRefreshRequest();
         await staleRefreshHeld;
       }
@@ -1567,8 +1634,7 @@ async function runStaleSameOwnerProfileRevisionTest(refreshScenario) {
       const isFocusFollowUp = refreshScenario === 'focus' && !beganWhileSavePending;
       confirmedRevisionRead ||= isFocusFollowUp;
       const currentProfile = isFocusFollowUp ? confirmedProfile : staleProfile;
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ account, profile: currentProfile }) });
-      notifyStaleRefresh();
+      await route.fulfill({ status: 200, contentType: 'application/json', headers, body: JSON.stringify({ account, profile: currentProfile }) });
     });
     await page.route('**/api/account/profile', async (route) => {
       assert.equal(await route.request().headerValue('if-match'), staleProfile.revision, 'Save starts from the rendered current revision');
@@ -1586,6 +1652,7 @@ async function runStaleSameOwnerProfileRevisionTest(refreshScenario) {
     if (refreshScenario === 'Account-menu') {
       await page.setViewportSize({ width: 420, height: 800 });
     }
+    const staleSignalKey = await installStaleProfileRenderSignal(page, staleProfile.displayName);
     await accountPanel.getByLabel('Display name', { exact: true }).fill(draftDisplayName);
     await accountPanel.getByRole('button', { name: 'Save', exact: true }).click();
     await saveStarted;
@@ -1603,15 +1670,24 @@ async function runStaleSameOwnerProfileRevisionTest(refreshScenario) {
 
     releaseSave();
     await assert.doesNotReject(accountPanel.getByText('Profile saved.', { exact: true }).waitFor());
-    const staleSignalKey = await installStaleProfileRenderSignal(page, staleProfile, staleRefreshCallsStartedWhileSavePending);
+    const lateResponses = heldReads.map(({ id, request }) => page.waitForResponse((response) => response.request() === request)
+      .then(async (response) => {
+        assert.equal(request.method(), 'GET', 'the delayed read is an exact Current GET');
+        assert.equal(response.status(), 200, 'the delayed Current response is successful');
+        assert.equal(await response.headerValue(lateCurrentHeader), id, 'each delayed Current response retains its fixture identity');
+        assert.equal(await response.finished(), null, 'each delayed Current response finishes after Save');
+        assert.deepEqual((await response.json()).profile, staleProfile, 'the delayed Current response carries the prior revision');
+        return id;
+      }));
     releaseStaleRefresh();
-    await staleRefreshFinished;
-    const staleSignal = await waitForStaleProfileRenderSettlement(page, staleSignalKey);
-
+    const lateIds = await Promise.all(lateResponses);
     assert.ok(staleRefreshCalls >= 1, `${refreshScenario} starts at least one stale current-profile read`);
-    assert.equal(staleSignal.consumed, staleRefreshCallsStartedWhileSavePending, `${refreshScenario} consumes every delayed stale response body before judging the rendered account state`);
-    assert.equal(staleSignal.renderSettled, staleRefreshCallsStartedWhileSavePending, `${refreshScenario} waits through two render frames for every delayed stale response body`);
-    assert.equal(staleSignal.staleTextRendered, false, `${refreshScenario} never renders the stale profile while React settles the consumed response`);
+    assert.ok(lateIds.length >= 1, `${refreshScenario} delivers a delayed Current response after Save`);
+    assert.equal(lateIds.length, heldReads.length, `${refreshScenario} observes every Current read held across Save`);
+    const staleSignal = await waitForStaleProfileRenderSettlement(page, staleSignalKey, lateIds.length);
+    assert.deepEqual(staleSignal.delivered.sort(), lateIds.sort(), `${refreshScenario} receives every delayed stale response in the browser fetch`);
+    assert.deepEqual(staleSignal.renderSettled.sort(), lateIds, `${refreshScenario} waits through two render frames for every delayed stale response`);
+    assert.equal(staleSignal.staleTextRendered, false, `${refreshScenario} never renders the stale profile while React settles the delayed responses`);
     assert.equal(await accountPanel.getByLabel('Display name', { exact: true }).inputValue(), confirmedProfile.displayName, `the confirmed server profile, rather than the submitted draft, remains after the stale ${refreshScenario} read`);
     assert.equal(await accountPanel.getByText(staleProfile.displayName, { exact: true }).count(), 0, `the delayed ${refreshScenario} read cannot render the prior same-owner profile`);
     if (refreshScenario === 'focus') {

@@ -18,7 +18,9 @@ const LEASE_MS = 60_000;
 const HEALTHY_HEARTBEAT_MS = 45_000;
 const LOCAL_HANDOFF_MS = 70_000;
 const FIRST_CREATE_ADVANCED = 'FIRST_CREATE_ADVANCED';
+const LEGACY_AMBIGUOUS_LEASE = 'LEGACY_AMBIGUOUS_LEASE';
 const LEGACY_IMPORT_RETRY = 'LEGACY_IMPORT_RETRY';
+const LEGACY_RETRY_EVIDENCE_STATES = new Set(['queued', 'cancelled', 'failed', 'missed', 'suppressed']);
 const MAX_ACTIVE_REMINDERS_PER_ACCOUNT = 256;
 const MAX_RECEIPTS_PER_ACCOUNT = 1_024;
 const MAX_STORED_INSTALLATIONS_PER_ACCOUNT = 256;
@@ -36,8 +38,8 @@ function validSubscriptionVersion(value) { return Number.isSafeInteger(value) &&
 function matchesLegacyDeliveryGeneration(reminder, delivery) {
   const { record } = reminder;
   const remote = record?.remote;
-  return validId(reminder.task_id) && record?.taskId === reminder.task_id
-    && record.id === reminder.reminder_id && record.enabled === true && !record.deleted
+  return (record?.taskId ?? null) === reminder.task_id
+    && record?.id === reminder.reminder_id && record.enabled === true && !record.deleted
     && remote?.state === 'active' && !remote.manualDisabled && !reminder.account_task_deleted
     && remote.scheduleId === reminder.schedule_id && delivery.schedule_id === reminder.schedule_id
     && remote.version === reminder.version && Number(delivery.reminder_version) === reminder.version
@@ -45,6 +47,12 @@ function matchesLegacyDeliveryGeneration(reminder, delivery) {
     && String(delivery.intent_sequence) === String(reminder.intent_sequence)
     && hasCoherentSchedule(record.schedule)
     && remote.occurrenceId === `${reminder.schedule_id}:${record.schedule.nextOccurrenceAt}`;
+}
+function matchesLegacyCurrentOccurrence(reminder, delivery) {
+  return reminder.active === 1 && (reminder.task_id === null || validId(reminder.task_id))
+    && matchesLegacyDeliveryGeneration(reminder, delivery)
+    && reminder.record.remote.occurrenceId === delivery.occurrence_id
+    && Date.parse(reminder.record.schedule.nextOccurrenceAt) === delivery.due_at;
 }
 function fingerprint(value) { return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 function encodedKey(value, bytes) {
@@ -107,6 +115,22 @@ function safeResult(row, now = Date.now()) {
   return row ? { state: active ? 'active' : 'inactive', subscriptionVersion: row.version, expiresAt: active && row.expiration_time !== null ? iso(row.expiration_time) : null } : { state: 'missing', subscriptionVersion: null, expiresAt: null };
 }
 
+function bindSubscriptionWrite(authorize, method, installationId, key, pendingCreate = false) {
+  return authorize && ((connection) => authorize(connection, { method, installationId, key, pendingCreate }));
+}
+
+function invalidPushPermit() { return { status: 409, body: { error: 'invalid-push-permit' } }; }
+
+const WITHDRAWAL_RECEIPT_PENDING = Symbol('withdrawal receipt pending');
+
+function receiptFingerprints(input, authorization) {
+  if (!authorization) return [fingerprint(input)];
+  const { completeWrite, receiptOnly, waitForReceipt, withdrawalReceipt, ...permitIdentity } = authorization;
+  if (!withdrawalReceipt) return [fingerprint({ input, authorization: permitIdentity })];
+  // The old digest can still be verified while the exact receipt owner is known.
+  return [fingerprint({ input, authorization: withdrawalReceipt }), fingerprint({ input, authorization: permitIdentity })];
+}
+
 function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
   const db = openDatabase(dataDir);
   const transaction = (work) => { db.exec('BEGIN IMMEDIATE'); try { const result = work(); db.exec('COMMIT'); return result; } catch (error) { db.exec('ROLLBACK'); throw error; } };
@@ -120,15 +144,20 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       { TTL: 60, timeout: 15_000, vapidDetails: vapid },
     );
   });
-  function receipt(accountId, idempotencyKey, input, work, shouldPersist = () => true) {
+  function receipt(accountId, idempotencyKey, input, work, shouldPersist = () => true, authorizeSubscription) {
     if (!validId(idempotencyKey)) return { status: 400, body: { error: 'invalid-idempotency-key' } };
-    const hash = fingerprint(input);
     return transaction(() => {
+      const authorization = authorizeSubscription?.(db);
+      if (authorizeSubscription && !authorization) return invalidPushPermit();
+      const { completeWrite, receiptOnly, waitForReceipt } = authorization ?? {};
+      const fingerprints = receiptFingerprints(input, authorization);
       const old = db.prepare('SELECT * FROM receipts WHERE account_id=? AND idem_key=?').get(accountId, idempotencyKey);
-      if (old) return old.fingerprint === hash ? { status: old.status, body: old.body === null ? null : JSON.parse(old.body) } : { status: 409, body: { error: 'idempotency-key-reused' } };
+      if (old) return fingerprints.includes(old.fingerprint) ? { status: old.status, body: old.body === null ? null : JSON.parse(old.body) } : { status: 409, body: { error: 'idempotency-key-reused' } };
+      if (receiptOnly) return waitForReceipt ? WITHDRAWAL_RECEIPT_PENDING : invalidPushPermit();
       const result = work();
+      completeWrite?.(result);
       if (!shouldPersist(result)) return result;
-      db.prepare('INSERT INTO receipts VALUES(?,?,?,?,?)').run(accountId, idempotencyKey, hash, result.status, result.body === null ? null : JSON.stringify(result.body));
+      db.prepare('INSERT INTO receipts VALUES(?,?,?,?,?)').run(accountId, idempotencyKey, fingerprints[0], result.status, result.body === null ? null : JSON.stringify(result.body));
       // Idempotency is a short-lived request guarantee. Keep the newest bounded
       // set per account so untrusted keys cannot grow the single-host database.
       db.prepare(`DELETE FROM receipts WHERE account_id=? AND rowid NOT IN (
@@ -162,11 +191,12 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       WHERE reminders.account_id=? AND reminders.active=1
         AND ((subscriptions.active=1 AND (subscriptions.expiration_time IS NULL OR subscriptions.expiration_time>?))${includeTarget})`).get(...values).count;
   }
-  function putSubscription(accountId, installationId, payload, idempotencyKey, expectedVersion) {
+  function putSubscription(accountId, installationId, payload, idempotencyKey, expectedVersion, authorize) {
     if (!validInstallationId(installationId) || !payload || payload.consent !== true) return { status: 400, body: { error: 'invalid-subscription' } };
     if (expectedVersion !== undefined && !validSubscriptionVersion(expectedVersion)) return { status: 400, body: { error: 'invalid-subscription-version' } };
     if (!validEndpoint(payload.subscription?.endpoint)) return { status: 422, body: { error: 'unsupported-endpoint' } };
     if (!validSubscription(payload.subscription)) return { status: 422, body: { error: 'invalid-subscription' } };
+    const beforeReceipt = bindSubscriptionWrite(authorize, 'PUT', installationId, idempotencyKey);
     return receipt(accountId, idempotencyKey, { installationId, payload, expectedVersion }, () => {
       const now = clock(); const old = db.prepare('SELECT * FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId);
       if (old?.version !== expectedVersion) return { status: 412, body: { error: 'subscription-version-conflict' } };
@@ -183,10 +213,11 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       const version = (old?.version ?? 0) + 1;
       db.prepare(`INSERT INTO subscriptions VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,installation_id) DO UPDATE SET endpoint=excluded.endpoint,expiration_time=excluded.expiration_time,auth_key=excluded.auth_key,p256dh_key=excluded.p256dh_key,version=excluded.version,active=1,updated_at=excluded.updated_at`).run(accountId, installationId, payload.subscription.endpoint, expires, payload.subscription.keys.auth, payload.subscription.keys.p256dh, version, 1, now);
       return { status: 200, body: safeResult(db.prepare('SELECT * FROM subscriptions WHERE account_id=? AND installation_id=?').get(accountId, installationId), now) };
-    }, (result) => result.body?.error !== 'reminder_limit' && result.body?.error !== 'storage_limit');
+    }, (result) => result.body?.error !== 'reminder_limit' && result.body?.error !== 'storage_limit', beforeReceipt);
   }
-  function deleteSubscription(accountId, installationId, idempotencyKey, pendingCreate = false) {
+  function deleteSubscription(accountId, installationId, idempotencyKey, pendingCreate = false, authorize) {
     if (pendingCreate && !validInstallationId(installationId)) return { status: 400, body: { error: 'invalid-installation-id' } };
+    const beforeReceipt = bindSubscriptionWrite(authorize, 'DELETE', installationId, idempotencyKey, pendingCreate);
     return receipt(accountId, idempotencyKey, { installationId, delete: true, pendingCreate: pendingCreate || undefined }, () => {
       const now = clock();
       const revoked = db.prepare('UPDATE subscriptions SET active=0,version=version+1,updated_at=? WHERE account_id=? AND installation_id=?').run(now, accountId, installationId);
@@ -211,7 +242,7 @@ function makeService({ dataDir, vapid, clock = () => Date.now(), sendPush }) {
       }
       pruneTerminalDeliveries(accountId);
       return { status: 204, body: null };
-    }, (result) => result.status !== 404 && result.body?.error !== 'storage_limit');
+    }, (result) => result.status !== 404 && result.body?.error !== 'storage_limit', beforeReceipt);
   }
   function putFocus(accountId, installationId, quietUntil, idempotencyKey) {
     const parsed = quietUntil === null ? null : Date.parse(quietUntil);
@@ -512,18 +543,23 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
   const restoreIneligible = () => ({ status: 422, body: { kind: 'rejected', code: 'restore_ineligible' } });
   const canDeliverForTask = async (client, uid, taskId, revision) => taskId == null ||
     !(await usesTaskAuthority(client)) || admitsTaskRevision(await getLiveTask(client, uid, taskId), Number(revision));
-  const receipt = async (client, uid, key, input, work, authorize) => {
+  const receipt = async (client, uid, key, input, work, authorize, authorizeSubscription) => {
     if (!validId(key)) return { status: 400, body: { error: 'invalid-idempotency-key' } };
+    const authorization = authorizeSubscription ? await authorizeSubscription(client) : undefined;
+    if (authorizeSubscription && !authorization) return invalidPushPermit();
     await lockAccount(client, uid);
-    const digest = fingerprint(input);
+    const { completeWrite, receiptOnly, waitForReceipt } = authorization ?? {};
+    const fingerprints = receiptFingerprints(input, authorization);
     const old = await client.query('SELECT fingerprint,status,body FROM timetag_push_receipts WHERE uid=$1 AND idem_key=$2 FOR UPDATE', [uid, key]);
-    if (old.rowCount && old.rows[0].fingerprint !== digest) return { status: 409, body: { error: 'idempotency-key-reused' } };
+    if (old.rowCount && !fingerprints.includes(old.rows[0].fingerprint)) return { status: 409, body: { error: 'idempotency-key-reused' } };
     const rejection = await authorize?.(Boolean(old.rowCount));
     if (rejection) return rejection;
     if (old.rowCount) return { status: old.rows[0].status, body: old.rows[0].body };
+    if (receiptOnly) return waitForReceipt ? WITHDRAWAL_RECEIPT_PENDING : invalidPushPermit();
     const result = await work();
+    await completeWrite?.(result);
     if (result.persist !== false) {
-      await client.query('INSERT INTO timetag_push_receipts(uid,idem_key,fingerprint,status,body,created_at) VALUES($1,$2,$3,$4,$5,$6)', [uid, key, digest, result.status, result.body, now()]);
+      await client.query('INSERT INTO timetag_push_receipts(uid,idem_key,fingerprint,status,body,created_at) VALUES($1,$2,$3,$4,$5,$6)', [uid, key, fingerprints[0], result.status, result.body, now()]);
       await client.query(`DELETE FROM timetag_push_receipts WHERE uid=$1 AND receipt_id NOT IN (
         SELECT receipt_id FROM timetag_push_receipts WHERE uid=$1 ORDER BY receipt_id DESC LIMIT $2
       )`, [uid, MAX_RECEIPTS_PER_ACCOUNT]);
@@ -551,7 +587,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       // Older imports kept the attempt count without recording the retry's
       // provenance. PostgreSQL records its definite 429 retries separately.
       const oldImportedRetry = linked && row?.state === 'cancelled' && row.attempt > 0 && row.last_error === null;
-      if (row?.last_error !== LEGACY_IMPORT_RETRY && !oldImportedRetry
+      if (row?.last_error !== LEGACY_IMPORT_RETRY && row?.last_error !== LEGACY_AMBIGUOUS_LEASE && !oldImportedRetry
         && !(linked && NON_REPLAYABLE_DELIVERY_STATES.has(row?.state))) return next;
       next = nextFutureOccurrence(next, iso(Math.max(at.valueOf(), Date.parse(next.nextOccurrenceAt))));
     }
@@ -672,11 +708,12 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
     const q = await pool.query('SELECT * FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2', [uid, installationId]);
     return rowSubscription(q.rows[0]);
   }
-  async function putSubscription(uid, installationId, payload, key, expectedVersion) {
+  async function putSubscription(uid, installationId, payload, key, expectedVersion, authorize) {
     if (!validInstallationId(installationId) || !payload || payload.consent !== true) return { status: 400, body: { error: 'invalid-subscription' } };
     if (expectedVersion !== undefined && !validSubscriptionVersion(expectedVersion)) return { status: 400, body: { error: 'invalid-subscription-version' } };
     if (!validEndpoint(payload.subscription?.endpoint)) return { status: 422, body: { error: 'unsupported-endpoint' } };
     if (!validSubscription(payload.subscription)) return { status: 422, body: { error: 'invalid-subscription' } };
+    const beforeReceipt = bindSubscriptionWrite(authorize, 'PUT', installationId, key);
     return withTransaction((client) => receipt(client, uid, key, { installationId, payload, expectedVersion }, async () => {
       const at = now(); const expires = payload.subscription.expirationTime == null ? null : new Date(Number(payload.subscription.expirationTime));
       const current = await client.query('SELECT * FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2 FOR UPDATE', [uid, installationId]);
@@ -690,10 +727,11 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       await client.query(`INSERT INTO timetag_push_installations(uid,installation_id,endpoint,expires_at,auth_key,p256dh_key,version,active,updated_at)
        VALUES($1,$2,$3,$4,$5,$6,$7,true,$8) ON CONFLICT(uid,installation_id) DO UPDATE SET endpoint=EXCLUDED.endpoint,expires_at=EXCLUDED.expires_at,auth_key=EXCLUDED.auth_key,p256dh_key=EXCLUDED.p256dh_key,version=EXCLUDED.version,active=true,updated_at=EXCLUDED.updated_at`, [uid, installationId, payload.subscription.endpoint, expires, payload.subscription.keys.auth, payload.subscription.keys.p256dh, version, at]);
       return { status: 200, body: { state: 'active', subscriptionVersion: version, expiresAt: expires?.toISOString() ?? null } };
-    }));
+    }, undefined, beforeReceipt));
   }
-  async function deleteSubscription(uid, installationId, key, pendingCreate = false) {
+  async function deleteSubscription(uid, installationId, key, pendingCreate = false, authorize) {
     if (pendingCreate && !validInstallationId(installationId)) return { status: 400, body: { error: 'invalid-installation-id' } };
+    const beforeReceipt = bindSubscriptionWrite(authorize, 'DELETE', installationId, key, pendingCreate);
     return withTransaction((client) => receipt(client, uid, key, { installationId, delete: true, pendingCreate: pendingCreate || undefined }, async () => {
       const at = now();
       const revoked = await client.query('UPDATE timetag_push_installations SET active=false,version=version+1,updated_at=$3 WHERE uid=$1 AND installation_id=$2', [uid, installationId, at]);
@@ -714,7 +752,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       for (const delivery of leased.rows) await advanceAfterConsumption(client, delivery, at);
       await pruneTerminalDeliveries(client, uid);
       return { status: 204, body: null };
-    }));
+    }, undefined, beforeReceipt));
   }
   async function putFocus(uid, installationId, quietUntil, key) {
     if (!validInstallationId(installationId) || (quietUntil !== null && typeof quietUntil !== 'string')) return { status: 422, body: { error: 'invalid-focus' } };
@@ -979,7 +1017,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
   }
   async function fallbackForImportedDelivery(client, uid, reminder, row, at) {
     const remote = { status: 200, body: { state: 'remote' } };
-    if (!matchesLegacyDeliveryGeneration(reminder, row)) return remote;
+    if (!validId(reminder.task_id) || !matchesLegacyDeliveryGeneration(reminder, row)) return remote;
     const advanced = row.last_error === LEGACY_IMPORT_ADVANCED;
     if (advanced) {
       if (!reminder.active || new Date(reminder.record.schedule.nextOccurrenceAt) <= new Date(row.due_at)) return remote;
@@ -1112,7 +1150,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       // Import its history, leaving pending linked work for explicit renewal.
       const requireTaskProof = await usesTaskAuthority(client);
       const importedAt = now().valueOf();
-      const unconfirmed = new Map();
+      const legacyReminders = new Map();
       for (const r of sourceRows.subscriptions) {
         const trusted = validSubscription({ endpoint: r.endpoint, keys: { auth: r.auth_key, p256dh: r.p256dh_key } });
         await client.query(`INSERT INTO timetag_push_installations(uid,installation_id,endpoint,expires_at,auth_key,p256dh_key,version,active,updated_at)
@@ -1134,32 +1172,30 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
         const record = JSON.parse(r.record);
         const task = needsProof ? await getLiveTask(client, r.account_id, r.task_id) : null;
         const accountTaskDeleted = Number(task?.first_revision) > 1;
-        if (needsProof) {
-          const firstLifetimeActive = task?.status === 'active' && Number(task.first_revision) === 1;
-          unconfirmed.set(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]), { ...r, record, firstLifetimeActive });
-        }
+        const firstLifetimeActive = task?.status === 'active' && Number(task.first_revision) === 1;
+        legacyReminders.set(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]), { ...r, record, needsProof, firstLifetimeActive });
         await client.query(`INSERT INTO timetag_push_reminders(uid,installation_id,reminder_id,task_id,schedule_id,record,version,active,intent_sequence,updated_at,account_task_deleted)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [r.account_id,r.installation_id,r.reminder_id,r.task_id,r.schedule_id,record,r.version,Boolean(r.active) && !needsProof,r.intent_sequence,new Date(r.updated_at),accountTaskDeleted]);
       }
       for (const r of sourceRows.fences) await client.query('INSERT INTO timetag_push_fences(uid,installation_id,reminder_id,intent_sequence) VALUES($1,$2,$3,$4)', [r.account_id,r.installation_id,r.reminder_id,r.intent_sequence]);
       for (const r of sourceRows.receipts) await client.query('INSERT INTO timetag_push_receipts(uid,idem_key,fingerprint,status,body,created_at) VALUES($1,$2,$3,$4,$5,$6)', [r.account_id,r.idem_key,r.fingerprint,r.status,r.body === null ? null : JSON.parse(r.body),now()]);
-      const ambiguousLeases = [];
+      const consumedOccurrences = [];
       const cancelledAccounts = new Set();
       for (const r of sourceRows.deliveries) {
-        const reminder = unconfirmed.get(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]));
-        const cancelled = reminder !== undefined && r.state === 'queued';
-        const ambiguousRetry = r.attempt > 0 && (cancelled || (reminder !== undefined && r.state === 'cancelled'));
-        const state = r.state === 'leased' || ambiguousRetry ? 'unknown' : (cancelled ? 'cancelled' : r.state);
+        const reminder = legacyReminders.get(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]));
+        const cancelled = reminder?.needsProof === true && r.state === 'queued';
+        const leased = r.state === 'leased';
+        const ambiguousRetry = r.attempt > 0 && LEGACY_RETRY_EVIDENCE_STATES.has(r.state);
+        const state = leased || ambiguousRetry ? 'unknown' : (cancelled ? 'cancelled' : r.state);
         if (cancelled) cancelledAccounts.add(r.account_id);
-        let provenance = state === 'unknown' ? 'LEGACY_AMBIGUOUS_LEASE' : null;
+        let provenance = leased ? LEGACY_AMBIGUOUS_LEASE : null;
         if (ambiguousRetry) {
-          // Later cancellation does not resolve SQLite's ambiguous retry.
-          // Keep its occurrence outside ordinary terminal history pruning.
+          // SQLite used the same retry counter for refusals and uncertain sends.
+          // A later terminal state cannot establish the earlier send's outcome.
           provenance = LEGACY_IMPORT_RETRY;
-        } else if (cancelled && reminder.firstLifetimeActive && reminder.active === 1 && r.due_at > importedAt && r.attempt === 0
+        } else if (cancelled && reminder.firstLifetimeActive && r.due_at > importedAt && r.attempt === 0
           && r.next_attempt_at === r.due_at && r.lease_token === null && r.lease_until === null
-          && matchesLegacyDeliveryGeneration(reminder, r) && reminder.record.remote.occurrenceId === r.occurrence_id
-          && Date.parse(reminder.record.schedule.nextOccurrenceAt) === r.due_at) {
+          && matchesLegacyCurrentOccurrence(reminder, r)) {
           // SQLite retained the task link but no revision. A provable first
           // Sync lifetime supplies the link for this one local handoff only.
           provenance = LEGACY_IMPORT_QUEUED;
@@ -1179,16 +1215,18 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
           state,
           provenance,
         ]);
-        if (r.state === 'leased') ambiguousLeases.push({
-          uid: r.account_id,
-          installation_id: r.installation_id,
-          reminder_id: r.reminder_id,
-          occurrence_id: r.occurrence_id,
-        });
+        if ((leased || (ambiguousRetry && r.state === 'queued')) && reminder && !reminder.needsProof
+          && matchesLegacyCurrentOccurrence(reminder, r)) {
+          consumedOccurrences.push({
+            uid: r.account_id,
+            installation_id: r.installation_id,
+            reminder_id: r.reminder_id,
+            occurrence_id: r.occurrence_id,
+          });
+        }
       }
-      // The old SQLite worker might have sent a leased occurrence. Retain the
-      // unknown result and advance any recurring reminder past that occurrence.
-      for (const delivery of ambiguousLeases) await advanceAfterConsumption(client, delivery, now());
+      // Advance only after all imported occurrences are available to check for replay.
+      for (const delivery of consumedOccurrences) await advanceAfterConsumption(client, delivery, now());
       for (const uid of cancelledAccounts) await pruneTerminalDeliveries(client, uid);
       await client.query('INSERT INTO timetag_push_legacy_imports(source_digest,imported_at) VALUES($1,$2)', [source,now()]);
       return { imported: true };
@@ -1233,4 +1271,4 @@ function createPostgresPushService({ pool, sendPush, clock, vapid } = {}) {
   return createPostgresPushServiceCore({ pool, clock, sendPush: sender, requireSyncedTasks: true, applicationServerKey: configuredVapid?.publicKey ?? null });
 }
 
-module.exports = { createPushService, createPushServiceForTest, createPostgresPushService, createPostgresPushServiceForTest };
+module.exports = { createPushService, createPushServiceForTest, createPostgresPushService, createPostgresPushServiceForTest, WITHDRAWAL_RECEIPT_PENDING };

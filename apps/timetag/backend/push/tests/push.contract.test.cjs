@@ -143,17 +143,18 @@ test('the shared local session verifier rejects missing and cross-origin subscri
   const pushDir = path.join(root, 'push');
   fs.mkdirSync(authDir); fs.mkdirSync(pushDir);
   const origin = 'http://127.0.0.1:3158';
-  const oldEnvironment = Object.fromEntries(['TIMETAG_AUTH_ORIGIN', 'TIMETAG_AUTH_DATA_DIR', 'TIMETAG_AUTH_PROVIDER'].map((name) => [name, process.env[name]]));
+  const oldEnvironment = Object.fromEntries(['TIMETAG_AUTH_ORIGIN', 'TIMETAG_AUTH_DATA_DIR', 'TIMETAG_AUTH_PROVIDER', 'TIMETAG_PUSH_ADMISSION_MODE'].map((name) => [name, process.env[name]]));
   process.env.TIMETAG_AUTH_ORIGIN = origin;
   process.env.TIMETAG_AUTH_DATA_DIR = authDir;
+  process.env.TIMETAG_PUSH_ADMISSION_MODE = 'disabled';
   delete process.env.TIMETAG_AUTH_PROVIDER;
   const service = createPushServiceForTest({ dataDir: pushDir, clock: () => Date.now(), sendPush: async () => ({ statusCode: 201 }) });
   const handler = createPushHttpHandler({ service });
   const worker = createPushWorker({ service, clock: () => Date.now() });
   await worker.runOnce();
   const account = createAuthService({ origin, dataDir: authDir });
-  t.after(() => {
-    worker.stop(); account.close(); closeCachedAuthService(); service.close();
+  t.after(async () => {
+    worker.stop(); account.close(); await closeCachedAuthService(); service.close();
     for (const [name, value] of Object.entries(oldEnvironment)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });

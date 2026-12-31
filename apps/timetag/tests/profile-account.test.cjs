@@ -474,6 +474,7 @@ if (!isMainThread && workerData?.timetagAuthRace) {
           TIMETAG_AUTH_CHILD: '1',
           TIMETAG_AUTH_ORIGIN: 'http://127.0.0.1:43197',
           TIMETAG_AUTH_DATA_DIR: tempRoot,
+          TIMETAG_PUSH_ADMISSION_MODE: 'disabled',
         },
         encoding: 'utf8',
         timeout: 120_000,
@@ -492,7 +493,13 @@ if (!isMainThread && workerData?.timetagAuthRace) {
     try {
       const result = spawnSync(process.execPath, [__filename], {
         cwd: path.join(__dirname, '..'),
-        env: { ...process.env, TIMETAG_PROFILE_CONTRACT_CHILD: '1', TIMETAG_AUTH_ORIGIN: 'http://127.0.0.1:43198', TIMETAG_AUTH_DATA_DIR: authDir },
+        env: {
+          ...process.env,
+          TIMETAG_PROFILE_CONTRACT_CHILD: '1',
+          TIMETAG_AUTH_ORIGIN: 'http://127.0.0.1:43198',
+          TIMETAG_AUTH_DATA_DIR: authDir,
+          TIMETAG_PUSH_ADMISSION_MODE: 'disabled',
+        },
         encoding: 'utf8', timeout: 120_000,
       });
       assert.equal(result.status, 0, withoutSecretOutput(result.stderr || result.stdout || 'profile contract child failed'));
