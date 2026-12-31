@@ -10496,8 +10496,8 @@ for (const heldPeer of [false, true]) {
   });
 }
 
-async function installSettlementTransportFault(page, { kind, action, loseReply }) {
-  await page.evaluate(({ kind, action, loseReply }) => {
+async function installSettlementTransportFault(page, { kind, action, loseReply, holdRetries = false }) {
+  await page.evaluate(({ kind, action, loseReply, holdRetries }) => {
     const originalFetch = window.fetch;
     const transport = originalFetch.bind(window);
     const effect = '/api/account/admission/push/effect';
@@ -10529,7 +10529,13 @@ async function installSettlementTransportFault(page, { kind, action, loseReply }
           throw new TypeError('Fixture lost the committed begin reply');
         }
       }
-      if (phases.segment !== null && body?.segment === phases.segment && body.action === action && !phases.attempted) {
+      const exactAction = phases.segment !== null && body?.segment === phases.segment && body.action === action;
+      if (exactAction && phases.attempted && holdRetries) {
+        await heldReply;
+        if (options?.signal?.aborted) throw options.signal.reason;
+        return transport(input, options);
+      }
+      if (exactAction && !phases.attempted) {
         phases.attempted = body;
         if (loseReply) {
           const response = await transport(input, options);
@@ -10544,7 +10550,7 @@ async function installSettlementTransportFault(page, { kind, action, loseReply }
       }
       return transport(input, options);
     };
-  }, { kind, action, loseReply });
+  }, { kind, action, loseReply, holdRetries });
 }
 
 for (const { scenario, kind, action, loseReply = false } of [
@@ -12892,3 +12898,698 @@ test('cold admission: dropped replies recover in a fresh attempt, with exact bin
     assert.deepEqual(credentialWire(wire).map(({ status }) => status), [204, 204, 204]);
   }, { coldAdmission: true });
 });
+
+async function failAppPushObservationAfterUnsubscribe(page, readMethod, holdNativeAcknowledgement) {
+  await page.evaluate(async ({ readMethod, holdNativeAcknowledgement }) => {
+    const workers = navigator.serviceWorker;
+    const getRegistration = workers.getRegistration;
+    const { pushManager } = await workers.ready;
+    const getSubscription = pushManager.getSubscription;
+    const originals = new Map();
+    const state = { completed: 0, rejected: 0, observed: 0, fail: true };
+    let releaseNative;
+    const nativeAcknowledgement = new Promise((resolve) => { releaseNative = resolve; });
+    const read = async (method, callback) => {
+      if (method !== readMethod || !state.completed) return callback();
+      if (state.fail) {
+        state.rejected += 1;
+        throw new DOMException('Synthetic transient browser observation failure', 'InvalidStateError');
+      }
+      const value = await callback();
+      state.observed += 1;
+      return value;
+    };
+    workers.getRegistration = (...args) => read('getRegistration', () => getRegistration.apply(workers, args));
+    pushManager.getSubscription = (...args) => read('getSubscription', async () => {
+      const subscription = await getSubscription.apply(pushManager, args);
+      if (subscription && !originals.has(subscription)) {
+        const unsubscribe = subscription.unsubscribe;
+        originals.set(subscription, unsubscribe);
+        subscription.unsubscribe = async (...args) => {
+          const result = await unsubscribe.apply(subscription, args);
+          if (result === true) {
+            state.completed += 1;
+            if (holdNativeAcknowledgement) await nativeAcknowledgement;
+          }
+          return result;
+        };
+      }
+      return subscription;
+    });
+    window.postUnsubscribeObservation = {
+      state,
+      releaseNative,
+      async endpoint() { return (await getSubscription.call(pushManager))?.endpoint ?? null; },
+      restore() {
+        releaseNative();
+        workers.getRegistration = getRegistration;
+        pushManager.getSubscription = getSubscription;
+        for (const [subscription, unsubscribe] of originals) subscription.unsubscribe = unsubscribe;
+        delete window.postUnsubscribeObservation;
+      },
+    };
+  }, { readMethod, holdNativeAcknowledgement });
+}
+
+async function verifyLateQuarantinedObservation(fixture, { guest, controls, submit, original, held, begin, checkpoint, providerBefore, freshSubscription, t }) {
+  const { tab, wire } = fixture;
+  await exactAppLogout(tab, publicationIdentity.original, original.generation);
+  // The fixture signs out through HTTP. Let the mounted tab observe that departure before recovery.
+  const departedCurrent = nextFixtureResponse(tab, '/current', 'GET', (response) =>
+    response.request().headers()['x-timetag-session-contract'] === '1');
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const departed = await departedCurrent;
+  assert.equal(departed.status(), 200);
+  assert.equal(await departed.headerValue('x-timetag-session-generation'), null);
+  assert.equal((await departed.json()).account, null);
+  await tab.getByRole('banner').getByRole('button', { name: accountUi.en.guest, exact: true }).waitFor();
+  fixture.advanceClock(1_501);
+  assert.deepEqual(await appPushStatus(guest), { ...held, state: 'unknown' });
+  const labels = accountUi.en;
+  const warning = await installOpenWarning(fixture, guest, controls, labels);
+  const recovery = nextFixtureResponse(guest, '/admission/push/recover', 'POST');
+  await warning.confirm.press('Enter');
+  const recovered = await recovery;
+  assert.equal(recovered.status(), 204);
+  assert.deepEqual(recovered.request().postDataJSON(), { owner: held.owner, segment: held.segment });
+  await warning.warning.waitFor({ state: 'hidden' });
+  const paused = { ...held, state: 'paused' };
+  assert.deepEqual(await appPushStatus(guest), paused);
+  assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+  assert.deepEqual(fixture.providerCalls, providerBefore);
+
+  const selected = await appSignIn(fixture, guest, submit, publicationIdentity.next);
+  const settings = await openNotificationSettings(guest);
+  await settings.getByRole('button', { name: 'Retry Web Push', exact: true }).waitFor();
+  assert.deepEqual(await appPushStatus(guest), paused);
+  const pausedDevice = await browserPushState(guest);
+  assert.equal(pausedDevice.endpoint, null);
+  const restored = wire.length;
+  const terminalBody = { action: 'terminal', segment: held.segment, outcome: 'applied', observation: { fingerprint: null } };
+  const oldTerminal = (response) => response.request().headers()['x-timetag-push-permit'] === begin.permit
+    && response.request().postDataJSON()?.action === 'terminal'
+    && response.request().postDataJSON()?.segment === held.segment;
+  const first = nextFixtureResponse(tab, '/admission/push/effect', 'POST', oldTerminal);
+  const reconciliation = nextFixtureResponse(guest, '/admission/push/reconcile', 'POST');
+  await tab.evaluate(() => {
+    window.postUnsubscribeObservation.state.fail = false;
+    window.dispatchEvent(new Event('online'));
+  });
+  const report = await first;
+  assert.equal(report.status(), 204);
+  assert.deepEqual(report.request().postDataJSON(), terminalBody);
+  await tab.waitForFunction(() => window.admissionSettlementFault.phases.replyStatus === 204);
+  const observed = await tab.evaluate(() => window.postUnsubscribeObservation.state);
+  assert.equal(observed.completed, 1);
+  assert.ok(observed.observed > 0, 'the exact terminal report follows a recovered browser read');
+  const reconcile = await reconciliation;
+  assert.equal(reconcile.status(), 204);
+  assert.equal(await reconcile.request().headerValue('x-timetag-session-generation'), selected.generation);
+  assert.deepEqual(reconcile.request().postDataJSON(), { owner: held.owner, segment: held.segment, observation: { fingerprint: null } });
+  const reconciled = { ...paused, state: 'reconciled', terminal: true };
+  assert.deepEqual(await appPushStatus(guest), reconciled);
+  assert.deepEqual(await browserPushState(guest), pausedDevice);
+  assert.deepEqual(appPushWrites(fixture, restored), []);
+
+  const successor = await holdAppSubscribe(guest);
+  const enabling = wire.length;
+  let successorPermit;
+  let successorSettlement;
+  try {
+    const pulse = nextFixtureResponse(guest, '/admission/push/effect', 'POST', (response) =>
+      response.request().postDataJSON()?.action === 'pulse');
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await waitForFixtureSignal(successor.entered, 'fresh explicit Enable enters its held native subscription');
+    const initialPulse = await pulse;
+    assert.equal(initialPulse.status(), 204);
+    const grants = wire.slice(enabling).filter(({ route, purpose, status }) =>
+      route === '/admission/push/arm' && purpose === 'enable' && status === 200);
+    assert.equal(grants.length, 1);
+    const [grant] = grants;
+    successorPermit = grant.body.permit;
+    assert.ok(successorPermit && successorPermit !== begin.permit);
+    assert.ok(grant.body.owner && grant.body.owner !== held.owner);
+    const successorSegment = initialPulse.request().postDataJSON().segment;
+    assert.match(successorSegment, /^[0-9a-f-]{36}$/);
+    assert.notEqual(successorSegment, held.segment);
+    assert.equal(await initialPulse.request().headerValue('x-timetag-push-permit'), successorPermit);
+    assert.ok(wire.slice(enabling).some(({ route, status, permit, requestBody }) =>
+      route === '/admission/push/effect' && status === 200 && permit === successorPermit
+      && requestBody?.action === 'begin' && requestBody.kind === 'subscribe' && requestBody.segment === successorSegment));
+    assert.deepEqual(await appPushStatus(guest), reconciled);
+    const whileHeld = await browserPushState(guest);
+    assert.equal(whileHeld.endpoint, null);
+    assert.equal(whileHeld.subscribes, pausedDevice.subscribes);
+    const oldDeviceBeforeRetry = await browserPushState(tab);
+    assert.equal(oldDeviceBeforeRetry.unsubscribes, 1);
+    const lateStart = wire.length;
+    assert.equal(wire.slice(restored, lateStart).filter(({ permit, requestBody }) =>
+      permit === begin.permit && requestBody?.action === 'terminal').length, 1);
+    const late = nextFixtureResponse(tab, '/admission/push/effect', 'POST', oldTerminal);
+    await tab.evaluate(() => window.admissionSettlementFault.reconnect());
+    const replay = await late;
+    assert.equal(replay.status(), 204);
+    assert.deepEqual(replay.request().postDataJSON(), terminalBody);
+    assert.equal(await replay.finished(), null);
+    const lateRows = wire.slice(lateStart).filter(({ route, permit, requestBody }) =>
+      route === '/admission/push/effect' && permit === begin.permit && requestBody?.action === 'terminal');
+    assert.equal(lateRows.length, 1);
+    assert.ok(grant.requestOrder < lateRows[0].requestOrder);
+    // Status prioritizes the quarantine. The exact successor's accepted pulse proves its hold survived.
+    const pulseAfterReplay = await nextFixtureResponse(guest, '/admission/push/effect', 'POST', (response) => {
+      const request = response.request();
+      const body = request.postDataJSON();
+      return body?.action === 'pulse' && body.segment === successorSegment
+        && request.headers()['x-timetag-push-permit'] === successorPermit;
+    });
+    assert.equal(pulseAfterReplay.status(), 204);
+    assert.ok(wire.slice(lateStart).some(({ permit, status, requestBody, requestOrder }) =>
+      permit === successorPermit && status === 204 && requestBody?.action === 'pulse'
+        && requestBody.segment === successorSegment && lateRows[0].headersOrder < requestOrder));
+    assert.deepEqual(await appPushStatus(guest), reconciled);
+    assert.deepEqual(await browserPushState(guest), whileHeld);
+    assert.deepEqual(await browserPushState(tab), oldDeviceBeforeRetry);
+    assert.deepEqual(appCredentialTraffic(fixture, restored), []);
+    assert.deepEqual(appPushWrites(fixture, restored), []);
+    successorSettlement = nextFixtureResponse(guest, '/admission/push/settle', 'POST', (response) =>
+      response.request().headers()['x-timetag-push-permit'] === successorPermit);
+  } finally {
+    successor.release();
+  }
+
+  await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+  assert.equal((await successorSettlement).status(), 204);
+  assert.deepEqual(await appPushStatus(guest), { state: 'idle' });
+  const puts = appSubscriptionPuts(fixture, restored);
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].permit, successorPermit);
+  assert.equal(puts[0].accountBinding, encodeURIComponent(publicationIdentity.next.uid));
+  assert.equal(puts[0].requestGeneration, selected.generation);
+  assert.deepEqual(puts[0].requestBody, { consent: true, subscription: freshSubscription });
+  const optedIn = await browserPushState(guest);
+  assert.equal(optedIn.endpoint, freshSubscription.endpoint);
+  assert.equal(optedIn.subscribes, pausedDevice.subscribes + 1);
+  assert.equal(optedIn.unsubscribes, pausedDevice.unsubscribes);
+  assert.deepEqual(appCredentialTraffic(fixture, restored), []);
+  assert.equal(appCredentialTraffic(fixture, checkpoint).length, 1);
+  assert.deepEqual(fixture.providerCalls, [...providerBefore, ['login', publicationIdentity.next.uid]]);
+  t.diagnostic('warned recovery reconciled the committed terminal report before its retry; the exact held successor alone opted in');
+}
+
+for (const { readMethod, warned = false } of [
+  { readMethod: 'getRegistration' },
+  { readMethod: 'getSubscription' },
+  { readMethod: 'getSubscription', warned: true },
+]) {
+  test('integrated admission: post-native observation recovers after ' + readMethod + ' rejects'
+    + (warned ? ' with a successor held after warned quarantine' : ''),
+    { timeout: 35_000 }, async (t) => {
+      await withPublicationBrowser(async (fixture) => {
+        const { tab, wire, fixtureSubscription } = fixture;
+        const guest = await fixture.appTab();
+        const freshSubscription = { ...fixtureSubscription, endpoint: fixtureSubscription.endpoint + '_after_observation' };
+        await installSharedPushRegistration(tab, null, fixtureSubscription.endpoint, undefined, fixtureSubscription);
+        await installSharedPushRegistration(guest, null, freshSubscription.endpoint, undefined, freshSubscription);
+        const controls = await openAdmissionCredentials(guest);
+        const submit = await fillAdmissionCredentials(controls, publicationIdentity.next);
+        await bootstrapRequiredApp(tab);
+        const original = await establishAppOwner(fixture, tab, publicationIdentity.original);
+        const settings = await openNotificationSettings(tab);
+        await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+        await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+        const before = await browserPushState(tab);
+        assert.equal(before.endpoint, fixtureSubscription.endpoint);
+        assert.equal(before.subscribes, 1);
+        assert.equal(before.unsubscribes, 0);
+        assert.equal(before.consent.length, 1);
+        const installation = '/push/subscriptions/' + JSON.parse(before.consent[0][1]).installationId;
+        const checkpoint = wire.length;
+        const providerBefore = [...fixture.providerCalls];
+        await failAppPushObservationAfterUnsubscribe(tab, readMethod, warned);
+        try {
+          if (warned) await installSettlementTransportFault(tab,
+            { kind: 'unsubscribe', action: 'terminal', loseReply: true, holdRetries: true });
+          const pulse = warned ? nextFixtureResponse(tab, '/admission/push/effect', 'POST', (response) => {
+            const body = response.request().postDataJSON();
+            return body?.action === 'pulse' && wire.slice(checkpoint).some(({ requestBody }) =>
+              requestBody?.action === 'begin' && requestBody.kind === 'unsubscribe' && requestBody.segment === body.segment);
+          }) : null;
+          await settings.getByRole('button', { name: 'Disable Web Push', exact: true }).click();
+          if (pulse) {
+            assert.equal((await pulse).status(), 204, 'the old native owner is confirmed before its observation rejects');
+            await tab.evaluate(() => window.postUnsubscribeObservation.releaseNative());
+          }
+          await tab.waitForFunction(() => window.postUnsubscribeObservation.state.rejected > 0);
+          const completed = await tab.evaluate(async () => {
+            const fault = window.postUnsubscribeObservation;
+            return { ...fault.state, endpoint: await fault.endpoint() };
+          });
+          assert.deepEqual({ ...completed, rejected: completed.rejected > 0 }, {
+            completed: 1, rejected: true, observed: 0, fail: true, endpoint: null,
+          }, 'the native result succeeded and the first follow-up observation rejected');
+          const begins = wire.slice(checkpoint).filter(({ route, requestBody }) =>
+            route === '/admission/push/effect' && requestBody?.action === 'begin' && requestBody.kind === 'unsubscribe');
+          assert.equal(begins.length, 1);
+          const [begin] = begins;
+          assert.equal(begin.status, 200);
+          const { segment } = begin.requestBody;
+          const effectRows = () => wire.slice(checkpoint).filter(({ route, requestBody }) =>
+            route === '/admission/push/effect' && requestBody?.segment === segment);
+          const held = await appPushStatus(guest);
+          assert.deepEqual({ segment: held.segment, kind: held.kind, terminal: held.terminal },
+            { segment, kind: 'unsubscribe', terminal: false });
+          assert.ok(['held', 'indeterminate'].includes(held.state));
+          assert.equal(typeof held.owner, 'string');
+          assert.equal(effectRows().some(({ requestBody }) => requestBody.action === 'terminal'), false,
+            'a read error gives no authority to guess a terminal observation');
+          const retry = await watchAccountSubmission(controls, submit);
+          assert.ok(wire.slice(checkpoint).some(({ route, status, body }) =>
+            route === '/admission/sign-in' && status === 409 && body?.error === 'push-held'));
+          assert.deepEqual(await appPushStatus(guest), held);
+          assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+          assert.deepEqual(fixture.providerCalls, providerBefore);
+          assert.deepEqual(appPushWrites(fixture, checkpoint).filter(({ route }) => route.startsWith('/push/subscriptions/')).map(({ method, route, status }) => [method, route, status]),
+            [['DELETE', installation, 204]], 'only the initial explicit withdrawal reaches the Push API');
+          t.diagnostic(readMethod + ': native unsubscribe succeeded once, endpoint absent, observation rejected, exact hold protected a peer');
+          if (warned) {
+            await verifyLateQuarantinedObservation(fixture,
+              { guest, controls, submit, original, held, begin, checkpoint, providerBefore, freshSubscription, t });
+            return;
+          }
+
+          const restored = wire.length;
+          const terminal = nextFixtureResponse(tab, '/admission/push/effect', 'POST', (response) => {
+            const body = response.request().postDataJSON();
+            return body?.action === 'terminal' && body.segment === segment;
+          });
+          const closed = nextFixtureResponse(tab, '/admission/push/settle', 'POST', (response) => response.status() === 204
+            && response.request().headers()['x-timetag-push-permit'] === begin.permit);
+          await tab.evaluate(() => {
+            window.postUnsubscribeObservation.state.fail = false;
+            window.dispatchEvent(new Event('online'));
+          });
+          const report = await terminal.catch(async (cause) => {
+            const actual = await appPushStatus(guest);
+            assert.notEqual(actual.segment, segment,
+              'once the native read recovers, the mounted owner must observe again and report the exact terminal result');
+            throw cause;
+          });
+          assert.equal(report.status(), 204);
+          assert.equal(await report.request().headerValue('x-timetag-push-permit'), begin.permit);
+          assert.deepEqual(report.request().postDataJSON(), {
+            action: 'terminal', segment, outcome: 'applied', observation: { fingerprint: null },
+          });
+          assert.equal(await (await closed).finished(), null);
+          const recovered = await tab.evaluate(() => window.postUnsubscribeObservation.state);
+          assert.equal(recovered.completed, 1);
+          assert.ok(recovered.observed > 0, 'terminal evidence followed a genuine recovered native read');
+          assert.deepEqual(await appPushStatus(guest), { state: 'idle' });
+          assert.equal(wire.slice(restored).some(({ purpose, requestBody }) =>
+            purpose === 'enable' || purpose === 'retry' || requestBody?.action === 'begin'), false);
+          assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+          assert.deepEqual(fixture.providerCalls, providerBefore);
+          assert.deepEqual(appPushWrites(fixture, restored), []);
+          const { endpoint, requests, workers, subscribes, unsubscribes } = await browserPushState(tab);
+          assert.deepEqual({ endpoint, requests, workers, subscribes, unsubscribes }, {
+            endpoint: null, requests: before.requests, workers: before.workers, subscribes: before.subscribes, unsubscribes: 1,
+          });
+          const selected = await appSignIn(fixture, guest, retry, publicationIdentity.next);
+          const successor = await startHeldAppEnable(fixture, guest);
+          try {
+            assert.notEqual(successor.status.owner, held.owner);
+            const recheck = wire.length;
+            await tab.evaluate(() => window.dispatchEvent(new Event('online')));
+            assert.deepEqual(await appPushStatus(tab), successor.status, 'rechecking the old document leaves the successor fenced');
+            assert.equal(wire.slice(recheck).some(({ permit, route, requestBody }) =>
+              permit === begin.permit && (route === '/admission/push/settle' || requestBody?.action === 'terminal')), false);
+            assert.deepEqual(appPushWrites(fixture, restored), []);
+          } finally {
+            successor.release();
+          }
+          await successor.settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+          const puts = appSubscriptionPuts(fixture, restored);
+          assert.equal(puts.length, 1, 'only the successor’s explicit Enable opts in');
+          assert.equal(puts[0].accountBinding, encodeURIComponent(publicationIdentity.next.uid));
+          assert.equal(puts[0].requestGeneration, selected.generation);
+          assert.deepEqual(puts[0].requestBody, { consent: true, subscription: freshSubscription });
+          assert.equal((await browserPushState(guest)).endpoint, freshSubscription.endpoint);
+          t.diagnostic(readMethod + ': the recovered owner settled once and left the successor’s exact fresh opt-in protected');
+        } finally {
+          if (!tab.isClosed()) await tab.evaluate(() => {
+            window.admissionSettlementFault?.dispose();
+            window.postUnsubscribeObservation?.restore();
+          });
+        }
+      }, { ...requiredAppFixture, signal: t.signal });
+    });
+}
+
+
+async function controlAppSubscriptionReply(page, { method, matchPath, sendToStore, beforeReply }) {
+  const observed = deferFixture();
+  const matcher = '**/api/account/push/subscriptions/*';
+  let used = false;
+  const handler = async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.slice('/api/account'.length);
+    if (used || request.method() !== method || !matchPath(path)) return route.fallback();
+    used = true;
+    const headers = await request.allHeaders();
+    const upstream = sendToStore ? await route.fetch({ maxRetries: 0 }) : null;
+    if (beforeReply) {
+      await beforeReply();
+      await route.fulfill({ response: upstream });
+    } else {
+      await route.fulfill({ status: 503, json: { error: 'push-unavailable' } });
+    }
+    observed.resolve({ path, headers, upstream: upstream?.status() ?? null, body: request.postDataJSON() });
+  };
+  await page.route(matcher, handler);
+  return { observed: observed.promise, restore: () => page.unroute(matcher, handler) };
+}
+
+async function startGuestPushCompensation(page, installationId, endpoint) {
+  const fingerprint = createHash('sha256').update(endpoint).digest('hex');
+  const segment = require('node:crypto').randomUUID();
+  const effect = (body, permit) => browserAccountRequest(page, '/admission/push/effect', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(permit && { 'x-timetag-push-permit': permit }) },
+    body: JSON.stringify(body),
+  });
+  const granted = await effect({ action: 'compensate', fingerprint, installationId });
+  assert.equal(granted.status, 200, 'real admission grants compensation after the exact selected account departs');
+  const { permit, owner } = granted.body;
+  assert.ok(permit && owner);
+  assert.deepEqual(await effect({ action: 'begin', kind: 'unsubscribe', segment, observation: { fingerprint } }, permit),
+    { status: 200, body: { segment } });
+  await page.evaluate(async (expected) => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const current = await registration?.pushManager.getSubscription();
+    if (current?.endpoint !== expected) throw new Error('The compensation must release the exact synthetic endpoint');
+    window.releaseCompensatedFixtureEndpoint = () => current.unsubscribe();
+  }, endpoint);
+  const started = await effect({ action: 'started', segment }, permit);
+  assert.equal(started.status, 200);
+  assert.ok(started.body.ack);
+  assert.deepEqual(await effect({ action: 'pulse', segment, ack: started.body.ack }, permit), emptyAccountReply);
+  return {
+    owner, segment,
+    async finish() {
+      assert.equal(await page.evaluate(() => window.releaseCompensatedFixtureEndpoint()), true);
+      assert.equal((await browserPushState(page)).endpoint, null);
+      assert.deepEqual(await effect({ action: 'terminal', segment, outcome: 'applied', observation: { fingerprint: null } }, permit),
+        emptyAccountReply);
+    },
+  };
+}
+
+for (const { label, committed, replacePending = false, failPendingRemoval = false } of [
+  { label: 'retires the committed original PUT before opt-in', committed: true },
+  { label: 'retires the missing original PUT before opt-in', committed: false },
+  { label: 'preserves a replacement pending identity during retirement', committed: false, replacePending: true },
+  { label: 'keeps withdrawal retryable after pending storage removal fails', committed: false, failPendingRemoval: true },
+]) {
+  test('integrated admission: compensated pending creation ' + label,
+    { timeout: 40_000 }, async (t) => {
+      await withPublicationBrowser(async (fixture) => {
+        const { tab, wire, fixtureSubscription } = fixture;
+        const identity = publicationIdentity.original;
+        const guest = await fixture.appTab();
+        const controls = await openAdmissionCredentials(guest);
+        const submit = await fillAdmissionCredentials(controls, identity);
+        await bootstrapRequiredApp(tab);
+        const selected = await establishAppOwner(fixture, tab, identity);
+        const freshSubscription = { ...fixtureSubscription, endpoint: fixtureSubscription.endpoint + '_after_compensation' };
+        await installSharedPushRegistration(tab, null, fixtureSubscription.endpoint, undefined, fixtureSubscription);
+        await installSharedPushRegistration(guest, null, freshSubscription.endpoint, undefined, freshSubscription);
+        const settings = await openNotificationSettings(tab);
+        const firstAttempt = wire.length;
+        const putFault = await controlAppSubscriptionReply(tab, { method: 'PUT', matchPath: () => true, sendToStore: committed });
+        let initial;
+        try {
+          await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+          initial = await waitForFixtureSignal(putFault.observed, 'the first explicit opt-in reaches the uncertain PUT boundary');
+          await settings.getByRole('button', { name: 'Retry Web Push', exact: true }).waitFor();
+        } finally {
+          await putFault.restore();
+        }
+        assert.match(initial.path, /^\/push\/subscriptions\/[0-9a-f-]{36}$/);
+        const installationId = initial.path.split('/').at(-1);
+        const originalKey = initial.headers['idempotency-key'];
+        assert.ok(originalKey);
+        assert.ok(initial.headers['x-timetag-push-permit']);
+        assert.equal(initial.headers['x-timetag-account'], encodeURIComponent(identity.uid));
+        assert.equal(initial.headers['x-timetag-session-generation'], selected.generation);
+        assert.deepEqual(initial.body, { consent: true, subscription: fixtureSubscription });
+        const originalPuts = appSubscriptionPuts(fixture, firstAttempt);
+        assert.equal(originalPuts.length, committed ? 1 : 0);
+        if (committed) {
+          assert.equal(originalPuts[0].route, initial.path);
+          assert.equal(originalPuts[0].status, initial.upstream);
+          assert.ok(initial.upstream >= 200 && initial.upstream < 300);
+        }
+        const readInstallation = (page, generation, path = initial.path) => browserAccountRequest(page, path, {
+          headers: { 'x-timetag-account': encodeURIComponent(identity.uid), 'x-timetag-session-generation': generation },
+        });
+        const originalRemote = await readInstallation(tab, selected.generation);
+        assert.equal(originalRemote.status, 200);
+        assert.equal(originalRemote.body.state, committed ? 'active' : 'missing');
+        const pendingDevice = await browserPushState(tab);
+        assert.equal(pendingDevice.endpoint, fixtureSubscription.endpoint);
+        assert.equal(pendingDevice.subscribes, 1);
+        assert.equal(pendingDevice.unsubscribes, 0);
+        assert.equal(pendingDevice.consent.length, 1);
+        const [[pendingStorageKey, pendingRecord]] = pendingDevice.consent;
+        assert.match(pendingStorageKey, /^timetag-web-push-pending:/);
+        assert.deepEqual({ installationId: JSON.parse(pendingRecord).installationId, idempotencyKey: JSON.parse(pendingRecord).idempotencyKey },
+          { installationId, idempotencyKey: originalKey });
+        assert.deepEqual(await appPushStatus(tab), { state: 'idle' });
+
+        // The synthetic compensation owns this document after the real app produces the pending record.
+        // It keeps the same cookie jar and browser endpoint without the former account's status poll.
+        const compensationDocument = fixture.origin + '/fixture/guest-compensation';
+        const serveCompensationDocument = (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Guest compensation fixture</title>' });
+        await tab.route(compensationDocument, serveCompensationDocument);
+        try {
+          await tab.goto(compensationDocument, { waitUntil: 'load' });
+        } finally {
+          await tab.unroute(compensationDocument, serveCompensationDocument);
+        }
+        await installSharedPushRegistration(tab, null, fixtureSubscription.endpoint, undefined, fixtureSubscription);
+        assert.deepEqual(await browserPushState(tab), { ...pendingDevice, subscribes: 0 },
+          'the compensation document still sees the exact endpoint and pending identity');
+
+        const recoveryStart = wire.length;
+        const providerBefore = [...fixture.providerCalls];
+        await exactAppLogout(tab, identity, selected.generation);
+        await publicationCurrent(fixture, guest, null);
+        const compensation = await startGuestPushCompensation(tab, installationId, fixtureSubscription.endpoint);
+        const held = await appPushStatus(guest);
+        assert.deepEqual([held.state, held.owner, held.segment, held.kind],
+          ['held', compensation.owner, compensation.segment, 'unsubscribe']);
+        fixture.advanceClock(1_501);
+        const unknown = await appPushStatus(guest);
+        assert.deepEqual([unknown.state, unknown.owner, unknown.segment], ['unknown', compensation.owner, compensation.segment]);
+        await watchAccountSubmission(controls, submit);
+        const warning = await installOpenWarning(fixture, guest, controls, accountUi.en);
+        const recovery = nextFixtureResponse(guest, '/admission/push/recover', 'POST');
+        await warning.confirm.press('Enter');
+        const recovered = await recovery;
+        assert.equal(recovered.status(), 204);
+        assert.deepEqual(recovered.request().postDataJSON(), { owner: compensation.owner, segment: compensation.segment });
+        await warning.warning.waitFor({ state: 'hidden' });
+        assert.deepEqual(appCredentialTraffic(fixture, recoveryStart), []);
+        assert.deepEqual(fixture.providerCalls, providerBefore);
+        assert.deepEqual(appPushWrites(fixture, recoveryStart), []);
+        assert.equal((await appPushStatus(guest)).state, 'paused');
+        const returned = await appSignIn(fixture, guest, submit, identity);
+        assert.notEqual(returned.generation, selected.generation, 'the returning owner has a new exact selection');
+        const notifications = await openNotificationSettings(guest);
+        await notifications.getByRole('button', { name: 'Retry Web Push', exact: true }).waitFor();
+        const reconciliation = nextFixtureResponse(guest, '/admission/push/reconcile', 'POST');
+        await compensation.finish();
+        const reconcile = await reconciliation;
+        assert.equal(reconcile.status(), 204);
+        assert.deepEqual(reconcile.request().postDataJSON(),
+          { owner: compensation.owner, segment: compensation.segment, observation: { fingerprint: null } });
+        assert.equal(await reconcile.request().headerValue('x-timetag-session-generation'), returned.generation);
+        assert.equal((await appPushStatus(guest)).state, 'reconciled');
+        assert.equal((await browserPushState(tab)).unsubscribes, 1);
+        const beforeEnable = await browserPushState(guest);
+        assert.deepEqual(beforeEnable, { endpoint: null, consent: pendingDevice.consent, requests: 0, workers: 0,
+          subscribes: 0, unsubscribes: 0 });
+        assert.deepEqual(await readInstallation(guest, returned.generation), originalRemote,
+          'the remote first-PUT outcome and local exact pending identity survive native compensation');
+        assert.deepEqual(appPushWrites(fixture, recoveryStart), []);
+        assert.equal(appCredentialTraffic(fixture, recoveryStart).length, 1);
+        assert.deepEqual(fixture.providerCalls, [...providerBefore, ['login', identity.uid]]);
+        t.diagnostic((committed ? 'committed' : 'missing') + ' first PUT: warned recovery reconciled exact native absence and preserved pending identity without opt-in');
+
+        const enable = notifications.getByRole('button', { name: 'Enable Web Push', exact: true });
+        const checkpoint = wire.length;
+        const grantsAtNativeSubscribe = [];
+        const exactDeletes = () => appPushWrites(fixture, checkpoint).filter(({ method, route }) =>
+          method === 'DELETE' && route === initial.path);
+        await guest.exposeFunction('recordCompensatedFreshSubscribe', () => {
+          grantsAtNativeSubscribe.push(exactDeletes().filter(({ status, headersOrder }) => status === 204 && headersOrder !== null).length);
+        });
+        await guest.evaluate(async () => {
+          const { pushManager } = await navigator.serviceWorker.ready;
+          const subscribe = pushManager.subscribe;
+          pushManager.subscribe = async (...args) => {
+            await window.recordCompensatedFreshSubscribe();
+            return subscribe.apply(pushManager, args);
+          };
+        });
+        const deleteOptions = { method: 'DELETE', matchPath: (path) => path === initial.path, sendToStore: true };
+        const expectExactDelete = (signal) => waitForFixtureSignal(signal, 'explicit Enable retires the original pending-create installation')
+          .catch(() => assert.fail('the returning owner must send the exact pending-create DELETE after explicit Enable'));
+        const expectEnableCancellation = () => nextFixtureResponse(guest, '/admission/push/cancel', 'POST', (response) => {
+          const permit = response.request().headers()['x-timetag-push-permit'];
+          return response.status() === 204 && permit
+            && exactDeletes().some((deletion) => deletion.permit === permit && deletion.status === 204)
+            && wire.slice(checkpoint).some(({ route, purpose, body, requestGeneration, status }) =>
+              route === '/admission/push/arm' && purpose === 'enable' && body?.permit === permit
+              && requestGeneration === returned.generation && status === 200);
+        });
+        const retryEnable = enable.or(notifications.getByRole('button', { name: 'Retry Web Push', exact: true }))
+          .and(guest.locator(':enabled'));
+
+        if (replacePending) {
+          const { randomUUID } = require('node:crypto');
+          const replacement = JSON.stringify({ ...JSON.parse(pendingRecord), installationId: randomUUID(), idempotencyKey: randomUUID() });
+          const reply = await controlAppSubscriptionReply(guest, {
+            ...deleteOptions,
+            beforeReply: () => guest.evaluate(([key, value]) => localStorage.setItem(key, value), [pendingStorageKey, replacement]),
+          });
+          const cancelled = expectEnableCancellation();
+          try {
+            await enable.click();
+            const completed = await expectExactDelete(reply.observed);
+            assert.equal(completed.upstream, 204);
+            assert.equal(completed.headers['idempotency-key'], 'withdraw-' + originalKey);
+            assert.equal(completed.headers['x-timetag-pending-create'], '1');
+            assert.equal(await (await cancelled).finished(), null);
+            assert.deepEqual(await browserPushState(guest), { ...beforeEnable, consent: [[pendingStorageKey, replacement]] },
+              'an acknowledgement for the old identity cannot erase or opt in the replacement');
+            assert.deepEqual(appPushWrites(fixture, checkpoint).map(({ method, route }) => [method, route]), [['DELETE', initial.path]]);
+            assert.equal((await readInstallation(guest, returned.generation)).body.state, 'inactive');
+            assert.equal((await readInstallation(guest, returned.generation, '/push/subscriptions/' + JSON.parse(replacement).installationId))
+              .body.state, 'missing');
+            assert.deepEqual(grantsAtNativeSubscribe, []);
+            assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+            t.diagnostic('the old DELETE and exact permit cancellation left the replacement pending identity untouched');
+          } finally {
+            await reply.restore();
+          }
+          return;
+        }
+
+        let withdrawalRetried = false;
+        if (failPendingRemoval) {
+          await guest.evaluate((pendingStorageKey) => {
+            const removeItem = Storage.prototype.removeItem;
+            const fault = {
+              failures: 0,
+              restore() { Storage.prototype.removeItem = removeItem; delete window.compensatedRemovalFault; },
+            };
+            Storage.prototype.removeItem = function (key) {
+              if (this === localStorage && key === pendingStorageKey) {
+                fault.failures += 1;
+                throw new DOMException('Synthetic pending-removal failure', 'QuotaExceededError');
+              }
+              return removeItem.call(this, key);
+            };
+            window.compensatedRemovalFault = fault;
+          }, pendingStorageKey);
+          const deletion = nextFixtureResponse(guest, initial.path, 'DELETE');
+          const cancelled = expectEnableCancellation();
+          try {
+            await enable.click();
+            const reply = await expectExactDelete(deletion);
+            assert.equal(reply.status(), 204);
+            assert.equal(await reply.request().headerValue('idempotency-key'), 'withdraw-' + originalKey);
+            await guest.waitForFunction(() => window.compensatedRemovalFault.failures > 0);
+            assert.equal(await (await cancelled).finished(), null);
+            await retryEnable.waitFor();
+            assert.deepEqual(await browserPushState(guest), beforeEnable, 'a committed DELETE with failed storage removal preserves the exact pending identity');
+            assert.deepEqual(appSubscriptionPuts(fixture, checkpoint), []);
+            assert.deepEqual(grantsAtNativeSubscribe, []);
+            assert.equal((await readInstallation(guest, returned.generation)).body.state, 'inactive');
+            withdrawalRetried = true;
+          } finally {
+            if (!guest.isClosed()) await guest.evaluate(() => window.compensatedRemovalFault?.restore());
+          }
+        }
+
+        const ambiguous = committed ? await controlAppSubscriptionReply(guest, deleteOptions) : null;
+        try {
+          if (!withdrawalRetried) await enable.click();
+          if (ambiguous) {
+            const failed = await expectExactDelete(ambiguous.observed);
+            assert.equal(failed.upstream, 204, 'the store commits retirement while Chrome receives an ambiguous 503');
+            assert.equal(failed.headers['idempotency-key'], 'withdraw-' + originalKey);
+            assert.equal(failed.headers['x-timetag-pending-create'], '1');
+            await retryEnable.waitFor();
+            assert.deepEqual(await browserPushState(guest), beforeEnable, 'ambiguous acknowledgement retains the record and runs no native opt-in');
+            assert.deepEqual(appSubscriptionPuts(fixture, checkpoint), []);
+            assert.equal((await readInstallation(guest, returned.generation)).body.state, 'inactive');
+            withdrawalRetried = true;
+          }
+        } finally {
+          await ambiguous?.restore();
+        }
+        if (withdrawalRetried) await retryEnable.click();
+        const enabled = notifications.getByText('Web Push is enabled on this device.', { exact: true });
+        await enabled.waitFor().catch(() => {
+          const deletes = appPushWrites(fixture, checkpoint).filter(({ method }) => method === 'DELETE');
+          assert.ok(deletes.some(({ route }) => route === initial.path),
+            'the returning owner must send the exact pending-create DELETE after explicit Enable');
+          assert.fail('fresh explicit Enable must create new consent only after confirmed retirement');
+        });
+        const writes = appPushWrites(fixture, checkpoint);
+        const subscriptionWrites = writes.filter(({ route }) => route.startsWith('/push/subscriptions/'));
+        const [newPut] = subscriptionWrites.slice(-1);
+        assert.ok(newPut);
+        assert.equal(newPut.method, 'PUT');
+        assert.notEqual(newPut.route, initial.path);
+        assert.equal(newPut.accountBinding, encodeURIComponent(identity.uid));
+        assert.equal(newPut.requestGeneration, returned.generation);
+        assert.notEqual(newPut.idempotencyKey, originalKey);
+        assert.deepEqual(newPut.requestBody, { consent: true, subscription: freshSubscription });
+        const deletes = subscriptionWrites.slice(0, -1);
+        assert.equal(deletes.length, withdrawalRetried ? 2 : 1);
+        assert.deepEqual(grantsAtNativeSubscribe, [deletes.length], 'native subscribe starts after the server acknowledges the exact withdrawal');
+        for (const deletion of deletes) {
+          assert.equal(deletion.method, 'DELETE');
+          assert.equal(deletion.route, initial.path);
+          assert.equal(deletion.status, 204);
+          assert.ok(deletion.headersOrder < newPut.requestOrder);
+          assert.equal(deletion.accountBinding, encodeURIComponent(identity.uid));
+          assert.equal(deletion.requestGeneration, returned.generation);
+          assert.equal(deletion.idempotencyKey, 'withdraw-' + originalKey);
+          assert.equal(deletion.pendingCreate, '1');
+          assert.ok(deletion.permit);
+          const grant = wire.find(({ body, headersOrder }) => body?.permit === deletion.permit && headersOrder < deletion.requestOrder);
+          assert.ok(grant?.route.startsWith('/admission/push/'), 'each exact DELETE uses a real admission grant');
+          assert.equal(grant.requestGeneration, returned.generation);
+        }
+        const retired = await readInstallation(guest, returned.generation);
+        assert.equal(retired.status, 200);
+        assert.equal(retired.body.state, 'inactive');
+        assert.equal(retired.body.subscriptionVersion, committed ? originalRemote.body.subscriptionVersion + 1 : 1);
+        const fresh = await readInstallation(guest, returned.generation, newPut.route);
+        assert.equal(fresh.status, 200);
+        assert.equal(fresh.body.state, 'active');
+        const optedIn = await browserPushState(guest);
+        assert.equal(optedIn.endpoint, freshSubscription.endpoint);
+        assert.equal(optedIn.subscribes, 1);
+        assert.equal(optedIn.unsubscribes, 0);
+        assert.equal(optedIn.requests, beforeEnable.requests);
+        assert.equal(optedIn.consent.length, 1);
+        assert.equal(optedIn.consent.some(([key]) => key === pendingStorageKey), false);
+        assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+        t.diagnostic('fresh opt-in followed ' + deletes.length + ' exact acknowledged withdrawal(s) and preserved the browser counters');
+      }, { ...requiredAppFixture, signal: t.signal });
+    });
+}

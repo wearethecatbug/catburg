@@ -31,7 +31,8 @@ async function fixture(t) {
     await admin.query(`CREATE SCHEMA ${quoted}`); made = true;
     pool = new Pool({ ...config, options: `-c search_path=${schema}` });
     const clock = createDeterministicClock(at);
-    const make = () => createPostgresPushServiceForTest({ pool, clock: () => clock.now().valueOf(), sendPush: async () => { throw new Error('unexpected provider call'); } });
+    const unexpectedSend = async () => { throw new Error('unexpected provider call'); };
+    const make = (sendPush = unexpectedSend) => createPostgresPushServiceForTest({ pool, clock: () => clock.now().valueOf(), sendPush });
     const service = make(); await service.migrate();
     t.after(async () => { try { await pool.end(); } finally { try { if (made) await admin.query(`DROP SCHEMA ${quoted} CASCADE`); } finally { await admin.end(); } } });
     return { pool, clock, service, make };
@@ -50,6 +51,56 @@ function fillLegacyHistory(db, instant, { state = 'sent', count = 4096 } = {}) {
       reminder_version,attempt,next_attempt_at,state)
     SELECT ?,?,'legacy-history-' || n,'legacy-old-' || n,'11111111-1111-4111-8111-111111111111',?,1,?,?,? FROM serial`)
     .run(count, UID, LOWER, Date.parse(instant), state === 'sent' ? 1 : 0, Date.parse(instant), state);
+}
+
+function legacyClockEvidence(source, upperBoundMs) {
+  const db = new DatabaseSync(source.filename, { readOnly: true });
+  try {
+    db.exec('BEGIN');
+    // The clock attestation binds the six ordered row sets in one snapshot.
+    const snapshot = {
+      subscriptions: db.prepare('SELECT * FROM subscriptions ORDER BY account_id, installation_id').all(),
+      focus: db.prepare('SELECT * FROM focus ORDER BY account_id, installation_id').all(),
+      reminders: db.prepare('SELECT * FROM reminders ORDER BY account_id, installation_id, reminder_id').all(),
+      receipts: db.prepare('SELECT * FROM receipts ORDER BY rowid').all(),
+      fences: db.prepare('SELECT * FROM reminder_fences ORDER BY account_id, installation_id, reminder_id').all(),
+      deliveries: db.prepare('SELECT * FROM deliveries ORDER BY account_id, installation_id, reminder_id, occurrence_id').all(),
+    };
+    db.exec('COMMIT');
+    const sourceDigest = crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+    return { sourceDigest, upperBoundMs, quiesced: true, continuous: true };
+  } finally { db.close(); }
+}
+
+function legacyOccurrence(source, reminderId, occurrenceId) {
+  const db = new DatabaseSync(source.filename, { readOnly: true });
+  try {
+    return db.prepare(`SELECT state, attempt, lease_token, lease_until, next_attempt_at, due_at FROM deliveries
+      WHERE account_id=? AND installation_id=? AND reminder_id=? AND occurrence_id=?`)
+      .get(UID, LOWER, reminderId, occurrenceId);
+  } finally { db.close(); }
+}
+
+async function importedOccurrence(pool, reminderId, occurrenceId) {
+  const { rows } = await pool.query(`SELECT occurrence_id, due_at, state, attempt::int, last_error, lease_token, lease_until
+    FROM timetag_push_deliveries WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 AND occurrence_id=$4`,
+  [UID, LOWER, reminderId, occurrenceId]);
+  assert.equal(rows.length, 1, 'the exact delivery identity is represented in PostgreSQL');
+  return rows[0];
+}
+
+function assertUnknownLegacyCancellation(row, occurrenceId, instant) {
+  assert.deepEqual(row, {
+    occurrence_id: occurrenceId, due_at: new Date(instant), state: 'unknown', attempt: 0,
+    last_error: 'LEGACY_AMBIGUOUS_LEASE', lease_token: null, lease_until: null,
+  }, 'a zero-attempt cancellation without continuous pre-due proof must retain ambiguous remote ownership');
+}
+
+function utcSchedule(instant, cadence = 'once') {
+  return {
+    cadence, nextOccurrenceAt: instant, timeZone: 'UTC',
+    localDate: instant.slice(0, 10), localTime: instant.slice(11, 16),
+  };
 }
 
 test('concurrent import preserves distinct case-sensitive IDs and expired focus receipts', { skip }, async (t) => {
@@ -86,6 +137,116 @@ test('committed changed WAL cannot be mistaken for an already imported snapshot'
     assert.equal((await f.pool.query('SELECT version FROM timetag_push_installations WHERE uid=$1 AND installation_id=$2', [UID, LOWER])).rows[0].version, '1');
   } finally { db.close(); }
 });
+
+for (const variant of ['proven', 'absent', 'equal', 'contradictory', 'stale WAL digest', 'pruned']) {
+  test(`legacy clock evidence classifies an early cancellation (${variant})`, { skip }, async (t) => {
+    const { pool, clock, make } = await fixture(t);
+    const sent = [];
+    const push = make(async ({ payload: delivery }) => {
+      sent.push(delivery.occurrenceId);
+      return { statusCode: 201 };
+    });
+    const reminderId = 'early-cancellation';
+    const schedule = utcSchedule(due);
+    const dueMs = Date.parse(due);
+    const cancellationAt = variant === 'equal' ? dueMs : Date.parse(focus) - 1_000;
+    let sourceTime = Date.parse(at);
+    const source = legacy(t, () => sourceTime);
+    let original, cancelled;
+    try {
+      assert.equal(source.service.putSubscription(UID, LOWER, payload, 'enable-early-cancellation').status, 200);
+      const created = source.service.executeReminderCommand(UID, {
+        installationId: LOWER, operation: 'create', reminderId, schedule,
+      }, 'create-early-cancellation');
+      assert.equal(created.status, 200);
+      original = created.body.reminder.remote;
+      assert.equal(original.occurrenceId, `${original.scheduleId}:${due}`);
+      assert.equal(legacyOccurrence(source, reminderId, original.occurrenceId).state, 'queued');
+      if (variant === 'pruned') {
+        const db = new DatabaseSync(source.filename);
+        try { fillLegacyHistory(db, '2026-11-01T06:20:00.000Z', { state: 'cancelled' }); } finally { db.close(); }
+      }
+      sourceTime = cancellationAt;
+      const result = source.service.executeReminderCommand(UID, {
+        installationId: LOWER, operation: 'cancel', reminderId, expectedVersion: original.version,
+      }, 'cancel-early-cancellation');
+      assert.equal(result.status, 200);
+      assert.equal(result.body.reminder.enabled, false);
+      cancelled = result.body.reminder.remote;
+      assert.equal(cancelled.version, original.version + 1);
+      assert.equal(cancelled.occurrenceId, original.occurrenceId);
+      if (variant === 'contradictory') {
+        sourceTime += 1_000;
+        assert.equal(source.service.putSubscription(UID, UPPER, payload, 'later-clock-witness').status, 200);
+      }
+    } finally { source.service.close(); }
+
+    const retained = legacyOccurrence(source, reminderId, original.occurrenceId);
+    if (variant === 'pruned') {
+      assert.equal(retained, undefined, 'the real SQLite cancellation prunes the old occurrence under terminal pressure');
+    } else {
+      assert.deepEqual({ ...retained }, {
+        state: 'cancelled', attempt: 0, lease_token: null, lease_until: null, next_attempt_at: dueMs, due_at: dueMs,
+      });
+    }
+    if (variant === 'contradictory') {
+      const db = new DatabaseSync(source.filename, { readOnly: true });
+      try {
+        assert.equal(db.prepare('SELECT updated_at FROM subscriptions WHERE account_id=? AND installation_id=?')
+          .get(UID, UPPER).updated_at, cancellationAt + 1_000, 'a retained source write contradicts the claimed upper bound');
+      } finally { db.close(); }
+    }
+
+    const clockEvidence = legacyClockEvidence(source, cancellationAt);
+    const input = { dataDir: source.dataDir, ...(variant !== 'absent' && { clockEvidence }) };
+    if (variant === 'stale WAL digest') {
+      const wal = new DatabaseSync(source.filename);
+      try {
+        wal.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0');
+        const writer = createPushServiceForTest({ dataDir: source.dataDir, clock: () => sourceTime, sendPush: async () => {
+          assert.fail('the SQLite WAL fixture does not dispatch');
+        } });
+        try {
+          assert.equal(writer.putFocus(UID, LOWER, focus, 'committed-focus-change').status, 200);
+        } finally { writer.close(); }
+        assert.ok(fs.statSync(`${source.filename}-wal`).size > 0, 'the changed source still has its committed WAL');
+        assert.notEqual(legacyClockEvidence(source, cancellationAt).sourceDigest, clockEvidence.sourceDigest);
+        assert.deepEqual(await push.importLegacy(input), { imported: true });
+      } finally { wal.close(); }
+    } else {
+      assert.deepEqual(await push.importLegacy(input), { imported: true });
+    }
+
+    const old = () => importedOccurrence(pool, reminderId, original.occurrenceId);
+    const beforeRenewal = await old();
+    if (variant === 'proven') {
+      assert.deepEqual([beforeRenewal.state, beforeRenewal.attempt, beforeRenewal.last_error], ['cancelled', 0, null]);
+    } else {
+      assertUnknownLegacyCancellation(beforeRenewal, original.occurrenceId, due);
+    }
+    const renewed = await push.executeReminderCommand(UID, {
+      installationId: LOWER, operation: 'update', reminderId, schedule,
+      scheduleId: original.scheduleId, expectedVersion: cancelled.version,
+    }, 'renew-early-cancellation');
+    clock.advance(dueMs - clock.now().valueOf());
+    const claims = await push.claimDueDeliveries(10);
+    if (variant === 'proven') {
+      assertFutureRenewal(renewed, reminderId, original, due);
+      assert.deepEqual(claims.map(({ occurrence_id }) => occurrence_id), [original.occurrenceId]);
+      await push.recordDeliveryResult(claims[0]);
+      assert.deepEqual(sent, [original.occurrenceId], 'valid pre-due proof permits one deliberate renewal of the occurrence');
+      assert.equal((await old()).state, 'sent');
+    } else {
+      assert.deepEqual(claims, []);
+      assert.deepEqual(await old(), beforeRenewal);
+      const fallback = await push.fallbackForLocalDelivery(UID, { installationId: LOWER, reminderId, occurredAt: due });
+      assert.equal(fallback.status, 200);
+      assert.ok(['remote', 'pending'].includes(fallback.body.state));
+      assert.deepEqual(sent, []);
+    }
+    assert.deepEqual(await push.claimDueDeliveries(10), []);
+  });
+}
 
 test('shared Sync import caps terminal history created by cancelling legacy linked deliveries', { skip }, async (t) => {
   const { pool, clock } = await createSyncPostgresFixture(t, { at });
@@ -420,7 +581,8 @@ test('an imported linked occurrence hands off locally at due time without re-con
   // The destination clock is 30 seconds behind the legacy worker. The source
   // retry is still future on the destination clock, but it was already attempted.
   clock.advance(Date.parse(focus) - Date.parse(at) - 30_000);
-  assert.deepEqual(await push.importLegacy({ dataDir: source.dataDir }), { imported: true });
+  const clockEvidence = legacyClockEvidence(source, Date.parse(focus));
+  assert.deepEqual(await push.importLegacy({ dataDir: source.dataDir, clockEvidence }), { imported: true });
   const deliveries = async () => ownership((await pool.query(
     'SELECT occurrence_id,state FROM timetag_push_deliveries WHERE uid=$1', [UID],
   )).rows);
@@ -584,6 +746,260 @@ function assertFutureRenewal(response, reminderId, remote, future) {
   const occurrenceId = `${remote.scheduleId}:${future}`;
   assert.equal(reminder.remote.occurrenceId, occurrenceId);
   return { occurrence_id: occurrenceId, state: 'queued', attempt: 0, due_at: new Date(future) };
+}
+
+for (const [receiptField, description] of [['reminder', 'a cancellation receipt'], ['current', 'a conflict receipt']]) {
+  test(`legacy import fences a pruned occurrence known only by ${description}`, { skip }, async (t) => {
+    const { pool, clock, make } = await fixture(t);
+    const sent = [];
+    const push = make(async ({ payload: delivery }) => {
+      sent.push(delivery.occurrenceId);
+      return { statusCode: 201 };
+    });
+    const reminderId = 'receipt-only-occurrence';
+    const missingDue = '2026-11-02T06:00:00.000Z';
+    const nextDue = '2026-11-03T06:00:00.000Z';
+    const missingDueMs = Date.parse(missingDue);
+    const sourceCalls = [];
+    const entered = Promise.withResolvers();
+    const providerReply = Promise.withResolvers();
+    let sourceTime = Date.parse(at);
+    let missingId, replacement, settlement;
+    const source = legacy(t, () => sourceTime, async ({ payload: delivery }) => {
+      sourceCalls.push(delivery.occurrenceId);
+      if (delivery.occurrenceId !== missingId) return { statusCode: 201 };
+      entered.resolve(delivery.occurrenceId);
+      return providerReply.promise;
+    });
+    const target = { installationId: LOWER, reminderId };
+    const command = (fields, key) => source.service.executeReminderCommand(UID, { ...target, ...fields }, key);
+    const cancellation = receiptField === 'reminder';
+    const witnessKey = 'receipt-only-witness';
+    const witnessStatus = cancellation ? 200 : 409;
+    try {
+      assert.equal(source.service.putSubscription(UID, LOWER, payload, 'subscribe').status, 200);
+      const schedule = utcSchedule(focus, 'daily');
+      const created = command({ operation: 'create', schedule }, 'create-first-occurrence');
+      assert.equal(created.status, 200);
+      const original = created.body.reminder.remote;
+      const updated = command({ operation: 'update', schedule, expectedVersion: original.version }, 'update-first-occurrence');
+      assert.equal(updated.status, 200);
+      const first = updated.body.reminder.remote;
+      assert.equal(first.version, original.version + 1);
+      missingId = `${first.scheduleId}:${missingDue}`;
+
+      sourceTime = Date.parse(focus);
+      const firstClaims = source.service.claimDueDeliveries(10);
+      assert.deepEqual(firstClaims.map(({ occurrence_id }) => occurrence_id), [first.occurrenceId]);
+      await source.service.recordDeliveryResult(firstClaims[0]);
+      assert.equal(legacyOccurrence(source, reminderId, missingId).state, 'queued');
+
+      if (!cancellation) {
+        const conflict = command({ operation: 'cancel', expectedVersion: original.version }, witnessKey);
+        assert.equal(conflict.status, 409);
+        assert.equal(conflict.body.kind, 'conflict');
+        assert.equal(conflict.body.current.remote.occurrenceId, missingId);
+      }
+
+      sourceTime = missingDueMs;
+      const missingClaims = source.service.claimDueDeliveries(10);
+      assert.deepEqual(missingClaims.map(({ occurrence_id }) => occurrence_id), [missingId]);
+      settlement = source.service.recordDeliveryResult(missingClaims[0]);
+      assert.equal(await Promise.race([
+        entered.promise,
+        settlement.then(() => assert.fail('SQLite settled without entering the held provider call')),
+      ]), missingId);
+      const leased = legacyOccurrence(source, reminderId, missingId);
+      assert.deepEqual([leased.state, leased.attempt], ['leased', 0]);
+
+      const db = new DatabaseSync(source.filename);
+      try { fillLegacyHistory(db, '2026-11-02T06:10:00.000Z'); } finally { db.close(); }
+      let expectedVersion = first.version;
+      if (cancellation) {
+        const cancelled = command({ operation: 'cancel', expectedVersion }, witnessKey);
+        assert.equal(cancelled.status, 200);
+        assert.equal(cancelled.body.reminder.enabled, false);
+        assert.equal(cancelled.body.reminder.remote.occurrenceId, missingId);
+        expectedVersion = cancelled.body.reminder.remote.version;
+      }
+      const rescheduled = command({
+        operation: 'update', schedule: utcSchedule(nextDue, 'daily'), expectedVersion,
+      }, 'reschedule-to-distinct-occurrence');
+      assertFutureRenewal(rescheduled, reminderId, first, nextDue);
+      replacement = rescheduled.body.reminder.remote;
+      assert.equal(legacyOccurrence(source, reminderId, missingId), undefined,
+        'the legacy write prunes the exact occurrence while its first provider outcome is still held');
+      assert.deepEqual(sourceCalls, [first.occurrenceId, missingId]);
+    } finally {
+      providerReply.resolve({ statusCode: 201 });
+      try { await settlement; } finally { source.service.close(); }
+    }
+
+    assert.equal(legacyOccurrence(source, reminderId, missingId), undefined);
+    const snapshot = new DatabaseSync(source.filename, { readOnly: true });
+    try {
+      const latest = snapshot.prepare('SELECT record FROM reminders WHERE account_id=? AND installation_id=? AND reminder_id=?')
+        .get(UID, LOWER, reminderId);
+      assert.equal(JSON.parse(latest.record).remote.occurrenceId, replacement.occurrenceId);
+      const witnesses = snapshot.prepare('SELECT idem_key, status, body FROM receipts WHERE account_id=?').all(UID)
+        .flatMap(({ idem_key, status, body }) => {
+          const response = JSON.parse(body);
+          return ['reminder', 'current'].flatMap((field) => {
+            const record = response?.[field];
+            if (record?.remote?.occurrenceId !== missingId) return [];
+            return [[idem_key, status, field, record.id, record.schedule.nextOccurrenceAt]];
+          });
+        });
+      assert.deepEqual(witnesses, [[witnessKey, witnessStatus, receiptField, reminderId, missingDue]],
+        'only the selected writer receipt identifies the pruned occurrence');
+    } finally { snapshot.close(); }
+
+    clock.advance(missingDueMs - 1_000 - clock.now().valueOf());
+    assert.deepEqual(await push.importLegacy({ dataDir: source.dataDir }), { imported: true });
+    const old = () => importedOccurrence(pool, reminderId, missingId);
+    const unknown = await old();
+    assertUnknownLegacyCancellation(unknown, missingId, missingDue);
+    const renewed = await push.executeReminderCommand(UID, {
+      ...target, operation: 'update', expectedVersion: replacement.version, scheduleId: replacement.scheduleId,
+      schedule: utcSchedule(missingDue, 'daily'),
+    }, 'renew-pruned-occurrence');
+    const next = assertFutureRenewal(renewed, reminderId, replacement, nextDue);
+    clock.advance(1_000);
+    const fallback = await push.fallbackForLocalDelivery(UID, { ...target, occurredAt: missingDue });
+    assert.deepEqual(fallback, { status: 200, body: { state: 'pending' } });
+    assert.deepEqual(await push.claimDueDeliveries(10), [], 'the attempted occurrence cannot be leased after renewal');
+    assert.deepEqual(sent, []);
+
+    clock.advance(Date.parse(nextDue) - clock.now().valueOf());
+    const claims = await push.claimDueDeliveries(10);
+    assert.deepEqual(claims.map(({ occurrence_id }) => occurrence_id), [next.occurrence_id]);
+    await push.recordDeliveryResult(claims[0]);
+    assert.deepEqual(await push.claimDueDeliveries(10), []);
+    assert.deepEqual(sent, [next.occurrence_id]);
+    assert.equal((await importedOccurrence(pool, reminderId, next.occurrence_id)).state, 'sent');
+    assert.deepEqual(await old(), unknown, 'renewal and successor settlement preserve the exact fence');
+  });
+}
+
+for (const linked of [false, true]) {
+  test(`legacy clock evidence keeps the cancelled first ${linked ? 'linked' : 'standalone'} dispatch unknown`, { skip }, async (t) => {
+    const dispatched = [];
+    const destination = linked ? await linkedImportFixture(t) : await fixture(t);
+    const { pool, clock } = destination;
+    const push = linked ? destination.push : destination.make(async ({ payload: delivery }) => {
+      dispatched.push(delivery.occurrenceId);
+      return { statusCode: 201 };
+    });
+    const sent = linked ? destination.sent : dispatched;
+    const reminderId = 'cancelled-first-dispatch';
+    const taskId = linked ? 'import-active-task' : undefined;
+    const dueMs = Date.parse(focus);
+    const cancellationAt = dueMs - 1_000;
+    const tomorrow = '2026-11-02T06:00:00.000Z';
+    const schedule = utcSchedule(focus, 'daily');
+    const sourceCalls = [];
+    const entered = Promise.withResolvers();
+    const providerReply = Promise.withResolvers();
+    let sourceTime = Date.parse(at);
+    let original, cancelled, settlement;
+    const source = legacy(t, () => sourceTime, ({ payload: delivery }) => {
+      sourceCalls.push(delivery.occurrenceId);
+      entered.resolve(delivery.occurrenceId);
+      return providerReply.promise;
+    });
+    try {
+      assert.equal(source.service.putSubscription(UID, LOWER, payload, 'enable-first-dispatch').status, 200);
+      if (linked) {
+        original = destination.create(source, reminderId, 'daily', focus);
+      } else {
+        const created = source.service.executeReminderCommand(UID, {
+          installationId: LOWER, operation: 'create', reminderId, schedule,
+        }, 'create-first-dispatch');
+        assert.equal(created.status, 200);
+        original = created.body.reminder.remote;
+      }
+      assert.equal(original.occurrenceId, `${original.scheduleId}:${focus}`);
+      sourceTime = dueMs;
+      const claims = source.service.claimDueDeliveries(10);
+      assert.deepEqual(claims.map(({ occurrence_id }) => occurrence_id), [original.occurrenceId]);
+      settlement = source.service.recordDeliveryResult(claims[0]);
+      const dispatchedId = await Promise.race([
+        entered.promise,
+        settlement.then(() => assert.fail('SQLite settled without entering the provider stub')),
+      ]);
+      assert.equal(dispatchedId, original.occurrenceId);
+      const leased = legacyOccurrence(source, reminderId, original.occurrenceId);
+      assert.deepEqual([leased.state, leased.attempt, leased.next_attempt_at], ['leased', 0, dueMs]);
+      assert.ok(leased.lease_token && leased.lease_until > dueMs);
+
+      sourceTime = cancellationAt;
+      const result = source.service.executeReminderCommand(UID, {
+        installationId: LOWER, operation: 'cancel', reminderId, expectedVersion: original.version,
+        ...(linked && { taskId, intentSequence: 2 }),
+      }, 'cancel-first-dispatch');
+      assert.equal(result.status, 200);
+      assert.equal(result.body.reminder.enabled, false);
+      cancelled = result.body.reminder.remote;
+      assert.equal(cancelled.version, original.version + 1);
+      assert.equal(cancelled.occurrenceId, original.occurrenceId);
+      assert.deepEqual({ ...legacyOccurrence(source, reminderId, original.occurrenceId) }, {
+        state: 'cancelled', attempt: 0, lease_token: null, lease_until: null, next_attempt_at: dueMs, due_at: dueMs,
+      }, 'cancellation clears the first lease while the provider result is held');
+    } finally {
+      providerReply.resolve({ statusCode: 201 });
+      try { await settlement; } finally { source.service.close(); }
+    }
+    assert.deepEqual(sourceCalls, [original.occurrenceId]);
+    assert.equal(legacyOccurrence(source, reminderId, original.occurrenceId).state, 'cancelled',
+      'the late provider result does not rewrite the cancelled row');
+
+    const clockEvidence = { ...legacyClockEvidence(source, cancellationAt), continuous: false };
+    const input = { dataDir: source.dataDir, clockEvidence };
+    clock.advance(cancellationAt - 1_000 - clock.now().valueOf());
+    assert.ok(clock.now().valueOf() < cancellationAt && cancellationAt < dueMs);
+    assert.deepEqual(await push.importLegacy(input), { imported: true });
+    const old = () => importedOccurrence(pool, reminderId, original.occurrenceId);
+    const unknown = await old();
+    assertUnknownLegacyCancellation(unknown, original.occurrenceId, focus);
+
+    await pool.query(`INSERT INTO timetag_push_deliveries(uid, installation_id, reminder_id, occurrence_id, schedule_id,
+      due_at, reminder_version, attempt, next_attempt_at, state)
+      SELECT $1,$2,'pressure-' || n,'pressure-' || n,$3,$4,1,1,$4,'sent' FROM generate_series(1,4096) AS n`,
+    [UID, LOWER, original.scheduleId, new Date(due)]);
+    const fields = { scheduleId: original.scheduleId, schedule, intentSequence: 3 };
+    const renewed = linked
+      ? await destination.renew('update', reminderId, cancelled, fields)
+      : await push.executeReminderCommand(UID, {
+        installationId: LOWER, operation: 'update', reminderId, expectedVersion: cancelled.version, ...fields,
+      }, 'renew-first-dispatch');
+    const next = assertFutureRenewal(renewed, reminderId, original, tomorrow);
+    assert.deepEqual(await old(), unknown, 'same-target renewal preserves the old uncertainty under retention pressure');
+    assert.deepEqual(await push.importLegacy(input), { imported: false, reason: 'already-imported' });
+    assert.deepEqual(await old(), unknown);
+
+    async function assertNoLocalGrant() {
+      const result = await push.fallbackForLocalDelivery(UID, { installationId: LOWER, reminderId, occurredAt: focus });
+      assert.equal(result.status, 200);
+      assert.ok(['remote', 'pending'].includes(result.body.state), 'the exact old occurrence cannot be granted locally');
+    }
+    clock.advance(dueMs - clock.now().valueOf());
+    await assertNoLocalGrant();
+    assert.deepEqual(await push.claimDueDeliveries(10), []);
+    assert.deepEqual(sent, []);
+
+    clock.advance(Date.parse(tomorrow) - clock.now().valueOf());
+    const claims = await push.claimDueDeliveries(10);
+    assert.deepEqual(claims.map(({ occurrence_id }) => occurrence_id), [next.occurrence_id]);
+    await push.recordDeliveryResult(claims[0]);
+    assert.deepEqual(await push.claimDueDeliveries(10), []);
+    assert.deepEqual(sent, [next.occurrence_id], 'the distinct later occurrence reaches the destination provider stub once');
+    assert.equal((await importedOccurrence(pool, reminderId, next.occurrence_id)).state, 'sent');
+    const { rows: [{ n }] } = await pool.query(`SELECT count(*)::int AS n FROM timetag_push_deliveries
+      WHERE uid=$1 AND state='sent'`, [UID]);
+    assert.equal(n, 4096, 'settling the successor exercises ordinary terminal retention');
+    await assertNoLocalGrant();
+    assert.deepEqual(await old(), unknown);
+  });
 }
 
 for (const first of ['fallback', 'update']) {

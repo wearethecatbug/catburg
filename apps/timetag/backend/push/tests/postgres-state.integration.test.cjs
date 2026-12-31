@@ -56,7 +56,11 @@ test('imports receipts and legacy sent, queued, cancelled, and leased records wi
     sourceNow = Date.parse('2026-11-01T06:00:00.000Z'); const [sentRow] = source.claimDueDeliveries(1); await source.recordDeliveryResult(sentRow);
     sourceNow = Date.parse('2026-11-01T06:30:00.000Z'); assert.equal(source.claimDueDeliveries(1).length, 1, 'source leaves one actual lease');
   } finally { source.close(); }
-  assert.deepEqual(await f.service.importLegacy({ dataDir }), { imported: true });
+  const clockEvidence = {
+    sourceDigest: require('../service.cjs').readLegacySourceDigest({ dataDir }),
+    upperBoundMs: sourceNow, quiesced: true, continuous: true,
+  };
+  assert.deepEqual(await f.service.importLegacy({ dataDir, clockEvidence }), { imported: true });
   assert.deepEqual(await f.service.importLegacy({ dataDir }), { imported: false, reason: 'already-imported' });
   const replay = await f.service.executeReminderCommand(
     UID,

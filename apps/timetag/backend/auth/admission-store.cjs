@@ -265,6 +265,16 @@ function createSqliteAdmissionStore(options) {
         return decision?.result ?? null;
       });
     },
+    withAccountExecution({ origin, scopeHash }, decide) {
+      const key = [origin, scopeHash];
+      return sqliteTransaction(db, () => {
+        const scope = sqliteScope(db, { origin }, key, true);
+        const publication = scope && decide(scope.row, scope.account);
+        if (!publication) return false;
+        updateSqlitePublication(db, key, publication);
+        return true;
+      });
+    },
     readSubscriptionScope(db, identity, { effects = false } = {}) {
       const key = scopeKey(identity);
       const scope = sqliteScope(db, identity, key, true);
@@ -467,6 +477,16 @@ function createPostgresAdmissionStore({ pool, verifySchema = false }) {
         if (decision?.publication) await updatePostgresPublication(client, key, decision.publication);
         if (decision?.effect) await updatePostgresEffect(client, key, decision.effect);
         return decision?.result ?? null;
+      });
+    },
+    withAccountExecution({ origin, scopeHash }, decide) {
+      const key = [origin, scopeHash];
+      return postgresTransaction(pool, async (client) => {
+        const scope = await postgresScope(client, { origin }, key, true);
+        const publication = scope && decide(scope.row, scope.account);
+        if (!publication) return false;
+        await updatePostgresPublication(client, key, publication);
+        return true;
       });
     },
     readSubscriptionScope(client, identity, { effects = false } = {}) {

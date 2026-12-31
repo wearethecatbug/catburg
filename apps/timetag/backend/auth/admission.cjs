@@ -1,4 +1,5 @@
 const { createHmac, randomBytes, timingSafeEqual } = require('node:crypto');
+const { setImmediate } = require('node:timers/promises');
 const { hashAdmissionToken, isAdmissionToken, MAX_BROWSER_ADMISSION_CANDIDATES } = require('./admission-store.cjs');
 
 const ADMISSION_SCOPE_COOKIE = 'timetag_admission_proof';
@@ -9,6 +10,7 @@ const CANDIDATE_PROOF = /^(\d{1,16})\.(-|[a-f0-9]{64})\.([a-f0-9]{64})$/;
 const INSTALLATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9:._-]{1,160}$/;
 const FINGERPRINT = /^[a-f0-9]{64}$/;
+const ACCOUNT_EXECUTION_ID = /^[A-Za-z0-9_-]{22}$/;
 const PRESENCE_WINDOW_MS = 1_500;
 const MAX_PARENT_SEGMENTS = 32;
 const idle = { state: 'idle', ownerHash: null, expiresAt: null };
@@ -701,6 +703,41 @@ function matchesExecution(executing, receipt) {
   return executing?.ownerHash === receipt.ownerHash && executing.executionId === receipt.executionId;
 }
 
+async function recoverAbandonedAccountExecution({ store, origin, scopeHash, ownerHash, executionId, withStoppedAccountExecutors }) {
+  if (typeof withStoppedAccountExecutors !== 'function' || typeof store?.withAccountExecution !== 'function' ||
+      typeof origin !== 'string' || !URL.canParse(origin) || new URL(origin).origin !== origin ||
+      typeof scopeHash !== 'string' || !FINGERPRINT.test(scopeHash) ||
+      typeof ownerHash !== 'string' || !FINGERPRINT.test(ownerHash) ||
+      typeof executionId !== 'string' || !ACCOUNT_EXECUTION_ID.test(executionId)) return false;
+
+  let holdActive = true;
+  let recovery;
+  async function markTerminal() {
+    // Let a guard that returns without awaiting recovery close before any write starts.
+    await setImmediate();
+    if (!holdActive) return false;
+    return store.withAccountExecution({ origin, scopeHash }, (row, publication) => {
+      const { pending, executing } = publication;
+      if (!holdActive || row.state !== 'signing-in' || row.ownerHash !== ownerHash || pending != null ||
+          !matchesExecution(executing, { ownerHash, executionId }) || executing.terminal) return null;
+      return { ...publication, executing: { ...executing, terminal: true } };
+    });
+  }
+
+  let recovered;
+  try {
+    await withStoppedAccountExecutors({ origin, store }, () => {
+      if (!holdActive) return false;
+      recovery ??= markTerminal();
+      return recovery;
+    });
+  } finally {
+    holdActive = false;
+    recovered = await recovery;
+  }
+  return recovered === true;
+}
+
 function createPublication({ store, now = Date.now, runtime = false }) {
   async function recordTerminalOwner(identity, receipt) {
     try {
@@ -843,5 +880,6 @@ function createPublication({ store, now = Date.now, runtime = false }) {
 
 module.exports = {
   ADMISSION_SCOPE_COOKIE, AdmissionUnavailableError, InvalidAdmissionScopeError,
-  createAdmission, createBrowserAdmission, createPublication, isProtectedAdmissionCookie, resolveSelectedBrowserIdentity,
+  createAdmission, createBrowserAdmission, createPublication, isProtectedAdmissionCookie,
+  recoverAbandonedAccountExecution, resolveSelectedBrowserIdentity,
 };

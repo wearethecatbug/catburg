@@ -1,7 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { fork } = require("node:child_process");
 const { createECDH, createHash, randomBytes, randomUUID } = require("node:crypto");
+const { once } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -9,8 +11,9 @@ const { DatabaseSync } = require("node:sqlite");
 const test = require("node:test");
 const { Worker, parentPort, workerData } = require("node:worker_threads");
 const { createDeterministicClock } = require("../../sync/tests/fixture-isolation.cjs");
-const { ADMISSION_SCOPE_TABLE, createSqliteAdmissionStore, createSqlitePublicationStore, provisionBrowserAdmissionFromEnvironment } = require("../admission-store.cjs");
-const { createAdmission, createBrowserAdmission, createPublication } = require("../admission.cjs");
+const { ADMISSION_SCOPE_TABLE, createSqliteAdmissionStore, createSqlitePublicationStore, openAdmissionStores, provisionBrowserAdmissionFromEnvironment } = require("../admission-store.cjs");
+const { AdmissionUnavailableError, createAdmission, createBrowserAdmission, createPublication, recoverAbandonedAccountExecution } = require("../admission.cjs");
+const { createFirebaseDevAuthService } = require("../firebase-dev-service.cjs");
 const { closeCachedAuthService, handleAccountRequest, requireVerifiedAccount, withAccountProofContext } = require("../http.cjs");
 const { createAuthService, constants: { SESSION_TTL_MS } } = require("../service.cjs");
 const { createPushHttpHandler } = require("../../push/http.cjs");
@@ -2964,12 +2967,263 @@ async function exerciseDefaultDeparture(t, options, disposition) {
   assert.deepEqual(await readState(), before, "departure compensation and its correlation make no remote mutation");
 }
 
-if (workerData?.subscriptionWrite) {
+const accountExitHistories = ["login", "register"].flatMap((action) => [false, true].map((held) => ({
+  action, held, name: `offline Account recovery after ${action} executor exit ${held ? "inside provider" : "before provider"}`,
+})));
+
+function accountExecutorProof(stores, authority, now, onBegin) {
+  const publication = createPublication({ store: stores.publicationStore, now, runtime: true });
+  const admission = createAdmission({ store: stores.store, authority, now });
+  return {
+    runtime: true, mode: "required", admission,
+    publicationStore: stores.publicationStore,
+    browserAdmission: createBrowserAdmission({ ...stores, authority, now }),
+    publication: onBegin ? {
+      ...publication,
+      async begin(...args) {
+        const result = await publication.begin(...args);
+        if (result.status === 204) await onBegin(args[0], result.receipt);
+        return result;
+      },
+    } : publication,
+  };
+}
+
+async function runAccountExecutor({ environment, authority, nowMs, action, held, cookie, ticket, payload }) {
+  const stores = openAdmissionStores(environment);
+  const now = () => nowMs;
+  const hold = new Promise(() => {});
+  const operation = action === "login" ? "accounts:signInWithPassword" : "accounts:signUp";
+  const service = createFirebaseDevAuthService({
+    origin: defaultOrigin, projectId: "demo-timetag-auth", webApiKey: "synthetic-fixture-web-key",
+    emulatorOrigin: "http://127.0.0.1:3172", now,
+    async fetchImpl(input, init) {
+      const url = new URL(input);
+      assert.equal(url.origin, "http://127.0.0.1:3172");
+      assert.equal(url.pathname, `/identitytoolkit.googleapis.com/v1/${operation}`);
+      assert.equal(init.method, "POST");
+      const { email, password } = JSON.parse(init.body);
+      assert.equal(email, payload.email);
+      assert.equal(password, payload.password);
+      process.send({ event: "provider", operation, email: payload.email });
+      return hold;
+    },
+  });
+  try {
+    const proof = accountExecutorProof(stores, authority, now, async (identity, receipt) => {
+      process.send({ event: "committed", identity, receipt });
+      if (!held) await hold;
+    });
+    process.send({ event: "request", action });
+    const response = await withAccountProofContext({ ...proof, service }, () =>
+      handleAccountRequest(accountRequest(service, `/${action}`, {
+        cookie, body: payload, headers: { "x-timetag-admission-ticket": ticket },
+      })));
+    process.send({ event: "response", status: response.status });
+  } finally {
+    service.close();
+    await stores.close();
+  }
+}
+
+function startAccountExecutor(t, input) {
+  const child = fork(__filename, ["offline-account-executor-fixture"], {
+    execArgv: [], env: {}, stdio: ["ignore", "ignore", "inherit", "ipc"],
+  });
+  const messages = [];
+  const checkpoint = Promise.withResolvers();
+  const closed = once(child, "close");
+  let reaped = false;
+  child.on("message", (message) => {
+    messages.push(message);
+    if (message.event === (input.held ? "provider" : "committed")) checkpoint.resolve();
+    if (message.event === "response" || message.event === "failure") {
+      checkpoint.reject(new Error(`Account executor missed its checkpoint: ${message.status ?? message.error}`));
+    }
+  });
+  closed.then(([code, signal]) => {
+    reaped = true;
+    checkpoint.reject(new Error(`Account executor exited before its checkpoint: ${code ?? signal}`));
+  }, checkpoint.reject);
+  const stop = async () => {
+    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    return closed;
+  };
+  t.after(stop);
+  child.send(input, (error) => { if (error) checkpoint.reject(error); });
+  return {
+    messages, stop, reaped: () => reaped,
+    async waitForCheckpoint() {
+      const timer = setTimeout(() => checkpoint.reject(new Error("Account executor checkpoint timed out")), 15_000);
+      try { await checkpoint.promise; }
+      finally { clearTimeout(timer); }
+    },
+  };
+}
+
+async function exerciseOfflineAccountRecovery(t, options, { action, held }) {
+  const { fixture, scope, selected, control, readState } = await openDefaultPushHistory(t, options);
+  const prior = await armDefault(control);
+  const segment = randomUUID();
+  const fingerprint = createHash("sha256").update(subscriptionBody().subscription.endpoint).digest("hex");
+  const effect = (body) => control("effect", { permit: prior.permit, body });
+  assert.deepEqual(await responseState(await effect({ action: "begin", kind: "subscribe", segment,
+    observation: { fingerprint: null } })), { segment });
+  await expectNoCookieSuccess(await effect({ action: "terminal", segment, outcome: "applied", observation: { fingerprint } }));
+  const operation = generationBound(selected, put("offline-recovery-prior-put"));
+  await expectNoCookieSuccess(await control("authorize-write", { permit: prior.permit, headers: authorizationHeaders(operation) }));
+  await expectSubscription(await fixture.push(selected, operation, prior.permit), projection("active", 1));
+  await expectNoCookieSuccess(await control("settle", { permit: prior.permit }));
+  const pushBefore = await readState();
+  assert.equal(pushBefore.installations.length, 1);
+  assert.equal(pushBefore.receipts.length, 1);
+
+  const purpose = action === "login" ? "sign-in" : "register";
+  const payload = action === "login" ? credentials : additionalAccount;
+  const reserve = (cookie = selected.cookie) => fixture.prepare(purpose, cookie);
+  const ticket = await expectGrant(await reserve(), "ticket");
+  const authority = process.env[authorityKey];
+  const environment = {
+    TIMETAG_AUTH_PROVIDER: "firebase-dev",
+    ...(options?.databaseUrl ? { TIMETAG_SYNC_DATABASE_URL: options.databaseUrl } : { TIMETAG_PUSH_DATA_DIR: fixture.root }),
+  };
+  const executor = startAccountExecutor(t, { environment, authority, nowMs: Date.now(), action, held, cookie: selected.cookie, ticket, payload });
+  let stores;
+  try {
+    await executor.waitForCheckpoint();
+    const checkpointMessages = [...executor.messages];
+    const [, { identity, receipt }] = executor.messages;
+    assert.deepEqual(executor.messages, [
+      { event: "request", action }, { event: "committed", identity, receipt },
+      ...(held ? [{ event: "provider", operation: action === "login" ? "accounts:signInWithPassword" : "accounts:signUp", email: payload.email }] : []),
+    ]);
+    assert.equal(identity.origin, fixture.service.origin);
+    assert.equal(executor.reaped(), false);
+    stores = openAdmissionStores(environment);
+    const proof = accountExecutorProof(stores, authority, Date.now);
+    const readScope = () => stores.store.withScope(identity, (row, publication, browserEffect) => ({
+      result: { row, publication, browserEffect },
+    }), { publication: true, effects: true });
+    const abandoned = await readScope();
+    assert.equal(abandoned.row.state, "signing-in", "independent connection sees committed receipt before worker exit");
+    assert.equal(abandoned.row.ownerHash, receipt.ownerHash);
+    assert.deepEqual(abandoned.publication.executing, receipt);
+    assert.equal(abandoned.publication.pending ?? null, null);
+    assert.ok(abandoned.publication.selected?.id, "an exact preexisting session is selected");
+    assert.ok(abandoned.browserEffect.departure, "fixture persists a native effect before the interruption");
+    const target = {
+      store: stores.store, origin: identity.origin,
+      scopeHash: createHash("sha256").update(identity.scope).digest("hex"),
+      ownerHash: abandoned.row.ownerHash, executionId: abandoned.publication.executing.executionId,
+    };
+    const withStoppedAccountExecutors = async ({ origin, store }, recover) => {
+      if (origin === target.origin && store === target.store && executor.reaped()) return recover();
+    };
+    const recover = (changes = {}) => recoverAbandonedAccountExecution({ ...target, withStoppedAccountExecutors, ...changes });
+    const status = (cookie = selected.cookie) => fixture.dispatch("/admission/publication/status", { cookie }).then(responseState);
+    const expectFence = async (dispatch = fixture.dispatch) => {
+      for (const pendingPurpose of ["sign-in", "register"]) {
+        await expectError(await dispatch(`/admission/${pendingPurpose}`, { cookie: selected.cookie }), 409, "sign-in-pending");
+      }
+      assert.deepEqual(await status(), { publication: null }, "no previous cookie was published");
+      assert.deepEqual(await readScope(), abandoned);
+    };
+    const providerBefore = observedCredentialCalls(fixture);
+    assert.deepEqual(providerBefore, [["accounts:signInWithPassword", credentials.email]]);
+    await expectFence();
+    fixture.clock.advance(60_001);
+    await expectFence((...args) => withAccountProofContext(proof, () => fixture.dispatch(...args)));
+    assert.equal(await recover(), false, "a live executor keeps the fence");
+    assert.deepEqual(await executor.stop(), [null, "SIGKILL"], "the owned executor fully stopped without emitting a response");
+    await expectFence();
+    assert.deepEqual(executor.messages, checkpointMessages, "the stopped executor dispatched no additional provider request or response");
+    const allProviderCalls = [...fixture.calls];
+    for (const mismatch of [
+      { withStoppedAccountExecutors: undefined }, { withStoppedAccountExecutors: async () => {} },
+      { origin: "http://127.0.0.1:3173" }, { store: Object.create(target.store) },
+      { scopeHash: randomBytes(32).toString("hex") }, { ownerHash: randomBytes(32).toString("hex") },
+      { executionId: randomBytes(16).toString("base64url") },
+    ]) {
+      assert.equal(await recover(mismatch), false, "uncertain stop or changed receipt cannot retire the abandoned execution");
+      assert.deepEqual(await readScope(), abandoned);
+    }
+    assert.equal(await recover(), true, "verified offline recovery retires the exact abandoned receipt");
+    assert.equal(await recover(), false, "replaying recovery does not settle or grant another execution");
+    assert.deepEqual(fixture.calls, allProviderCalls, "maintenance performs zero provider work");
+    const recovered = await readScope();
+    assert.deepEqual(recovered.publication.selected, abandoned.publication.selected, "recovery preserves the exact selected token binding");
+    assert.deepEqual(recovered.browserEffect, abandoned.browserEffect, "recovery preserves the nonempty browser effect record");
+    assert.deepEqual(await readState(), pushBefore, "recovery leaves Push installation and receipt data intact");
+    assert.deepEqual(await status(), { publication: null });
+    await assert.rejects(proof.publication.finish(identity, proof.admission, receipt, randomBytes(32).toString("base64url")),
+      AdmissionUnavailableError, "the original completion cannot publish a new credential");
+    assert.deepEqual(await readScope(), recovered, "attempted late completion leaves all recovered state intact");
+    await rejectTicket(await fixture.submit(action, selected.cookie, ticket, payload), "consumed ticket cannot replay credentials");
+    assert.deepEqual(await readSelected(fixture.dispatch, selected.cookie, defaultAccountId), selected.selection);
+    const logout = (expectedSessionGeneration) => fixture.dispatch("/logout", {
+      cookie: selected.cookie, body: { expectedAccountId: defaultAccountId, expectedSessionGeneration },
+    });
+    await expectError(await logout("f".repeat(64)), 412, "precondition-failed");
+    await expectNoCookieSuccess(await logout(selected.selection.generation));
+    await expectSignedOut(fixture.dispatch, selected.cookie);
+    assert.deepEqual(observedCredentialCalls(fixture), providerBefore, "wrong receipts, late completion and logout dispatch no credentials");
+
+    const freshTicket = await expectGrant(await reserve(scope), "ticket");
+    assert.notEqual(freshTicket, ticket);
+    assert.equal(await recover(), false, "the stale receipt cannot retire a successor ticket");
+    let freshReceipt;
+    const observeFresh = accountExecutorProof(stores, authority, Date.now, (freshIdentity, nextReceipt) => {
+      assert.deepEqual(freshIdentity, identity);
+      freshReceipt = nextReceipt;
+    });
+    const fresh = await withAccountProofContext(observeFresh, () => fixture.submit(action, scope, freshTicket, payload));
+    assert.equal(fresh.status, action === "login" ? 204 : 201, "one deliberate fresh submission succeeds");
+    if (action === "register") assert.deepEqual(await fresh.json(), { state: "verification-requested" });
+    const freshCookie = cookieHeader(scope, publicationCookie(fresh, fixture.service));
+    const pending = await status(scope);
+    assert.ok(pending.publication, "successful submission is pending until exact cookie readback");
+    const pendingState = await readScope();
+    assert.equal(pendingState.row.ownerHash, freshReceipt.ownerHash);
+    const providerAfter = [...fixture.calls];
+    assert.equal(await recover(), false, "old receipt cannot alter successor pending publication");
+    assert.equal(await recover(freshReceipt), false, "even the pending publication's exact execution receipt cannot be recovered offline");
+    assert.deepEqual(fixture.calls, providerAfter);
+    assert.deepEqual(await readScope(), pendingState);
+    assert.deepEqual(await status(scope), pending);
+    await expectSignedOut(fixture.dispatch, scope);
+    const current = await readSelected(fixture.dispatch, freshCookie,
+      action === "login" ? defaultAccountId : "default-admission-fixture-new");
+    assert.equal(current.generation, fresh.headers.get(generationHeader));
+    assert.notEqual(current.generation, selected.selection.generation);
+    assert.deepEqual(await status(freshCookie), { publication: null });
+    const expectedCalls = action === "login" ? [["accounts:signInWithPassword", credentials.email]] :
+      [["accounts:signUp", additionalAccount.email], ["accounts:sendOobCode", "VERIFY_EMAIL"]];
+    assert.deepEqual(observedCredentialCalls(fixture), [...providerBefore, ...expectedCalls]);
+  } finally {
+    try { await executor.stop(); }
+    finally { await stores?.close(); }
+  }
+}
+
+if (process.argv[2] === "offline-account-executor-fixture") {
+  process.once("message", (input) => {
+    // Keep the owned process alive even before a provider request starts a timer.
+    process.channel.ref();
+    runAccountExecutor(input).catch((error) => {
+      process.send({ event: "failure", error: error.name });
+      process.exitCode = 1;
+      process.disconnect();
+    });
+  });
+} else if (workerData?.subscriptionWrite) {
   runSqliteSubscriptionWriter(workerData.subscriptionWrite).then(
     (response) => parentPort.postMessage({ phase: "response", response }),
     (error) => process.nextTick(() => { throw error; }),
   );
 } else if (require.main === module) {
+  for (const history of accountExitHistories) {
+    test(`SQLite ${history.name}`, { timeout: 30_000 }, (t) => exerciseOfflineAccountRecovery(t, undefined, history));
+  }
   for (const history of histories) {
     test(`SQLite ${history.name}`, (t) => sqliteHistory(t, history));
   }
@@ -3111,6 +3365,7 @@ if (workerData?.subscriptionWrite) {
 }
 
 module.exports = {
+  accountExitHistories, exerciseOfflineAccountRecovery,
   browserLedger, coldHistories, credentials, defaultWithdrawalHistories, exerciseConsumptionAcknowledgementLoss, exerciseDuplicateAcknowledgementLoss,
   exerciseLostPublications, exerciseOutage, exerciseReservationTransitions, exerciseSelectedPublication,
   exerciseSelectedBinding, exerciseTerminalOutage, histories, publicationHistories, selectedBindingHistories, selectedCredentials, subscriptionHistories,

@@ -870,6 +870,29 @@ export function useWebPushSubscription(account: ProfileAccountState): WebPushSub
         setState('failed');
         return;
       }
+      if (resuming && pending && !pending.withdrawn && !sub && !sameInstallation(previous, pending)
+        && previous?.fingerprint !== pending.fingerprint) {
+        const orphan = pending;
+        const withdrawalKey = `withdraw-${orphan.idempotencyKey}`;
+        const stillAbsent = async () => {
+          const registration = await navigator.serviceWorker.getRegistration('/');
+          return registration !== undefined && isOurWorker(registration)
+            && await registration.pushManager.getSubscription() === null && stillOwnsAttempt();
+        };
+        // Retire the old create durably before replacing its only local recovery record.
+        const status = await readPushStatus();
+        if (status?.state !== 'reconciled' || !stillOwnsAttempt()
+          || !await admitted.authorizeWrite({ method: 'DELETE', installationId: orphan.installationId, key: withdrawalKey, pendingCreate: true })
+          || !await stillAbsent()
+          || await deleteRemote(orphan, owner, orphan, admitted, withdrawalKey, false, stillOwnsAttempt) !== 'revoked'
+          || !await stillAbsent()
+          || !await admitted.local(stillOwnsAttempt, () => removePending(orphan))) {
+          if (current(id, owner)) setState('failed');
+          return;
+        }
+        pending = null;
+        attempt.pendingCreation = null;
+      }
       if (resuming && pending?.withdrawn) {
         const withdrawn = pending;
         const response = await fetch(`/api/account/push/subscriptions/${withdrawn.installationId}`, {

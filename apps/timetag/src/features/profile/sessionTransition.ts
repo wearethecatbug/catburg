@@ -302,6 +302,11 @@ type SegmentSettlement =
   | { action: 'cancel'; segment: string }
   | { action: 'terminal'; segment: string; outcome: EffectOutcome; observation?: EffectObservation };
 
+interface NativeSettlementObservation {
+  segment: string;
+  observe: () => NativeOutcome | Promise<NativeOutcome>;
+}
+
 interface ParentClose {
   path: '/settle' | '/cancel';
   state: 'pending' | 'held' | 'closed' | 'retired';
@@ -317,6 +322,7 @@ export class ProfilePushPermit {
   #segmentActive = false;
   #settlementOnly = false;
   #settlement: SegmentSettlement | null = null;
+  #settlementObservation: NativeSettlementObservation | null = null;
   #parentClose: ParentClose | null = null;
   #settling: Promise<void> | null = null;
   #retryTimer: number | undefined;
@@ -404,6 +410,12 @@ export class ProfilePushPermit {
   }
 
   async #sendSettlement() {
+    const observation = this.#settlementObservation;
+    if (observation) {
+      const terminal = await observation.observe();
+      this.#settlement = { action: 'terminal', segment: observation.segment, ...terminal };
+      this.#settlementObservation = null;
+    }
     const settlement = this.#settlement;
     if (!settlement) return;
     const response = await this.#effect(settlement, 409);
@@ -421,6 +433,7 @@ export class ProfilePushPermit {
       // Exact parent closure also confirms a cancellation whose reply was lost and whose replay returns 409.
       closing.state = 'closed';
       this.#settlement = null;
+      this.#settlementObservation = null;
     } else if (response?.data?.error === 'invalid-push-permit') {
       closing.state = 'retired';
       // Only a started segment can be quarantined. Its old permit may still report a known terminal result there.
@@ -442,7 +455,8 @@ export class ProfilePushPermit {
   }
 
   #scheduleSettlement() {
-    if (!this.#settlement && this.#parentClose?.state !== 'pending') return;
+    if (!this.#settlementObservation && !this.#settlement && this.#parentClose?.state !== 'pending') return;
+    if (this.#settling || this.#retryTimer !== undefined) return;
     // Keep one request at a time for this permit, including recovery when no browser online event fires.
     this.#retryTimer = window.setTimeout(() => {
       this.#retryDelay = Math.min(this.#retryDelay * 2, MAX_SETTLEMENT_RETRY_MS);
@@ -513,7 +527,17 @@ export class ProfilePushPermit {
         }
         throw settled.error;
       }
-      const terminal = await result(settled.value);
+      let terminal: NativeOutcome;
+      try {
+        terminal = await result(settled.value);
+      } catch {
+        await start;
+        // The native result is known. Only its observation may be retried for this segment.
+        this.#settlementOnly = true;
+        this.#settlementObservation = { segment, observe: () => result(settled.value) };
+        this.#scheduleSettlement();
+        throw new PushEffectUnavailable();
+      }
       await start;
       const acknowledged = await this.#recordSettlement({ action: 'terminal', segment, ...terminal });
       if (!acknowledged) throw new PushEffectUnavailable();

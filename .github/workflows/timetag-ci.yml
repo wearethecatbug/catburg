@@ -113,6 +113,7 @@ jobs:
           node --test --test-concurrency=2 --test-timeout=90000 \
             backend/auth/tests/*.test.cjs \
             "${sync_tests[@]}" \
+            backend/push/tests/postgres-*.test.cjs \
             tests/sync-client/*.test.cjs \
             tests/sync-contract/*.test.cjs \
             tests/sync-decisions/*.test.cjs || test_status=$?

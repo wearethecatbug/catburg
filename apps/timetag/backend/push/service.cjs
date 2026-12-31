@@ -35,18 +35,24 @@ function iso(value) { return new Date(value).toISOString(); }
 function validId(value) { return typeof value === 'string' && /^[A-Za-z0-9:._-]{1,160}$/.test(value); }
 function validInstallationId(value) { return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
 function validSubscriptionVersion(value) { return Number.isSafeInteger(value) && value > 0; }
+function matchesLegacyRecordIdentity(reminder, record) {
+  return record?.id === reminder.reminder_id && record.remote?.scheduleId === reminder.schedule_id
+    && hasCoherentSchedule(record.schedule)
+    && record.remote.occurrenceId === `${reminder.schedule_id}:${record.schedule.nextOccurrenceAt}`;
+}
+function matchesLegacyReminderGeneration(reminder) {
+  const { record } = reminder;
+  return matchesLegacyRecordIdentity(reminder, record) && (record.taskId ?? null) === reminder.task_id
+    && record.remote.version === reminder.version
+    && String(record.remote.intentSequence ?? null) === String(reminder.intent_sequence);
+}
 function matchesLegacyDeliveryGeneration(reminder, delivery) {
   const { record } = reminder;
   const remote = record?.remote;
-  return (record?.taskId ?? null) === reminder.task_id
-    && record?.id === reminder.reminder_id && record.enabled === true && !record.deleted
+  return matchesLegacyReminderGeneration(reminder) && record.enabled === true && !record.deleted
     && remote?.state === 'active' && !remote.manualDisabled && !reminder.account_task_deleted
-    && remote.scheduleId === reminder.schedule_id && delivery.schedule_id === reminder.schedule_id
-    && remote.version === reminder.version && Number(delivery.reminder_version) === reminder.version
-    && String(remote.intentSequence ?? null) === String(reminder.intent_sequence)
-    && String(delivery.intent_sequence) === String(reminder.intent_sequence)
-    && hasCoherentSchedule(record.schedule)
-    && remote.occurrenceId === `${reminder.schedule_id}:${record.schedule.nextOccurrenceAt}`;
+    && delivery.schedule_id === reminder.schedule_id && Number(delivery.reminder_version) === reminder.version
+    && String(delivery.intent_sequence) === String(reminder.intent_sequence);
 }
 function matchesLegacyCurrentOccurrence(reminder, delivery) {
   return reminder.active === 1 && (reminder.task_id === null || validId(reminder.task_id))
@@ -55,6 +61,101 @@ function matchesLegacyCurrentOccurrence(reminder, delivery) {
     && Date.parse(reminder.record.schedule.nextOccurrenceAt) === delivery.due_at;
 }
 function fingerprint(value) { return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
+function readLegacySnapshot({ dataDir }) {
+  if (!path.isAbsolute(dataDir)) throw new Error('legacy data directory must be absolute');
+  const filename = path.join(dataDir, 'timetag-push.sqlite');
+  if (!fs.existsSync(filename) || fs.lstatSync(filename).isSymbolicLink()) return null;
+  // Read committed rows from one SQLite snapshot, including records still in
+  // the WAL. Receipt row order preserves their relative retention priority.
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    db.exec('BEGIN');
+    const rows = {
+      subscriptions: db.prepare('SELECT * FROM subscriptions ORDER BY account_id,installation_id').all(),
+      focus: db.prepare('SELECT * FROM focus ORDER BY account_id,installation_id').all(),
+      reminders: db.prepare('SELECT * FROM reminders ORDER BY account_id,installation_id,reminder_id').all(),
+      receipts: db.prepare('SELECT * FROM receipts ORDER BY rowid').all(),
+      fences: db.prepare('SELECT * FROM reminder_fences ORDER BY account_id,installation_id,reminder_id').all(),
+      deliveries: db.prepare('SELECT * FROM deliveries ORDER BY account_id,installation_id,reminder_id,occurrence_id').all(),
+    };
+    db.exec('COMMIT');
+    return { rows, sourceDigest: fingerprint(rows) };
+  } finally { db.close(); }
+}
+function readLegacySourceDigest(options) { return readLegacySnapshot(options)?.sourceDigest ?? null; }
+
+function legacyClockUpperBound(evidence, sourceDigest, sourceRows, reminders) {
+  if (evidence?.sourceDigest !== sourceDigest || evidence.quiesced !== true
+    || evidence.continuous !== true || !Number.isSafeInteger(evidence.upperBoundMs)) return null;
+  const { upperBoundMs } = evidence;
+  // A contradictory observation invalidates the source-wide attestation.
+  if (sourceRows.subscriptions.some((row) => row.updated_at > upperBoundMs)
+    || reminders.some(({ updated_at, record }) => updated_at > upperBoundMs
+      || (record?.remote?.issuedAt !== undefined && !(Date.parse(record.remote.issuedAt) <= upperBoundMs)))
+    || sourceRows.deliveries.some((row) => row.lease_until !== null && row.lease_until - LEASE_MS > upperBoundMs)) return null;
+  return upperBoundMs;
+}
+function legacyReminderKey(row) { return JSON.stringify([row.account_id, row.installation_id, row.reminder_id]); }
+function legacyDeliveryKey(row, occurrenceId) { return JSON.stringify([row.account_id, row.installation_id, row.reminder_id, occurrenceId]); }
+function legacyReceiptOwnerKey(accountId, reminderId, scheduleId) { return JSON.stringify([accountId, reminderId, scheduleId]); }
+function legacyOccurrenceTime(scheduleId, occurrenceId) {
+  const prefix = `${scheduleId}:`;
+  if (!occurrenceId.startsWith(prefix)) return null;
+  const timestamp = occurrenceId.slice(prefix.length);
+  const at = Date.parse(timestamp);
+  return Number.isFinite(at) && iso(at) === timestamp ? at : null;
+}
+function provesLegacyCancellation(reminder, delivery, occurrenceTime, upperBoundMs, deliveries) {
+  if (upperBoundMs === null || reminder.updated_at > upperBoundMs || upperBoundMs >= occurrenceTime
+    || delivery.due_at !== occurrenceTime || delivery.schedule_id !== reminder.schedule_id
+    || delivery.attempt !== 0 || delivery.next_attempt_at !== delivery.due_at
+    || delivery.lease_token !== null || delivery.lease_until !== null
+    || !validSubscriptionVersion(delivery.reminder_version) || reminder.version !== delivery.reminder_version + 1
+    || (delivery.intent_sequence !== null && (reminder.intent_sequence === null || reminder.intent_sequence < delivery.intent_sequence))
+    || (reminder.record?.remote?.intentSequence ?? null) !== reminder.intent_sequence
+    || !matchesLegacyReminderGeneration(reminder)) return false;
+  const { record } = reminder;
+  const { occurrenceId, cancelledBy } = record.remote;
+  if (occurrenceId === delivery.occurrence_id) {
+    return reminder.active === 0 && record.enabled === false && record.remote.state === 'cancelled'
+      && CANCELLING.has(cancelledBy) && record.deleted === (cancelledBy === 'task-delete');
+  }
+  // A different canonical occurrence in the adjacent enabled generation
+  // corroborates the atomic replacement. SQLite retained no command verb.
+  const successor = deliveries.get(legacyDeliveryKey(reminder, occurrenceId));
+  return cancelledBy === undefined && successor !== undefined && !successor.pruned
+    && matchesLegacyCurrentOccurrence(reminder, successor);
+}
+function retainPrunedLegacyOccurrence(deliveries, reminder, record) {
+  const { occurrenceId, version, intentSequence } = record?.remote ?? {};
+  const key = legacyDeliveryKey(reminder, occurrenceId);
+  if (deliveries.has(key) || !validSubscriptionVersion(version) || version > reminder.version
+    || (intentSequence != null && !Number.isSafeInteger(intentSequence))
+    || !matchesLegacyRecordIdentity(reminder, record)) return;
+  const dueAt = Date.parse(record.schedule.nextOccurrenceAt);
+  deliveries.set(key, {
+    account_id: reminder.account_id,
+    installation_id: reminder.installation_id,
+    reminder_id: reminder.reminder_id,
+    occurrence_id: occurrenceId,
+    schedule_id: reminder.schedule_id,
+    due_at: dueAt,
+    reminder_version: version,
+    intent_sequence: intentSequence ?? null,
+    attempt: 0,
+    next_attempt_at: dueAt,
+    state: 'unknown',
+    pruned: true,
+  });
+}
+function legacyReceiptReminder(status, body) {
+  // Both results may retain the only snapshot of a worker-advanced occurrence.
+  if (status === 409 && body?.kind === 'conflict') return body.current;
+  if (status === 200 && body?.kind === 'success' && body.nextOccurrenceAt === body.reminder?.schedule?.nextOccurrenceAt) {
+    return body.reminder;
+  }
+  return null;
+}
 function encodedKey(value, bytes) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
   try {
@@ -1108,31 +1209,14 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
     });
   }
   async function getConfig() { return { applicationServerKey }; }
-  async function importLegacy({ dataDir }) {
-    if (!path.isAbsolute(dataDir)) throw new Error('legacy data directory must be absolute');
-    const filename = path.join(dataDir, 'timetag-push.sqlite');
-    if (!fs.existsSync(filename) || fs.lstatSync(filename).isSymbolicLink()) return { imported: false, reason: 'missing' };
-    // Read committed rows from one SQLite snapshot, including records still in
-    // the WAL. Receipt row order preserves their relative retention priority.
-    const db = new DatabaseSync(filename, { readOnly: true });
-    let sourceRows;
-    try {
-      db.exec('BEGIN');
-      sourceRows = {
-        subscriptions: db.prepare('SELECT * FROM subscriptions ORDER BY account_id,installation_id').all(),
-        focus: db.prepare('SELECT * FROM focus ORDER BY account_id,installation_id').all(),
-        reminders: db.prepare('SELECT * FROM reminders ORDER BY account_id,installation_id,reminder_id').all(),
-        receipts: db.prepare('SELECT * FROM receipts ORDER BY rowid').all(),
-        fences: db.prepare('SELECT * FROM reminder_fences ORDER BY account_id,installation_id,reminder_id').all(),
-        deliveries: db.prepare('SELECT * FROM deliveries ORDER BY account_id,installation_id,reminder_id,occurrence_id').all(),
-      };
-      db.exec('COMMIT');
-    } finally { db.close(); }
-    const source = fingerprint(sourceRows);
+  async function importLegacy({ dataDir, clockEvidence }) {
+    const snapshot = readLegacySnapshot({ dataDir });
+    if (!snapshot) return { imported: false, reason: 'missing' };
+    const { rows: sourceRows, sourceDigest } = snapshot;
 
     return withTransaction(async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended('timetag_push_legacy_import', 0))");
-      const previous = await client.query('SELECT 1 FROM timetag_push_legacy_imports WHERE source_digest=$1', [source]);
+      const previous = await client.query('SELECT 1 FROM timetag_push_legacy_imports WHERE source_digest=$1', [sourceDigest]);
       if (previous.rowCount) return { imported: false, reason: 'already-imported' };
       const accountIds = [...new Set(sourceRows.subscriptions.map((row) => row.account_id)
         .concat(sourceRows.reminders.map((row) => row.account_id)))].sort();
@@ -1151,6 +1235,8 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       const requireTaskProof = await usesTaskAuthority(client);
       const importedAt = now().valueOf();
       const legacyReminders = new Map();
+      const receiptOwners = new Map();
+      const deliveries = new Map(sourceRows.deliveries.map((row) => [legacyDeliveryKey(row, row.occurrence_id), row]));
       for (const r of sourceRows.subscriptions) {
         const trusted = validSubscription({ endpoint: r.endpoint, keys: { auth: r.auth_key, p256dh: r.p256dh_key } });
         await client.query(`INSERT INTO timetag_push_installations(uid,installation_id,endpoint,expires_at,auth_key,p256dh_key,version,active,updated_at)
@@ -1173,22 +1259,44 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
         const task = needsProof ? await getLiveTask(client, r.account_id, r.task_id) : null;
         const accountTaskDeleted = Number(task?.first_revision) > 1;
         const firstLifetimeActive = task?.status === 'active' && Number(task.first_revision) === 1;
-        legacyReminders.set(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]), { ...r, record, needsProof, firstLifetimeActive });
+        const reminder = { ...r, record, needsProof, firstLifetimeActive };
+        legacyReminders.set(legacyReminderKey(r), reminder);
+        // Receipts have no installation field. Use one only if its account,
+        // reminder and schedule identify exactly one retained installation.
+        const ownerKey = legacyReceiptOwnerKey(r.account_id, r.reminder_id, r.schedule_id);
+        receiptOwners.set(ownerKey, receiptOwners.has(ownerKey) ? null : reminder);
+        if (!deliveries.has(legacyDeliveryKey(reminder, record?.remote?.occurrenceId)) && matchesLegacyReminderGeneration(reminder)) {
+          retainPrunedLegacyOccurrence(deliveries, reminder, record);
+        }
         await client.query(`INSERT INTO timetag_push_reminders(uid,installation_id,reminder_id,task_id,schedule_id,record,version,active,intent_sequence,updated_at,account_task_deleted)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [r.account_id,r.installation_id,r.reminder_id,r.task_id,r.schedule_id,record,r.version,Boolean(r.active) && !needsProof,r.intent_sequence,new Date(r.updated_at),accountTaskDeleted]);
       }
       for (const r of sourceRows.fences) await client.query('INSERT INTO timetag_push_fences(uid,installation_id,reminder_id,intent_sequence) VALUES($1,$2,$3,$4)', [r.account_id,r.installation_id,r.reminder_id,r.intent_sequence]);
-      for (const r of sourceRows.receipts) await client.query('INSERT INTO timetag_push_receipts(uid,idem_key,fingerprint,status,body,created_at) VALUES($1,$2,$3,$4,$5,$6)', [r.account_id,r.idem_key,r.fingerprint,r.status,r.body === null ? null : JSON.parse(r.body),now()]);
+      for (const r of sourceRows.receipts) {
+        const body = r.body === null ? null : JSON.parse(r.body);
+        await client.query('INSERT INTO timetag_push_receipts(uid,idem_key,fingerprint,status,body,created_at) VALUES($1,$2,$3,$4,$5,$6)', [r.account_id,r.idem_key,r.fingerprint,r.status,body,now()]);
+        const record = legacyReceiptReminder(r.status, body);
+        if (record?.remote) {
+          const owner = receiptOwners.get(legacyReceiptOwnerKey(r.account_id, record.id, record.remote.scheduleId));
+          if (owner) retainPrunedLegacyOccurrence(deliveries, owner, record);
+        }
+      }
+      const upperBoundMs = legacyClockUpperBound(clockEvidence, sourceDigest, sourceRows, [...legacyReminders.values()]);
       const consumedOccurrences = [];
       const cancelledAccounts = new Set();
-      for (const r of sourceRows.deliveries) {
-        const reminder = legacyReminders.get(JSON.stringify([r.account_id, r.installation_id, r.reminder_id]));
+      for (const r of deliveries.values()) {
+        const reminder = legacyReminders.get(legacyReminderKey(r));
         const cancelled = reminder?.needsProof === true && r.state === 'queued';
         const leased = r.state === 'leased';
         const ambiguousRetry = r.attempt > 0 && LEGACY_RETRY_EVIDENCE_STATES.has(r.state);
-        const state = leased || ambiguousRetry ? 'unknown' : (cancelled ? 'cancelled' : r.state);
+        const occurrenceTime = r.state === 'cancelled' && reminder
+          ? legacyOccurrenceTime(reminder.schedule_id, r.occurrence_id) : null;
+        const ambiguousCancellation = occurrenceTime !== null
+          && !provesLegacyCancellation(reminder, r, occurrenceTime, upperBoundMs, deliveries);
+        const ambiguous = leased || ambiguousCancellation || r.pruned === true;
+        const state = ambiguous || ambiguousRetry ? 'unknown' : (cancelled ? 'cancelled' : r.state);
         if (cancelled) cancelledAccounts.add(r.account_id);
-        let provenance = leased ? LEGACY_AMBIGUOUS_LEASE : null;
+        let provenance = ambiguous ? LEGACY_AMBIGUOUS_LEASE : null;
         if (ambiguousRetry) {
           // SQLite used the same retry counter for refusals and uncertain sends.
           // A later terminal state cannot establish the earlier send's outcome.
@@ -1215,7 +1323,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
           state,
           provenance,
         ]);
-        if ((leased || (ambiguousRetry && r.state === 'queued')) && reminder && !reminder.needsProof
+        if ((ambiguous || (ambiguousRetry && r.state === 'queued')) && reminder && !reminder.needsProof
           && matchesLegacyCurrentOccurrence(reminder, r)) {
           consumedOccurrences.push({
             uid: r.account_id,
@@ -1228,7 +1336,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       // Advance only after all imported occurrences are available to check for replay.
       for (const delivery of consumedOccurrences) await advanceAfterConsumption(client, delivery, now());
       for (const uid of cancelledAccounts) await pruneTerminalDeliveries(client, uid);
-      await client.query('INSERT INTO timetag_push_legacy_imports(source_digest,imported_at) VALUES($1,$2)', [source,now()]);
+      await client.query('INSERT INTO timetag_push_legacy_imports(source_digest,imported_at) VALUES($1,$2)', [sourceDigest,now()]);
       return { imported: true };
     });
   }
@@ -1271,4 +1379,4 @@ function createPostgresPushService({ pool, sendPush, clock, vapid } = {}) {
   return createPostgresPushServiceCore({ pool, clock, sendPush: sender, requireSyncedTasks: true, applicationServerKey: configuredVapid?.publicKey ?? null });
 }
 
-module.exports = { createPushService, createPushServiceForTest, createPostgresPushService, createPostgresPushServiceForTest, WITHDRAWAL_RECEIPT_PENDING };
+module.exports = { createPushService, createPushServiceForTest, createPostgresPushService, createPostgresPushServiceForTest, readLegacySourceDigest, WITHDRAWAL_RECEIPT_PENDING };

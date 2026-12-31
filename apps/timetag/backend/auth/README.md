@@ -199,3 +199,58 @@ its prior `/current` response and profile writes return unavailable. If the
 configured directory is absent or unavailable, existing Firebase Dev login,
 current and logout operations keep working with that same no-profile response;
 profile writes return unavailable and never fall back to the auth database.
+
+## Offline recovery of an abandoned Account execution
+
+The designated operator must verify that every Account API executor serving
+the exact configured origin and admission store has stopped. Hold the
+deployment's restart block through the recovery transaction. If you cannot
+verify the origin, database, complete stop or restart block, leave the receipt
+fenced. Elapsed time, a lost heartbeat, a database disconnect, a normal restart
+and browser reports provide no evidence that an executor has stopped.
+
+While the restart block is held, use a read-only query against the stopped
+deployment's admission database to obtain the exact receipt. For SQLite, bind
+the configured origin as `?`.
+
+```sql
+SELECT s.scope_hash, s.owner_hash,
+       json_extract(p.publication, '$.executing.executionId') AS execution_id
+FROM timetag_admission_proof_scopes AS s
+JOIN timetag_account_publications AS p
+  ON p.origin = s.origin AND p.scope_hash = s.scope_hash
+WHERE s.origin = ? AND s.state = 'signing-in';
+```
+
+For PostgreSQL, use `$1` for the origin and
+`p.publication::jsonb #>> '{executing,executionId}'` for the execution ID.
+Select only the exact abandoned receipt you can identify. The operation needs
+the scope hash, owner hash and execution ID. Keep browser cookies, raw scope
+keys and complete publication records out of the maintenance output.
+
+In a trusted maintenance process, load `recoverAbandonedAccountExecution` from
+`admission.cjs` and open the existing admission store with
+`openAdmissionStores(environment)` from `admission-store.cjs` using the stopped
+deployment's configuration. Pass its `store` and the canonical configured
+origin with the three receipt values.
+
+```js
+const recovered = await recoverAbandonedAccountExecution({
+  store, origin, scopeHash, ownerHash, executionId, withStoppedAccountExecutors,
+});
+```
+
+The operator supplies `withStoppedAccountExecutors({ origin, store }, recover)`.
+For that exact origin and store instance, call and await `recover()` only while
+the full stop is verified and the restart block is held. To decline, return
+without calling `recover()`. Close the store when the operation returns, then
+release the restart block. A `true` result means the transaction marked the
+exact execution terminal. `false` leaves the receipt unchanged, including an
+already terminal, mismatched or pending-publication case. If the operation
+rejects, keep the restart block while checking the terminal marker for the same
+receipt. Read it with `json_extract(p.publication, '$.executing.terminal')` on
+SQLite or `p.publication::jsonb #>> '{executing,terminal}'` on PostgreSQL.
+
+Recovery preserves the selected credential and generation, pending publication
+handling, Current, logout and Push state. It makes no provider call. A new Login
+or managed Register requires a fresh ticket and deliberate submission.

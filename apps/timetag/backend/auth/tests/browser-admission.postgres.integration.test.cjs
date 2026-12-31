@@ -9,6 +9,7 @@ const { requireVerifiedAccount } = require("../http.cjs");
 const { createFirebaseProductionAuthService } = require("../firebase-production-service.cjs");
 const { createPostgresPushServiceForTest } = require("../../push/service.cjs");
 const {
+  accountExitHistories, exerciseOfflineAccountRecovery,
   browserLedger, coldHistories, credentials, defaultWithdrawalHistories, exerciseConsumptionAcknowledgementLoss, exerciseDuplicateAcknowledgementLoss,
   exerciseDefaultBeginReplay, exerciseDefaultDeparture, exerciseDefaultEffectRecovery, exerciseDefaultOutage, exerciseDefaultProvisioning,
   exerciseDefaultWithdrawal, exerciseDefaultWriteRetirement,
@@ -481,6 +482,11 @@ async function withPostgresDefaultHandlers(t, exercise) {
       },
     });
   });
+}
+
+for (const history of accountExitHistories) {
+  test(`PostgreSQL ${history.name}`, { ...options, timeout: 30_000 }, (t) =>
+    withPostgresDefaultHandlers(t, (fixture, stores) => exerciseOfflineAccountRecovery(fixture, stores, history)));
 }
 
 test("PostgreSQL default admission requires separate provisioning and exact selected generation", options, (t) =>
