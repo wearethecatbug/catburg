@@ -48,6 +48,11 @@ type AccountState =
 
 type Notice = { kind: 'error' | 'status'; message: string; retrySignIn?: boolean; recoverPublication?: boolean; probePushRecovery?: boolean } | null;
 type ProfileTab = 'account' | 'security';
+type RecoveryFocusRequest = {
+  target: 'trigger' | 'submit';
+  accountModalOpen: boolean;
+  requestVersion: number;
+};
 export type CurrentAccountRefresh = 'ready' | 'signed-out' | 'unavailable' | 'superseded';
 
 export type ProfileAccountState =
@@ -175,6 +180,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
   const [unknownPushEffect, setUnknownPushEffect] = useState<PushEffectReference | null>(null);
   const [recoveryWarning, setRecoveryWarning] = useState<PushEffectReference | null>(null);
   const [recoveryPending, setRecoveryPending] = useState(false);
+  const [recoveryFocusRequest, setRecoveryFocusRequest] = useState<RecoveryFocusRequest | null>(null);
   const [pushRecoveryConfirmed, setPushRecoveryConfirmed] = useState(false);
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [conflictProfile, setConflictProfile] = useState<AccountProfile | null>(null);
@@ -822,6 +828,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     setUnknownPushEffect(null);
     setRecoveryWarning(null);
     setRecoveryPending(false);
+    setRecoveryFocusRequest(null);
     onFocusRequestHandled?.();
     setMode(nextMode);
     setNotice(null);
@@ -896,19 +903,28 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
     if (recoveryWarning) recoveryDismissRef.current?.focus();
   }, [accountModalOpen, recoveryWarning]);
 
-  const restoreRecoveryFocus = (preferTrigger: boolean) => {
-    requestAnimationFrame(() => {
-      const trigger = preferTrigger ? recoveryTriggerRef.current : null;
-      (trigger ?? credentialSubmitRef.current)?.focus();
-    });
-  };
+  useLayoutEffect(() => {
+    if (!recoveryFocusRequest) return;
+    const surfaceIsActive = accountModalOpen ? accountModalRef.current?.open : activeTab === 'account';
+    if (!canObservePushRecovery || !surfaceIsActive || recoveryFocusRequest.accountModalOpen !== accountModalOpen
+      || recoveryFocusRequest.requestVersion !== requestVersionRef.current) {
+      setRecoveryFocusRequest(null);
+      return;
+    }
+    // Wait for the commit that removes the warning and enables the credential controls.
+    if (recoveryPending || recoveryWarning) return;
+    setRecoveryFocusRequest(null);
+    const trigger = recoveryFocusRequest.target === 'trigger' ? recoveryTriggerRef.current : null;
+    const target = trigger?.isConnected && !trigger.disabled ? trigger : credentialSubmitRef.current;
+    if (target?.isConnected && !target.disabled) target.focus();
+  }, [accountModalOpen, activeTab, canObservePushRecovery, recoveryFocusRequest, recoveryPending, recoveryWarning]);
 
   const dismissPushRecovery = () => {
     recoveryAbortRef.current?.abort();
     recoveryAbortRef.current = null;
     setRecoveryPending(false);
     setRecoveryWarning(null);
-    restoreRecoveryFocus(true);
+    setRecoveryFocusRequest({ target: 'trigger', accountModalOpen, requestVersion: requestVersionRef.current });
   };
 
   const verifyPushRecovery = async (effect: PushEffectReference, confirm: boolean) => {
@@ -945,7 +961,7 @@ export const ProfileSettings = forwardRef<ProfileSettingsHandle, ProfileSettings
         if (!accepted) {
           setRecoveryWarning(null);
           setUnknownPushEffect(null);
-          restoreRecoveryFocus(false);
+          setRecoveryFocusRequest({ target: 'submit', accountModalOpen, requestVersion });
         }
       }
     }

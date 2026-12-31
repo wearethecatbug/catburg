@@ -12,6 +12,7 @@ const { createFirebaseProductionAuthService } = require("../firebase-production-
 const { createPostgresPushServiceForTest } = require("../../push/service.cjs");
 const {
   accountExitHistories, createLocalDepartedBindingProvider, departedBindingHistories, exerciseDepartedBinding, exerciseOfflineAccountRecovery,
+  credentialLookupEnvironment, credentialLookupPublicationTable, credentialLookupRootTable, exerciseCredentialLookupProvisioning,
   browserLedger, coldHistories, credentials, defaultWithdrawalHistories, exerciseConsumptionAcknowledgementLoss, exerciseDuplicateAcknowledgementLoss,
   exerciseDefaultBeginReplay, exerciseDefaultDeparture, exerciseDefaultEffectRecovery, exerciseDefaultOutage, exerciseDefaultProvisioning,
   exerciseDefaultWithdrawal, exerciseDefaultWriteRetirement,
@@ -395,6 +396,94 @@ async function postgresHistory(t, history, exercisePublication) {
 }
 
 const options = { skip: process.env.TIMETAG_SYNC_TEST_POSTGRES !== "1" && "requires explicit disposable PostgreSQL fixture environment" };
+
+function postgresPlanNodes(plan) {
+  return [plan, ...(plan.Plans ?? []).flatMap(postgresPlanNodes)];
+}
+
+async function postgresCredentialLookup(t, legacy) {
+  const { pool, schema } = await createSyncPostgresFixture(t);
+  const { host, port, database } = requireDisposablePostgres();
+  // The injected pool carries the guarded test connection and explicit search path.
+  const environment = {
+    ...credentialLookupEnvironment,
+    TIMETAG_SYNC_DATABASE_URL: `postgresql://${host}:${port}/${database}`,
+  };
+  const indexes = async () => {
+    const { rows } = await pool.query(
+      `SELECT format('%I.%I', n.nspname, i.relname) AS name FROM pg_index x
+        JOIN pg_class t ON t.oid = x.indrelid
+        JOIN pg_class i ON i.oid = x.indexrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = $1 AND t.relname = $2 AND NOT x.indisprimary ORDER BY name`,
+      [schema, credentialLookupPublicationTable]);
+    return rows.map(({ name }) => name);
+  };
+  await exerciseCredentialLookupProvisioning(legacy, {
+    provision: () => provisionBrowserAdmissionFromEnvironment({ environment, pool }),
+    async seed(history) {
+      await pool.query(`WITH seed AS (
+          SELECT * FROM jsonb_to_recordset($1::jsonb) AS r(origin text, scope_hash text, scope_key text, publication text)
+        ), roots AS (
+          INSERT INTO ${credentialLookupRootTable} (origin, scope_hash, scope_key)
+          SELECT origin, scope_hash, scope_key FROM seed
+        )
+        INSERT INTO ${credentialLookupPublicationTable} (origin, scope_hash, publication)
+        SELECT origin, scope_hash, publication FROM seed`, [JSON.stringify(history)]);
+    },
+    async removeIndexes() {
+      for (const name of await indexes()) await pool.query(`DROP INDEX ${name}`);
+    },
+    indexes,
+    async snapshot(targets) {
+      const { rows: [{ count }] } = await pool.query(`SELECT count(*) AS count FROM ${credentialLookupPublicationTable}`);
+      const { rows: publications } = await pool.query(`SELECT scope_key, publication FROM ${credentialLookupPublicationTable}
+        JOIN ${credentialLookupRootTable} USING (origin, scope_hash) WHERE origin = $1 AND scope_hash = ANY($2)
+        ORDER BY scope_hash`, [targets[0].origin, targets.map(({ scope_hash }) => scope_hash)]);
+      return { count, publications };
+    },
+    analyze: () => pool.query(`ANALYZE ${credentialLookupPublicationTable}; ANALYZE ${credentialLookupRootTable}`),
+    async lookup(origin, credentials, mode, observeToken) {
+      const queries = [];
+      const stores = createPostgresPublicationStore({
+        pool: { query(sql, params) {
+          if (observeToken && params.includes(observeToken)) queries.push({ sql, params });
+          return pool.query(sql, params);
+        } },
+      });
+      const result = await stores.readBrowserScope({ origin }, { candidates: [], hasCredential: true, credentials }, mode);
+      if (!observeToken) return { result };
+
+      assert.ok(queries.length, "observed the bound credential on the actual PostgreSQL lookup");
+      const accesses = [];
+      const executionMs = [];
+      for (const { sql, params } of queries) {
+        const { rows } = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+        const [explain] = rows[0]["QUERY PLAN"];
+        accesses.push(...postgresPlanNodes(explain.Plan).filter((node) => node["Relation Name"] === credentialLookupPublicationTable));
+        executionMs.push(explain["Execution Time"]);
+      }
+      const indexed = accesses.length > 0 && accesses.every((access) => {
+        const condition = postgresPlanNodes(access).find((node) => node["Index Cond"]?.includes(observeToken))?.["Index Cond"];
+        return condition?.includes(origin);
+      });
+      const plan = {
+        accesses: accesses.map((node) => ({
+          node: node["Node Type"],
+          rows: node["Actual Rows"],
+          rowsRemoved: node["Rows Removed by Filter"],
+        })),
+        executionMs,
+      };
+      return { result, indexed, plan };
+    },
+  });
+}
+
+for (const legacy of [false, true]) {
+  test(`PostgreSQL indexed credential lookup after ${legacy ? "existing schema upgrade" : "fresh provisioning"}`,
+    options, (t) => postgresCredentialLookup(t, legacy));
+}
 for (const history of histories) {
   test(`PostgreSQL ${history.name}`, options, (t) => postgresHistory(t, history));
 }

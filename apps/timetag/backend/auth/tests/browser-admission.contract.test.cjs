@@ -1974,6 +1974,174 @@ function admissionFixtureDirectory(t) {
   return root;
 }
 
+const credentialLookupPublicationTable = "timetag_account_publications";
+const credentialLookupRootTable = "timetag_browser_admission_roots";
+const credentialLookupOrigin = "https://indexed-admission.example.test";
+const credentialLookupAt = Date.UTC(2026, 11, 26);
+const credentialLookupExpiresAt = credentialLookupAt + 60_000;
+const credentialLookupHistorySize = 20_000;
+const credentialLookupEnvironment = {
+  TIMETAG_PUSH_ADMISSION_MODE: "required",
+  TIMETAG_AUTH_ORIGIN: credentialLookupOrigin,
+  TIMETAG_PUSH_ADMISSION_AUTHORITY: Buffer.alloc(32, 7).toString("base64url"),
+};
+
+function credentialHistoryRow(index, origin = credentialLookupOrigin) {
+  const digest = (field) => createHash("sha256").update(`${field}:${index}`).digest();
+  const scope_key = digest("scope").toString("base64url");
+  const scope_hash = createHash("sha256").update(scope_key).digest("hex");
+  const slot = index % 2;
+  const tokenHash = digest("token").toString("hex");
+  const departed = index % 4 >= 2;
+  const publication = departed
+    ? { selected: null, departed: digest("generation").toString("hex"),
+        bootstrapDeparture: { slot, tokenHash, expiresAt: credentialLookupExpiresAt } }
+    : { selected: { id: digest("generation").toString("hex"), slot, tokenHash } };
+  return { origin, scope_key, scope_hash, publication: JSON.stringify(publication), slot, tokenHash, departed };
+}
+
+async function exerciseCredentialLookupProvisioning(legacy, { provision, seed, removeIndexes, indexes, snapshot, analyze, lookup }) {
+  // Model a large retained history for one origin with an unrelated origin sharing one synthetic credential.
+  const history = Array.from({ length: credentialLookupHistorySize }, (_, index) => credentialHistoryRow(index));
+  const targets = history.slice(-4);
+  history.push(credentialHistoryRow(credentialLookupHistorySize - 1, "https://other-admission.example.test"));
+  await provision();
+  await seed(history);
+  const before = await snapshot(targets);
+  assert.equal(Number(before.count), history.length);
+  assert.equal(before.publications.length, targets.length);
+  if (legacy) {
+    // Keep the provisioned authority, tables and rows while modeling the pre-index schema.
+    await removeIndexes();
+    assert.deepEqual(await indexes(), []);
+    await provision();
+    assert.deepEqual(await snapshot(targets), before, "upgrading the existing schema preserves published history");
+  }
+  await analyze();
+
+  const misses = [];
+  for (const { origin, scope_key, scope_hash, slot, tokenHash, departed } of targets) {
+    const label = `${departed ? "departure" : "selected"} slot ${slot}`;
+    const credentials = [null, null];
+    credentials[slot] = tokenHash;
+    const expected = { scopeHash: scope_hash, scope: scope_key, unbound: [] };
+    const mode = departed ? { bootstrapNow: () => credentialLookupAt } : { accountOnly: true };
+    const observed = await lookup(origin, credentials, mode, tokenHash);
+    assert.deepEqual(observed.result, expected, `${label} resolves the exact root`);
+    if (!observed.indexed) misses.push({ lookup: label, plan: observed.plan });
+
+    const wrongSlot = [...credentials].reverse();
+    assert.deepEqual((await lookup(origin, wrongSlot, mode)).result, { invalid: true }, `${label} rejects the other slot`);
+    if (departed) {
+      assert.deepEqual((await lookup(origin, credentials, { accountOnly: true })).result, { invalid: true },
+        "departure is bootstrap-only");
+      assert.deepEqual((await lookup(origin, credentials, { bootstrapNow: () => credentialLookupExpiresAt })).result,
+        { invalid: true }, "departure expires at the exact deadline");
+    }
+  }
+  const firstIndexes = await indexes();
+  await provision();
+  assert.deepEqual(await indexes(), firstIndexes, "repeated provisioning keeps the same indexes");
+  assert.deepEqual(await snapshot(targets), before, "repeated provisioning preserves the published history");
+  assert.deepEqual(misses, [], `actual browser credential lookups must use indexed equality for a credential among ${history.length} publications`);
+}
+
+function sqliteFullCredentialSeek(detail, indexDefinition) {
+  // SQLite labels every expression key <expr>; the index definition identifies those keys.
+  const seek = /^SEARCH \S+ USING (?:COVERING )?INDEX (\w+) \(origin=\? AND <expr>=\? AND <expr>=\?\)$/.exec(detail);
+  if (!seek) return undefined;
+  const sql = indexDefinition.get(credentialLookupPublicationTable, seek[1])?.sql ?? "";
+  return ["selected", "bootstrapDeparture"].find((field) => {
+    const expression = (key) => String.raw`\(?\s*json_extract\s*\(\s*publication\s*,\s*'\$\.${field}\.${key}'\s*\)\s*\)?`;
+    return new RegExp(String.raw`\(\s*origin\s*,\s*${expression("slot")}\s*,\s*${expression("tokenHash")}\s*\)$`, "i").test(sql);
+  });
+}
+
+async function sqliteCredentialLookup(t, legacy) {
+  const directory = admissionFixtureDirectory(t);
+  const databasePath = path.join(directory, "timetag-push.sqlite");
+  const environment = { ...credentialLookupEnvironment, TIMETAG_PUSH_DATA_DIR: directory };
+  const db = new DatabaseSync(databasePath);
+  let stores;
+  const indexes = () => db.prepare("SELECT name FROM sqlite_schema WHERE tbl_name = ? AND type = 'index' AND sql IS NOT NULL ORDER BY name")
+    .all(credentialLookupPublicationTable).map(({ name }) => name);
+  try {
+    stores = createSqlitePublicationStore({ databasePath });
+    const indexDefinition = db.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name = ? AND name = ? AND type = 'index'");
+    const fixture = {
+      provision: () => provisionBrowserAdmissionFromEnvironment({ environment }),
+      seed(history) {
+        const insertRoot = db.prepare(`INSERT INTO ${credentialLookupRootTable} (origin, scope_hash, scope_key) VALUES (?, ?, ?)`);
+        const insertPublication = db.prepare(`INSERT INTO ${credentialLookupPublicationTable} (origin, scope_hash, publication) VALUES (?, ?, ?)`);
+        db.exec("BEGIN");
+        for (const { origin, scope_hash, scope_key, publication } of history) {
+          insertRoot.run(origin, scope_hash, scope_key);
+          insertPublication.run(origin, scope_hash, publication);
+        }
+        db.exec("COMMIT");
+      },
+      removeIndexes() {
+        for (const name of indexes()) db.exec(`DROP INDEX "${name.replaceAll('"', '""')}"`);
+      },
+      indexes,
+      snapshot(targets) {
+        const { count } = db.prepare(`SELECT count(*) AS count FROM ${credentialLookupPublicationTable}`).get();
+        const read = db.prepare(`SELECT scope_key, publication FROM ${credentialLookupPublicationTable}
+          JOIN ${credentialLookupRootTable} USING (origin, scope_hash) WHERE origin = ? AND scope_hash = ?`);
+        return { count, publications: targets.map(({ origin, scope_hash }) => read.get(origin, scope_hash)) };
+      },
+      analyze: () => db.exec(`ANALYZE ${credentialLookupPublicationTable}; ANALYZE ${credentialLookupRootTable}`),
+      lookup(origin, credentials, mode, observeToken) {
+        const presented = { candidates: [], hasCredential: true, credentials };
+        if (!observeToken) return { result: stores.readBrowserScope({ origin }, presented, mode) };
+
+        const queries = [];
+        const prepare = DatabaseSync.prototype.prepare;
+        DatabaseSync.prototype.prepare = function (sql) {
+          const statement = prepare.call(this, sql);
+          const all = statement.all;
+          statement.all = function (...params) {
+            if (params.includes(observeToken)) queries.push({ sql, params });
+            return all.apply(this, params);
+          };
+          return statement;
+        };
+        let result;
+        try { result = stores.readBrowserScope({ origin }, presented, mode); }
+        finally { DatabaseSync.prototype.prepare = prepare; }
+        assert.ok(queries.length, "observed the bound credential on the actual SQLite lookup");
+        const plan = queries.flatMap(({ sql, params }) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .all(...params).map(({ detail }) => detail));
+        const publicationAccesses = plan.filter((detail) => /^(?:SEARCH|SCAN) /.test(detail) &&
+          !/^(?:SEARCH|SCAN) (?:r|timetag_browser_admission_roots)\b/.test(detail));
+        const expectedFields = mode.bootstrapNow ? ["selected", "bootstrapDeparture"] : ["selected"];
+        const fields = publicationAccesses.map((detail) => sqliteFullCredentialSeek(detail, indexDefinition));
+        const indexed = fields.length === expectedFields.length && expectedFields.every((field) => fields.includes(field));
+        return { result, indexed, plan };
+      },
+    };
+    await exerciseCredentialLookupProvisioning(legacy, fixture);
+
+    if (!legacy) {
+      // Keep the selected seek and the departure index name, but make the departure hash a residual filter.
+      const index = "timetag_account_publications_departed_credential";
+      db.exec(`DROP INDEX ${index};
+        CREATE INDEX ${index} ON ${credentialLookupPublicationTable} (origin, json_extract(publication, '$.bootstrapDeparture.slot'))`);
+      fixture.analyze();
+      const { origin, scope_key, scope_hash, slot, tokenHash } = credentialHistoryRow(credentialLookupHistorySize - 1);
+      const credentials = [null, null];
+      credentials[slot] = tokenHash;
+      const { result, indexed, plan } = fixture.lookup(origin, credentials, { bootstrapNow: () => credentialLookupAt }, tokenHash);
+      assert.deepEqual(result, { scopeHash: scope_hash, scope: scope_key, unbound: [] }, "slot-only seek still resolves the exact root");
+      assert.match(plan.join("\n"), new RegExp(String.raw`^SEARCH \S+ USING INDEX ${index} \(origin=\? AND <expr>=\?\)$`, "m"));
+      assert.equal(indexed, false, `every publication seek must constrain the credential hash: ${plan.join(" | ")}`);
+    }
+  } finally {
+    try { stores?.close(); }
+    finally { db.close(); }
+  }
+}
+
 async function registerLocalFixtureAccount(service, payload) {
   assert.deepEqual(await service.register(payload), { state: "verification-required" });
   const { accountId, payload: verification } = verificationPayload(service, payload.email);
@@ -3424,6 +3592,10 @@ if (process.argv[2] === "offline-account-executor-fixture") {
     (error) => process.nextTick(() => { throw error; }),
   );
 } else if (require.main === module) {
+  for (const legacy of [false, true]) {
+    test(`SQLite indexed credential lookup after ${legacy ? "existing schema upgrade" : "fresh provisioning"}`,
+      (t) => sqliteCredentialLookup(t, legacy));
+  }
   for (const history of accountExitHistories) {
     test(`SQLite ${history.name}`, { timeout: 30_000 }, (t) => exerciseOfflineAccountRecovery(t, undefined, history));
   }
@@ -3571,6 +3743,7 @@ if (process.argv[2] === "offline-account-executor-fixture") {
 }
 
 module.exports = {
+  credentialLookupEnvironment, credentialLookupPublicationTable, credentialLookupRootTable, exerciseCredentialLookupProvisioning,
   accountExitHistories, createLocalDepartedBindingProvider, departedBindingHistories, exerciseDepartedBinding, exerciseOfflineAccountRecovery,
   browserLedger, coldHistories, credentials, defaultWithdrawalHistories, exerciseConsumptionAcknowledgementLoss, exerciseDuplicateAcknowledgementLoss,
   exerciseLostPublications, exerciseOutage, exerciseReservationTransitions, exerciseSelectedPublication,

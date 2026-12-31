@@ -21,6 +21,38 @@ const effectSchema = `CREATE TABLE IF NOT EXISTS ${EFFECT_TABLE} (
   PRIMARY KEY (origin, scope_hash)
 )`;
 const admissionTables = [ADMISSION_SCOPE_TABLE, PUBLICATION_TABLE, BROWSER_AUTHORITY_TABLE, BROWSER_ROOT_TABLE, BROWSER_ALIAS_TABLE, EFFECT_TABLE];
+const publicationCredentials = [
+  { field: 'selected', index: 'timetag_account_publications_selected_credential' },
+  { field: 'bootstrapDeparture', index: 'timetag_account_publications_departed_credential' },
+];
+const sqlitePublicationField = (field, key) => `json_extract(publication, '$.${field}.${key}')`;
+const postgresPublicationField = (field, key) => `publication::jsonb #>> '{${field},${key}}'`;
+
+function credentialIndexSchema(publicationField) {
+  return publicationCredentials.map(({ field, index }) => `CREATE INDEX IF NOT EXISTS ${index}
+    ON ${PUBLICATION_TABLE} (origin, (${publicationField(field, 'slot')}), (${publicationField(field, 'tokenHash')}))`).join(';\n');
+}
+
+function credentialRootLookup(origin, credentials, bootstrapNow, { publicationField, postgres = false }) {
+  const slots = [0, 1].filter((slot) => credentials[slot]);
+  const fields = bootstrapNow ? publicationCredentials : publicationCredentials.slice(0, 1);
+  const parameters = [];
+  const bind = (value) => {
+    parameters.push(value);
+    return postgres ? `$${parameters.length}` : '?';
+  };
+  // Separate index seeks keep every match so browserScope can reject conflicting roots.
+  const branches = fields.flatMap(({ field }) => {
+    const expiry = field === 'bootstrapDeparture'
+      ? `COALESCE(${publicationField(field, 'expiresAt')}, ${postgres ? "'0'" : '0'})`
+      : 'NULL';
+    return slots.map((slot) => `SELECT r.scope_hash, r.scope_key, 1 AS publication_present, ${expiry} AS bootstrap_expires_at
+      FROM ${PUBLICATION_TABLE} p JOIN ${BROWSER_ROOT_TABLE} r USING (origin, scope_hash)
+      WHERE p.origin = ${bind(origin)} AND (${publicationField(field, 'slot')}) = ${postgres ? `'${slot}'` : slot}
+        AND (${publicationField(field, 'tokenHash')}) = ${bind(credentials[slot])}`);
+  });
+  return { sql: branches.join('\nUNION ALL\n'), parameters };
+}
 
 function isAdmissionToken(value) {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
@@ -101,19 +133,8 @@ function sqliteAdmissionTableCount(db) {
 
 function sqliteCredentialRoots(db, origin, credentials, bootstrapNow) {
   if (!credentials.some(Boolean)) return [];
-  const root = `SELECT r.scope_hash, r.scope_key, 1 AS publication_present`;
-  const byOrigin = `
-    FROM ${BROWSER_ROOT_TABLE} r JOIN ${PUBLICATION_TABLE} p USING (origin, scope_hash)
-    WHERE r.origin = ?`;
-  const selected = `${root}, NULL AS bootstrap_expires_at ${byOrigin}
-    AND json_extract(p.publication, '$.selected.tokenHash') =
-      CASE json_extract(p.publication, '$.selected.slot') WHEN 0 THEN ? WHEN 1 THEN ? END`;
-  if (!bootstrapNow) return db.prepare(selected).all(origin, ...credentials);
-  return db.prepare(`${selected} UNION ALL
-    ${root}, COALESCE(json_extract(p.publication, '$.bootstrapDeparture.expiresAt'), 0) AS bootstrap_expires_at ${byOrigin}
-    AND json_extract(p.publication, '$.bootstrapDeparture.tokenHash') =
-      CASE json_extract(p.publication, '$.bootstrapDeparture.slot') WHEN 0 THEN ? WHEN 1 THEN ? END`)
-    .all(origin, ...credentials, origin, ...credentials);
+  const { sql, parameters } = credentialRootLookup(origin, credentials, bootstrapNow, { publicationField: sqlitePublicationField });
+  return db.prepare(sql).all(...parameters);
 }
 
 function sqliteBrowserScope(db, origin, presented, { accountOnly = false, bootstrapNow } = {}) {
@@ -193,7 +214,7 @@ function sqliteScope(db, identity, key, publication) {
 function createSqlitePublicationStore(options) {
   const db = openSqlite(options);
   return {
-    initialize() { db.exec(`${publicationSchema} STRICT`); },
+    initialize() { db.exec(`${publicationSchema} STRICT; ${credentialIndexSchema(sqlitePublicationField)}`); },
     createScope(identity) {
       db.prepare(`INSERT INTO ${PUBLICATION_TABLE} (origin, scope_hash) VALUES (?, ?) ON CONFLICT DO NOTHING`).run(...scopeKey(identity));
     },
@@ -370,17 +391,10 @@ async function postgresAdmissionTableCount(client) {
 
 async function postgresCredentialRoots(client, origin, credentials, bootstrapNow) {
   if (!credentials.some(Boolean)) return [];
-  const root = `SELECT r.scope_hash, r.scope_key, true AS publication_present`;
-  const byOrigin = `
-    FROM ${BROWSER_ROOT_TABLE} r JOIN ${PUBLICATION_TABLE} p USING (origin, scope_hash)
-    WHERE r.origin = $1`;
-  const selected = `${root}, NULL AS bootstrap_expires_at ${byOrigin}
-    AND p.publication::jsonb #>> '{selected,tokenHash}' =
-      CASE p.publication::jsonb #>> '{selected,slot}' WHEN '0' THEN $2::text WHEN '1' THEN $3::text END`;
-  const departed = `${root}, COALESCE(p.publication::jsonb #>> '{bootstrapDeparture,expiresAt}', '0') AS bootstrap_expires_at ${byOrigin}
-    AND p.publication::jsonb #>> '{bootstrapDeparture,tokenHash}' =
-      CASE p.publication::jsonb #>> '{bootstrapDeparture,slot}' WHEN '0' THEN $2::text WHEN '1' THEN $3::text END`;
-  const { rows } = await client.query(bootstrapNow ? `${selected} UNION ALL ${departed}` : selected, [origin, ...credentials]);
+  const { sql, parameters } = credentialRootLookup(origin, credentials, bootstrapNow, {
+    publicationField: postgresPublicationField, postgres: true,
+  });
+  const { rows } = await client.query(sql, parameters);
   return rows;
 }
 
@@ -408,7 +422,7 @@ async function postgresBrowserScope(client, origin, presented, { accountOnly = f
 
 function createPostgresPublicationStore({ pool }) {
   return {
-    async initialize() { await pool.query(publicationSchema); },
+    async initialize() { await pool.query(`${publicationSchema}; ${credentialIndexSchema(postgresPublicationField)}`); },
     async createScope(identity) {
       await pool.query(`INSERT INTO ${PUBLICATION_TABLE} (origin, scope_hash) VALUES ($1, $2) ON CONFLICT DO NOTHING`, scopeKey(identity));
     },
@@ -592,6 +606,9 @@ async function provisionBrowserAdmissionFromEnvironment({ environment = process.
           throw new Error('Admission schema is incomplete');
         }
         await postgresBrowserAuthority(client, identity, 'FOR UPDATE');
+        // Index creation can scan retained history. Only explicit provisioning gets this budget.
+        await client.query("SET LOCAL statement_timeout = '5min'");
+        await client.query(credentialIndexSchema(postgresPublicationField));
       });
     } finally {
       if (!injectedPool) await pool.end();
@@ -611,6 +628,7 @@ async function provisionBrowserAdmissionFromEnvironment({ environment = process.
         throw new Error('Admission schema is incomplete');
       }
       sqliteBrowserAuthority(db, identity);
+      db.exec(credentialIndexSchema(sqlitePublicationField));
     });
   } finally {
     db.close();

@@ -33,12 +33,18 @@ node -e "require('./backend/auth/admission-store.cjs').provisionBrowserAdmission
 ```
 
 The command takes settings from the server environment and reports only a
-fixed failure code. Run it for first setup on the verified target. A partial
-schema or mismatched authority requires investigation. Request handling
-checks the configured authority and schema independently of VAPID and worker
-readiness. It does not provision or repair them. Loss or replacement of the
-store requires an authorized recovery procedure and continuity verification
-before the API serves new admission.
+fixed failure code. Run it for first setup and rerun it on existing stores
+before starting an API version that uses the credential lookup indexes. Stop
+all API processes sharing the store first and allow time to index retained
+history. A successful run preserves existing publications and authority and
+can be repeated. A partial schema or mismatched authority requires
+investigation. Failed provisioning rolls back, and a previous API version
+can run with the indexes in place.
+
+Request handling checks the configured authority and schema independently of
+VAPID and worker readiness. It does not provision or repair them. Loss or
+replacement of the store requires an authorized recovery procedure and
+continuity verification before the API serves new admission.
 
 Before admitting existing browser sessions, verify a cutover boundary that
 prevents earlier app tabs from invoking native subscription mutations and
