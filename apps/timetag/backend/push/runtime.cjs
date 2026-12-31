@@ -74,6 +74,9 @@ async function createPushRuntimeFromEnvironment({ environment = process.env } = 
   try {
     const { Pool } = require('pg');
     pool = new Pool({ connectionString: databaseUrl });
+    pool.on('error', () => {
+      process.stderr.write('[timetag-push-runtime] PUSH_DATABASE_IDLE_ERROR\n');
+    });
     const service = createPostgresPushService({ pool, vapid });
     await service.migrate();
     return {

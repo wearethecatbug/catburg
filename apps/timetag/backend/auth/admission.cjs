@@ -53,8 +53,14 @@ function admissionUnavailable() { throw new AdmissionUnavailableError(); }
 
 function selectionId(publication) { return publication.selected?.id ?? null; }
 
-function resetPublication(publication, fields = {}) {
-  return { ...(publication.departed && { departed: publication.departed }), selected: publication.selected ?? null, pending: null, ...fields };
+function resetPublication(publication, { bootstrapDeparture = publication.bootstrapDeparture, ...fields } = {}) {
+  return {
+    ...(publication.departed && { departed: publication.departed }),
+    ...(bootstrapDeparture && { bootstrapDeparture }),
+    selected: publication.selected ?? null,
+    pending: null,
+    ...fields,
+  };
 }
 
 function createAdmission({ store, now = Date.now, authority }) {
@@ -682,7 +688,7 @@ function createBrowserAdmission({ store, publicationStore, authority, now = Date
       }
 
       const resolution = presented.hasCredential
-        ? await withStore(() => publicationStore.readBrowserScope(identity, presented))
+        ? await withStore(() => publicationStore.readBrowserScope(identity, presented, { bootstrapNow: now }))
         : {};
       if (resolution.invalid) throw new InvalidAdmissionScopeError();
       const name = candidatePrefix(origin) + randomBytes(24).toString('base64url');
@@ -859,18 +865,22 @@ function createPublication({ store, now = Date.now, runtime = false }) {
           next: idle,
           publication: resetPublication(publication, {
             selected: current ? { id, slot: pending.slot, tokenHash: pending.tokenHash } : selected,
+            ...(current && { bootstrapDeparture: null }),
             pending: null,
           }),
           result: true,
         };
       });
     },
-    clearSelected(identity, id, token) {
+    clearSelected(identity, id, token, cookieMaxAge) {
       return store.withScope(identity, (publication) => {
         const { selected } = publication;
         if (!selected || selected.id !== id || hashAdmissionToken(token) !== selected.tokenHash) return { result: false };
+        const bootstrapDeparture = runtime && Number.isSafeInteger(cookieMaxAge) && cookieMaxAge > 0
+          ? { slot: selected.slot, tokenHash: selected.tokenHash, expiresAt: now() + cookieMaxAge * 1000 }
+          : undefined;
         return {
-          publication: { ...publication, selected: null, ...(runtime && { departed: id }) },
+          publication: { ...publication, selected: null, ...(runtime && { departed: id, bootstrapDeparture }) },
           result: true,
         };
       });

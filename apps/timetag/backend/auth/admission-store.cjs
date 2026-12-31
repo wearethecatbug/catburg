@@ -71,7 +71,12 @@ function browserAuthority({ origin, authority }) {
   return { origin, authorityHash: hashAdmissionToken(authority) };
 }
 
-function browserScope(presented, rows) {
+function browserScope(presented, rows, bootstrapNow) {
+  if (bootstrapNow) {
+    // Apply the departure deadline after the read, including confirmation under the scope locks.
+    const at = bootstrapNow();
+    rows = rows.filter((row) => row.bootstrap_expires_at == null || Number(row.bootstrap_expires_at) > at);
+  }
   if (rows.some((row) => !row.scope_key || !row.publication_present)) throw new Error('Missing browser binding');
   const roots = new Map(rows.map((row) => [row.scope_hash, row.scope_key]));
   if (roots.size > 1) return { invalid: true };
@@ -94,17 +99,26 @@ function sqliteAdmissionTableCount(db) {
     AND name IN (SELECT value FROM json_each(?))`).get(JSON.stringify(admissionTables)).total;
 }
 
-function sqliteSelectedRoots(db, origin, credentials) {
+function sqliteCredentialRoots(db, origin, credentials, bootstrapNow) {
   if (!credentials.some(Boolean)) return [];
-  return db.prepare(`SELECT r.scope_hash, r.scope_key, 1 AS publication_present
+  const root = `SELECT r.scope_hash, r.scope_key, 1 AS publication_present`;
+  const byOrigin = `
     FROM ${BROWSER_ROOT_TABLE} r JOIN ${PUBLICATION_TABLE} p USING (origin, scope_hash)
-    WHERE r.origin = ? AND json_extract(p.publication, '$.selected.tokenHash') =
-      CASE json_extract(p.publication, '$.selected.slot') WHEN 0 THEN ? WHEN 1 THEN ? END`).all(origin, ...credentials);
+    WHERE r.origin = ?`;
+  const selected = `${root}, NULL AS bootstrap_expires_at ${byOrigin}
+    AND json_extract(p.publication, '$.selected.tokenHash') =
+      CASE json_extract(p.publication, '$.selected.slot') WHEN 0 THEN ? WHEN 1 THEN ? END`;
+  if (!bootstrapNow) return db.prepare(selected).all(origin, ...credentials);
+  return db.prepare(`${selected} UNION ALL
+    ${root}, COALESCE(json_extract(p.publication, '$.bootstrapDeparture.expiresAt'), 0) AS bootstrap_expires_at ${byOrigin}
+    AND json_extract(p.publication, '$.bootstrapDeparture.tokenHash') =
+      CASE json_extract(p.publication, '$.bootstrapDeparture.slot') WHEN 0 THEN ? WHEN 1 THEN ? END`)
+    .all(origin, ...credentials, origin, ...credentials);
 }
 
-function sqliteBrowserScope(db, origin, presented, { accountOnly = false } = {}) {
+function sqliteBrowserScope(db, origin, presented, { accountOnly = false, bootstrapNow } = {}) {
   if (accountOnly && !presented.candidates.length) {
-    return browserScope(presented, sqliteSelectedRoots(db, origin, presented.credentials));
+    return browserScope(presented, sqliteCredentialRoots(db, origin, presented.credentials));
   }
 
   let aliases;
@@ -117,12 +131,12 @@ function sqliteBrowserScope(db, origin, presented, { accountOnly = false } = {})
       origin, JSON.stringify(presented.candidates.map((candidate) => candidate.hash)));
   } catch (error) {
     if (!accountOnly) throw error;
-    const roots = sqliteSelectedRoots(db, origin, presented.credentials);
+    const roots = sqliteCredentialRoots(db, origin, presented.credentials);
     if (!roots.length) throw error;
     return browserScope({ ...presented, candidates: [] }, roots);
   }
-  const roots = sqliteSelectedRoots(db, origin, presented.credentials);
-  return browserScope(presented, [...aliases, ...roots]);
+  const roots = sqliteCredentialRoots(db, origin, presented.credentials, bootstrapNow);
+  return browserScope(presented, [...aliases, ...roots], bootstrapNow);
 }
 
 function readState(row) {
@@ -227,10 +241,9 @@ function createSqliteAdmissionStore(options) {
       const { origin } = identity;
       return sqliteTransaction(db, () => {
         sqliteBrowserAuthority(db, identity);
+        const resolution = sqliteBrowserScope(db, origin, presented, { bootstrapNow: now });
         const at = now();
-        if (presented.candidates.some((candidate) => candidate.expiresAt <= at)) return false;
-        const resolution = sqliteBrowserScope(db, origin, presented);
-        if (resolution.invalid) return false;
+        if (resolution.invalid || presented.candidates.some((candidate) => candidate.expiresAt <= at)) return false;
         const scope = resolution.scope ?? proposedScope;
         const key = scopeKey({ origin, scope });
         const count = db.prepare(`SELECT count(*) AS total FROM ${BROWSER_ALIAS_TABLE}
@@ -355,19 +368,25 @@ async function postgresAdmissionTableCount(client) {
   return rowCount;
 }
 
-async function postgresSelectedRoots(client, origin, credentials) {
+async function postgresCredentialRoots(client, origin, credentials, bootstrapNow) {
   if (!credentials.some(Boolean)) return [];
-  const { rows } = await client.query(`SELECT r.scope_hash, r.scope_key, true AS publication_present
+  const root = `SELECT r.scope_hash, r.scope_key, true AS publication_present`;
+  const byOrigin = `
     FROM ${BROWSER_ROOT_TABLE} r JOIN ${PUBLICATION_TABLE} p USING (origin, scope_hash)
-    WHERE r.origin = $1 AND p.publication::jsonb #>> '{selected,tokenHash}' =
-      CASE p.publication::jsonb #>> '{selected,slot}' WHEN '0' THEN $2::text WHEN '1' THEN $3::text END`,
-  [origin, ...credentials]);
+    WHERE r.origin = $1`;
+  const selected = `${root}, NULL AS bootstrap_expires_at ${byOrigin}
+    AND p.publication::jsonb #>> '{selected,tokenHash}' =
+      CASE p.publication::jsonb #>> '{selected,slot}' WHEN '0' THEN $2::text WHEN '1' THEN $3::text END`;
+  const departed = `${root}, COALESCE(p.publication::jsonb #>> '{bootstrapDeparture,expiresAt}', '0') AS bootstrap_expires_at ${byOrigin}
+    AND p.publication::jsonb #>> '{bootstrapDeparture,tokenHash}' =
+      CASE p.publication::jsonb #>> '{bootstrapDeparture,slot}' WHEN '0' THEN $2::text WHEN '1' THEN $3::text END`;
+  const { rows } = await client.query(bootstrapNow ? `${selected} UNION ALL ${departed}` : selected, [origin, ...credentials]);
   return rows;
 }
 
-async function postgresBrowserScope(client, origin, presented, { accountOnly = false } = {}) {
+async function postgresBrowserScope(client, origin, presented, { accountOnly = false, bootstrapNow } = {}) {
   if (accountOnly && !presented.candidates.length) {
-    return browserScope(presented, await postgresSelectedRoots(client, origin, presented.credentials));
+    return browserScope(presented, await postgresCredentialRoots(client, origin, presented.credentials));
   }
 
   let aliases;
@@ -379,12 +398,12 @@ async function postgresBrowserScope(client, origin, presented, { accountOnly = f
       WHERE a.origin = $1 AND a.alias_hash = ANY($2::text[])`, [origin, presented.candidates.map((candidate) => candidate.hash)]);
   } catch (error) {
     if (!accountOnly) throw error;
-    const roots = await postgresSelectedRoots(client, origin, presented.credentials);
+    const roots = await postgresCredentialRoots(client, origin, presented.credentials);
     if (!roots.length) throw error;
     return browserScope({ ...presented, candidates: [] }, roots);
   }
-  const roots = await postgresSelectedRoots(client, origin, presented.credentials);
-  return browserScope(presented, [...aliases.rows, ...roots]);
+  const roots = await postgresCredentialRoots(client, origin, presented.credentials, bootstrapNow);
+  return browserScope(presented, [...aliases.rows, ...roots], bootstrapNow);
 }
 
 function createPostgresPublicationStore({ pool }) {
@@ -436,22 +455,24 @@ function createPostgresAdmissionStore({ pool, verifySchema = false }) {
         // The authority row serializes competing first confirmations even
         // before any of their candidate or canonical scope rows exist.
         await postgresBrowserAuthority(client, identity, 'FOR UPDATE');
-        const at = now();
-        if (presented.candidates.some((candidate) => candidate.expiresAt <= at)) return false;
-        const resolution = await postgresBrowserScope(client, origin, presented);
-        if (resolution.invalid) return false;
+        const options = { bootstrapNow: now };
+        let resolution = await postgresBrowserScope(client, origin, presented, options);
+        if (resolution.invalid || presented.candidates.some((candidate) => candidate.expiresAt <= now())) return false;
         const scope = resolution.scope ?? proposedScope;
         const key = scopeKey({ origin, scope });
-        const { rows } = await client.query(`SELECT count(*) AS total FROM ${BROWSER_ALIAS_TABLE}
-          WHERE origin = $1 AND scope_hash = $2 AND expires_at > $3`, [...key, at]);
-        if (Number(rows[0].total) + resolution.unbound.length > MAX_BROWSER_ADMISSION_CANDIDATES) return false;
         if (resolution.scope) {
           const existing = await client.query(`SELECT 1 FROM ${ADMISSION_SCOPE_TABLE}
             WHERE origin = $1 AND scope_hash = $2 FOR UPDATE`, key);
           if (!existing.rowCount || !await postgresPublication(client, key, true)) throw new Error('Missing admission scope');
-          const confirmed = await postgresBrowserScope(client, origin, presented);
-          if (confirmed.scope !== scope) return false;
-        } else {
+          resolution = await postgresBrowserScope(client, origin, presented, options);
+          if (resolution.scope !== scope) return false;
+        }
+        const at = now();
+        if (presented.candidates.some((candidate) => candidate.expiresAt <= at)) return false;
+        const { rows } = await client.query(`SELECT count(*) AS total FROM ${BROWSER_ALIAS_TABLE}
+          WHERE origin = $1 AND scope_hash = $2 AND expires_at > $3`, [...key, at]);
+        if (Number(rows[0].total) + resolution.unbound.length > MAX_BROWSER_ADMISSION_CANDIDATES) return false;
+        if (!resolution.scope) {
           await client.query(`INSERT INTO ${BROWSER_ROOT_TABLE} (origin, scope_hash, scope_key) VALUES ($1, $2, $3)`, [...key, scope]);
           await client.query(`INSERT INTO ${ADMISSION_SCOPE_TABLE} (origin, scope_hash, state) VALUES ($1, $2, 'idle')`, key);
           await client.query(`INSERT INTO ${PUBLICATION_TABLE} (origin, scope_hash) VALUES ($1, $2)`, key);
@@ -514,7 +535,9 @@ function admissionDatabase(environment) {
 
 function admissionPool(url) {
   const { Pool } = require('pg');
-  return new Pool({ connectionString: url, connectionTimeoutMillis: 500, statement_timeout: 500 });
+  const pool = new Pool({ connectionString: url, connectionTimeoutMillis: 500, statement_timeout: 500 });
+  pool.on('error', () => console.error('timetag.auth.admission.pool-error'));
+  return pool;
 }
 
 // Account reads and the admission ledger use the same storage, but startup

@@ -78,13 +78,13 @@ With shared PostgreSQL, an occurrence due within the last 75 seconds can become 
 
 Configuration exposes only the public VAPID application server key. No endpoint, subscription keys, reminder text, or VAPID private material is emitted from API responses or logs. Browser-visible notifications are generic and use the fixed route `/`. Endpoint policy accepts only canonical HTTPS FCM, Apple `web.push.apple.com`, and Mozilla `updates.push.services.mozilla.com/wpush/v1|v2` addresses with valid subscription keys.
 
-Run SQLite import offline from an operator-controlled maintenance process. Verify that every API and worker process using the source SQLite database has stopped. Prevent restarts and keep the destination API and worker stopped throughout import. Use a trusted absolute directory containing the final stopped SQLite database or a consistent backup of that snapshot. Keep any matching SQLite sidecars with the database so the reader includes committed WAL rows. Keep the backup private.
+Run SQLite import offline from an operator-controlled maintenance process. Verify that every API and worker process using the source SQLite database has stopped. Keep the source and destination API and worker processes stopped through import and verification. Use a trusted absolute directory containing the final stopped SQLite database or a consistent backup of that snapshot. Keep any matching SQLite sidecars with the database so the reader includes committed WAL rows. Keep the backup private.
 
 SQLite import into the shared Sync schema keeps legacy linked history within the account's delivery retention policy and cancels its unattempted queued deliveries. A newly confirmed linked command is required to schedule again. If the confirmed task's live revision history starts above revision 1, its imported reminder requires an explicit undo-deletion command or a new schedule for the same task.
 
 SQLite recorded definite refusals and ambiguous sends with the same retry counter. A queued, cancelled, failed, missed or suppressed occurrence with a recorded retry attempt is imported as durable unknown history with its attempt count. This applies to both standalone and linked reminders. An imported retry returns `remote` to local fallback. An imported lease also becomes unknown and returns `pending`. Unknown occurrences cannot be requeued, and the ordinary terminal cap excludes them.
 
-Cancellation can clear a first provider lease before SQLite records an attempt. To keep a cancelled occurrence renewable, the importer requires the exact occurrence and adjacent cancellation generation, either an explicit cancellation or an atomic replacement by another occurrence on the same schedule. It also requires a trusted source-clock bound at or after the change and strictly before the cancelled occurrence was due. Missing, malformed, mismatched or contradictory evidence leaves the occurrence `unknown`. The same fence applies when the original delivery row was pruned and the exact occurrence is still identifiable. Local fallback returns `pending` for these unknown occurrences. This may skip one alert per affected occurrence. Distinct future recurrences remain eligible under the usual rules.
+Cancellation can clear a first provider lease before SQLite records an attempt. To keep a cancelled occurrence renewable, the importer requires the exact occurrence and adjacent cancellation generation, either an explicit cancellation or an atomic replacement by another occurrence on the same schedule. It also requires a trusted source-clock bound at or after the change and strictly before the cancelled occurrence was due. Missing, malformed, mismatched or contradictory evidence leaves the occurrence `unknown`. An occurrence reconstructed after its delivery row was pruned stays `unknown` even with valid clock evidence. Local fallback returns `pending` for these unknown occurrences. This may skip one alert per affected occurrence. Future recurrences remain eligible under the usual rules.
 
 When an imported queued retry or lease matches the current generation and exact occurrence of an active standalone reminder, import retires the one-time occurrence or queues the next eligible future recurrence. With shared Sync, linked reminders still need a confirmed activation. A recurring schedule can then advance to the next eligible future occurrence. An attempted one-time occurrence cannot be activated again.
 
@@ -92,21 +92,70 @@ The import retains evidence for local fallback when the source shows an exact en
 
 From the due time through the next 75 seconds, the browser can obtain a local grant for that retained occurrence while the same task lifetime, reminder generation, installation consent and quiet-hours policy still permit delivery. Until the window ends, the 4,096-row terminal cap prioritizes the current handoff over ordinary terminal history. An eligible repeat request can recover the same grant. A confirmed renewal before due restores normal queue arbitration for an unattempted occurrence. A confirmed activation that advances the same recurrence during the freshness window can preserve local fallback for the exact old occurrence while queuing only the future occurrence for Push. A reschedule, task relink or deletion leaves that handoff behind.
 
-Initialize a fresh PostgreSQL push schema with the current runtime and await its migration before importing. From the same offline maintenance process, use the exported `readLegacySourceDigest({ dataDir })` from `backend/push/service.cjs` on the final stopped snapshot. It returns the lowercase SHA-256 digest of the same ordered committed rows the importer reads, or `null` for a missing or symlinked source database.
+Set `TIMETAG_SYNC_DATABASE_URL` to the intended PostgreSQL target and supply the three server-side VAPID values listed above in the maintenance process environment. Set `TIMETAG_PUSH_LEGACY_DATA_DIR` to the absolute source directory for this invocation. The script reads the digest from the same ordered committed rows the importer uses, including committed WAL rows. It checks the snapshot before opening the PostgreSQL runtime, which runs its schema migration before returning.
 
-Supply clock evidence only when complete independent records or deterministic clock control establish that every actual clock read across all source executors and restarts through quiescence was at most `upperBoundMs`, with continuous history and no clock rollback or source restore. Use the digest of that final snapshot and the bound in Unix milliseconds.
+Set `TIMETAG_PUSH_LEGACY_CLOCK_UPPER_BOUND_MS` to the bound in Unix milliseconds only when complete independent records or deterministic clock control establish that every actual clock read across all source executors and restarts through quiescence was within that bound, with continuous history and no clock rollback or source restore. Otherwise leave this input unset to omit clock evidence. The script binds a supplied bound to the digest of the final snapshot.
+
+Run the JavaScript below from `apps/timetag` using `node --input-type=commonjs -`. Save the block to a private file. In PowerShell, pipe it with `Get-Content -Raw -LiteralPath '<private-script-path>' | node --input-type=commonjs -`. In a POSIX shell, use `node --input-type=commonjs - < '<private-script-path>'`.
 
 ```js
-const { readLegacySourceDigest } = require('./backend/push/service.cjs');
-const sourceDigest = readLegacySourceDigest({ dataDir });
-await service.importLegacy({
-  dataDir,
-  clockEvidence: { sourceDigest, upperBoundMs, quiesced: true, continuous: true },
-});
+function fail(code) {
+  process.stderr.write(`[timetag-push-import] ${code}\n`);
+  process.exitCode = 1;
+}
+
+async function main() {
+  const { isAbsolute } = require('node:path');
+  const {
+    TIMETAG_SYNC_DATABASE_URL: databaseUrl,
+    TIMETAG_PUSH_LEGACY_DATA_DIR: dataDir,
+    TIMETAG_PUSH_LEGACY_CLOCK_UPPER_BOUND_MS: clockBound,
+  } = process.env;
+  if (!databaseUrl || !dataDir || !isAbsolute(dataDir)) {
+    return fail('PUSH_IMPORT_CONFIGURATION_INVALID');
+  }
+
+  let upperBoundMs;
+  if (clockBound !== undefined) {
+    upperBoundMs = Number(clockBound);
+    if (!/^-?\d+$/.test(clockBound) || !Number.isSafeInteger(upperBoundMs)) {
+      return fail('PUSH_IMPORT_CLOCK_BOUND_INVALID');
+    }
+  }
+
+  const { readLegacySourceDigest } = require('./backend/push/service.cjs');
+  const sourceDigest = readLegacySourceDigest({ dataDir });
+  if (sourceDigest === null) return fail('PUSH_IMPORT_SOURCE_MISSING');
+
+  const input = { dataDir };
+  if (upperBoundMs !== undefined) {
+    input.clockEvidence = { sourceDigest, upperBoundMs, quiesced: true, continuous: true };
+  }
+
+  const { createPushRuntimeFromEnvironment } = require('./backend/push/runtime.cjs');
+  const runtime = await createPushRuntimeFromEnvironment();
+  let result;
+  try {
+    if (runtime.database !== 'postgres') return fail('PUSH_IMPORT_CONFIGURATION_INVALID');
+    result = await runtime.service.importLegacy(input);
+  } finally {
+    await runtime.close();
+  }
+
+  if (result?.imported === true) {
+    process.stdout.write('imported\n');
+  } else if (result?.imported === false && result.reason === 'already-imported') {
+    process.stdout.write('already-imported\n');
+  } else {
+    fail('PUSH_IMPORT_UNEXPECTED_RESULT');
+  }
+}
+
+main().catch(() => fail('PUSH_IMPORT_FAILED'));
 ```
 
-When the operator cannot establish that history, call `service.importLegacy({ dataDir })` with clock evidence omitted. The importer preserves case-sensitive installation IDs. A retry of the same completed snapshot returns `already-imported` even if the clock evidence changes. A different snapshot requires an empty PostgreSQL push store, and a conflicting insert rolls back the entire import.
+The importer preserves case-sensitive installation IDs. Exit status zero and `imported` confirm a new import. Exit status zero and `already-imported` confirm that the same snapshot was previously imported, even if the clock evidence changes. A missing or symlinked source database, invalid configuration, or unexpected result produces a redacted error and a nonzero exit. A different snapshot requires an empty PostgreSQL push store, and a conflicting insert rolls back the entire import.
 
-Imported idempotency receipts replay their original results and reject a changed request using the same key. Investigate import failures with redacted diagnostics and keep the destination API and worker stopped until the maintenance process has confirmed success.
+Imported idempotency receipts replay their original results and reject a changed request using the same key. Verify the result before admitting traffic or starting the destination worker.
 
 Push credentials, worker state, queued deliveries, subscriptions, and installation identities are excluded from account backup restore. A restore starts with an empty worker state; clients must establish a newly authenticated, verified account session, renew consent and subscription, and schedule only future occurrences before remote delivery can resume.

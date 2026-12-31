@@ -1285,6 +1285,96 @@ for (const state of ['cancelled', 'failed', 'suppressed', 'missed']) {
   });
 }
 
+for (const cadence of ['daily', 'once']) {
+  test(`standalone explicit reschedule under import clock skew preserves ${cadence} delivery history`, { skip }, async (t) => {
+    const { pool, clock, make } = await fixture(t);
+    const sourceSends = [];
+    const destinationSends = [];
+    const push = make(async ({ payload: delivery }) => {
+      destinationSends.push(delivery.occurrenceId);
+      return { statusCode: 201 };
+    });
+    const reminderId = 'standalone-reschedule';
+    const schedule = utcSchedule(focus, cadence);
+    const tomorrow = '2026-11-02T06:00:00.000Z';
+    let sourceTime = Date.parse(at);
+    const source = legacy(t, () => sourceTime, async ({ payload: delivery }) => {
+      sourceSends.push(delivery.occurrenceId);
+      return { statusCode: 201 };
+    });
+    let original;
+    try {
+      assert.equal(source.service.putSubscription(UID, LOWER, payload, 'subscribe-reschedule').status, 200);
+      const created = source.service.executeReminderCommand(UID, {
+        installationId: LOWER, operation: 'create', reminderId, schedule,
+      }, 'create-reschedule');
+      assert.equal(created.status, 200);
+      original = created.body.reminder.remote;
+      assert.equal(original.occurrenceId, `${original.scheduleId}:${focus}`);
+      sourceTime = Date.parse(focus);
+      const claims = source.service.claimDueDeliveries(10);
+      assert.deepEqual(claims.map(({ occurrence_id }) => occurrence_id), [original.occurrenceId]);
+      await source.service.recordDeliveryResult(claims[0]);
+    } finally { source.service.close(); }
+    assert.deepEqual(sourceSends, [original.occurrenceId]);
+    assert.equal(legacyOccurrence(source, reminderId, original.occurrenceId).state, 'sent');
+    const nextId = `${original.scheduleId}:${tomorrow}`;
+    if (cadence === 'daily') assert.equal(legacyOccurrence(source, reminderId, nextId).state, 'queued');
+
+    clock.advance(sourceTime - 30_000 - clock.now().valueOf());
+    assert.ok(clock.now().valueOf() < sourceTime, 'the consumed occurrence still looks future to the destination');
+    assert.deepEqual(await push.importLegacy({ dataDir: source.dataDir }), { imported: true });
+    const reminder = async () => (await pool.query(`SELECT task_id, schedule_id, version, active, record, updated_at
+      FROM timetag_push_reminders WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3`, [UID, LOWER, reminderId])).rows;
+    const deliveries = async () => (await pool.query(`SELECT occurrence_id, state, attempt, due_at, reminder_version,
+      next_attempt_at, lease_token, lease_until, last_error FROM timetag_push_deliveries
+      WHERE uid=$1 AND installation_id=$2 AND reminder_id=$3 ORDER BY due_at`, [UID, LOWER, reminderId])).rows;
+    const beforeReminder = await reminder();
+    assert.equal(beforeReminder.length, 1);
+    assert.equal(beforeReminder[0].task_id, null, 'the imported reminder has no linked-task arbitration');
+    assert.equal(beforeReminder[0].active, cadence === 'daily');
+    assert.equal(Number(beforeReminder[0].version), original.version);
+    const beforeDeliveries = await deliveries();
+    const expectedRows = [[original.occurrenceId, 'sent', focus]];
+    if (cadence === 'daily') expectedRows.push([nextId, 'queued', tomorrow]);
+    assert.deepEqual(beforeDeliveries.map(({ occurrence_id, state, due_at }) => [occurrence_id, state, due_at.toISOString()]),
+      expectedRows, 'import retained the exact consumed occurrence and only the eligible successor');
+
+    const updated = await push.executeReminderCommand(UID, {
+      installationId: LOWER, operation: 'update', reminderId, schedule,
+      scheduleId: original.scheduleId, expectedVersion: original.version,
+    }, 'update-reschedule');
+    if (cadence === 'once') {
+      assert.deepEqual(updated, { status: 422, body: { kind: 'rejected', code: 'no-future-occurrence' } },
+        'the exhausted standalone one-time schedule rejects the explicit reschedule');
+      assert.deepEqual(await reminder(), beforeReminder, 'rejection preserves the reminder and version');
+      assert.deepEqual(await deliveries(), beforeDeliveries, 'rejection preserves delivery history and the empty queue');
+    } else {
+      const next = assertFutureRenewal(updated, reminderId, original, tomorrow);
+      assert.equal(updated.body.reminder.remote.version, original.version + 1);
+      const after = await deliveries();
+      assert.deepEqual(after.map(({ occurrence_id, state, attempt, due_at }) => ({ occurrence_id, state, attempt, due_at })),
+        [{ occurrence_id: original.occurrenceId, state: 'sent', attempt: beforeDeliveries[0].attempt, due_at: new Date(focus) }, next]);
+      assert.deepEqual(after[0], beforeDeliveries[0], 'reschedule preserves the full consumed delivery row');
+    }
+
+    clock.advance(sourceTime - clock.now().valueOf());
+    assert.deepEqual(await push.fallbackForLocalDelivery(UID, { installationId: LOWER, reminderId, occurredAt: focus }),
+      { status: 200, body: { state: 'remote' } });
+    assert.deepEqual(await push.claimDueDeliveries(10), [], 'the consumed occurrence remains unclaimable at its due time');
+    assert.deepEqual(destinationSends, []);
+    if (cadence === 'daily') {
+      clock.advance(Date.parse(tomorrow) - clock.now().valueOf());
+      const claims = await push.claimDueDeliveries(10);
+      assert.deepEqual(claims.map(({ occurrence_id }) => occurrence_id), [nextId]);
+      await push.recordDeliveryResult(claims[0]);
+      assert.deepEqual(await push.claimDueDeliveries(10), []);
+      assert.deepEqual(destinationSends, [nextId], 'only the distinct future occurrence reaches the destination sender');
+      assert.equal((await importedOccurrence(pool, reminderId, nextId)).state, 'sent');
+    }
+  });
+}
+
 async function verifyFullHistoryImport(t, cancellation) {
   const { pool, clock, push, sent, create, renew, fallback, deliveries } = await linkedImportFixture(t);
   let sourceTime = Date.parse(at);

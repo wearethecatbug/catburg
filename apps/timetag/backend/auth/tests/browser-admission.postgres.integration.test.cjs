@@ -2,14 +2,16 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const { setTimeout: delay } = require("node:timers/promises");
 const { quoteFixtureSchema, requireDisposablePostgres } = require("../../sync/tests/fixture-isolation.cjs");
 const { createSyncPostgresFixture } = require("../../sync/tests/postgres-fixture.cjs");
-const { ADMISSION_SCOPE_TABLE, createPostgresAdmissionStore, createPostgresPublicationStore } = require("../admission-store.cjs");
+const { AdmissionUnavailableError, createBrowserAdmission } = require("../admission.cjs");
+const { ADMISSION_SCOPE_TABLE, createPostgresAdmissionStore, createPostgresPublicationStore, openAdmissionStores, provisionBrowserAdmissionFromEnvironment } = require("../admission-store.cjs");
 const { requireVerifiedAccount } = require("../http.cjs");
 const { createFirebaseProductionAuthService } = require("../firebase-production-service.cjs");
 const { createPostgresPushServiceForTest } = require("../../push/service.cjs");
 const {
-  accountExitHistories, exerciseOfflineAccountRecovery,
+  accountExitHistories, createLocalDepartedBindingProvider, departedBindingHistories, exerciseDepartedBinding, exerciseOfflineAccountRecovery,
   browserLedger, coldHistories, credentials, defaultWithdrawalHistories, exerciseConsumptionAcknowledgementLoss, exerciseDuplicateAcknowledgementLoss,
   exerciseDefaultBeginReplay, exerciseDefaultDeparture, exerciseDefaultEffectRecovery, exerciseDefaultOutage, exerciseDefaultProvisioning,
   exerciseDefaultWithdrawal, exerciseDefaultWriteRetirement,
@@ -296,7 +298,9 @@ async function postgresHistory(t, history, exercisePublication) {
   const quotedSchema = quoteFixtureSchema(schema);
   assert.equal(ADMISSION_SCOPE_TABLE, "timetag_admission_proof_scopes");
   const now = () => clock.now().getTime();
-  const provider = exercisePublication ? createPublicationProvider(pool, now, history) : { service: createSyntheticProvider(pool, now) };
+  const provider = history.cookieMaxAge === 86_400
+    ? await createLocalDepartedBindingProvider(t, "http://127.0.0.1:3169", now)
+    : exercisePublication ? createPublicationProvider(pool, now, history) : { service: createSyntheticProvider(pool, now) };
   const { service } = provider;
   const scopedPool = (options) => new Pool({ ...config, ...options, options: `-c search_path=${schema}` });
   const admissionPool = history.loseCommitAcknowledgement ? scopedPool() : undefined;
@@ -330,7 +334,7 @@ async function postgresHistory(t, history, exercisePublication) {
     return browserFixture(browserPool, fixtureSchema, browserStore, browserPublication);
   }
   try {
-    await service.migrate();
+    await service.migrate?.();
     await store.initialize();
     const fixture = {
       service, store, clock, loseNextAdmissionCommit: commitFault?.loseNextAdmissionCommit,
@@ -420,6 +424,74 @@ for (const { name, ...history } of selectedBindingHistories) {
   test(`PostgreSQL selected binding ${name}`, options, (t) =>
     postgresHistory(t, { ...history, held: false, subscriptionAdmission: true }, exerciseSelectedBinding));
 }
+for (const { name, ...history } of departedBindingHistories) {
+  test(`PostgreSQL ${name}`, options, (t) =>
+    postgresHistory(t, { ...history, held: true, subscriptionAdmission: true }, exerciseDepartedBinding));
+}
+
+async function awaitFixtureObservation(observe, message) {
+  const deadline = performance.now() + 4_000;
+  do {
+    const result = await observe();
+    if (result) return result;
+    await delay(20);
+  } while (performance.now() < deadline);
+  assert.fail(message);
+}
+
+test("PostgreSQL owned Auth admission pool reports idle connection loss and reconnects", options, async (t) => {
+  const config = requireDisposablePostgres();
+  const { pool, schema } = await createSyncPostgresFixture(t);
+  const label = `${schema}_auth_idle`;
+  const url = new URL(`postgresql://${config.host}:${config.port}/${config.database}`);
+  url.username = config.user;
+  url.password = config.password;
+  url.searchParams.set("options", `-c search_path=${schema}`);
+  url.searchParams.set("application_name", label);
+  const identity = { origin: "https://timetag.example.test", authority: Buffer.alloc(32, 17).toString("base64url") };
+  const environment = {
+    TIMETAG_SYNC_DATABASE_URL: url.toString(),
+    TIMETAG_PUSH_ADMISSION_MODE: "required",
+    TIMETAG_AUTH_ORIGIN: identity.origin,
+    TIMETAG_PUSH_ADMISSION_AUTHORITY: identity.authority,
+  };
+  const logs = [];
+  for (const method of ["error", "warn"]) t.mock.method(console, method, (...args) => logs.push(args));
+  const owned = openAdmissionStores(environment);
+  const browserAdmission = createBrowserAdmission({ ...owned, authority: identity.authority });
+  const bootstrap = () => browserAdmission.bootstrap(identity.origin, new Map(), "timetag_auth_session");
+  const connections = `FROM pg_stat_activity WHERE datname = current_database() AND usename = current_user AND application_name = $1`;
+  const observeIdle = async () => {
+    const { rows } = await pool.query(`SELECT pid, state ${connections}`, [label]);
+    assert.equal(rows.length, 1, "the owned Auth pool has one observed connection");
+    return rows[0].state === "idle" && rows[0].pid;
+  };
+  let replacement;
+  try {
+    await assert.rejects(bootstrap, AdmissionUnavailableError);
+    await provisionBrowserAdmissionFromEnvironment({ environment, pool });
+    assert.equal((await bootstrap()).status, 202);
+    assert.equal(logs.length, 0, "the rejected startup query is separate from the idle event diagnostic");
+    const pid = await awaitFixtureObservation(observeIdle, "the successful Auth query must release its connection to idle");
+    const { rows } = await pool.query(`SELECT pg_terminate_backend(pid) AS terminated ${connections}
+      AND pid = $2 AND state = 'idle' AND pid <> pg_backend_pid()`, [label, pid]);
+    assert.deepEqual(rows, [{ terminated: true }], "terminate only the observed idle connection owned by this Auth runtime");
+    await awaitFixtureObservation(() => logs.length, "the real idle fault must produce an operational diagnostic");
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].length, 1, "the diagnostic has no raw error or client attachment");
+    const [diagnostic] = logs[0];
+    assert.ok(typeof diagnostic === "string" && /^[a-zA-Z][a-zA-Z0-9_.:-]{3,90}$/.test(diagnostic) &&
+      !/57P01|terminat|fixture|postgresql|127\.0\.0\.1/i.test(diagnostic),
+      "the diagnostic contains only a redacted operational code");
+    assert.equal((await bootstrap()).status, 202);
+    replacement = await awaitFixtureObservation(observeIdle, "the next Auth query must succeed on a replacement connection");
+    assert.notEqual(replacement, pid);
+  } finally {
+    await owned.close();
+  }
+  await awaitFixtureObservation(async () => (await pool.query(`SELECT pid ${connections}`, [label])).rowCount === 0,
+    "Auth close must remove its replacement connection while the injected observer stays usable");
+});
 
 function observePostgresWithdrawalReceipt(key, { onMissing, beforeInsert }) {
   const { Client } = require("pg");

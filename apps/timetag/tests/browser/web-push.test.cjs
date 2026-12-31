@@ -11395,6 +11395,218 @@ for (const surface of ['Header', 'Settings']) {
   }
 }
 
+test('integrated admission: Profile renews an expired browser binding after exact logout', { timeout: 35_000 }, async (t) => {
+  const identity = publicationIdentity.original;
+  const labels = accountUi.en;
+  let renewal;
+  await withPublicationBrowser(async (fixture) => {
+    const { tab, wire, context, fixtureSubscription } = fixture;
+    await bootstrapRequiredApp(tab);
+    const aliasIssue = wire.find(({ route, status }) => route === coldBootstrapRoute && status === 202);
+    const alias = coldAdmissionCookie(fixture, aliasIssue);
+    await assertColdJar(fixture, [alias]);
+    assertColdState(fixture, 1, 1);
+    const lifetime = aliasIssue.setCookies[0].match(/(?:^|;\s*)Max-Age=(\d+)(?:;|$)/i);
+    assert.ok(lifetime, 'the initial alias has an ordinary cookie lifetime');
+    fixture.advanceClock(Number(lifetime[1]) * 1_000 - 1_000);
+    fixture.refreshPushHeartbeat();
+
+    const selected = await establishAppOwner(fixture, tab, identity);
+    const slot = await assertChromePublication(fixture, selected);
+    assert.ok(slot.expires > Date.now() / 1_000 + 1, 'the selected slot has a later ordinary expiry');
+    await installSharedPushRegistration(tab, null, fixtureSubscription.endpoint, undefined, fixtureSubscription);
+    const settings = await openNotificationSettings(tab);
+    const enableFrom = wire.length;
+    await settings.getByRole('button', { name: 'Enable Web Push', exact: true }).click();
+    await settings.getByText('Web Push is enabled on this device.', { exact: true }).waitFor();
+    const device = await browserPushState(tab);
+    assert.equal(device.endpoint, fixtureSubscription.endpoint);
+    assert.deepEqual([device.subscribes, device.unsubscribes], [1, 0]);
+    assert.equal(device.consent.length, 1);
+    const [[consentKey, consentValue]] = device.consent;
+    assert.equal(consentKey, 'timetag-web-push-installation');
+    const installation = JSON.parse(consentValue);
+    assert.equal(installation.accountId, identity.uid);
+    assert.equal(installation.consent, true);
+    const installationPath = '/push/subscriptions/' + installation.installationId;
+    const puts = appSubscriptionPuts(fixture, enableFrom);
+    assert.equal(puts.length, 1);
+    assert.deepEqual([puts[0].route, puts[0].requestGeneration, puts[0].requestBody], [
+      installationPath, selected.generation, { consent: true, subscription: fixtureSubscription },
+    ]);
+    const readInstallation = (page, generation) => browserAccountRequest(page, installationPath, {
+      headers: { 'x-timetag-account': encodeURIComponent(identity.uid), 'x-timetag-session-generation': generation },
+    });
+    const active = await readInstallation(tab, selected.generation);
+    assert.equal(active.status, 200);
+    assert.equal(active.body.state, 'active');
+    assert.ok(active.body.subscriptionVersion > 0);
+
+    // Keep an exact native owner pending over an already installed endpoint.
+    const generationHeader = { 'x-timetag-session-generation': selected.generation };
+    const arm = await publicationPost(tab, '/admission/push/arm', { ...generationHeader, 'x-timetag-push-purpose': 'maintenance' });
+    assert.equal(arm.status, 200);
+    const { owner, permit } = arm.body;
+    assert.ok(owner && permit);
+    const segment = require('node:crypto').randomUUID();
+    const report = (action, data = {}) => browserAccountRequest(tab, '/admission/push/effect', {
+      method: 'POST', headers: { ...generationHeader, 'x-timetag-push-permit': permit, 'content-type': 'application/json' },
+      body: JSON.stringify({ action, segment, ...data }),
+    });
+    const fingerprint = createHash('sha256').update(device.endpoint).digest('hex');
+    assert.deepEqual(await report('begin', { kind: 'subscribe', observation: { fingerprint } }), { status: 200, body: { segment } });
+    const native = await holdAppSubscribe(tab);
+    const nativeReply = tab.evaluate(async () => {
+      const { pushManager } = await navigator.serviceWorker.ready;
+      return (await pushManager.subscribe()).endpoint;
+    });
+    nativeReply.catch(() => {});
+    try {
+      await waitForFixtureSignal(native.entered, 'the synthetic native call starts over the retained endpoint');
+      const started = await report('started');
+      assert.equal(started.status, 200);
+      assert.ok(started.body.ack);
+      assert.deepEqual(await report('pulse', { ack: started.body.ack }), emptyAccountReply);
+      const held = { state: 'held', owner, segment, kind: 'subscribe', terminal: false };
+      assert.deepEqual(await appPushStatus(tab), held);
+      const checkpoint = wire.length;
+
+      // Cross the signed alias expiry on the server clock and mirror Chrome's
+      // eviction of that alias while leaving the newer HttpOnly slot intact.
+      fixture.advanceClock(1_001);
+      await context.clearCookies({ name: alias.name, domain: slot.domain, path: slot.path });
+      await assertColdJar(fixture, []);
+      const current = await publicationCurrent(fixture, tab, identity, selected);
+      assert.equal(current.cookieValues[selected.name], selected.value);
+      assert.ok(!Object.hasOwn(current.cookieValues, alias.name));
+      await exactAppLogout(tab, identity, selected.generation);
+      const guest = await fixture.appTab();
+      await installSharedPushRegistration(guest, null, fixtureSubscription.endpoint, undefined, fixtureSubscription);
+      const guestBefore = await browserPushState(guest);
+      assert.deepEqual([guestBefore.endpoint, guestBefore.consent], [device.endpoint, device.consent]);
+      const readback = await publicationCurrent(fixture, guest);
+      assert.equal(readback.cookieValues[selected.name], selected.value, 'guest Current still sends the now-revoked slot');
+      const logouts = wire.slice(checkpoint).filter(({ route }) => route === '/logout');
+      assert.deepEqual(logouts.map(({ method, status, requestBody, setCookies }) => ({ method, status, requestBody, setCookies })), [{
+        method: 'POST', status: 204, requestBody: { expectedAccountId: identity.uid, expectedSessionGeneration: selected.generation },
+        setCookies: [],
+      }]);
+
+      const controls = await openAdmissionCredentials(guest, { surface: 'Settings' });
+      const submit = await fillAdmissionCredentials(controls, identity);
+      const retry = await watchAccountSubmission(controls, submit);
+      const firstAttempt = wire.slice(checkpoint);
+      const bootstraps = firstAttempt.filter(({ route }) => route === coldBootstrapRoute);
+      assert.ok(bootstraps.length > 0, 'the explicit Profile attempt reaches the real bootstrap handler');
+      const [issue] = bootstraps;
+      assert.deepEqual([issue.method, issue.requestBody, issue.cookieValues[selected.name]], ['POST', null, selected.value]);
+      assert.ok(!Object.hasOwn(issue.cookieValues, alias.name));
+      renewal = { status: issue.status, error: issue.body?.error };
+      const denied = firstAttempt.filter(({ route }) => route === '/admission/sign-in');
+      assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+      assert.deepEqual(fixture.providerCalls, [['login', identity.uid]]);
+      assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+      assert.deepEqual(await browserPushState(guest), guestBefore);
+      assert.deepEqual(await browserPushState(tab), device);
+      assert.equal(await controls.getByRole('button', { name: labels.recovery, exact: true }).count(), 0);
+      if (issue.status !== 202) {
+        assert.deepEqual(bootstraps.map(({ status, body }) => ({ status, body })), [coldScopeRequired]);
+        assert.deepEqual(denied, [], 'the rejected bootstrap never reaches ticket preparation');
+        t.diagnostic('Expired binding reproduced: selected Current 200, exact logout 204, guest Current 200, Profile bootstrap 409 invalid-admission-scope, credentials=0, remote writes=0');
+        return;
+      }
+
+      const replacement = coldAdmissionCookie(fixture, issue);
+      assert.notEqual(replacement.name, alias.name);
+      assert.match(replacement.value.split('.')[1], /^[a-f0-9]{64}$/, 'the replacement is signed for an existing root');
+      assert.deepEqual(bootstraps.map(({ status }) => status), [202, 204]);
+      assert.equal(bootstraps[1].requestBody, null);
+      assert.equal(bootstraps[1].cookieValues[replacement.name], replacement.value);
+      await assertColdJar(fixture, [replacement]);
+      assertColdState(fixture, 1, 1);
+      assert.ok(denied.length > 0 && denied.every(({ status, body, requestBody }) =>
+        status === 409 && body?.error === 'push-held' && !Object.hasOwn(body, 'ticket') && requestBody === null));
+      assert.ok(bootstraps[1].headersOrder < denied[0].requestOrder);
+      assert.deepEqual(await appPushStatus(guest), held);
+
+      fixture.advanceClock(1_501);
+      assert.deepEqual(await appPushStatus(guest), { ...held, state: 'unknown' });
+      await fillAdmissionCredentials(controls, identity);
+      await retry.evaluate((control, { working, retryLabel }) => {
+        control.addEventListener('click', () => {
+          const form = control.closest('form');
+          const submittedAt = performance.now();
+          const sample = { pendingAt: null, retryAt: null };
+          window.admissionRetryDeadline = sample;
+          // The button already says Retry at activation. Measure its return after pending.
+          const observer = new MutationObserver(() => {
+            const label = control.textContent.trim();
+            if (label === working && form.getAttribute('aria-busy') === 'true') {
+              sample.pendingAt ??= performance.now() - submittedAt;
+            } else if (sample.pendingAt !== null && label === retryLabel
+              && !control.disabled && control.getClientRects().length !== 0) {
+              sample.retryAt = performance.now() - submittedAt;
+              observer.disconnect();
+            }
+          });
+          observer.observe(form, { subtree: true, childList: true, attributes: true, characterData: true });
+        }, { capture: true, once: true });
+      }, { working: labels.working, retryLabel: labels.retry });
+      await retry.press('Enter');
+      await guest.waitForFunction(() => window.admissionRetryDeadline?.retryAt != null);
+      await retry.waitFor();
+      assert.equal(await retry.isEnabled(), true);
+      await controls.getByRole('alert').filter({ hasText: labels.unavailable }).waitFor();
+      const elapsed = await guest.evaluate(() => window.admissionRetryDeadline);
+      assert.ok(elapsed?.pendingAt != null && elapsed.pendingAt < 250, `pending begins with retry submission: ${JSON.stringify(elapsed)}`);
+      // The service deadline is 2,500 ms. The observer allows two frames for the DOM update.
+      assert.ok(elapsed.retryAt !== null && elapsed.retryAt <= 2_534, `Retry returned to the DOM at ${elapsed.retryAt} ms`);
+      const warning = await installOpenWarning(fixture, guest, controls, labels);
+      const recovered = nextFixtureResponse(guest, '/admission/push/recover', 'POST');
+      await guest.keyboard.press('Tab');
+      await warning.confirm.press('Enter');
+      assert.equal((await recovered).status(), 204);
+      await warning.warning.waitFor({ state: 'hidden' });
+      const recoveries = wire.slice(checkpoint).filter(({ route }) => route === '/admission/push/recover');
+      assert.deepEqual(recoveries.map(({ requestBody }) => requestBody), [{ owner, segment }]);
+      const paused = { ...held, state: 'paused' };
+      assert.deepEqual(await appPushStatus(guest), paused);
+      assert.deepEqual(appCredentialTraffic(fixture, checkpoint), []);
+      assert.deepEqual(fixture.providerCalls, [['login', identity.uid]]);
+
+      const signedIn = await appSignIn(fixture, guest, submit, identity);
+      assert.notEqual(signedIn.generation, selected.generation);
+      assert.equal(signedIn.cookieValues[replacement.name], replacement.value);
+      assertColdState(fixture, 1, 1);
+      const tail = wire.slice(checkpoint);
+      const ticketed = tail.filter(({ route, status }) => route === '/admission/sign-in' && status === 200);
+      assert.equal(ticketed.length, 1);
+      const [credential] = credentialWire(tail);
+      assert.equal(credential.ticket, ticketed[0].body.ticket);
+      assert.ok(recoveries[0].headersOrder < ticketed[0].requestOrder && ticketed[0].headersOrder < credential.requestOrder);
+      assert.equal(appCredentialTraffic(fixture, checkpoint).length, 1);
+      assert.deepEqual(fixture.providerCalls, [['login', identity.uid], ['login', identity.uid]]);
+
+      await controls.getByRole('button', { name: 'Close settings', exact: true }).click();
+      const notifications = await openNotificationSettings(guest);
+      await notifications.getByRole('button', { name: 'Retry Web Push', exact: true }).click();
+      assert.deepEqual(await appPushStatus(guest), paused, 'Retry cannot lift a pause without exact terminal proof');
+      assert.equal(await notifications.getByRole('button', { name: 'Enable Web Push', exact: true }).count(), 0);
+      assert.equal(await notifications.getByRole('button', { name: 'Disable Web Push', exact: true }).count(), 0);
+      assert.deepEqual(await readInstallation(guest, signedIn.generation), active);
+      assert.deepEqual(await browserPushState(guest), guestBefore);
+      assert.deepEqual(await browserPushState(tab), device);
+      assert.deepEqual(appPushWrites(fixture, checkpoint), []);
+      assert.equal(wire.slice(checkpoint).filter(({ requestBody }) => requestBody?.action === 'terminal' && requestBody.segment === segment).length, 0);
+      t.diagnostic(`Profile renewed one root; live ticket denials=${denied.length}; warned recoveries=1; fresh Login/provider calls=1/1; pending native terminal reports=0; additional native mutations and remote writes=0`);
+    } finally {
+      native.release();
+      assert.equal(await nativeReply, device.endpoint, 'the disposable native call releases against the original endpoint during cleanup');
+    }
+  }, { ...requiredAppFixture, signal: t.signal });
+  assert.deepEqual(renewal, { status: 202, error: undefined }, 'Profile must issue a bound alias after exact logout with the old alias expired');
+});
+
 test('integrated admission: lost native start acknowledgement stays indeterminate with no recovery action', { timeout: 30_000 }, async () => {
   await withPublicationBrowser(async (fixture) => {
     const { tab, wire } = fixture;
@@ -11896,6 +12108,7 @@ async function withPublicationBrowser(run, { providerNow, additionalIdentities =
     await run({
       tab, newTab, wire, providerCalls, service, issuedLoginTokens, stopAdmission, restoreAdmission, holdResponse, origin,
       ...(application ? { appTab: (options) => newTab(context, options), context, fixtureSubscription,
+        refreshPushHeartbeat() { pushService.heartbeat(); },
         loseAdmissionMode() { accountAdmissionMode = null; },
       } : {}),
       ...(coldAdmission ? { providerRequests, coldState: () => readColdAdmissionState(databasePath, origin) } : {}),

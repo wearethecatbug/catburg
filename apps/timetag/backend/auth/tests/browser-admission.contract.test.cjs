@@ -986,17 +986,18 @@ async function expectBrowserLedger(fixture, counts) {
   return actual;
 }
 
-function coldProofContext(service, { store, publicationStore }, authority, now, subscriptionAdmission) {
+function coldProofContext(service, { store, publicationStore }, authority, now, subscriptionAdmission, runtime) {
   return {
     service,
-    admission: createAdmission({ store, now }),
-    publication: createPublication({ store: publicationStore, now }),
+    admission: createAdmission({ store, now, ...(runtime ? { authority } : {}) }),
+    publication: createPublication({ store: publicationStore, now, runtime }),
     browserAdmission: createBrowserAdmission({ store, publicationStore, authority, now }),
+    ...(runtime ? { runtime: true, mode: "required", publicationStore } : {}),
     ...(subscriptionAdmission ? { subscriptionAdmission: true } : {}),
   };
 }
 
-async function openColdBrowser(fixture, { subscriptionAdmission = false } = {}) {
+async function openColdBrowser(fixture, { subscriptionAdmission = false, runtime = false } = {}) {
   const { service, clock, browserStores } = fixture;
   const now = () => clock.now().getTime();
   const authority = randomBytes(32).toString("base64url");
@@ -1015,7 +1016,7 @@ async function openColdBrowser(fixture, { subscriptionAdmission = false } = {}) 
   };
   let context;
   function attach(stores) {
-    context = coldProofContext(observedService, stores, authority, now, subscriptionAdmission);
+    context = coldProofContext(observedService, stores, authority, now, subscriptionAdmission, runtime);
   }
   attach(browserStores);
   const inContext = (callback, guarded = subscriptionAdmission) => withAccountProofContext(
@@ -1025,7 +1026,7 @@ async function openColdBrowser(fixture, { subscriptionAdmission = false } = {}) 
   return {
     service, authCalls, attach, dispatch, inContext, authority,
     withStores(stores) {
-      const independent = coldProofContext(observedService, stores, authority, now, subscriptionAdmission);
+      const independent = coldProofContext(observedService, stores, authority, now, subscriptionAdmission, runtime);
       return { dispatch: (action, options) => withAccountProofContext(independent,
         () => handleAccountRequest(accountRequest(service, action, options))) };
     },
@@ -1082,9 +1083,9 @@ async function expectColdGrantRefusal(browser, cookie, status = 409, error = "in
   await expectError(await browser.push("arm", cookie), status, error, "a new Push permit requires safe browser admission");
 }
 
-async function selectColdLogin(browser, expectedId, scopeCookie, { ticket, cookie = scopeCookie } = {}) {
+async function selectColdLogin(browser, expectedId, scopeCookie, { ticket, cookie = scopeCookie, payload = credentials } = {}) {
   const preparation = ticket ?? await expectGrant(await browser.prepare("sign-in", cookie), "ticket");
-  const response = await browser.submit("login", preparation, credentials, cookie);
+  const response = await browser.submit("login", preparation, payload, cookie);
   assert.equal(response.status, 204);
   const pair = publicationCookie(response, browser.service);
   const selectedCookie = cookieHeader(scopeCookie, pair);
@@ -1603,6 +1604,151 @@ const selectedBindingHistories = [
   { name: "exact logout survives a genuine delayed expired candidate", expiredCandidate: true, logout: true },
 ];
 
+async function exerciseDepartedBinding(_t, fixture, { cookieMaxAge, delayed, holdPush, expired }) {
+  const { clock, retiredId, selectedId, browserStores } = fixture;
+  const browser = await openColdBrowser(fixture, { runtime: true });
+  const { pair: alias, maxAge: aliasMaxAge } = await issueCandidateCookie(browser);
+  await expectNoCookieSuccess(await browser.bootstrap(alias));
+
+  // The alias was issued long before the newer credential in the same jar.
+  const lastAliasSecond = 1_000;
+  const aliasDuration = aliasMaxAge * 1_000;
+  assert.ok(aliasDuration > lastAliasSecond);
+  clock.advance(aliasDuration - lastAliasSecond);
+  const selected = await selectColdLogin(browser, retiredId, alias);
+  const control = defaultPushControl(browser, selected);
+  const create = generationBound(selected, put("departed-binding-original"));
+  const mutate = (identity, operation, permit) => browser.inContext(() => createPushHttpHandler({
+    service: fixture.pushService, requireCurrentAccount: fixture.subscriptionVerifier, requireAdmission: true,
+  })(subscriptionRequest(browser.service, identity, operation, permit)));
+  await fixture.pushService.heartbeat();
+  const initial = await armDefault(control);
+  await expectNoCookieSuccess(await control("authorize-write", { permit: initial.permit, headers: authorizationHeaders(create) }));
+  await expectSubscription(await mutate(selected, create, initial.permit), projection("active", 1));
+  await expectNoCookieSuccess(await control("settle", { permit: initial.permit }));
+  const beforePush = await fixture.readPushState();
+  assert.equal(beforePush.installations.length, 1);
+  assert.equal(beforePush.receipts.length, 1);
+
+  let owner;
+  let segment;
+  if (holdPush) {
+    owner = await armDefault(control);
+    segment = randomUUID();
+    const effect = (body) => control("effect", { permit: owner.permit, body }).then(responseState);
+    assert.deepEqual(await effect({ action: "begin", kind: "subscribe", segment, observation: { fingerprint: null } }), { segment });
+    const { ack } = await effect({ action: "started", segment });
+    assert.ok(ack);
+    await expectNoCookieSuccess(await control("effect", { permit: owner.permit, body: { action: "pulse", segment, ack } }));
+  }
+  const original = await expectBrowserLedger(browserStores, [1, 1, 1, 1, 1]);
+  clock.advance(lastAliasSecond);
+  await expectError(await browser.bootstrap(selected.cookie), 409, "invalid-admission-scope", "the actual alias has expired");
+  assert.deepEqual(await readSelected(browser.dispatch, selected.pair, retiredId), selected.selection);
+  await expectNoCookieSuccess(await browser.dispatch("/logout", {
+    cookie: selected.pair,
+    body: { expectedAccountId: retiredId, expectedSessionGeneration: selected.selection.generation },
+  }));
+  const departed = await expectSignedOut(browser.dispatch, selected.pair);
+  assert.equal(departed.headers.get(sessionStateHeader), null, "exact logout exposes ordinary guest Current");
+  await expectError(await mutate({ ...selected, cookie: selected.pair }, { method: "GET", id: installationId }),
+    401, "unauthenticated", "the revoked credential cannot read account-scoped Push state");
+  if (delayed) clock.advance(cookieMaxAge * 1_000 - lastAliasSecond - 1_000);
+
+  const setupCalls = [{ action: "login", payload: credentials }];
+  assert.deepEqual(browser.authCalls, setupCalls);
+  await expectColdGrantRefusal(browser, selected.pair);
+  const slot = cookieName(selected.pair);
+  const otherSlot = slot.replace(/[01]$/, (index) => index === "0" ? "1" : "0");
+  assert.notEqual(slot, otherSlot);
+  const wrongSlot = `${otherSlot}=${selected.pair.slice(slot.length + 1)}`;
+  await expectError(await browser.bootstrap(wrongSlot), 409, "invalid-admission-scope",
+    "the real departed credential in a different browser slot cannot authorize renewal");
+  if (delayed) {
+    await fixture.replaceAuthority(async () => {
+      await expectError(await browser.bootstrap(selected.pair), 503, "admission-unavailable");
+      await expectColdGrantRefusal(browser, selected.pair, 503, "admission-unavailable");
+    });
+  }
+  assert.deepEqual(await fixture.readPushState(), beforePush);
+  const renewed = await candidateCookie(browser, selected.pair);
+  assert.notEqual(cookieName(renewed), cookieName(alias));
+  const renewedJar = cookieHeader(renewed, selected.pair);
+  if (expired) {
+    // Keep the issued candidate out of the jar until after the fixed departure deadline.
+    clock.advance(3_001);
+    for (const stale of [selected.pair, renewedJar]) {
+      await expectError(await browser.bootstrap(stale), 409, "invalid-admission-scope");
+      await expectColdGrantRefusal(browser, stale);
+    }
+    assert.deepEqual(await browserStores.readLedger(), original);
+    assert.deepEqual(await fixture.readPushState(), beforePush);
+    assert.deepEqual(browser.authCalls, setupCalls);
+    return;
+  }
+  await expectNoCookieSuccess(await browser.bootstrap(renewedJar));
+  const after = await browserStores.readLedger();
+  for (const index of [0, 2, 3]) assert.deepEqual(after.scopes[index], original.scopes[index], "renewal preserves the original root");
+  assert.deepEqual([...new Set(after.scopes[1])], original.scopes[0]);
+  if (delayed) {
+    const foreign = await candidateCookie(browser);
+    await expectNoCookieSuccess(await browser.bootstrap(foreign));
+    const separate = await browserStores.readLedger();
+    assert.equal(separate.counts[1], 2, "the foreign alias belongs to a real second root");
+    const conflicting = cookieHeader(renewed, foreign, selected.pair);
+    await expectError(await browser.bootstrap(conflicting), 409, "invalid-admission-scope");
+    await expectColdGrantRefusal(browser, conflicting);
+    assert.deepEqual(await browserStores.readLedger(), separate, "rejection cannot merge or duplicate roots");
+  }
+  await expectSignedOut(browser.dispatch, renewedJar);
+  const guestControl = defaultPushControl(browser, { cookie: renewedJar });
+  const status = (subject = guestControl) => subject("status").then(responseState);
+  const effectState = (state) => ({ state, owner: owner.owner, segment, kind: "subscribe", terminal: false });
+  if (holdPush) {
+    const recover = () => guestControl("recover", { body: { owner: owner.owner, segment } });
+    if (!delayed) {
+      assert.deepEqual(await status(), effectState("held"));
+      await expectError(await browser.prepare("sign-in", renewedJar), 409, "push-held");
+      await expectError(await recover(), 409, "push-held");
+      clock.advance(1_500);
+    }
+    assert.deepEqual(await status(), effectState("unknown"));
+    await expectError(await browser.prepare("sign-in", renewedJar), 409, "push-held");
+    await expectNoCookieSuccess(await recover());
+    assert.deepEqual(await status(), effectState("paused"));
+  } else {
+    assert.deepEqual(await status(), { state: "idle" });
+  }
+  const ticket = await expectGrant(await browser.prepare("sign-in", renewedJar), "ticket");
+  assert.deepEqual(browser.authCalls, setupCalls, "renewal and preparation do not dispatch credentials");
+  const replacement = await selectColdLogin(browser, selectedId, renewed, { ticket, cookie: renewedJar, payload: selectedCredentials });
+  assert.notEqual(replacement.selection.generation, selected.selection.generation);
+  assert.equal(replacement.selection.account.emailVerified, true, "the successor can reach the account-scoped Push guard");
+  assert.deepEqual(await readSelected(browser.dispatch, cookieHeader(renewed, selected.pair, replacement.pair), selectedId),
+    replacement.selection, "Current selects the fresh account even if the revoked slot is still in the jar");
+  assert.deepEqual(browser.authCalls, [...setupCalls, { action: "login", payload: selectedCredentials }]);
+  await expectSignedOut(browser.dispatch, selected.pair);
+  await expectError(await browser.bootstrap(selected.pair), 409, "invalid-admission-scope",
+    "confirmed replacement retires the departed proof");
+  await expectSubscription(await mutate(replacement, { method: "GET", id: installationId }), missing);
+  if (holdPush) {
+    const successorControl = defaultPushControl(browser, replacement);
+    assert.deepEqual(await status(successorControl), effectState("paused"));
+    await rejectDefaultArm(successorControl);
+    await expectError(await successorControl("withdraw", {
+      body: { installationId, pendingCreate: false }, headers: { "idempotency-key": "departed-binding-withdraw" },
+    }), 409, "invalid-push-permit");
+    await expectError(await mutate(replacement, generationBound(replacement, create), owner.permit), 409, "invalid-push-permit");
+  }
+  assert.deepEqual(await fixture.readPushState(), beforePush, "renewal and explicit sign-in preserve installation, consent and receipts");
+}
+
+const departedBindingHistories = [3_600, 86_400].flatMap((cookieMaxAge) => [
+  { name: `renews browser binding immediately after exact logout (${cookieMaxAge}s)`, holdPush: true },
+  { name: `renews browser binding near cookie expiry after exact logout (${cookieMaxAge}s)`, delayed: true },
+  { name: `rejects departed browser proof after its fixed deadline (${cookieMaxAge}s)`, delayed: true, expired: true },
+].map((history) => ({ ...history, cookieMaxAge })));
+
 async function retireBeforeMutation({ fixture, mutate, operation, permit, retire }) {
   const reached = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -1815,16 +1961,79 @@ function sqliteSubscriptionFixture({ root, databasePath, service, clock, pushSer
   };
 }
 
-async function sqliteHistory(t, history, exercisePublication) {
+function admissionFixtureDirectory(t) {
   const temporaryDirectory = fs.realpathSync(os.tmpdir());
   const prefix = "timetag-admission-";
   const root = fs.realpathSync(fs.mkdtempSync(path.join(temporaryDirectory, prefix)));
   assert.equal(path.dirname(root), temporaryDirectory);
   assert.ok(path.basename(root).startsWith(prefix));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    assert.equal(fs.existsSync(root), false);
+  });
+  return root;
+}
 
+async function registerLocalFixtureAccount(service, payload) {
+  assert.deepEqual(await service.register(payload), { state: "verification-required" });
+  const { accountId, payload: verification } = verificationPayload(service, payload.email);
+  assert.equal(service.verify(verification).state, "verified");
+  return accountId;
+}
+
+async function createLocalDepartedBindingProvider(t, origin, now) {
+  const service = createAuthService({ origin, dataDir: admissionFixtureDirectory(t), now });
+  try {
+    return {
+      service,
+      retiredId: await registerLocalFixtureAccount(service, credentials),
+      selectedId: await registerLocalFixtureAccount(service, selectedCredentials),
+    };
+  } catch (error) {
+    service.close();
+    throw error;
+  }
+}
+
+function createManagedDepartedBindingProvider(origin, now) {
+  const projectId = "demo-timetag-auth";
+  const users = [credentials, selectedCredentials].map(({ email }, index) => ({
+    localId: `departed-binding-fixture-${index}`, email, emailVerified: true,
+  }));
+  const tokens = new Map();
+  const service = createFirebaseDevAuthService({
+    origin, projectId, webApiKey: "synthetic-admission-key", emulatorOrigin: "http://127.0.0.1:3172", now,
+    async fetchImpl(input, init) {
+      const url = new URL(input);
+      assert.equal(url.origin, "http://127.0.0.1:3172");
+      assert.equal(init.method, "POST");
+      const payload = JSON.parse(init.body);
+      if (url.pathname.endsWith("/accounts:lookup")) {
+        assert.ok(tokens.has(payload.idToken));
+        return Response.json({ users: [tokens.get(payload.idToken)] });
+      }
+      assert.ok(url.pathname.endsWith("/accounts:signInWithPassword"));
+      assert.equal(payload.password, credentials.password);
+      const user = users.find(({ email }) => email === payload.email);
+      assert.ok(user, "the synthetic provider only serves fixture identities");
+      const nowSeconds = Math.floor(now() / 1_000);
+      const claims = { aud: projectId, iss: `https://securetoken.google.com/${projectId}`, sub: user.localId,
+        user_id: user.localId, auth_time: nowSeconds, exp: nowSeconds + 3_600 };
+      const idToken = `fixture.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.synthetic`;
+      tokens.set(idToken, user);
+      return Response.json({ idToken, localId: user.localId });
+    },
+  });
+  return { service, retiredId: users[0].localId, selectedId: users[1].localId };
+}
+
+async function sqliteHistory(t, history, exercisePublication) {
+  const root = admissionFixtureDirectory(t);
   const clock = createDeterministicClock();
-  const service = createAuthService({ origin: "http://127.0.0.1:3169", dataDir: root, now: () => clock.now().getTime() });
+  const now = () => clock.now().getTime();
+  const origin = "http://127.0.0.1:3169";
+  const managed = history?.cookieMaxAge === 3_600 ? createManagedDepartedBindingProvider(origin, now) : null;
+  const service = managed?.service ?? createAuthService({ origin, dataDir: root, now });
   const databasePath = path.join(root, "timetag-push.sqlite");
   const store = createSqliteAdmissionStore({ databasePath });
   let secondStore;
@@ -1856,10 +2065,7 @@ async function sqliteHistory(t, history, exercisePublication) {
   }
   try {
     await store.initialize();
-    assert.deepEqual(await service.register(credentials), { state: "verification-required" });
-    const [message] = service.readLocalOutbox();
-    const token = new URLSearchParams(new URL(message.verificationUrl).hash.slice(1)).get("token");
-    assert.equal(service.verify({ email: credentials.email, token }).state, "verified");
+    const retiredId = managed?.retiredId ?? await registerLocalFixtureAccount(service, credentials);
 
     const fixture = {
       service, store, clock,
@@ -1882,10 +2088,7 @@ async function sqliteHistory(t, history, exercisePublication) {
       await exerciseOutage(t, fixture, history);
       return;
     }
-    const retiredId = message.accountId;
-    assert.deepEqual(await service.register(selectedCredentials), { state: "verification-required" });
-    const { accountId: selectedId, payload } = verificationPayload(service, selectedCredentials.email);
-    assert.equal(service.verify(payload).state, "verified");
+    const selectedId = managed?.selectedId ?? await registerLocalFixtureAccount(service, selectedCredentials);
     publicationStore = createSqlitePublicationStore({ databasePath });
     await publicationStore.initialize();
     pushService = createPushServiceForTest({
@@ -3245,6 +3448,9 @@ if (process.argv[2] === "offline-account-executor-fixture") {
   for (const { name, ...history } of selectedBindingHistories) {
     test(`SQLite selected binding ${name}`, (t) => sqliteHistory(t, { ...history, subscriptionAdmission: true }, exerciseSelectedBinding));
   }
+  for (const { name, ...history } of departedBindingHistories) {
+    test(`SQLite ${name}`, (t) => sqliteHistory(t, { ...history, subscriptionAdmission: true }, exerciseDepartedBinding));
+  }
   for (const mode of [undefined, "invalid-fixture-mode"]) {
     test(`SQLite default admission refuses ${mode === undefined ? "missing" : "invalid"} mode`, async (t) => {
       const fixture = useDefaultEnvironment(t);
@@ -3365,7 +3571,7 @@ if (process.argv[2] === "offline-account-executor-fixture") {
 }
 
 module.exports = {
-  accountExitHistories, exerciseOfflineAccountRecovery,
+  accountExitHistories, createLocalDepartedBindingProvider, departedBindingHistories, exerciseDepartedBinding, exerciseOfflineAccountRecovery,
   browserLedger, coldHistories, credentials, defaultWithdrawalHistories, exerciseConsumptionAcknowledgementLoss, exerciseDuplicateAcknowledgementLoss,
   exerciseLostPublications, exerciseOutage, exerciseReservationTransitions, exerciseSelectedPublication,
   exerciseSelectedBinding, exerciseTerminalOutage, histories, publicationHistories, selectedBindingHistories, selectedCredentials, subscriptionHistories,

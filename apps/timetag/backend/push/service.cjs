@@ -689,7 +689,7 @@ function createPostgresPushServiceCore({ pool, clock = () => Date.now(), sendPus
       // provenance. PostgreSQL records its definite 429 retries separately.
       const oldImportedRetry = linked && row?.state === 'cancelled' && row.attempt > 0 && row.last_error === null;
       if (row?.last_error !== LEGACY_IMPORT_RETRY && row?.last_error !== LEGACY_AMBIGUOUS_LEASE && !oldImportedRetry
-        && !(linked && NON_REPLAYABLE_DELIVERY_STATES.has(row?.state))) return next;
+        && !NON_REPLAYABLE_DELIVERY_STATES.has(row?.state)) return next;
       next = nextFutureOccurrence(next, iso(Math.max(at.valueOf(), Date.parse(next.nextOccurrenceAt))));
     }
     return null;

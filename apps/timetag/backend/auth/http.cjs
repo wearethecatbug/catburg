@@ -541,7 +541,7 @@ async function handleAccountRequest(request, { service: injectedService, admissi
       if (result.state === 'unauthenticated') return json(401, { error: 'unauthenticated' });
       if (result.state === 'precondition-failed') return json(412, { error: 'precondition-failed' });
       if (result.state !== 'logged-out') return json(503, { error: 'auth-unavailable' });
-      if (publication) await publication.clearSelected(identity, selectedId, selected);
+      if (publication) await publication.clearSelected(identity, selectedId, selected, firebaseManaged ? 3600 : 86400);
       // Do not clear the cookie: fixed-name Firebase cookies may now name a
       // newer session, and local cookies need no browser mutation after revoke.
       return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
