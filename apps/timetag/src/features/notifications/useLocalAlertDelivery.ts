@@ -6,8 +6,10 @@ import { type ReminderRecord, type ReminderSchedule, type ScheduledReminderRecor
 import type { Task } from '@/domain/task.types';
 import type { TimeTagAudio } from '@/features/audio/useTimeTagAudio';
 import { getActivePlannerGenerationStrict, onPlannerStorageChange } from '@/features/data/planner-storage';
+import { useSyncCoordinator } from '@/features/sync/provider';
 import { deriveDueReminderAlertEvents, deriveTimerAlertEvents, getReminderObservation, isOutstandingReminderSnoozeOccurrence, type LocalAlertEvent } from './notification-events';
 import type { NotificationPreferences } from './useNotificationPreferences';
+import { getPendingLinkedOccurrence, getRejectedLinkedCreateProof, getSkippedLegacyRenewalOccurrence, getSkippedLinkedCreateOccurrence, TIMELY_REMINDER_WINDOW_MS, type LegacyRenewalTarget, type PendingLinkedCreateOccurrence } from './useRemoteReminderSync';
 import { reminderText } from '@/features/language/reminderResources';
 
 const VISUAL_RECEIPT_PULSE_KEY = 'timetag-local-alert-visual-receipt-pulse';
@@ -16,11 +18,16 @@ const RECEIPT_STORE = 'visual-receipts';
 const LOCK_NAME = 'timetag-local-alert-delivery';
 const RECEIPT_TTL_MS = 2 * 60 * 1000;
 const VISUAL_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
-const TIMELY_REMINDER_WINDOW_MS = 75 * 1000;
 const REMOTE_FALLBACK_CHECKS_MS = [0, 10_000, 40_000, 55_000, 70_000, 74_000] as const;
 type LockManagerLike = { request<T>(name: string, callback: () => Promise<T> | T): Promise<T> };
 type RemoteInstallation = { installationId: string; accountId: string };
-type FallbackIdentity = Pick<ScheduledReminderRecord, 'taskId' | 'schedule'>;
+type FallbackIdentity = {
+  taskId?: string;
+  schedule: ReminderSchedule;
+  pendingCreate?: PendingLinkedCreateOccurrence;
+  rejectedCreate?: PendingLinkedCreateOccurrence;
+  legacyRenewal?: LegacyRenewalTarget;
+};
 type DeliveryOptions = {
   deferVisual?: boolean;
   keepLocalSystemForSnooze?: boolean;
@@ -183,6 +190,12 @@ function sameFallbackIdentity(left: ScheduledReminderRecord, right: FallbackIden
     && left.schedule.missingDatePolicy === right.schedule.missingDatePolicy;
 }
 
+function isSnoozedLegacyOccurrence(record: ScheduledReminderRecord, scheduleId: string, occurredAt: string): boolean {
+  const snoozed = record.snoozedForOccurrenceId;
+  return snoozed === `reminder:${record.id}:${occurredAt}` || snoozed === `${scheduleId}:${occurredAt}`
+    || snoozed === `server:${record.id}:${occurredAt}`;
+}
+
 export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, timerPhaseBoundaries, durationPauseAtByTask, preferences, audio, showToast, onReminderFired, remotelyScheduledReminderIds = new Set<string>(), remoteInstallation = null }: {
   tasks: readonly Task[];
   reminders: readonly ReminderRecord[];
@@ -197,6 +210,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
   remoteInstallation?: RemoteInstallation | null;
 }) {
   const { i18n } = useTranslation();
+  const syncCoordinator = useSyncCoordinator();
   const language = i18n.resolvedLanguage ?? i18n.language;
   const notificationText = reminderText(language).notification;
   const previousTasksRef = useRef<readonly Task[] | null>(null);
@@ -266,6 +280,15 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       return false;
     }
   }, []);
+  const isSupersededLegacyRenewal = useCallback((accountId: string, taskId: string, target: LegacyRenewalTarget) => (
+    syncCoordinator.isTaskRevisionSuperseded(accountId, taskId, target.taskRevision)
+  ), [syncCoordinator]);
+  const getSkippedLegacyOccurrence = useCallback((installation: RemoteInstallation, record: ScheduledReminderRecord, notBefore: number, expected?: LegacyRenewalTarget) => {
+    const skipped = getSkippedLegacyRenewalOccurrence(installation.installationId, installation.accountId, record, notBefore, expected);
+    if (skipped && record.taskId !== undefined
+      && !isSupersededLegacyRenewal(installation.accountId, record.taskId, skipped.target)
+      && !isSnoozedLegacyOccurrence(record, skipped.target.scheduleId, skipped.schedule.nextOccurrenceAt)) return skipped;
+  }, [isSupersededLegacyRenewal]);
   const queueTimerVisual = useCallback((event: LocalAlertEvent, claimed: boolean) => {
     const key = event.taskId ?? event.id;
     const queued = hiddenTimerEventsRef.current.get(key);
@@ -322,21 +345,47 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       return !Number.isFinite(occurredAt) || Date.now() - occurredAt <= deliveryWindow;
     }
     if (!deferVisual && !systemOnly) void deliverVisual(event);
+    const fallbackRecord = event.reminderId === undefined
+      ? undefined
+      : remindersRef.current.find((candidate): candidate is ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
+    const canUseRemoteSystem = !systemOnly && !keepLocalSystemForSnooze;
+    const confirmedRemote = canUseRemoteSystem && event.reminderId !== undefined && remotelyScheduledReminderIds.has(event.reminderId);
+    const advancedCreate = canUseRemoteSystem && remoteInstallation !== null && fallbackRecord !== undefined
+      && (fallbackRecord.remote.scheduleId === undefined || occurredAt < Date.parse(fallbackRecord.schedule.nextOccurrenceAt))
+      ? getSkippedLinkedCreateOccurrence(remoteInstallation.installationId, remoteInstallation.accountId, fallbackRecord, occurredAt)
+      : undefined;
+    const skippedCreate = advancedCreate?.schedule.nextOccurrenceAt === event.occurredAt ? advancedCreate : undefined;
+    const advancedRenewal = canUseRemoteSystem && remoteInstallation !== null && fallbackRecord !== undefined
+      && occurredAt < Date.parse(fallbackRecord.schedule.nextOccurrenceAt)
+      ? getSkippedLegacyOccurrence(remoteInstallation, fallbackRecord, occurredAt)
+      : undefined;
+    const skippedRenewal = advancedRenewal?.schedule.nextOccurrenceAt === event.occurredAt ? advancedRenewal : undefined;
+    const pendingOccurrence = canUseRemoteSystem && !confirmedRemote
+      && remoteInstallation !== null && fallbackRecord !== undefined && event.occurredAt !== undefined
+      ? getPendingLinkedOccurrence(remoteInstallation.installationId, remoteInstallation.accountId, fallbackRecord, event.occurredAt)
+      : undefined;
+    const rejectedCreate = canUseRemoteSystem && remoteInstallation !== null && fallbackRecord !== undefined
+      && event.occurredAt === fallbackRecord.schedule.nextOccurrenceAt
+      ? getRejectedLinkedCreateProof(remoteInstallation.installationId, remoteInstallation.accountId, fallbackRecord)
+      : undefined;
+    const useRemoteSystem = confirmedRemote || pendingOccurrence !== undefined || skippedCreate !== undefined
+      || skippedRenewal !== undefined || rejectedCreate !== undefined;
     const remoteSystemCandidate = !systemOnly
-      && event.reminderId !== undefined
       && event.occurredAt !== undefined
-      && remotelyScheduledReminderIds.has(event.reminderId)
-      && !keepLocalSystemForSnooze
+      && useRemoteSystem
       && remoteInstallation !== null
       && setting.system
       && channelAllowed('system')
       && 'Notification' in window
       && Notification.permission === 'granted';
-    const fallbackRecord = event.reminderId === undefined
-      ? undefined
-      : remindersRef.current.find((candidate): candidate is ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
     if (remoteSystemCandidate && fallbackRecord) {
-      requestRemoteFallbackRef.current(event, remoteInstallation, { taskId: fallbackRecord.taskId, schedule: { ...fallbackRecord.schedule } }, deliveryGeneration, plannerGeneration);
+      requestRemoteFallbackRef.current(event, remoteInstallation, {
+        taskId: fallbackRecord.taskId,
+        schedule: { ...(skippedCreate?.schedule ?? skippedRenewal?.schedule ?? fallbackRecord.schedule) },
+        pendingCreate: skippedCreate?.proof ?? (pendingOccurrence?.kind === 'create' ? pendingOccurrence : undefined),
+        rejectedCreate,
+        legacyRenewal: skippedRenewal?.target ?? (pendingOccurrence?.kind === 'legacy-renewal' ? pendingOccurrence.target : undefined),
+      }, deliveryGeneration, plannerGeneration);
     }
     const mayPrepareSound = !systemOnly && setting.sound && event.soundAllowed && channelAllowed('sound') && canPlayAlert(event.kind);
     let preparedAlert: ((stillAllowed: () => boolean) => boolean) | null = null;
@@ -346,7 +395,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     const systemAllowed = () => channelAllowed('system') && (options.systemAllowed?.() ?? true);
     const systemRequested = setting.system
       && systemAllowed()
-      && (systemOnly || !(event.reminderId && remotelyScheduledReminderIds.has(event.reminderId) && !keepLocalSystemForSnooze))
+      && !useRemoteSystem
       && 'Notification' in window
       && Notification.permission === 'granted';
     if (!preparedAlert && !systemRequested) return;
@@ -415,7 +464,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         if (systemReserved && systemAllowed() && Notification.permission === 'granted') {
           try {
             new Notification('TimeTag', {
-              body: event.title,
+              body: event.kind === 'reminder-due' && event.taskId !== undefined ? notificationText.reminderDue : event.title,
               tag: event.id,
               silent: appTonePlayed
                 || reservation.sound
@@ -456,7 +505,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       }
       if (outcome === 'delivered' || outcome === 'duplicate') storageFailureNotifiedRef.current = false;
     });
-  }, [canPlayAlert, deliverVisual, isCurrentDelivery, notificationText.storageUnavailable, prepareAlert, preferences, remoteInstallation, remotelyScheduledReminderIds, showToast]);
+  }, [canPlayAlert, deliverVisual, getSkippedLegacyOccurrence, isCurrentDelivery, notificationText.reminderDue, notificationText.storageUnavailable, prepareAlert, preferences, remoteInstallation, remotelyScheduledReminderIds, showToast]);
 
   const requestRemoteFallback = useCallback((event: LocalAlertEvent, installation: RemoteInstallation, identity: FallbackIdentity, deliveryGeneration: number, plannerGeneration: string | null | undefined) => {
     if (!event.reminderId || !event.occurredAt || fallbackRequestsRef.current.has(event.id)) return;
@@ -464,28 +513,64 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     if (!Number.isFinite(occurredAt) || Date.now() - occurredAt > TIMELY_REMINDER_WINDOW_MS) return;
     fallbackRequestsRef.current.add(event.id);
     const finish = () => { fallbackRequestsRef.current.delete(event.id); };
-    const allowed = () => {
+    const pendingCreate = identity.rejectedCreate ?? identity.pendingCreate;
+    const { legacyRenewal } = identity;
+    const matchesPendingCreate = (record: ScheduledReminderRecord) =>
+      pendingCreate !== undefined
+      && record.remote.idempotencyKey === pendingCreate.key
+      && (record.remote.state === 'failed' || (record.remote.state === 'pending' && record.remote.pendingOperation === 'create'));
+    const getEligibleHandoff = (allowFailedCreate: boolean) => {
       const policy = deliveryPolicy.current;
       const record = remindersRef.current.find((candidate): candidate is ScheduledReminderRecord => candidate.kind === 'scheduled' && candidate.id === event.reminderId);
       const task = record?.taskId === undefined ? undefined : tasksRef.current.find((candidate) => candidate.id === record.taskId);
-      if (!policy) return false;
-      return isCurrentDelivery(deliveryGeneration, plannerGeneration)
+      if (!policy || !record) return;
+      const restoredCreate = pendingCreate !== undefined && record.remote.state === 'active' && event.occurredAt !== undefined
+        ? getPendingLinkedOccurrence(installation.installationId, installation.accountId, record, event.occurredAt)
+        : undefined;
+      const matchedRestoredCreate = restoredCreate?.kind === 'create' && pendingCreate !== undefined
+        && restoredCreate.key === pendingCreate.key && restoredCreate.taskId === pendingCreate.taskId
+        && restoredCreate.taskRevision === pendingCreate.taskRevision;
+      const matchedCreate = matchesPendingCreate(record) || matchedRestoredCreate;
+      const advancedCreate = pendingCreate !== undefined && record.remote.state === 'active'
+        ? getSkippedLinkedCreateOccurrence(installation.installationId, installation.accountId, record, occurredAt, pendingCreate)
+        : undefined;
+      // A receipt advancing the same Create changes its cursor without replacing this handoff.
+      const matchedSkip = advancedCreate !== undefined && advancedCreate.schedule.nextOccurrenceAt === event.occurredAt;
+      const matchesRenewal = () => {
+        if (!legacyRenewal || event.occurredAt === undefined || record.taskId === undefined || record.taskId !== identity.taskId
+          || isSupersededLegacyRenewal(installation.accountId, record.taskId, legacyRenewal)
+          || isSnoozedLegacyOccurrence(record, legacyRenewal.scheduleId, event.occurredAt)) return false;
+        const skipped = getSkippedLegacyOccurrence(installation, record, occurredAt, legacyRenewal);
+        if (skipped?.schedule.nextOccurrenceAt === event.occurredAt) return true;
+        if (!sameFallbackIdentity(record, identity)) return false;
+        const pending = getPendingLinkedOccurrence(installation.installationId, installation.accountId, record, event.occurredAt);
+        return pending?.kind === 'legacy-renewal' && pending.target.key === legacyRenewal.key
+          && pending.target.scheduleId === legacyRenewal.scheduleId && pending.target.previousVersion === legacyRenewal.previousVersion
+          && !isSupersededLegacyRenewal(installation.accountId, record.taskId, pending.target);
+      };
+      const eligible = isCurrentDelivery(deliveryGeneration, plannerGeneration)
         && sameRemoteInstallation(remoteInstallationRef.current, installation)
-        && record !== undefined
         && record.enabled
         && !record.deleted
         && !isOutstandingReminderSnoozeOccurrence(record, event.occurredAt)
         && record.snoozedForOccurrenceId !== event.id
-        && sameFallbackIdentity(record, identity)
+        && (legacyRenewal ? matchesRenewal() : sameFallbackIdentity(record, identity) || matchedSkip)
+        && (identity.rejectedCreate === undefined
+          || getRejectedLinkedCreateProof(installation.installationId, installation.accountId, record) === identity.rejectedCreate)
         && (record.taskId === undefined || task?.status === 'active')
         && record.remote.state !== 'cancelled'
-        && record.remote.state !== 'failed'
+        // A late Create rejection can settle while the exact local grant is in flight.
+        && (record.remote.state !== 'failed' || (allowFailedCreate && matchedCreate))
         && record.remote.state !== 'already-delivered'
         && (record.remote.state !== 'pending' || ['create', 'update', 'task-undo-delete', 'task-reopen'].includes(record.remote.pendingOperation ?? ''))
+        && (pendingCreate === undefined || record.remote.state !== 'pending' || matchedCreate)
+        && (pendingCreate === undefined || record.remote.state !== 'active' || record.remote.scheduleId !== undefined
+          || matchedRestoredCreate || matchedSkip)
         && policy.preferences.alerts['reminder-due'].system
         && !(policy.preferences.focusMode && policy.focusWorking)
         && Notification.permission === 'granted'
         && Date.now() - occurredAt <= TIMELY_REMINDER_WINDOW_MS;
+      return eligible ? { proof: matchedCreate || matchedSkip ? pendingCreate : undefined } : undefined;
     };
     const scheduleRetry = (index: number) => {
       const nextIndex = REMOTE_FALLBACK_CHECKS_MS.findIndex((checkpoint, checkpointIndex) => checkpointIndex > index && occurredAt + checkpoint > Date.now());
@@ -499,7 +584,9 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       fallbackTimersRef.current.add(timer);
     };
     const check = async (index: number) => {
-      if (!allowed()) return finish();
+      const handoff = getEligibleHandoff(pendingCreate !== undefined);
+      if (!handoff) return finish();
+      const { proof } = handoff;
       let response: Response;
       try {
         response = await fetch('/api/account/push/reminders/fallback', {
@@ -507,6 +594,10 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
           headers: {
             'content-type': 'application/json',
             'X-TimeTag-Account': encodeURIComponent(installation.accountId),
+            ...(proof === undefined ? {} : {
+              'X-TimeTag-Pending-Task': encodeURIComponent(proof.taskId),
+              'X-TimeTag-Task-Revision': String(proof.taskRevision),
+            }),
           },
           body: JSON.stringify({ installationId: installation.installationId, reminderId: event.reminderId, occurredAt: event.occurredAt }),
         });
@@ -516,6 +607,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       let result: unknown = null;
       let parsed = true;
       try { result = await response.json(); } catch { parsed = false; }
+      const allowed = () => getEligibleHandoff(proof !== undefined) !== undefined;
       if (!allowed()) return finish();
       const state = result && typeof result === 'object' ? (result as { state?: unknown }).state : undefined;
       if (response.ok && state === 'local') {
@@ -532,7 +624,7 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
       finish();
     };
     void check(0);
-  }, [deliver, isCurrentDelivery]);
+  }, [deliver, getSkippedLegacyOccurrence, isCurrentDelivery, isSupersededLegacyRenewal]);
   useEffect(() => {
     requestRemoteFallbackRef.current = requestRemoteFallback;
     return () => { requestRemoteFallbackRef.current = () => {}; };
@@ -653,9 +745,29 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
         if (record.kind !== 'scheduled') return [];
         const source = JSON.stringify({ id: record.id, schedule: record.schedule, enabled: record.enabled, deleted: record.deleted, snoozedUntil: record.snoozedUntil, lastFiredOccurrenceId: record.lastFiredOccurrenceId, lastFiredAt: record.lastFiredAt, snoozedForOccurrenceId: record.snoozedForOccurrenceId, snoozeConsumedOccurrenceId: record.snoozeConsumedOccurrenceId, taskId: record.taskId, state: record.remote.state, operation: record.remote.pendingOperation, issuedAt: record.remote.issuedAt });
         if (record.schedule.cadence === 'once' && consumedOnceRef.current.has(source)) return [];
+        if (record.remote.state === 'failed') {
+          const occurredAt = record.schedule.nextOccurrenceAt;
+          if (remoteInstallation === null || record.snoozedForOccurrenceId === `reminder:${record.id}:${occurredAt}`
+            || isOutstandingReminderSnoozeOccurrence(record, occurredAt)
+            || !getRejectedLinkedCreateProof(remoteInstallation.installationId, remoteInstallation.accountId, record)) return [];
+          // Only the rejected send's exact occurrence is observable. Keep the
+          // canonical failure and its delivery proof for fallback arbitration.
+          const observable: ScheduledReminderRecord = { ...record, remote: { ...record.remote, state: 'active' } };
+          const observation = getReminderObservation(observable, tasks, openedAtIso);
+          return observation?.schedule.nextOccurrenceAt === occurredAt ? [observable] : [];
+        }
         const known = localSchedulesRef.current.get(record.id);
         if (known?.source === source) return [{ ...record, schedule: known.schedule }];
-        const observation = getReminderObservation(record, tasks, openedAtIso);
+        // An acknowledgement can advance the remote cursor before the next browser tick.
+        // Observe the skipped occurrence through the usual due-time and firing receipt checks.
+        const skippedCreate = remoteInstallation === null ? undefined
+          : getSkippedLinkedCreateOccurrence(remoteInstallation.installationId, remoteInstallation.accountId, record, now - TIMELY_REMINDER_WINDOW_MS);
+        const skipped = skippedCreate ?? (remoteInstallation === null ? undefined
+          : getSkippedLegacyOccurrence(remoteInstallation, record, now - TIMELY_REMINDER_WINDOW_MS));
+        const observedRecord = skipped
+          ? { ...record, schedule: skipped.schedule }
+          : record;
+        const observation = getReminderObservation(observedRecord, tasks, openedAtIso);
         if (!observation) return [];
         localSchedulesRef.current.set(record.id, { source, schedule: observation.schedule });
         return [{ ...record, schedule: observation.schedule }];
@@ -737,5 +849,5 @@ export function useLocalAlertDelivery({ tasks, reminders, timerTickRevision, tim
     checkReminders();
     const timer = window.setInterval(checkReminders, 1_000);
     return () => window.clearInterval(timer);
-  }, [deliver, deliverVisual, isCurrentDelivery, language, onReminderFired, reminderVisual, reminders, showToast, tasks]);
+  }, [deliver, deliverVisual, getSkippedLegacyOccurrence, isCurrentDelivery, language, onReminderFired, reminderVisual, reminders, remoteInstallation, showToast, tasks]);
 }

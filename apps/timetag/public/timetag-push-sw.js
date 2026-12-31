@@ -6,6 +6,7 @@ const RECEIPT_INDEX = 'createdAt';
 const RECEIPT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_RECEIPTS = 500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const REMINDER_ID = /^[A-Za-z0-9:._-]{1,160}$/;
 const REQUIRED_KEYS = ['v', 'occurrenceId', 'reminderId', 'scheduleId', 'route', 'title', 'body', 'tag'];
 
 function isExactObject(value) {
@@ -17,7 +18,7 @@ function isExactObject(value) {
 function isValidPayload(value) {
   if (!isExactObject(value) || value.v !== 1 || value.route !== '/' || value.title !== 'Reminder' || value.body !== 'You have a reminder') return false;
   if (typeof value.occurrenceId !== 'string' || typeof value.reminderId !== 'string' || typeof value.scheduleId !== 'string' || typeof value.tag !== 'string') return false;
-  if (!UUID.test(value.scheduleId) || value.reminderId.length === 0) return false;
+  if (!UUID.test(value.scheduleId) || !REMINDER_ID.test(value.reminderId)) return false;
   const prefix = `${value.scheduleId}:`;
   if (!value.occurrenceId.startsWith(prefix) || value.tag !== `timetag:${value.occurrenceId}`) return false;
   const occurredAt = value.occurrenceId.slice(prefix.length);

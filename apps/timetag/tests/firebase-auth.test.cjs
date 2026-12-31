@@ -80,6 +80,7 @@ test('Firebase Dev HTTP adapter retains a bounded legacy label and only resends 
   const environmentKeys = [
     'TIMETAG_AUTH_PROVIDER',
     'TIMETAG_AUTH_ORIGIN',
+    'TIMETAG_PUSH_ADMISSION_MODE',
     'TIMETAG_AUTH_DATA_DIR',
     'TIMETAG_FIREBASE_PROJECT_ID',
     'TIMETAG_FIREBASE_WEB_API_KEY',
@@ -117,6 +118,7 @@ test('Firebase Dev HTTP adapter retains a bounded legacy label and only resends 
   Object.assign(process.env, {
     TIMETAG_AUTH_PROVIDER: 'firebase-dev',
     TIMETAG_AUTH_ORIGIN: authOrigin,
+    TIMETAG_PUSH_ADMISSION_MODE: 'disabled',
     TIMETAG_FIREBASE_PROJECT_ID: authProjectId,
     TIMETAG_FIREBASE_WEB_API_KEY: 'test-web-api-key',
   });
@@ -185,6 +187,7 @@ test('Firebase Dev HTTP adapter registers a new account through the provider and
   const environmentKeys = [
     'TIMETAG_AUTH_PROVIDER',
     'TIMETAG_AUTH_ORIGIN',
+    'TIMETAG_PUSH_ADMISSION_MODE',
     'TIMETAG_AUTH_DATA_DIR',
     'TIMETAG_FIREBASE_PROJECT_ID',
     'TIMETAG_FIREBASE_WEB_API_KEY',
@@ -224,6 +227,7 @@ test('Firebase Dev HTTP adapter registers a new account through the provider and
   Object.assign(process.env, {
     TIMETAG_AUTH_PROVIDER: 'firebase-dev',
     TIMETAG_AUTH_ORIGIN: authOrigin,
+    TIMETAG_PUSH_ADMISSION_MODE: 'disabled',
     TIMETAG_FIREBASE_PROJECT_ID: authProjectId,
     TIMETAG_FIREBASE_WEB_API_KEY: 'test-web-api-key',
   });
@@ -261,7 +265,7 @@ test('Firebase Dev HTTP adapter registers a new account through the provider and
 if (!enabled) {
   test.skip('Firebase Dev account contract requires explicit isolated-emulator opt-in', () => {});
   test('Firebase Dev profile is unavailable without its explicit data directory', async () => {
-    const previous = Object.fromEntries(['TIMETAG_AUTH_PROVIDER', 'TIMETAG_AUTH_ORIGIN', 'TIMETAG_FIREBASE_PROJECT_ID', 'TIMETAG_FIREBASE_WEB_API_KEY', 'TIMETAG_PROFILE_DATA_DIR', 'TIMETAG_AUTH_DATA_DIR', 'FIREBASE_AUTH_EMULATOR_HOST'].map((key) => [key, process.env[key]]));
+    const previous = Object.fromEntries(['TIMETAG_AUTH_PROVIDER', 'TIMETAG_AUTH_ORIGIN', 'TIMETAG_PUSH_ADMISSION_MODE', 'TIMETAG_FIREBASE_PROJECT_ID', 'TIMETAG_FIREBASE_WEB_API_KEY', 'TIMETAG_PROFILE_DATA_DIR', 'TIMETAG_AUTH_DATA_DIR', 'FIREBASE_AUTH_EMULATOR_HOST'].map((key) => [key, process.env[key]]));
     const nativeFetch = globalThis.fetch;
     const authOrigin = 'http://127.0.0.1:43199'; const project = 'timetag-profile-no-dir'; const localId = 'no-profile-storage';
     const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'timetag-firebase-profile-unavailable-'));
@@ -273,7 +277,7 @@ if (!enabled) {
       if (operation === 'accounts:lookup') return new Response(JSON.stringify({ users: [{ localId, email: 'none@example.test', emailVerified: true, displayName: 'No persistence', createdAt: '1', passwordUpdatedAt: '1' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
       assert.fail(`unexpected Firebase stub operation: ${operation}`);
     };
-    Object.assign(process.env, { TIMETAG_AUTH_PROVIDER: 'firebase-dev', TIMETAG_AUTH_ORIGIN: authOrigin, TIMETAG_FIREBASE_PROJECT_ID: project, TIMETAG_FIREBASE_WEB_API_KEY: 'stub-key' });
+    Object.assign(process.env, { TIMETAG_AUTH_PROVIDER: 'firebase-dev', TIMETAG_AUTH_ORIGIN: authOrigin, TIMETAG_PUSH_ADMISSION_MODE: 'disabled', TIMETAG_FIREBASE_PROJECT_ID: project, TIMETAG_FIREBASE_WEB_API_KEY: 'stub-key' });
     const { handleAccountRequest, closeCachedAuthService } = require('../backend/auth/http.cjs');
     const request = async (route, { body, cookie, ifMatch } = {}) => {
       const headers = { host: '127.0.0.1:43199' };
@@ -313,7 +317,7 @@ if (!enabled) {
   });
   test('Firebase Dev persists an explicit project/localId profile in its separate SQLite store', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'timetag-firebase-profile-stub-'));
-    const previous = Object.fromEntries(['TIMETAG_AUTH_PROVIDER', 'TIMETAG_AUTH_ORIGIN', 'TIMETAG_FIREBASE_PROJECT_ID', 'TIMETAG_FIREBASE_WEB_API_KEY', 'TIMETAG_PROFILE_DATA_DIR', 'TIMETAG_AUTH_DATA_DIR', 'FIREBASE_AUTH_EMULATOR_HOST'].map((key) => [key, process.env[key]]));
+    const previous = Object.fromEntries(['TIMETAG_AUTH_PROVIDER', 'TIMETAG_AUTH_ORIGIN', 'TIMETAG_PUSH_ADMISSION_MODE', 'TIMETAG_FIREBASE_PROJECT_ID', 'TIMETAG_FIREBASE_WEB_API_KEY', 'TIMETAG_PROFILE_DATA_DIR', 'TIMETAG_AUTH_DATA_DIR', 'FIREBASE_AUTH_EMULATOR_HOST'].map((key) => [key, process.env[key]]));
     const nativeFetch = globalThis.fetch;
     const authOrigin = 'http://127.0.0.1:43200'; const project = 'timetag-profile-stub'; const localId = 'profile-stub-id';
     const token = firebaseIdToken({ projectId: project, accountId: localId, nowMilliseconds: Date.now() });
@@ -323,7 +327,7 @@ if (!enabled) {
       if (operation === 'accounts:lookup') return new Response(JSON.stringify({ users: [{ localId, email: 'stored@example.test', emailVerified: true, displayName: 'Provider Default', createdAt: '1', passwordUpdatedAt: '1' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
       assert.fail(`unexpected Firebase stub operation: ${operation}`);
     };
-    Object.assign(process.env, { TIMETAG_AUTH_PROVIDER: 'firebase-dev', TIMETAG_AUTH_ORIGIN: authOrigin, TIMETAG_FIREBASE_PROJECT_ID: project, TIMETAG_FIREBASE_WEB_API_KEY: 'stub-key', TIMETAG_PROFILE_DATA_DIR: root });
+    Object.assign(process.env, { TIMETAG_AUTH_PROVIDER: 'firebase-dev', TIMETAG_AUTH_ORIGIN: authOrigin, TIMETAG_PUSH_ADMISSION_MODE: 'disabled', TIMETAG_FIREBASE_PROJECT_ID: project, TIMETAG_FIREBASE_WEB_API_KEY: 'stub-key', TIMETAG_PROFILE_DATA_DIR: root });
     delete process.env.TIMETAG_AUTH_DATA_DIR; delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
     const { handleAccountRequest, closeCachedAuthService } = require('../backend/auth/http.cjs');
     const request = async (route, body, cookie, ifMatch) => {
@@ -359,6 +363,7 @@ if (!enabled) {
     const environmentKeys = [
       'TIMETAG_AUTH_PROVIDER',
       'TIMETAG_AUTH_ORIGIN',
+      'TIMETAG_PUSH_ADMISSION_MODE',
       'TIMETAG_AUTH_DATA_DIR',
       'TIMETAG_FIREBASE_PROJECT_ID',
       'TIMETAG_FIREBASE_WEB_API_KEY',
@@ -368,6 +373,7 @@ if (!enabled) {
     Object.assign(process.env, {
       TIMETAG_AUTH_PROVIDER: 'firebase-dev',
       TIMETAG_AUTH_ORIGIN: origin,
+      TIMETAG_PUSH_ADMISSION_MODE: 'disabled',
       TIMETAG_AUTH_DATA_DIR: root,
       TIMETAG_FIREBASE_PROJECT_ID: projectId,
       TIMETAG_FIREBASE_WEB_API_KEY: 'emulator-key',
@@ -546,7 +552,7 @@ test('Firebase Dev profile storage is opt-in, project-scoped, and uses only the 
     const idToken = firebaseIdToken({ projectId: firebaseProject, accountId, nowMilliseconds: Date.now() });
     const secondIdToken = firebaseIdToken({ projectId: secondProject, accountId, nowMilliseconds: Date.now() });
     const longEmailToken = firebaseIdToken({ projectId: firebaseProject, accountId: longEmailAccountId, nowMilliseconds: Date.now() });
-    const environmentKeys = ['TIMETAG_AUTH_PROVIDER', 'TIMETAG_AUTH_ORIGIN', 'TIMETAG_FIREBASE_PROJECT_ID', 'TIMETAG_FIREBASE_WEB_API_KEY', 'TIMETAG_PROFILE_DATA_DIR', 'TIMETAG_AUTH_DATA_DIR', 'FIREBASE_AUTH_EMULATOR_HOST'];
+    const environmentKeys = ['TIMETAG_AUTH_PROVIDER', 'TIMETAG_AUTH_ORIGIN', 'TIMETAG_PUSH_ADMISSION_MODE', 'TIMETAG_FIREBASE_PROJECT_ID', 'TIMETAG_FIREBASE_WEB_API_KEY', 'TIMETAG_PROFILE_DATA_DIR', 'TIMETAG_AUTH_DATA_DIR', 'FIREBASE_AUTH_EMULATOR_HOST'];
     const previous = Object.fromEntries(environmentKeys.map((key) => [key, process.env[key]]));
     const nativeFetch = globalThis.fetch;
     let fetchCalls = 0;
@@ -577,6 +583,7 @@ test('Firebase Dev profile storage is opt-in, project-scoped, and uses only the 
     };
     Object.assign(process.env, {
       TIMETAG_AUTH_PROVIDER: 'firebase-dev', TIMETAG_AUTH_ORIGIN: authOrigin,
+      TIMETAG_PUSH_ADMISSION_MODE: 'disabled',
       TIMETAG_FIREBASE_PROJECT_ID: firebaseProject, TIMETAG_FIREBASE_WEB_API_KEY: 'stub-key',
       TIMETAG_PROFILE_DATA_DIR: root,
     });

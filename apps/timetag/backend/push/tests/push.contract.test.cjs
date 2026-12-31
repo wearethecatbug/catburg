@@ -15,6 +15,7 @@ const { createPushHttpHandler } = require(path.join(pushRoot, 'http.cjs'));
 const { createPushWorker } = require(path.join(pushRoot, 'worker.cjs'));
 const { createAuthService } = require(path.join(__dirname, '..', '..', 'auth', 'service.cjs'));
 const { closeCachedAuthService } = require(path.join(__dirname, '..', '..', 'auth', 'http.cjs'));
+const { checkVersionContract, checkWithdrawnConsent } = require('./subscription-version-oracle.cjs');
 
 const ORIGIN = 'https://timetag.example.test';
 const INSTALL_A = '11111111-1111-4111-8111-111111111111';
@@ -79,7 +80,7 @@ function fixture(t, initialNow = Date.parse('2026-11-01T05:50:00.000Z'), { start
 
 async function request(f, method, route, options = {}) {
   const {
-    account = 'account-a', origin = ORIGIN, body, key: idempotencyKey,
+    account = 'account-a', origin = ORIGIN, body, key: idempotencyKey, ifMatch,
   } = options;
   // `undefined` is a meaningful negative case for this security boundary.
   // Default only when callers did not supply the option at all.
@@ -88,6 +89,7 @@ async function request(f, method, route, options = {}) {
   if (account) headers['x-test-account'] = account;
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
+  if (ifMatch !== undefined) headers['if-match'] = ifMatch;
   if (method !== 'GET' && initiatingAccount !== undefined) headers['x-timetag-account'] = encodeURIComponent(initiatingAccount);
   const response = await f.handler(new Request(`${ORIGIN}${route}`, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
@@ -98,11 +100,18 @@ async function request(f, method, route, options = {}) {
 
 async function putSubscription(f, installationId = INSTALL_A, overrides = {}) {
   await f.ready;
-  const { key: idempotencyKey, ...bodyOverrides } = overrides;
+  const { key: idempotencyKey, expectedVersion, ...bodyOverrides } = overrides;
   return request(f, 'PUT', `/api/account/push/subscriptions/${installationId}`, {
     body: { consent: true, subscription: subscription(), ...bodyOverrides },
     key: idempotencyKey ?? 'subscription-key-1',
+    ifMatch: expectedVersion === undefined ? undefined : `"${expectedVersion}"`,
   });
+}
+
+async function readSubscriptionVersion(f, installationId = INSTALL_A) {
+  const { body } = await request(f, 'GET', `/api/account/push/subscriptions/${installationId}`);
+  assert.ok(Number.isSafeInteger(body.subscriptionVersion) && body.subscriptionVersion > 0);
+  return body.subscriptionVersion;
 }
 
 function advanceTo(f, dueAt) {
@@ -111,23 +120,41 @@ function advanceTo(f, dueAt) {
   f.advance(due - f.now());
 }
 
+test('SQLite accepts only a strong current version for authenticated updates and isolates owners and receipts', async (t) => {
+  const f = fixture(t, Date.parse('2026-12-26T12:00:00.000Z'));
+  await f.ready;
+  await checkVersionContract(t, { service: f.service, subscription: subscription(), heartbeat: () => f.service.heartbeat() });
+});
+
+test('SQLite keeps confirmed withdrawal when a held authenticated PUT arrives and only new consent resumes future work', async (t) => {
+  const f = fixture(t, Date.parse('2026-12-26T12:00:00.000Z'));
+  await f.ready;
+  const worker = createPushWorker({ service: f.service, clock: f.now });
+  t.after(() => worker.stop());
+  await checkWithdrawnConsent(t, {
+    service: f.service, subscription: subscription(), heartbeat: () => f.service.heartbeat(),
+    advanceTo: (at) => advanceTo(f, at), dispatch: () => worker.runOnce(), sent: f.deliveries,
+  });
+});
+
 test('the shared local session verifier rejects missing and cross-origin subscription mutations', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'timetag-push-auth-'));
   const authDir = path.join(root, 'auth');
   const pushDir = path.join(root, 'push');
   fs.mkdirSync(authDir); fs.mkdirSync(pushDir);
   const origin = 'http://127.0.0.1:3158';
-  const oldEnvironment = Object.fromEntries(['TIMETAG_AUTH_ORIGIN', 'TIMETAG_AUTH_DATA_DIR', 'TIMETAG_AUTH_PROVIDER'].map((name) => [name, process.env[name]]));
+  const oldEnvironment = Object.fromEntries(['TIMETAG_AUTH_ORIGIN', 'TIMETAG_AUTH_DATA_DIR', 'TIMETAG_AUTH_PROVIDER', 'TIMETAG_PUSH_ADMISSION_MODE'].map((name) => [name, process.env[name]]));
   process.env.TIMETAG_AUTH_ORIGIN = origin;
   process.env.TIMETAG_AUTH_DATA_DIR = authDir;
+  process.env.TIMETAG_PUSH_ADMISSION_MODE = 'disabled';
   delete process.env.TIMETAG_AUTH_PROVIDER;
   const service = createPushServiceForTest({ dataDir: pushDir, clock: () => Date.now(), sendPush: async () => ({ statusCode: 201 }) });
   const handler = createPushHttpHandler({ service });
   const worker = createPushWorker({ service, clock: () => Date.now() });
   await worker.runOnce();
   const account = createAuthService({ origin, dataDir: authDir });
-  t.after(() => {
-    worker.stop(); account.close(); closeCachedAuthService(); service.close();
+  t.after(async () => {
+    worker.stop(); account.close(); await closeCachedAuthService(); service.close();
     for (const [name, value] of Object.entries(oldEnvironment)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -199,6 +226,7 @@ test('subscription command replay, key reuse, revoke and restart have one owner-
   const f = fixture(t);
   const first = await putSubscription(f);
   assert.equal(first.status, 200);
+  const version = await readSubscriptionVersion(f);
   const replay = await putSubscription(f);
   assert.deepEqual(replay.body, first.body, 'same idempotency key returns the original receipt');
   const reused = await request(f, 'PUT', `/api/account/push/subscriptions/${INSTALL_A}`, {
@@ -209,7 +237,7 @@ test('subscription command replay, key reuse, revoke and restart have one owner-
   assert.equal(deleted.status, 204);
   assert.equal(deleted.response.headers.get('cache-control'), 'no-store');
   assert.deepEqual((await request(f, 'GET', `/api/account/push/subscriptions/${INSTALL_A}`)).body,
-    { state: 'inactive', subscriptionVersion: null, expiresAt: null });
+    { state: 'inactive', subscriptionVersion: version + 1, expiresAt: null });
 });
 
 test('subscription mutations reject every untrusted endpoint variant without persisting it', async (t) => {
@@ -429,7 +457,7 @@ test('a renewed installation resumes future daily work after a 410 without repla
   advanceTo(f, created.body.nextOccurrenceAt);
   await expiredWorker.runOnce();
   assert.equal((await request(f, 'GET', `/api/account/push/subscriptions/${INSTALL_A}`)).body.state, 'inactive');
-  assert.equal((await putSubscription(f, INSTALL_A, { key: 'renewal-reenable-subscription' })).status, 200);
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'renewal-reenable-subscription', expectedVersion: await readSubscriptionVersion(f) })).status, 200);
   advanceTo(f, '2026-11-02T06:00:00.000Z');
   await createPushWorker({ service: f.service, clock: f.now }).runOnce();
   assert.equal(f.deliveries.length, 1, 'renewal keeps future recurrence deliverable on the same installation');
@@ -807,11 +835,12 @@ test('revoking a full previous installation frees capacity without reviving inac
     replacementReminders.push(created.body.reminder);
   }
 
-  const deniedEnable = await putSubscription(f, INSTALL_A, { key: 'migration-previous-reenable' });
+  const revokedVersion = await readSubscriptionVersion(f);
+  const deniedEnable = await putSubscription(f, INSTALL_A, { key: 'migration-previous-reenable', expectedVersion: revokedVersion });
   assert.deepEqual([deniedEnable.status, deniedEnable.body], [429, { error: 'reminder_limit' }],
     're-enabling the previous device itself cannot exceed capacity already used by its replacement');
   assert.deepEqual((await request(f, 'GET', `/api/account/push/subscriptions/${INSTALL_A}`)).body,
-    { state: 'inactive', subscriptionVersion: null, expiresAt: null },
+    { state: 'inactive', subscriptionVersion: revokedVersion, expiresAt: null },
     'the rejected re-enable keeps the previous installation non-deliverable');
 
   for (let index = 0; index < replacementReminders.length; index += 1) {
@@ -827,7 +856,7 @@ test('revoking a full previous installation frees capacity without reviving inac
     });
     assert.equal(freed.status, 200, `replacement reminder ${index + 1} releases capacity`);
   }
-  const retried = await putSubscription(f, INSTALL_A, { key: 'migration-previous-reenable' });
+  const retried = await putSubscription(f, INSTALL_A, { key: 'migration-previous-reenable', expectedVersion: revokedVersion });
   assert.equal(retried.status, 200, 'the earlier capacity denial does not persist a receipt that poisons the retry after enough space is available');
 });
 
@@ -937,7 +966,7 @@ test('re-enabling an installation before a future daily occurrence restores exac
     key: 'renew-before-due-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'renew-before-due', taskId: 'task-renew-before-due', schedule },
   })).status, 200);
   assert.equal((await request(f, 'DELETE', `/api/account/push/subscriptions/${INSTALL_A}`, { key: 'renew-before-due-disable' })).status, 204);
-  assert.equal((await putSubscription(f, INSTALL_A, { key: 'renew-before-due-enable' })).status, 200);
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'renew-before-due-enable', expectedVersion: await readSubscriptionVersion(f) })).status, 200);
 
   advanceTo(f, schedule.nextOccurrenceAt);
   const worker = createPushWorker({ service: f.service, clock: f.now });
@@ -980,7 +1009,7 @@ test('re-enabling during a live daily lease preserves the next remote occurrence
     // Advancing to the due instant ages the fixture heartbeat. A real worker
     // continues to report health while the user re-enables this device.
     f.service.heartbeat();
-    assert.equal((await putSubscription(f, INSTALL_A, { key: 'renew-live-lease-enable' })).status, 200);
+    assert.equal((await putSubscription(f, INSTALL_A, { key: 'renew-live-lease-enable', expectedVersion: await readSubscriptionVersion(f) })).status, 200);
   } finally {
     releaseFirstSend();
     await inFlight;
@@ -1095,7 +1124,7 @@ test('a delayed focus write cannot revive a revoked or expired subscription afte
   });
   assert.deepEqual([revokedFocus.status, revokedFocus.body], [422, { error: 'subscription_inactive' }],
     'a delayed focus mutation cannot write against a revoked installation');
-  assert.equal((await putSubscription(f, INSTALL_A, { key: 'revoked-focus-reenable' })).status, 200);
+  assert.equal((await putSubscription(f, INSTALL_A, { key: 'revoked-focus-reenable', expectedVersion: await readSubscriptionVersion(f) })).status, 200);
   const revokedSchedule = { cadence: 'once', localDate: '2026-11-01', localTime: '06:00', timeZone: 'UTC', nextOccurrenceAt: '2026-11-01T06:00:00.000Z' };
   assert.equal((await request(f, 'POST', '/api/account/push/reminders/commands', {
     key: 'revoked-focus-create', body: { installationId: INSTALL_A, operation: 'create', reminderId: 'revoked-focus', taskId: 'task-revoked-focus', schedule: revokedSchedule },

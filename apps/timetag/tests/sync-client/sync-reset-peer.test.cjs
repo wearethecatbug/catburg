@@ -7,7 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { appRoot, loadTypeScriptModule } = require("../helpers/load-typescript-module.cjs");
 
-const { createSyncCoordinator, reconcileSyncDurableState } = loadTypeScriptModule(
+const { createAccountSyncTransport, createSyncCoordinator, reconcileSyncDurableState } = loadTypeScriptModule(
   path.join(appRoot, "src", "features", "sync", "client.ts"),
 );
 const AT = "2026-12-27T00:00:00.000Z";
@@ -53,6 +53,491 @@ const createTodo = (operationId, entityId, payload) => ({ operationId, entity: "
 const deferredDelete = (operationId, entityId = "draft") => ({ entity: "task", entityId, creationOperationId: operationId, occurredAt: AT });
 const state = (overrides = {}) => ({ version: 1, uid: "account-a", deviceId: "device-reset", generation: 1, cursor: "old-cursor", snapshot: snapshot([task("purged", "Old server row")]), revisions: { "task:purged": 1 }, pending: [], conflicts: [], ...overrides });
 const response = (request, extra = {}) => ({ protocolVersion: 1, requestId: request.requestId, expectedUid: request.expectedUid, deviceId: request.deviceId, cursor: "cursor", changes: [], acknowledgements: [], conflicts: [], rejected: [], ...extra });
+
+test("linked Push waits for the restored task revision to be saved even when the previous revision was live", async (t) => {
+  const uid = "account-a";
+  const taskId = "restored-task";
+  const revisionKey = `task:${taskId}`;
+  const original = task(taskId, "Live before deletion");
+  const restored = wireTask(taskId, "Restored on another device");
+  const other = create("unrelated-create", "unrelated-task", wireTask("unrelated-task"));
+  let persisted = state({ snapshot: snapshot([original, task(other.entityId)]), revisions: { [revisionKey]: 1 }, pending: [other] });
+  const pull = deferred();
+  const save = deferred();
+  const requests = [];
+  let saving;
+
+  const coordinator = createSyncCoordinator({
+    deviceId: "device-reset",
+    load: async () => structuredClone(persisted),
+    save: async (saveUid, incoming) => {
+      assert.equal(saveUid, uid);
+      if (incoming.revisions[revisionKey] === 3 && !saving) {
+        saving = structuredClone(incoming);
+        await save.promise;
+      }
+      persisted = structuredClone(incoming);
+      return structuredClone(persisted);
+    },
+    transport: { async sync(request) {
+      requests.push(structuredClone(request));
+      if (requests.length === 1) return pull.promise;
+      return response(request, { cursor: request.cursor ?? "after-restore" });
+    } },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  });
+  t.after(() => {
+    coordinator.dispose();
+    save.resolve();
+  });
+
+  coordinator.observeIdentity({ uid, generation: 1, verified: true });
+  await eventually(() => requests.length === 1, "the established account reaches its first pull");
+  assert.equal(requests[0].cursor, "old-cursor");
+  assert.deepEqual(requests[0].operations.map(({ operationId }) => operationId), [other.operationId]);
+  assert.equal(coordinator.getConfirmedTaskRevision(uid, taskId), 1, "an unrelated pending create does not block the saved linked task");
+
+  // The peer deletes at revision 2 and restores at revision 3 before the pull.
+  // The feed carries the latest row, so both the old and new snapshots look live.
+  pull.resolve(response(requests[0], {
+    cursor: "after-restore",
+    changes: [{ entity: "task", entityId: taskId, revision: 3, deleted: false, payload: restored }],
+  }));
+  await eventually(() => saving && coordinator.getDurableState()?.revisions[revisionKey] === 3,
+    "the restored row reaches the held save while the coordinator knows revision 3");
+  assert.equal(saving.snapshot.tasks.find(({ id }) => id === taskId)?.title, restored.title);
+  assert.equal(persisted.revisions[revisionKey], 1);
+  assert.deepEqual(persisted.snapshot.tasks.find(({ id }) => id === taskId), original);
+  assert.equal(coordinator.getConfirmedTaskRevision(uid, taskId), undefined,
+    "neither an obsolete saved revision nor the unsaved current revision can authorize linked Push");
+
+  save.resolve();
+  await eventually(() => persisted.revisions[revisionKey] === 3, "the restored live task reaches durable storage");
+  await tick();
+  assert.deepEqual(persisted.pending.map(({ operationId }) => operationId), [other.operationId]);
+  assert.equal(coordinator.getConfirmedTaskRevision(uid, taskId), 3, "the saved restored revision authorizes linked Push despite unrelated pending work");
+});
+
+test("linked Push rejects the old task lifetime after a peer delete and restore, stale save, and reload", async (t) => {
+  const uid = "account-a";
+  const taskId = "linked-task";
+  const other = task("other-task");
+  const edited = wireTask(taskId, "Edited within the first lifetime");
+  const restored = wireTask(taskId, "Restored on another device");
+  let persisted = state({
+    snapshot: snapshot([task(taskId), other]),
+    revisions: { [`task:${taskId}`]: 1, [`task:${other.id}`]: 2 },
+  });
+  const releaseRestoreSave = deferred();
+  let savingRestore = false;
+  const dependencies = {
+    deviceId: "device-reset",
+    load: async (loadUid) => {
+      assert.equal(loadUid, uid);
+      return structuredClone(persisted);
+    },
+    save: async (saveUid, incoming, base) => {
+      assert.equal(saveUid, uid);
+      if (incoming.cursor === "after-restore" && persisted.cursor === "after-edit") {
+        savingRestore = true;
+        await releaseRestoreSave.promise;
+      }
+      persisted = structuredClone(reconcileSyncDurableState(base, persisted, incoming));
+      return structuredClone(persisted);
+    },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  };
+  const coordinator = createSyncCoordinator({
+    ...dependencies,
+    transport: { async sync(request) {
+      if (request.cursor === "old-cursor") return response(request, {
+        cursor: "after-edit",
+        changes: [{ entity: "task", entityId: taskId, revision: 3, deleted: false, payload: edited }],
+      });
+      if (request.cursor === "after-edit") return response(request, {
+        cursor: "after-restore",
+        changes: [
+          { entity: "task", entityId: taskId, revision: 4, deleted: true },
+          { entity: "task", entityId: taskId, revision: 5, deleted: false, payload: restored },
+        ],
+      });
+      return response(request, { cursor: request.cursor });
+    } },
+  });
+  t.after(() => {
+    coordinator.dispose();
+    releaseRestoreSave.resolve();
+  });
+
+  coordinator.observeIdentity({ uid, generation: 1, verified: true });
+  await eventually(() => coordinator.getStatus().kind === "idle" && coordinator.getConfirmedTaskRevision(uid, taskId) === 3,
+    "the ordinary edit must be confirmed before simulating the peer delete and restore");
+  assert.equal(coordinator.isTaskRevisionSuperseded(uid, taskId, 1), false, "a later edit of the same lifetime does not invalidate an earlier linked receipt");
+  const staleBase = structuredClone(persisted);
+
+  void coordinator.retry();
+  await eventually(() => savingRestore, "the pull containing both changes reaches its held durable save");
+  assert.equal(persisted.cursor, "after-edit", "storage still contains the pre-delete state");
+  assert.equal(coordinator.isTaskRevisionSuperseded(uid, taskId, 3), true, "the observed deletion invalidates an old receipt before storage completes");
+  assert.equal(coordinator.isTaskRevisionSuperseded(uid, taskId, 4), true, "the deletion revision is included in the invalidated range");
+  assert.equal(coordinator.isTaskRevisionSuperseded(uid, taskId, 5), false, "the restored revision belongs to the new lifetime");
+  assert.equal(coordinator.isTaskRevisionSuperseded("account-b", taskId, 3), false, "the observed deletion is scoped to the verified account");
+  assert.equal(coordinator.isTaskRevisionSuperseded(uid, other.id, 2), false, "the observed deletion is scoped to the affected task");
+
+  releaseRestoreSave.resolve();
+  await eventually(() => coordinator.getStatus().kind === "idle" && coordinator.getConfirmedTaskRevision(uid, taskId) === 5,
+    "the restored task must be confirmed before the stale tab saves");
+  coordinator.dispose();
+
+  // The stale tab saves a real unrelated edit based on the pre-delete data.
+  const otherEdit = task(other.id, "Edited in the stale tab");
+  const operation = { ...create("stale-tab-edit", other.id, wireTask(other.id, otherEdit.title)), baseRevision: 2 };
+  await dependencies.save(uid, {
+    ...staleBase,
+    snapshot: snapshot([task(taskId, edited.title), otherEdit]),
+    pending: [operation],
+  }, staleBase);
+
+  const releaseReloadPull = deferred();
+  let reloadRequest;
+  const reloaded = createSyncCoordinator({
+    ...dependencies,
+    transport: { async sync(request) {
+      reloadRequest = request;
+      await releaseReloadPull.promise;
+      return response(request, { cursor: request.cursor });
+    } },
+  });
+  t.after(() => {
+    reloaded.dispose();
+    releaseReloadPull.resolve();
+  });
+  reloaded.observeIdentity({ uid, generation: 2, verified: true });
+  await eventually(() => reloadRequest, "the reloaded coordinator reaches its first pull from the reconciled state");
+  assert.equal(reloadRequest.cursor, "after-restore");
+  assert.deepEqual(reloadRequest.operations.map(({ operationId }) => operationId), [operation.operationId], "the stale tab's edit was actually retained");
+  assert.equal(reloaded.getConfirmedTaskRevision(uid, taskId), 5, "the restored task remains live and confirmed after the stale save");
+  assert.equal(reloaded.isTaskRevisionSuperseded(uid, taskId, 3), true, "the old receipt remains invalid without a fresh pull after restart");
+  assert.equal(reloaded.isTaskRevisionSuperseded(uid, taskId, 5), false, "the restored revision remains valid after restart");
+  reloaded.observeIdentity({ uid, generation: 3, verified: false });
+  assert.equal(reloaded.isTaskRevisionSuperseded(uid, taskId, 3), false, "the deletion is unavailable after the account loses verification");
+});
+
+test("observed peer tombstone supersedes an old task revision across save, reload and paginated restore", async (t) => {
+  const uid = "account-a";
+  const taskId = "paged-linked-task";
+  const reminderId = "paged-linked-reminder";
+  const oldRevision = 1;
+  const deletedRevision = 2;
+  const restoredRevision = 3;
+  const original = task(taskId, "Live before peer deletion");
+  const restored = wireTask(taskId, "Restored by the peer");
+  const linkedReminder = {
+    id: reminderId, taskId, title: "Old linked reminder", enabled: true, kind: "scheduled", remote: { state: "active" },
+    schedule: { cadence: "once", localDate: "2026-12-27", localTime: "09:00", timeZone: "UTC", nextOccurrenceAt: "2026-12-27T09:00:00.000Z" },
+  };
+  let persisted = state({
+    snapshot: { ...snapshot([original]), reminders: [linkedReminder] },
+    revisions: { "task:paged-linked-task": oldRevision, "reminder:paged-linked-reminder": 1 },
+  });
+  const deletionPage = deferred();
+  const heldPageTwo = deferred();
+  const resumedPageTwo = deferred();
+  const published = [];
+  const resumedPublished = [];
+  let deletionRequest;
+  let secondRequest;
+  let resumedRequest;
+  const dependencies = {
+    deviceId: "device-reset",
+    load: async (loadUid) => {
+      assert.equal(loadUid, uid);
+      return structuredClone(persisted);
+    },
+    save: async (saveUid, incoming, base) => {
+      assert.equal(saveUid, uid);
+      persisted = structuredClone(reconcileSyncDurableState(base, persisted, incoming));
+      return structuredClone(persisted);
+    },
+    clearRemote: () => {}, now: () => AT,
+  };
+
+  const coordinator = createSyncCoordinator({
+    ...dependencies,
+    applyRemote: (value) => published.push(structuredClone(value)),
+    transport: { async sync(request) {
+      if (request.cursor === "old-cursor") return response(request, { cursor: "before-delete-page" });
+      if (request.cursor === "before-delete-page") {
+        deletionRequest = request;
+        return deletionPage.promise;
+      }
+      assert.equal(request.cursor, "after-delete-page");
+      secondRequest = request;
+      return heldPageTwo.promise;
+    } },
+  });
+  t.after(() => {
+    coordinator.dispose();
+    deletionPage.resolve();
+    heldPageTwo.resolve();
+  });
+  coordinator.observeIdentity({ uid, generation: 1, verified: true });
+  await eventually(() => coordinator.getStatus().kind === "idle" && persisted.cursor === "before-delete-page"
+    && published.at(-1)?.tasks.some(({ id }) => id === taskId),
+    "a completed short pull establishes the live task projection");
+  assert.equal(coordinator.getConfirmedTaskRevision(uid, taskId), oldRevision);
+  assert.equal(coordinator.isTaskRevisionSuperseded(uid, taskId, oldRevision), false);
+  const beforeDelete = published.length;
+  const staleBase = structuredClone(persisted);
+  void coordinator.retry();
+  await eventually(() => deletionRequest, "the next pull reaches the held deletion page");
+
+  // The full page advances the cursor past both deletions. The restore is on the next page.
+  const fillerChanges = Array.from({ length: 998 }, (_, index) => {
+    const id = "page-one-todo-" + index;
+    return { entity: "todo", entityId: id, revision: 1, deleted: false, payload: todo(id) };
+  });
+  deletionPage.resolve(response(deletionRequest, {
+    cursor: "after-delete-page",
+    changes: [
+      ...fillerChanges,
+      { entity: "task", entityId: taskId, revision: deletedRevision, deleted: true },
+      { entity: "reminder", entityId: reminderId, revision: 2, deleted: true },
+    ],
+  }));
+  await eventually(() => secondRequest && persisted.cursor === "after-delete-page",
+    "the full deletion page is durably saved and a follow-up request is held");
+  assert.equal(persisted.snapshot.tasks.some(({ id }) => id === taskId), false);
+  assert.equal(persisted.snapshot.reminders.some(({ id }) => id === reminderId), false);
+  assert.equal(published.length, beforeDelete, "the incomplete deletion page is withheld from projection");
+  assert.equal(coordinator.isTaskRevisionSuperseded(uid, taskId, oldRevision), true,
+    "the observed tombstone invalidates the old receipt while page two is still held");
+
+  // A stale tab saves a real unrelated edit against the pre-delete account state.
+  const peerEdit = todo("stale-peer-todo", "Saved in the stale tab");
+  const operation = createTodo("stale-peer-todo-create", peerEdit.id, peerEdit);
+  await dependencies.save(uid, {
+    ...staleBase,
+    snapshot: { ...staleBase.snapshot, todos: [peerEdit] },
+    pending: [operation],
+  }, staleBase);
+  assert.equal(persisted.cursor, "after-delete-page");
+  assert.equal(persisted.pending.some(({ operationId }) => operationId === operation.operationId), true,
+    "the stale write contributes its own distinct operation to the canonical save");
+  assert.equal(published.length, beforeDelete);
+  coordinator.dispose();
+
+  const reloaded = createSyncCoordinator({
+    ...dependencies,
+    applyRemote: (value) => resumedPublished.push(structuredClone(value)),
+    transport: { async sync(request) {
+      if (request.cursor === "after-delete-page") {
+        resumedRequest = request;
+        return resumedPageTwo.promise;
+      }
+      assert.equal(request.cursor, "after-restore-page");
+      return response(request, {
+        cursor: request.cursor,
+        acknowledgements: request.operations.map(({ operationId, entityId }) => ({ operationId, entityId, revision: 1 })),
+      });
+    } },
+  });
+  t.after(() => {
+    reloaded.dispose();
+    resumedPageTwo.resolve();
+  });
+  reloaded.observeIdentity({ uid, generation: 2, verified: true });
+  await eventually(() => resumedRequest, "a fresh coordinator resumes at the saved deletion-page cursor");
+  assert.equal(resumedPublished.length, 0, "reload still withholds projection until the final page");
+  assert.equal(reloaded.isTaskRevisionSuperseded(uid, taskId, oldRevision), true,
+    "the tombstone survives the stale peer save and reload before receiving the restore");
+
+  resumedPageTwo.resolve(response(resumedRequest, {
+    cursor: "after-restore-page",
+    changes: [{ entity: "task", entityId: taskId, revision: restoredRevision, deleted: false, payload: restored }],
+  }));
+  await eventually(() => reloaded.getConfirmedTaskRevision(uid, taskId) === restoredRevision
+    && resumedPublished.at(-1)?.tasks.some(({ id, title }) => id === taskId && title === restored.title),
+    "the final page saves and publishes the restored task");
+  assert.equal(resumedPublished[0].tasks.find(({ id }) => id === taskId)?.title, restored.title);
+  assert.equal(resumedPublished[0].todos.some(({ id }) => id === fillerChanges[0].entityId), true,
+    "the first resumed projection includes the earlier page");
+  assert.equal(resumedPublished[0].todos.some(({ id }) => id === peerEdit.id), true,
+    "the first resumed projection includes the independently saved local edit");
+  assert.equal(reloaded.isTaskRevisionSuperseded(uid, taskId, oldRevision), true,
+    "restoring the task ID does not revive an old linked receipt");
+  assert.equal(reloaded.isTaskRevisionSuperseded(uid, taskId, restoredRevision), false,
+    "the confirmed restored revision remains valid");
+});
+
+test("peer deletion conflict supersedes an old task receipt across reload", async (t) => {
+  const uid = "account-a";
+  const deleted = task("peer-deleted", "Keep my offline edit");
+  const live = task("peer-edited", "Keep my other offline edit");
+  const unrelated = task("unrelated");
+  const edits = [deleted, live].map(({ id, title }) => ({
+    ...create(`edit-${id}`, id, wireTask(id, title)), baseRevision: 1,
+  }));
+  const records = [
+    { entity: "task", entityId: deleted.id, revision: 2, deleted: true },
+    { entity: "task", entityId: live.id, revision: 2, deleted: false, payload: wireTask(live.id, "Peer edit") },
+  ];
+  let persisted = state({
+    snapshot: snapshot([deleted, live, unrelated]),
+    revisions: { [`task:${deleted.id}`]: 1, [`task:${live.id}`]: 1, [`task:${unrelated.id}`]: 1 },
+    pending: edits,
+  });
+  const reply = deferred();
+  let request;
+  const dependencies = {
+    deviceId: "device-reset",
+    load: async () => structuredClone(persisted),
+    save: async (_uid, incoming) => {
+      persisted = structuredClone(incoming);
+      return structuredClone(persisted);
+    },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  };
+  const coordinator = createSyncCoordinator({
+    ...dependencies,
+    transport: createAccountSyncTransport(async (_input, init) => {
+      assert.equal(init.method, "POST");
+      request = JSON.parse(init.body);
+      return reply.promise;
+    }),
+  });
+  t.after(() => {
+    coordinator.dispose();
+    reply.resolve();
+  });
+  coordinator.observeIdentity({ uid, generation: 1, verified: true });
+  await eventually(() => request, "the stale edits reach the account transport");
+  assert.equal(request.expectedUid, uid);
+  assert.deepEqual(request.operations, edits);
+  assert.equal(coordinator.isTaskRevisionSuperseded(uid, deleted.id, 1), false,
+    "the pending local edit alone does not supersede the receipt");
+
+  reply.resolve(new Response(JSON.stringify(response(request, {
+    cursor: request.cursor,
+    conflicts: edits.map(({ operationId, entityId, baseRevision }, index) => ({
+      operationId, entityId, baseRevision, serverRecord: records[index],
+    })),
+  })), { status: 409, headers: { "content-type": "application/json" } }));
+  await eventually(() => coordinator.getStatus().kind === "conflict" && persisted.conflicts.length === 2,
+    "the 409 is decoded and both conflicts are durably available for user resolution");
+
+  function assertConflictState(subject) {
+    const durable = subject.getDurableState();
+    assert.deepEqual(durable.conflicts, edits.map((operation, index) => ({ operation, serverRecord: records[index] })));
+    assert.deepEqual(durable.pending, edits, "the 409 does not acknowledge or rewrite either edit");
+    assert.equal(durable.snapshot.tasks.find(({ id }) => id === deleted.id)?.title, deleted.title,
+      "the offline edit stays in the optimistic projection until the user resolves it");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, deleted.id, 1), true,
+      "the 409 tombstone alone supersedes the deleted task's old receipt");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, live.id, 1), false,
+      "an ordinary conflict with a live server row preserves the receipt");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, unrelated.id, 1), false,
+      "the deletion does not affect an unrelated task at the same revision");
+  }
+  assertConflictState(coordinator);
+  coordinator.dispose();
+
+  const reloaded = createSyncCoordinator({
+    ...dependencies,
+    transport: createAccountSyncTransport(async () => {
+      throw new Error("no server response is available during reload");
+    }),
+  });
+  t.after(() => reloaded.dispose());
+  reloaded.observeIdentity({ uid, generation: 2, verified: true });
+  await eventually(() => reloaded.getStatus().kind === "conflict", "reload restores the unresolved 409 from durable state");
+  assertConflictState(reloaded);
+});
+
+test("opted-in clean reset invalidates only receipts before the current task lifetime across reload", async (t) => {
+  const uid = "account-a";
+  const restored = task("restored", "Previous lifetime");
+  const edited = task("edited", "Before the latest edit");
+  const legacy = task("legacy", "Before the server refresh");
+  const baseline = [
+    { entity: "task", entityId: restored.id, revision: 5, deleted: false, firstLiveRevision: 4, payload: wireTask(restored.id, "Restored and edited") },
+    { entity: "task", entityId: edited.id, revision: 5, deleted: false, firstLiveRevision: 1, payload: wireTask(edited.id, "Edited in place") },
+    { entity: "task", entityId: legacy.id, revision: 5, deleted: false, payload: wireTask(legacy.id, "Lifetime unavailable") },
+  ];
+  let stored = JSON.stringify(state({
+    snapshot: snapshot([restored, edited, legacy]),
+    revisions: { [`task:${restored.id}`]: 1, [`task:${edited.id}`]: 4, [`task:${legacy.id}`]: 4 },
+  }));
+  const dependencies = {
+    deviceId: "device-reset",
+    load: async () => JSON.parse(stored),
+    save: async (saveUid, incoming, base) => {
+      assert.equal(saveUid, uid);
+      stored = JSON.stringify(reconcileSyncDurableState(base, JSON.parse(stored), incoming));
+      return JSON.parse(stored);
+    },
+    applyRemote: () => {}, clearRemote: () => {}, now: () => AT,
+  };
+  const requests = [];
+  const json = (body, status = 200) => new Response(JSON.stringify(body), {
+    status, headers: { "content-type": "application/json" },
+  });
+  const coordinator = createSyncCoordinator({
+    ...dependencies,
+    transport: createAccountSyncTransport(async (input, init) => {
+      const request = JSON.parse(init.body);
+      requests.push({ input, method: init.method, lifetime: new Headers(init.headers).get("X-TimeTag-Task-Lifetime"), request });
+      if (request.cursor === "old-cursor") return json({ code: "RESYNC_REQUIRED", retryable: false }, 409);
+      if (request.cursor === null) return json(response(request, { cursor: "clean-cursor", changes: baseline }));
+      throw new Error(`Unexpected reset cursor: ${request.cursor}`);
+    }),
+  });
+  t.after(() => coordinator.dispose());
+  coordinator.observeIdentity({ uid, generation: 1, verified: true });
+  await eventually(() => requests.length >= 2, "the expired cursor reaches a clean bootstrap request");
+  assert.deepEqual(requests.map(({ request }) => request.cursor), ["old-cursor", null]);
+  const bootstrap = requests[1];
+  assert.equal(bootstrap.input, "/api/account/sync");
+  assert.equal(bootstrap.method, "POST");
+  assert.equal(bootstrap.lifetime, "1");
+  assert.equal(bootstrap.request.protocolVersion, 1);
+  assert.equal(bootstrap.request.expectedUid, uid);
+  assert.deepEqual(bootstrap.request.operations, []);
+  await eventually(() => JSON.parse(stored).cursor === "clean-cursor"
+    && coordinator.getStatus().kind === "idle", "the clean bootstrap is decoded and committed");
+  assert.deepEqual(JSON.parse(stored).snapshot.tasks.map(({ title }) => title).sort(),
+    baseline.map(({ payload }) => payload.title).sort());
+
+  function assertReceipts(subject) {
+    for (const { entityId } of baseline) assert.equal(subject.getConfirmedTaskRevision(uid, entityId), 5);
+    assert.equal(subject.isTaskRevisionSuperseded(uid, restored.id, 1), true, "a receipt from the previous lifetime is obsolete");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, restored.id, 3), true, "the revision immediately before the current lifetime is obsolete");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, restored.id, 4), false, "the first revision of the current lifetime can still authorize Push");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, edited.id, 4), false, "an ordinary edit cannot obsolete an earlier receipt from the same lifetime");
+    assert.equal(subject.isTaskRevisionSuperseded(uid, legacy.id, 4), false, "missing lifetime evidence cannot be treated as an observed deletion");
+  }
+  assertReceipts(coordinator);
+  coordinator.dispose();
+
+  const reloadReply = deferred();
+  let reloadRequest;
+  const reloaded = createSyncCoordinator({
+    ...dependencies,
+    transport: createAccountSyncTransport(async (_input, init) => {
+      reloadRequest = JSON.parse(init.body);
+      await reloadReply.promise;
+      return json(response(reloadRequest, { cursor: "clean-cursor" }));
+    }),
+  });
+  t.after(() => {
+    reloaded.dispose();
+    reloadReply.resolve();
+  });
+  reloaded.observeIdentity({ uid, generation: 2, verified: true });
+  await eventually(() => reloadRequest, "reload restores the saved baseline before receiving another response");
+  assert.equal(reloadRequest.cursor, "clean-cursor");
+  assertReceipts(reloaded);
+});
 
 test("a settled create id alone cannot materialize a deferred delete after a clean reset", () => {
   const draft = create("create-draft", "draft", wireTask("draft", "Draft"));

@@ -168,6 +168,38 @@ test('sync v1 accepts independent literal request and response vectors without c
   assert.equal(JSON.stringify(RESPONSE_VECTOR), responseBefore, 'subject must not mutate expected response literals');
 });
 
+test('sync v1 preserves valid optional lifetime evidence only on live task changes', () => {
+  const bootstrap = {
+    ...RESPONSE_VECTOR,
+    changes: [{ ...RESPONSE_VECTOR.changes[0], revision: 5 }],
+    acknowledgements: [],
+  };
+  delete bootstrap.transferId;
+  assert.deepEqual(contract.decodeSyncResponse(clone(bootstrap)), bootstrap, 'a legacy bootstrap has no implicit lifetime');
+
+  const withLifetime = (change, firstLiveRevision) => ({
+    ...bootstrap,
+    changes: [{ ...change, firstLiveRevision }],
+  });
+  const [liveTask] = bootstrap.changes;
+  for (const firstLiveRevision of [1, 4, 5]) {
+    const candidate = withLifetime(liveTask, firstLiveRevision);
+    assert.deepEqual(contract.decodeSyncResponse(clone(candidate)), candidate);
+    assert.deepEqual(contract.encodeSyncResponse(candidate), candidate);
+  }
+
+  for (const invalid of [0, -1, 1.5, 6, Number.MAX_SAFE_INTEGER + 1, '4', null]) {
+    errorCode(() => contract.decodeSyncResponse(withLifetime(liveTask, invalid)), 'INVALID_FIELD');
+  }
+  for (const change of RESPONSE_VECTOR.changes.filter((entry) => entry.entity !== 'task' || entry.deleted)) {
+    const withoutLifetime = { ...bootstrap, changes: [change] };
+    assert.deepEqual(contract.decodeSyncResponse(clone(withoutLifetime)), withoutLifetime);
+    assert.throws(() => contract.decodeSyncResponse(withLifetime(change, 1)),
+      (error) => error instanceof Error && ['INVALID_FIELD', 'UNKNOWN_FIELD'].includes(error.code),
+      `lifetime evidence must be rejected for ${change.deleted ? 'deleted' : 'live'} ${change.entity}`);
+  }
+});
+
 test('sync v1 keeps verified actor authority outside the DTO while binding every request to its UID', () => {
   assert.doesNotThrow(() => contract.validateVerifiedActor(REQUEST_VECTOR, { uid: 'uid-alice', verified: true }));
   errorCode(() => contract.validateVerifiedActor(REQUEST_VECTOR, { uid: 'uid-bob', verified: true }), 'ACTOR_MISMATCH');

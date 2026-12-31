@@ -248,19 +248,105 @@ test('Firebase recovery exposes a usable retry state for quota and source failur
   }
 });
 
-test('Firebase registration enters pending account state and resend binds to the active session only', async () => {
-  await withPage(async ({ page }) => {
-    let current = null;
-    const resendPayloads = [];
-    await page.route('**/api/account/current', (route) => route.fulfill({
+async function installManagedRegistrationFixture(page, state = 'verification-requested') {
+  const accountUrl = `${origin.origin}/api/account`;
+  const currentUrl = `${accountUrl}/current`;
+  const registerUrl = `${accountUrl}/register`;
+  const pushStatusUrl = `${accountUrl}/admission/push/status`;
+  const generationHeader = 'x-timetag-session-generation';
+  const contractHeader = 'x-timetag-session-contract';
+  const generation = 'a'.repeat(64);
+  const ticket = Buffer.alloc(32, 1).toString('base64url');
+  const modeHeaders = {
+    'cache-control': 'no-store',
+    'x-timetag-push-admission': 'required',
+    'x-timetag-registration-mode': 'managed',
+  };
+  let prepared = false;
+  let registrationDispatched = false;
+  let registrationReceived = false;
+
+  // Unmatched API calls must fail the browser diagnostics without reaching a live handler.
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin === origin.origin && request.method() === 'GET' && !url.pathname.startsWith('/api/')) {
+      return route.continue();
+    }
+    return route.abort();
+  });
+
+  await page.route(currentUrl, async (route) => {
+    const request = route.request();
+    assert.equal(request.method(), 'GET');
+    const current = registrationReceived ? unverifiedAccount : null;
+    const negotiated = await request.headerValue(contractHeader) === '1';
+    await route.fulfill({
       status: 200,
       contentType: 'application/json',
+      headers: negotiated ? {
+        ...modeHeaders,
+        ...(current ? { [generationHeader]: generation } : {}),
+      } : { 'cache-control': 'no-store' },
       body: JSON.stringify(accountResponse(current)),
-    }));
-    await page.route('**/api/account/register', async (route) => {
-      current = unverifiedAccount;
-      await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ state: 'verification-requested' }) });
     });
+  });
+  // The disposable fixture models a confirmed admission scope. Cookie issuance
+  // and publication are covered separately through the real Account handlers.
+  await page.route(`${accountUrl}/admission/bootstrap`, async (route) => {
+    assert.equal(route.request().method(), 'POST');
+    assert.equal(route.request().postData(), null);
+    await route.fulfill({ status: 204, headers: modeHeaders });
+  });
+  await page.route(`${accountUrl}/admission/register`, async (route) => {
+    assert.equal(route.request().method(), 'POST');
+    assert.equal(route.request().postData(), null);
+    assert.equal(prepared, false, 'one registration submission prepares one ticket');
+    prepared = true;
+    await route.fulfill({ status: 200, headers: { 'cache-control': 'no-store' }, json: { ticket } });
+  });
+  await page.route(registerUrl, async (route) => {
+    const request = route.request();
+    assert.equal(request.method(), 'POST');
+    assert.equal(prepared, true, 'managed registration prepares before sending credentials');
+    assert.equal(await request.headerValue('x-timetag-admission-ticket'), ticket);
+    assert.equal(registrationDispatched, false, 'one registration submission sends credentials once');
+    const { name, email } = request.postDataJSON();
+    assert.deepEqual({ name, email }, { name: unverifiedAccount.name, email: unverifiedAccount.email });
+    registrationDispatched = true;
+    await route.fulfill({ status: 201, headers: { 'cache-control': 'no-store', [generationHeader]: generation }, json: { state } });
+  });
+
+  // A fresh browser scope has no pending Push effect after the Current readback.
+  await page.route(pushStatusUrl, async (route) => {
+    assert.equal(route.request().method(), 'POST');
+    assert.equal(route.request().postData(), null);
+    await route.fulfill({ status: 200, headers: { 'cache-control': 'no-store' }, json: { state: 'idle' } });
+  });
+
+  return async (submitButton) => {
+    const [registration, current] = await Promise.all([
+      page.waitForResponse((response) => {
+        if (response.url() !== registerUrl || response.request().method() !== 'POST' || response.status() !== 201) return false;
+        registrationReceived = true;
+        return true;
+      }),
+      page.waitForResponse(async (response) => response.url() === currentUrl
+        && response.request().method() === 'GET' && response.status() === 200
+        && await response.request().headerValue(contractHeader) === '1'
+        && await response.headerValue(generationHeader) === generation),
+      submitButton.click(),
+    ]);
+    assert.equal(await registration.headerValue(generationHeader), await current.headerValue(generationHeader),
+      'negotiated Current reads back the generation issued for this registration');
+    assert.deepEqual((await current.json()).account, unverifiedAccount);
+  };
+}
+
+test('Firebase registration enters pending account state and resend binds to the active session only', async () => {
+  await withPage(async ({ page }) => {
+    const submitRegistration = await installManagedRegistrationFixture(page);
+    const resendPayloads = [];
     await page.route('**/api/account/verification/request', async (route) => {
       resendPayloads.push(route.request().postDataJSON());
       await route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ state: 'accepted' }) });
@@ -272,7 +358,7 @@ test('Firebase registration enters pending account state and resend binds to the
     await settings.getByLabel('Name', { exact: true }).fill(unverifiedAccount.name);
     await settings.getByLabel('Email', { exact: true }).fill(unverifiedAccount.email);
     await settings.getByLabel('Password', { exact: true }).fill('firebase-test-password');
-    await settings.getByRole('button', { name: 'Create account', exact: true }).click();
+    await submitRegistration(settings.getByRole('button', { name: 'Create account', exact: true }));
     await assert.doesNotReject(settings.getByText('Email not yet verified', { exact: true }).waitFor());
     const resend = settings.getByRole('button', { name: 'Send verification email again', exact: true });
     await assert.doesNotReject(resend.waitFor());
@@ -353,23 +439,14 @@ test('header registration keeps delivery feedback visible until the person close
   ]) {
     await t.test(state, async () => {
       await withPage(async ({ page }) => {
-        let current = null;
-        await page.route('**/api/account/current', (route) => route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(accountResponse(current)),
-        }));
-        await page.route('**/api/account/register', async (route) => {
-          current = unverifiedAccount;
-          await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ state }) });
-        });
+        const submitRegistration = await installManagedRegistrationFixture(page, state);
 
         const dialog = await openHeaderSignIn(page);
         await dialog.getByRole('tab', { name: 'Sign up', exact: true }).click();
         await dialog.getByLabel('Name', { exact: true }).fill(unverifiedAccount.name);
         await dialog.getByLabel('Email', { exact: true }).fill(unverifiedAccount.email);
         await dialog.getByLabel('Password', { exact: true }).fill('firebase-modal-test-password');
-        await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
+        await submitRegistration(dialog.getByRole('button', { name: 'Create account', exact: true }));
 
         const deliveryNotice = dialog.getByRole(role).filter({ hasText: deliveryText });
         await assert.doesNotReject(deliveryNotice.waitFor());

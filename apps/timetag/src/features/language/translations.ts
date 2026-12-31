@@ -30,6 +30,21 @@ export const profileEditorMessages = {
   ru: { reopen: 'Аккаунт изменился. Закройте настройки и снова откройте «Редактировать профиль».' },
 } as const;
 
+export const profilePushRecoveryMessages = {
+  en: {
+    action: 'Sign in without Web Push in this browser',
+    warning: 'Web Push changes will be paused in this browser. The browser operation that already started may still finish.',
+    dismiss: 'Cancel',
+    confirm: 'Pause Web Push and continue to sign in',
+  },
+  ru: {
+    action: 'Войти без Web Push в этом браузере',
+    warning: 'Изменения Web Push в этом браузере будут приостановлены. Уже начатая операция браузера ещё может завершиться.',
+    dismiss: 'Отмена',
+    confirm: 'Приостановить Web Push и перейти ко входу',
+  },
+} as const;
+
 export const languageLabels: Record<TimeTagLanguage, string> = {
   en: 'English',
   ru: 'Русский',
