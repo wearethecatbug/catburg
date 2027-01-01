@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { accountPending, conflictPendingChain, createAccountSyncTransport, createSyncCoordinator, expiredRecordChoice, expiredRecordOperation, guestReminderLinkRequirements, guestReminderTaskOptions, guestReminderTransferNeedsEnd, savedWorkspaceTaskKey, type GuestReminderLinkChoice, type LinkedWorkspaceTask, type SyncCoordinator, type SyncIdentity, type SyncSnapshot, type SyncStatus } from './client';
+import { accountPending, conflictPendingChain, createAccountSyncTransport, createSyncCoordinator, expiredRecordChoice, expiredRecordOperation, guestReminderLinkRequirements, guestReminderTaskOptions, guestReminderTransferNeedsEnd, hasBlockedGuestOverlap, savedWorkspaceTaskKey, type GuestReminderLinkChoice, type LinkedWorkspaceTask, type SyncCoordinator, type SyncIdentity, type SyncSnapshot, type SyncStatus } from './client';
 import type { SyncOperation, SyncUpsertOperation } from '@/domain/sync-contract/index.cjs';
 import { getActivePomodoroConfig } from '@/domain/timer.logic';
 import { readSyncState, withGuestTransferLock, writeSyncState } from './storage';
@@ -363,11 +363,11 @@ export function useGuestTransferConflictModel(identity: SyncIdentity) {
   const transferId = resumableTransfer?.rootTransferId ?? recoverableReceipt?.rootTransferId ?? (freshConsent?.key === consentKey ? freshConsent.transferId : consentId);
   const transferAcknowledged = Boolean(transferId && scopedDurable?.completedTransferIds?.includes(transferId));
   const blockedOperationIds = new Set(scopedDurable?.blockedOperationIds ?? []);
-  const blockedPending = (scopedDurable?.pending ?? []).filter((operation) => blockedOperationIds.has(operation.operationId));
-  const onlyBlockedPending = Boolean(scopedDurable && scopedDurable.pending.every((operation) => blockedOperationIds.has(operation.operationId)));
-  const guestEntityKeys = new Set(captureForTarget ? [...captureForTarget.snapshot.tasks.map((value) => `task:${value.id}`), ...captureForTarget.snapshot.todos.map((value) => `todo:${value.id}`), ...captureForTarget.snapshot.reminders.map((value) => `reminder:${value.id}`), ...captureForTarget.snapshot.workspaceEntries.map((value) => `workspace:${value.id}`)] : []);
-  const blockedGuestOverlap = blockedPending.some((operation) => guestEntityKeys.has(`${operation.entity}:${operation.entityId}`));
-  const guestActionsClear = Boolean(captureForTarget && onlyBlockedPending && !blockedGuestOverlap && !scopedDurable?.conflicts.length);
+  const pending = scopedDurable ? accountPending(scopedDurable) : [];
+  const blockedPending = pending.filter((operation) => blockedOperationIds.has(operation.operationId));
+  const onlyBlockedPending = pending.length === blockedPending.length;
+  const guestActionsClear = Boolean(captureForTarget && scopedDurable && onlyBlockedPending
+    && !hasBlockedGuestOverlap(scopedDurable, captureForTarget.snapshot) && !scopedDurable.conflicts.length);
   const blockedOnlyNonTaskConflict = status.kind === 'conflict' && blockedPending.length > 0 && onlyBlockedPending && blockedPending.every((operation) => operation.entity !== 'task');
   const retainedLocalOnly = blockedPending.flatMap((operation): SyncOperation[] => {
     if (operation.entity === 'task' || operation.kind !== 'upsert' || !scopedDurable?.snapshot || expiredRecordChoice(scopedDurable, operation)) return [];

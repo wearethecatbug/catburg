@@ -657,7 +657,7 @@ function guestTransferReceipt(transfer: GuestTransfer, generation: number, ackno
 function guestLinkTaskRevisions(state: SyncDurableState): Map<string, number> {
   const revisions = new Map<string, number>();
   if (state.needsResync || state.cleanResync?.phase === 'pending' || !state.snapshot) return revisions;
-  const unsettledTasks = new Set([...state.pending, ...state.conflicts.map(({ operation }) => operation)]
+  const unsettledTasks = new Set([...accountPending(state), ...state.conflicts.map(({ operation }) => operation)]
     .filter(({ entity }) => entity === 'task').map(({ entityId }) => entityId));
   for (const { id } of state.snapshot.tasks) {
     const revision = state.revisions[key('task', id)];
@@ -2189,13 +2189,20 @@ function snapshotContainsEntity(snapshot: SyncSnapshot, entity: SyncEntity, enti
 }
 
 /** A retained local-only write must never be conflated with an explicitly consented guest record. */
-function hasBlockedGuestOverlap(state: SyncDurableState, guest: SyncSnapshot): boolean {
-  const blocked = new Set(state.blockedOperationIds ?? []);
-  return state.pending.some((operation) => blocked.has(operation.operationId) && snapshotContainsEntity(guest, operation.entity, operation.entityId));
+export function hasBlockedGuestOverlap(state: SyncDurableState, guest: SyncSnapshot): boolean {
+  const retainedIds = new Set([...(state.blockedOperationIds ?? []), ...(state.detachedWorkspaceTaskOperationIds ?? [])]);
+  if (!retainedIds.size) return false;
+  const retainedEntities = new Set(state.pending.filter(({ operationId }) => retainedIds.has(operationId))
+    .map(({ entity, entityId }) => key(entity, entityId)));
+  if (!retainedEntities.size) return false;
+  return guest.tasks.some(({ id }) => retainedEntities.has(key('task', id)))
+    || guest.todos.some(({ id }) => retainedEntities.has(key('todo', id)))
+    || guest.reminders.some(({ id }) => retainedEntities.has(key('reminder', id)))
+    || guest.workspaceEntries.some(({ id }) => retainedEntities.has(key('workspace', id)));
 }
 
-class SyncHttpError extends Error {
-  constructor(readonly code: SyncErrorCode, readonly retryable: boolean) { super(code); }
+class SyncTransportError extends Error {
+  constructor(readonly code: SyncErrorCode, readonly retryable: boolean, options?: ErrorOptions) { super(code, options); }
 }
 
 // The healthy interval starts when the response is durably committed.
@@ -2214,12 +2221,18 @@ export function createAccountSyncTransport(fetcher: typeof fetch = fetch): SyncT
     taskOrder: true,
     async sync(request, options) {
       const allowTaskOrder = options?.taskOrder === true || request.taskOrder !== undefined;
-      const response = await fetcher('/api/account/sync', {
+      const fetchResponse = fetcher('/api/account/sync', {
         method: 'POST', credentials: 'same-origin', headers: {
           'content-type': 'application/json', 'x-timetag-account': encodeURIComponent(request.expectedUid),
           'x-timetag-task-lifetime': '1',
           ...(allowTaskOrder ? { 'x-timetag-task-order': '1' } : {}),
         }, body: JSON.stringify(encodeSyncRequest(request, { allowTaskOrder })),
+      });
+      // Fetch reports connection failures through its promise. Encoding and
+      // synchronous invocation failures stay outside this retry classification.
+      const response = await fetchResponse.catch((error: unknown) => {
+        if (error instanceof TypeError) throw new SyncTransportError('UNAVAILABLE', true, { cause: error });
+        throw error;
       });
       if (response.status === 401 || response.status === 403) {
         // The body is intentionally ignored: this remains an account denial
@@ -2234,7 +2247,7 @@ export function createAccountSyncTransport(fetcher: typeof fetch = fetch): SyncT
         const code = typeof value === 'object' && value !== null && 'code' in value ? (value as { code?: SyncErrorCode }).code : 'UNAVAILABLE';
         const retryable = response.status === 503 && code === 'UNAVAILABLE'
           && typeof value === 'object' && value !== null && 'retryable' in value && value.retryable === true;
-        throw new SyncHttpError(code ?? 'UNAVAILABLE', retryable);
+        throw new SyncTransportError(code ?? 'UNAVAILABLE', retryable);
       }
       try {
         return decodeSyncResponse(value, { allowTaskOrder });
@@ -3077,8 +3090,8 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           rerun = true;
           return;
         }
-        const httpFailure = error instanceof SyncHttpError ? error : null;
-        if (httpFailure?.retryable) {
+        const transportFailure = error instanceof SyncTransportError ? error : null;
+        if (transportFailure?.retryable) {
           const step = Math.min((cadence?.kind === 'retry' ? cadence.step : 0) + 1, SERVER_RETRY_DELAYS_MS.length);
           cadence = { kind: 'retry', step, dueAt: syncTime() + SERVER_RETRY_DELAYS_MS[step - 1] };
           // The retry delay also applies to work saved while this request was held.
@@ -3088,7 +3101,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
           cadence = null;
           retryingOperations.clear();
         }
-        const offline = code === 'UNAVAILABLE' && (!httpFailure || httpFailure.retryable);
+        const offline = code === 'UNAVAILABLE' && (!transportFailure || transportFailure.retryable);
         if (!offline || !pausedForStorage) publish({ kind: offline ? 'offline' : 'paused', uid: activeUid, generation: active.generation, reason: code });
       }
     } finally {
@@ -3160,10 +3173,10 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
       return transferGuestSnapshotLocked(guest, consent, resumeOnly, choices, knownTransfer);
     }
     if (state?.conflicts.length) throw Object.assign(new Error('CONFLICT'), { code: 'CONFLICT' });
-    const blocked = new Set(state?.blockedOperationIds ?? []);
-    const hasUnblockedPending = state?.pending.some((operation) => !blocked.has(operation.operationId)) ?? false;
-    const hasBlockedTask = state?.pending.some((operation) => blocked.has(operation.operationId) && operation.entity === 'task') ?? false;
-    if (!active.verified || active.uid !== consent.uid || active.generation !== consent.generation || !state || !activeFor(active) || !projectionReady || hasUnblockedPending || hasBlockedTask || hasBlockedGuestOverlap(state, guest) || state.conflicts.length) {
+    const blocked = new Set(state?.blockedOperationIds);
+    const accountWorkBlocksTransfer = state && accountPending(state).some((operation) =>
+      !blocked.has(operation.operationId) || operation.entity === 'task');
+    if (!active.verified || active.uid !== consent.uid || active.generation !== consent.generation || !state || !activeFor(active) || !projectionReady || accountWorkBlocksTransfer || hasBlockedGuestOverlap(state, guest)) {
       throw Object.assign(new Error('TRANSFER_NOT_READY'), { code: 'RESYNC_REQUIRED' });
     }
     const rootTransferId = consent.transferId ?? requestId();
@@ -3330,7 +3343,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
         const knownRevisions = { ...durable.revisions };
         const revisions: Record<string, number> = { ...knownRevisions };
         response.changes.forEach((change) => { revisions[key(change.entity, change.entityId)] = Math.max(revisions[key(change.entity, change.entityId)] ?? 0, change.revision); });
-        const pendingEntities = new Set(durable.pending.map((operation) => key(operation.entity, operation.entityId)));
+        const pendingEntities = new Set(accountPending(durable).map((operation) => key(operation.entity, operation.entityId)));
         const acknowledgedRevisions = new Map<string, number>();
         acknowledgedOperations.forEach((revision, operationId) => {
           const operation = batch.operations.find((item) => item.operationId === operationId);
@@ -3428,7 +3441,7 @@ export function createSyncCoordinator(options: SyncCoordinatorOptions): SyncCoor
     activeTransfer = null;
     if (!current() || !activeFor(active) || !durable) return;
     const requiresFreshPull = !projectionReady || durable.needsResync === true || durable.cleanResync?.phase === 'pending';
-    const hasNormalWork = succeeded && !durable.guestTransfer && durable.conflicts.length === 0 && durable.pending.length > 0;
+    const hasNormalWork = succeeded && !durable.guestTransfer && durable.conflicts.length === 0 && accountPending(durable).length > 0;
     // A failed guest request must not automatically retry guest data.  It may
     // only release the fenced normal coordinator for the peer's pull-only reset.
     if (pendingSettlement?.committedAt !== undefined && persisted === durable) void run('storage');

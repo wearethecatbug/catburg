@@ -280,7 +280,10 @@ function recoveryHarness(t, { withLinks = false, withDeletion = false, revisionA
       lostAcknowledgements.push(...request.operations);
       return json({ code: 'UNAVAILABLE', retryable: true }, 503);
     }
-    const response = json(responseFor(request, { cursor: revisionAware ? String(revision) : 'synthetic-current', changes, acknowledgements }));
+    const response = json(responseFor(request, {
+      cursor: revisionAware ? String(revision) : 'synthetic-current', changes, acknowledgements,
+      ...(request.transferId ? { transferId: request.transferId } : {}),
+    }));
     if (delayedAck && acknowledgements.length) {
       const flight = delayedAck;
       delayedAck = undefined;
@@ -1862,6 +1865,98 @@ for (const restored of [false, true]) {
     assert.deepEqual(harness.account().filter(unaffected), accountBefore.filter(unaffected));
   });
 }
+
+test('a detached workspace delete allows explicit unrelated guest transfer and preserves the live peer update', async (t) => {
+  const harness = recoveryHarness(t, { withLinks: true, revisionAware: true });
+  let view;
+  const coordinator = harness.start(1, recoveryUid, (projection) => { view = projection; });
+  const [edited, eligible] = harness.linked;
+  const draft = { ...edited, title: 'Edited linked task offline' };
+  let restored;
+  const original = await expireOfflineRecord(harness, coordinator, recoveryCases[2], {
+    editLinkedTask: true,
+    whileOffline() {
+      harness.deleteTaskFromOtherDevice(edited.id);
+      restored = harness.restoreTaskFromOtherDevice({ ...edited, title: 'Restored on another device', workspace: destination.id });
+    },
+  });
+  const held = await harness.read();
+  const upsert = heldTaskEdit(held, edited.id, draft.title);
+  assert.deepEqual(upsert?.payload, draft);
+  assert.ok(upsert.baseRevision < restored.firstLiveRevision);
+  assert.equal(view.tasks.find(({ id }) => id === edited.id)?.title, draft.title, 'the user is deleting the old Device draft');
+  const beforeDelete = harness.requests.length;
+  coordinator.observeLocalSnapshot({ ...view, tasks: view.tasks.filter(({ id }) => id !== edited.id) }, 'local', { previous: view });
+  const findDelete = (state) => state.pending.find((operation) => operation.entity === 'task' && operation.entityId === edited.id && operation.kind === 'delete');
+  await eventually(async () => findDelete(await harness.read()), 'the Device deletion must enter the real durable outbox');
+  const deleted = await harness.read();
+  const deleteOp = findDelete(deleted);
+  assert.equal(deleteOp.baseRevision, upsert.baseRevision, 'the deletion belongs to the superseded lifetime');
+  const guest = snapshot([task('unrelated-guest', 'Unrelated guest task')]);
+  const consent = { uid: recoveryUid, generation: 1, transferId: 'unrelated-guest-consent', initialOnly: true };
+  await assert.rejects(coordinator.transferGuestSnapshot(guest, consent), { code: 'RESYNC_REQUIRED' },
+    'account-side recovery still holds the transfer before workspace consent');
+  assert.deepEqual(harness.writes(beforeDelete), [], 'the old Device edit and deletion must stay off the wire');
+
+  const choice = expiredRecordChoice(deleted, original);
+  assert.deepEqual(choice?.linkedTasks, [{ id: eligible.id, payload: eligible }]);
+  assert.deepEqual(choice.retainedTasks, [{ id: edited.id, payload: draft }]);
+  await confirmHeldWorkspace(coordinator, original, deleted);
+  await eventually(async () => coordinator.getStatus().kind === 'idle'
+    && (await harness.read()).pending.length === 1, 'only the device-local deletion may remain after recovery and placement ACK');
+  const detached = await harness.read();
+  assert.deepEqual(detached.pending, [deleteOp]);
+  assert.deepEqual(detached.detachedWorkspaceTaskOperationIds, [deleteOp.operationId]);
+  assert.ok(detached.blockedOperationIds.includes(deleteOp.operationId));
+  assert.deepEqual(accountTask(harness, edited.id), restored);
+  assert.equal(view.tasks.find(({ id }) => id === edited.id)?.title, restored.payload.title);
+  assert.equal(harness.writes(beforeDelete).some(({ operationId }) => operationId === deleteOp.operationId), false);
+
+  const beforeTransfer = harness.requests.length;
+  await assert.rejects(coordinator.transferGuestSnapshot(guest, { ...consent, uid: harness.otherUid }), { code: 'RESYNC_REQUIRED' });
+  await assert.rejects(coordinator.transferGuestSnapshot(guest, { ...consent, generation: 2 }), { code: 'RESYNC_REQUIRED' });
+  await assert.rejects(coordinator.transferGuestSnapshot(snapshot([task(edited.id, 'Overlapping guest task')]),
+    { ...consent, transferId: 'overlapping-guest-consent' }), { code: 'RESYNC_REQUIRED' }, 'a guest record sharing the retained deletion key still requires a decision');
+  assert.equal(harness.requests.length, beforeTransfer, 'a stale actor or overlapping record must never reach the transport');
+  assert.equal(accountTask(harness, 'unrelated-guest'), undefined, 'the guest task has no account copy before valid consent');
+  const peerChange = harness.updateTaskTitleFromOtherDevice(edited.id, 'New peer title during guest transfer');
+  const flight = harness.delayNextAck();
+  const transfer = assert.doesNotReject(() => coordinator.transferGuestSnapshot(guest, consent),
+    'the detached Device tombstone must not block valid consent for an unrelated guest task');
+  await Promise.all([
+    transfer,
+    (async () => {
+      await eventually(() => flight.request, 'the real transfer must reach the synthetic server');
+      try {
+        assert.deepEqual(flight.changes, [{ entity: 'task', entityId: edited.id, deleted: false,
+          revision: peerChange.revision, payload: peerChange.payload }], 'the peer change is in the guest ACK itself');
+      } finally {
+        flight.gate.resolve();
+      }
+    })(),
+  ]);
+  const attempts = harness.requests.slice(beforeTransfer);
+  const transfers = attempts.filter(({ transferId }) => transferId);
+  assert.equal(transfers.length, 1, 'one explicitly consented transfer batch was delivered');
+  assert.equal(transfers[0].expectedUid, recoveryUid);
+  const [moved] = transfers[0].operations;
+  assert.deepEqual(harness.writes(beforeTransfer), [moved], 'no recovery deletion or other account edit reaches the wire');
+  const uploaded = accountTask(harness, 'unrelated-guest');
+  assert.deepEqual([moved.entity, moved.kind, moved.entityId, moved.baseRevision, moved.payload],
+    ['task', 'upsert', 'unrelated-guest', null, uploaded?.payload]);
+  assert.equal(uploaded.payload.title, guest.tasks[0].title);
+  const settled = await harness.read();
+  assert.deepEqual(settled.pending, detached.pending);
+  assert.deepEqual(settled.detachedWorkspaceTaskOperationIds, detached.detachedWorkspaceTaskOperationIds);
+  assert.deepEqual(settled.blockedOperationIds, detached.blockedOperationIds);
+  assert.ok(settled.completedTransferIds?.includes(consent.transferId), 'the server ACK completes the same durable consent');
+  assert.deepEqual(harness.account(harness.otherUid), [], 'the other account receives nothing');
+  assert.equal(Number(settled.cursor), uploaded.revision, 'the transfer ACK advanced the durable cursor');
+  assert.equal(settled.revisions['task:' + edited.id], peerChange.revision);
+  assert.equal(settled.snapshot.tasks.find(({ id }) => id === edited.id)?.title, peerChange.payload.title);
+  assert.equal(view.tasks.find(({ id }) => id === edited.id)?.title, peerChange.payload.title,
+    'advancing the cursor must project the peer update to the live Account task');
+});
 
 for (const [name, moveBeforeConfirmation, pinFromStalePeer] of [
   ['workspace recovery keeps an obsolete device edit through a newer pull and reload, including any available pin', false],

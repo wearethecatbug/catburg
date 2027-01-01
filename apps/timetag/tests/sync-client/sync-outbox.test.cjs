@@ -20,8 +20,9 @@ async function eventually(predicate, message) {
 }
 function deferred() {
   let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 function task(id, title = id) {
   return { id, title, workspace: 'work', status: 'active', timerMode: 'duration', remainingSec: 60, originalDurationSec: 60, timerStatus: 'idle', reminders: [], createdAt: AT, updatedAt: AT };
@@ -85,23 +86,31 @@ function syncHttpTrace(clock, readDurablePending) {
   const requests = [];
   let active = 0;
   let maxActive = 0;
+  function markCompleted(request) {
+    assert.equal(request.completedAt, null, 'each observed request receives exactly one fixture outcome');
+    request.completedAt = clock.now;
+    active -= 1;
+  }
   return {
     requests,
     get maxActive() { return maxActive; },
     fetch(url, init) {
       const body = JSON.parse(init.body);
-      const reply = deferred();
+      const { promise, resolve, reject } = deferred();
       active += 1;
       maxActive = Math.max(active, maxActive);
       const durablePending = readDurablePending?.(body.expectedUid);
-      requests.push({ url, init, body, durablePending, at: clock.now, completedAt: null, resolve: reply.resolve });
-      return reply.promise;
+      requests.push({ url, init, body, durablePending, at: clock.now, completedAt: null, resolve, reject });
+      return promise;
     },
     async reply(request, status, body) {
-      assert.equal(request.completedAt, null, 'each observed request receives exactly one fixture response');
-      request.completedAt = clock.now;
-      active -= 1;
+      markCompleted(request);
       request.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
+      await tick();
+    },
+    async reject(request, error) {
+      markCompleted(request);
+      request.reject(error);
       await tick();
     },
     async close() {
@@ -225,6 +234,14 @@ test('automatic sync exchanges peer edits at the 30-second completion boundary',
 });
 
 test('automatic sync defers one durable edit at every HTTP 503 backoff boundary and resets after ACK', async (t) => {
+  await exerciseTemporaryOutage(t, (http, attempt) => http.reply(attempt, 503, unavailable));
+});
+
+test('automatic sync backs off after a rejected browser fetch and resumes healthy pulls after ACK', async (t) => {
+  await exerciseTemporaryOutage(t, (http, attempt) => http.reject(attempt, new TypeError('Failed to fetch')));
+});
+
+async function exerciseTemporaryOutage(t, failAttempt) {
   const clock = fakeSyncClock();
   const fixture = scheduledSync(t, clock, 'device-backoff');
   const { coordinator, http, saved, uid } = fixture;
@@ -246,9 +263,9 @@ test('automatic sync defers one durable edit at every HTTP 503 backoff boundary 
     // Network wait is deliberately nonzero so scheduling from attempt start fails.
     await clock.advanceBy(317);
     assertRequestTimes(http, starts, 'a held request cannot start an overlapping retry');
-    await http.reply(attempt, 503, unavailable);
+    await failAttempt(http, attempt);
     assert.equal(coordinator.getStatus().kind, 'offline');
-    assert.deepEqual(saved.get(uid).pending.map(({ operationId }) => operationId), [operation.operationId]);
+    assert.deepEqual(saved.get(uid).pending, [operation], 'the original edit stays durable until acknowledgement');
     if (delay === 10_000) coordinator.refresh();
     await clock.advanceBy(delay - 1);
     assertRequestTimes(http, starts, `no automatic retry before the ${delay} ms boundary`);
@@ -257,6 +274,7 @@ test('automatic sync defers one durable edit at every HTTP 503 backoff boundary 
     assertRequestTimes(http, starts, `exactly one automatic retry at the ${delay} ms boundary`);
     attempt = http.requests.at(-1);
     assert.deepEqual(attempt.body.operations, [operation], 'every retry carries the original edit unchanged');
+    assert.deepEqual(attempt.durablePending, [operation], 'the retry starts only after the unchanged edit is durable');
   }
 
   await http.reply(attempt, 200, ackWithEcho(attempt.body));
@@ -271,14 +289,81 @@ test('automatic sync defers one durable edit at every HTTP 503 backoff boundary 
   const healthyPull = http.requests.at(-1);
   assert.deepEqual(healthyPull.body.operations, []);
   assertNoDeliveryAfterAck(http, attempt, operation.operationId);
-  await http.reply(healthyPull, 503, unavailable);
+  await failAttempt(http, healthyPull);
   await clock.advanceBy(4_999);
   assertRequestTimes(http, starts);
   await clock.advanceBy(1);
   starts.push(healthyPull.completedAt + 5_000);
   assertRequestTimes(http, starts, 'the next temporary failure starts a new five-second backoff');
-  assert.deepEqual(http.requests.at(-1).body.operations, []);
+  const retryPull = http.requests.at(-1);
+  assert.deepEqual(retryPull.body.operations, []);
+  const peer = { entity: 'task', entityId: 'peer-after-outage', revision: 2, deleted: false, payload: remoteTask('peer-after-outage') };
+  await http.reply(retryPull, 200, response(retryPull.body, { changes: [peer] }));
+  assert.equal(fixture.projections.at(-1).tasks.find(({ id }) => id === peer.entityId)?.title, peer.payload.title);
+  assert.equal(coordinator.getStatus().kind, 'idle');
   assertSingleFlight(http);
+}
+
+test('a rejected browser fetch on an empty pull retries and applies the peer change', async (t) => {
+  const clock = fakeSyncClock();
+  const fixture = scheduledSync(t, clock, 'device-pull-network-error');
+  const { coordinator, http, saved, uid } = fixture;
+  await settleInitialPull(fixture);
+  await clock.advanceBy(30_000);
+  assertRequestTimes(http, [0, 30_000]);
+  const pull = http.requests[1];
+  assert.deepEqual(pull.body.operations, []);
+  await clock.advanceBy(317);
+  await http.reject(pull, new TypeError('Load failed'));
+  assert.equal(coordinator.getStatus().kind, 'offline');
+  await clock.advanceBy(4_999);
+  assertRequestTimes(http, [0, 30_000]);
+  await clock.advanceBy(1);
+  assertRequestTimes(http, [0, 30_000, 35_317], 'an empty pull gets the same retry delay');
+  const retry = http.requests[2];
+  assert.deepEqual(retry.body.operations, []);
+  const peer = { entity: 'task', entityId: 'peer-on-empty-pull', revision: 1, deleted: false, payload: remoteTask('peer-on-empty-pull', 'Peer edit during outage') };
+  await http.reply(retry, 200, response(retry.body, { changes: [peer] }));
+  assert.equal(fixture.projections.at(-1).tasks.find(({ id }) => id === peer.entityId)?.title, peer.payload.title);
+  assert.deepEqual(saved.get(uid).pending, []);
+  assert.equal(coordinator.getStatus().kind, 'idle');
+  assertSingleFlight(http);
+});
+
+test('an unrelated rejected fetch error does not start automatic retry', async (t) => {
+  const clock = fakeSyncClock();
+  const fixture = scheduledSync(t, clock, 'device-unrelated-error');
+  const { coordinator, http, saved, uid } = fixture;
+  await settleInitialPull(fixture);
+  coordinator.observeLocalSnapshot(snapshot([task('unrelated-error-edit')]), 'local');
+  await tick();
+  assertRequestTimes(http, [0, 0]);
+  const edit = http.requests[1];
+  const [operation] = edit.body.operations;
+  assertTaskCommand(operation, 'unrelated-error-edit', null, { title: 'unrelated-error-edit' });
+  assert.equal(edit.body.operations.length, 1);
+  await http.reject(edit, new Error('Unexpected adapter error'));
+  await clock.advanceBy(120_000);
+  assertRequestTimes(http, [0, 0], 'only an eligible transient failure should start a retry timer');
+  assert.deepEqual(saved.get(uid).pending, [operation]);
+  assertSingleFlight(http);
+});
+
+test('account transport preserves local validation errors and synchronous fetch adapter exceptions', async () => {
+  const { createAccountSyncTransport } = loadTypeScriptModule(clientPath);
+  const programmingError = new TypeError('Broken synchronous adapter');
+  let fetchCalls = 0;
+  const transport = createAccountSyncTransport(() => {
+    fetchCalls += 1;
+    throw programmingError;
+  });
+  const request = {
+    protocolVersion: 1, requestId: 'local-error', expectedUid: 'scheduled-account', deviceId: 'device-local-error', cursor: null, operations: [],
+  };
+  await assert.rejects(transport.sync({ ...request, expectedUid: '' }), { code: 'INVALID_FIELD' });
+  assert.equal(fetchCalls, 0, 'local validation fails before starting fetch');
+  await assert.rejects(transport.sync(request), (error) => error === programmingError);
+  assert.equal(fetchCalls, 1, 'the valid request reaches the synchronous adapter');
 });
 
 for (const { status, storageDelay } of [

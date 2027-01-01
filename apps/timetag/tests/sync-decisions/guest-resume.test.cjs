@@ -675,6 +675,63 @@ for (const peerChangesDefinition of [true, false]) {
   });
 }
 
+for (const { name, liveRevision, preparedRevision, detached, expectedRevision, needsEnd } of [
+  { name: "keeps the recovered task available for its matching prepared link", liveRevision: 3, preparedRevision: 3, detached: true, expectedRevision: 3, needsEnd: false },
+  { name: "keeps a task with a real pending same-task deletion unavailable", liveRevision: 3, preparedRevision: 3, detached: false, expectedRevision: null, needsEnd: true },
+  { name: "ends the prepared link after a newer live revision", liveRevision: 4, preparedRevision: 3, detached: true, expectedRevision: 4, needsEnd: true },
+  { name: "ends the prepared link to the superseded lifetime", liveRevision: 3, preparedRevision: 1, detached: true, expectedRevision: 3, needsEnd: true },
+]) {
+  test(`guest reminder recovery ${name}`, async (t) => {
+    const { guestReminderTaskOptions, guestReminderTransferNeedsEnd } = loadTypeScriptModule(clientPath);
+    const storage = storageHarness(t, { sync: () => assert.fail("deciding which link is safe must not sync") });
+    const uid = "account-a";
+    const recoveredTask = task("recovered", "Restored on a peer");
+    const otherTask = task("other-live-task", "Other live task");
+    const taskKey = `task:${recoveredTask.id}`;
+    const deletion = {
+      operationId: "task-delete", entity: "task", kind: "delete", entityId: recoveredTask.id,
+      baseRevision: detached ? 1 : liveRevision, occurredAt: AT,
+    };
+    const { remote, ...linked } = reminder("prepared-reminder", recoveredTask.id);
+    const preparedOperation = {
+      operationId: "prepared-reminder-create", entity: "reminder", kind: "upsert", entityId: linked.id,
+      baseRevision: null, occurredAt: AT, payload: { ...linked, state: remote.state },
+    };
+    // A peer deleted revision 1 at revision 2 and restored the task at revision 3.
+    // Recovery kept the Device deletion while making the peer's live task visible.
+    const seeded = await storage.seed(uid, () => ({
+      version: 1, uid, generation: 1, deviceId: "guest-link-device", cursor: "cursor-1",
+      snapshot: snapshot([recoveredTask, otherTask]),
+      revisions: { [taskKey]: liveRevision, [`task:${otherTask.id}`]: 5 },
+      taskDeletionRevisions: { [taskKey]: 2 },
+      pending: [deletion], conflicts: [],
+      ...(detached && { blockedOperationIds: [deletion.operationId], detachedWorkspaceTaskOperationIds: [deletion.operationId] }),
+      guestTransfer: {
+        rootTransferId: "prepared-reminder-consent", generation: 1, nextBatch: 0,
+        batches: [{ transferId: "prepared-reminder-batch", operations: [preparedOperation], preparedAttempted: true }],
+        preparedReminderLinks: [{ operationId: preparedOperation.operationId, taskId: recoveredTask.id, revision: preparedRevision }],
+      },
+    }));
+    assert.equal(seeded.applied, true, "production storage accepts the recovery and attempted transfer together");
+    const state = await storage.read(uid);
+    assert.deepEqual(state.pending, [deletion], "the exact deletion is still present in the durable outbox");
+    assert.deepEqual(state.guestTransfer.preparedReminderLinks, [
+      { operationId: preparedOperation.operationId, taskId: recoveredTask.id, revision: preparedRevision },
+    ], "the attempted reminder has a stored destination revision");
+
+    assert.deepEqual({
+      options: guestReminderTaskOptions(state).map(({ task: { id }, revision }) => [id, revision]),
+      needsEnd: guestReminderTransferNeedsEnd(state),
+    }, {
+      options: [
+        ...(expectedRevision === null ? [] : [[recoveredTask.id, expectedRevision]]),
+        [otherTask.id, 5],
+      ],
+      needsEnd,
+    }, "both decisions must use the confirmed live destination and its exact prepared revision");
+  });
+}
+
 test("a tombstoned Keep Both copy holds its still-unsubmitted guest reminders", async (t) => {
   const { consent, copy, guest, requests, serverRows, serverTask, serverLink, storage, removeCopyFromAccount } =
     await prepareKeepBothTransfer(t);
