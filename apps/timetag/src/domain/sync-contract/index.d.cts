@@ -5,6 +5,7 @@ import type { WorkspaceEntry } from "../workspaces";
 export const PROTOCOL_VERSION: 1;
 export const MAX_STRING_LENGTH: 10000;
 export const MAX_ID_LENGTH: 160;
+export const TASK_ORDER_PAGE_SIZE: 500;
 export const MAX_WORKSPACE_LABEL_LENGTH: 256;
 export const SYNC_POLICY: {
   readonly historyDays: 30;
@@ -114,6 +115,48 @@ export type TombstoneSyncChange<E extends SyncEntity = SyncEntity> = {
 };
 export type SyncChange = LiveSyncChange | TombstoneSyncChange;
 
+export interface TaskOrderRead {
+  revision?: number;
+  offset: number;
+}
+
+interface TaskOrderWriteBody {
+  operationId: string;
+  expectedRevision: number;
+  idsInOrder: string[];
+}
+
+export type TaskOrderWrite = TaskOrderWriteBody & (
+  | { part?: never; parts?: never }
+  | { part: number; parts: number }
+);
+
+export type TaskOrderRequest = { version: 1 } & (
+  | { read: TaskOrderRead; write?: never }
+  | { write: TaskOrderWrite; read?: never }
+);
+
+export interface TaskOrderPage {
+  revision: number;
+  initialized: boolean;
+  ids: string[];
+  nextOffset: number | null;
+}
+
+export type TaskOrderWriteResult =
+  | { kind: 'ack'; operationId: string; acceptedRevision: number }
+  | { kind: 'stale'; operationId: string }
+  | { kind: 'staged'; operationId: string; part: number };
+
+/** A replayed write acknowledgement can refer to an earlier revision than the page returned alongside it. */
+export interface TaskOrderReply {
+  version: 1;
+  page: TaskOrderPage;
+  write?: TaskOrderWriteResult;
+}
+
+export interface SyncCodecOptions { allowTaskOrder?: boolean }
+
 export interface SyncRequest {
   protocolVersion: 1;
   requestId: string;
@@ -122,6 +165,7 @@ export interface SyncRequest {
   cursor: string | null;
   operations: SyncOperation[];
   transferId?: string;
+  taskOrder?: TaskOrderRequest;
 }
 export interface SyncAcknowledgement {
   operationId: string;
@@ -150,6 +194,7 @@ export interface SyncResponse {
   conflicts: SyncConflict[];
   rejected: SyncRejection[];
   transferId?: string;
+  taskOrder?: TaskOrderReply;
 }
 export interface VerifiedActor {
   uid: string;
@@ -162,11 +207,12 @@ export interface SyncErrorDetails {
 export interface SyncContractError extends Error, SyncErrorDetails {}
 
 export function createSyncError(code: SyncErrorCode): SyncErrorDetails;
-export function decodeSyncRequest(value: unknown): SyncRequest;
-export function encodeSyncRequest(value: SyncRequest): SyncRequest;
-export function decodeSyncResponse(value: unknown): SyncResponse;
-export function encodeSyncResponse(value: SyncResponse): SyncResponse;
+export function decodeSyncRequest(value: unknown, options?: SyncCodecOptions): SyncRequest;
+export function encodeSyncRequest(value: SyncRequest, options?: SyncCodecOptions): SyncRequest;
+export function decodeSyncResponse(value: unknown, options?: SyncCodecOptions): SyncResponse;
+export function encodeSyncResponse(value: SyncResponse, options?: SyncCodecOptions): SyncResponse;
 export function validateVerifiedActor(
   request: unknown,
   actor: VerifiedActor,
+  options?: SyncCodecOptions,
 ): SyncRequest;

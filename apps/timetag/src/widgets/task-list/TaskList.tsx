@@ -6,6 +6,8 @@ import { DeadlineEditor } from './DeadlineEditor';
 import type { Task } from '@/domain/task.types';
 import type { ReminderRecord } from '@/domain/reminder.contract';
 import { useTasks } from '@/store';
+import { useSyncCoordinator } from '@/features/sync/provider';
+import type { TaskOrderScope } from '@/features/sync/client';
 import { getTaskReminderPresentations } from '@/features/reminders/task-reminder-presentation';
 import { ClipboardIcon } from '@/shared/icons';
 import { MoveTaskDialog, OrderGrip } from './ManualOrderEditor';
@@ -15,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 
 interface TaskListProps {
   resultRef: RefObject<HTMLDivElement | null>;
+  orderRetryRef: RefObject<HTMLButtonElement | null>;
   onDeleteTask: (id: string) => void;
   onTogglePin: (id: string) => void;
   onTransition: (ids: string[], status: 'active' | 'done' | 'archived') => void;
@@ -41,8 +44,32 @@ interface DeadlineEditingSession {
   returnFocusTarget: HTMLButtonElement | null;
 }
 
-export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, remotePendingReminderKeys, animationsEnabled, isSelecting, compact = false, isOrderEditing, onOrderEditingChange, reminderEditor = null }: TaskListProps) {
+interface AccountOrderGesture extends TaskOrderScope {
+  revision: number | null;
+  ids: readonly string[];
+}
+
+interface ManualOrderGesture {
+  movedId: string;
+  pageIds: readonly string[];
+  eligibleIds: readonly string[];
+  isPageCurrent: () => boolean;
+  account: AccountOrderGesture | null;
+}
+
+interface MoveTaskSession {
+  task: Task;
+  trigger: HTMLButtonElement;
+  gesture: ManualOrderGesture;
+}
+
+function sameIds(left: readonly string[], right: readonly string[]): boolean {
+  return left === right || (left.length === right.length && left.every((id, index) => id === right[index]));
+}
+
+export function TaskList({ resultRef, orderRetryRef, onDeleteTask, onTogglePin, onTransition, onMarkDone, onRegisterPendingDoneCancellation, onEditReminder, remotePendingReminderKeys, animationsEnabled, isSelecting, compact = false, isOrderEditing, onOrderEditingChange, reminderEditor = null }: TaskListProps) {
   const { t } = useTranslation();
+  const coordinator = useSyncCoordinator();
   const {
     filteredTasks,
     toggleTimer,
@@ -51,7 +78,9 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     updateTask,
     taskPage,
     setTaskPage,
+    captureManualOrderPage,
     moveTaskInOrder,
+    isInteractionScopeCurrent,
     state,
     reminders,
     isViewingTaskGroup,
@@ -64,8 +93,8 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
   const pendingDoneTimeoutsRef = React.useRef(new Map<string, number>());
   const [deadlineEditingSession, setDeadlineEditingSession] = React.useState<DeadlineEditingSession | null>(null);
   const [pendingDoneTasks, setPendingDoneTasks] = React.useState<Map<string, { task: Task; followingTaskIds: string[]; viewKey: string }>>(() => new Map());
-  const [moveSession, setMoveSession] = React.useState<{ task: Task; trigger: HTMLButtonElement } | null>(null);
-  const [draggedTaskId, setDraggedTaskId] = React.useState<string | null>(null);
+  const [moveSession, setMoveSession] = React.useState<MoveTaskSession | null>(null);
+  const [dragGesture, setDragGesture] = React.useState<ManualOrderGesture | null>(null);
   const [orderDropTarget, setOrderDropTarget] = React.useState<{ id: string; placement: 'before' | 'after' } | null>(null);
 
   React.useEffect(() => {
@@ -225,33 +254,55 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
   const pageTaskIds = pageTasks.map((task) => task.id);
   const eligibleTaskIds = eligibleOrderTasks.map((task) => task.id);
 
+  const isGestureCurrent = (gesture: ManualOrderGesture) => {
+    if (!isOrderEditing || !gesture.isPageCurrent() || !sameIds(gesture.eligibleIds, eligibleTaskIds)) return false;
+    const status = coordinator.getStatus();
+    const order = coordinator.getTaskOrder();
+    const { account } = gesture;
+    if (account === null) return status.uid === null && order.kind === 'inactive';
+    return order.kind !== 'inactive' && order.canMove && order.uid === account.uid && order.generation === account.generation
+      && status.uid === account.uid && status.generation === account.generation
+      && order.revision === account.revision && sameIds(account.ids, order.ids);
+  };
+  const openOrderGesture = (movedId: string): ManualOrderGesture | null => {
+    const order = state.accountTaskOrder;
+    const gesture: ManualOrderGesture = {
+      movedId, pageIds: pageTaskIds, eligibleIds: eligibleTaskIds,
+      isPageCurrent: captureManualOrderPage(pageTaskIds),
+      account: order && order.kind !== 'inactive' ? order : null,
+    };
+    return eligibleTaskIds.includes(movedId) && isGestureCurrent(gesture) ? gesture : null;
+  };
+  const activeDrag = dragGesture && isGestureCurrent(dragGesture) ? dragGesture : null;
+
   React.useEffect(() => {
     if (isOrderEditing && (state.viewTarget || state.sort.field !== 'myOrder' || isSelecting || eligibleOrderTasks.length < 2)) onOrderEditingChange(false);
   }, [eligibleOrderTasks.length, isOrderEditing, isSelecting, onOrderEditingChange, state.sort.field, state.viewTarget]);
   const clearOrderDrag = React.useCallback(() => {
-    setDraggedTaskId(null);
+    setDragGesture(null);
     setOrderDropTarget(null);
   }, []);
 
   React.useEffect(() => {
-    if (draggedTaskId && (!isOrderEditing || !eligibleTaskIds.includes(draggedTaskId))) {
-      clearOrderDrag();
-    }
-  }, [clearOrderDrag, draggedTaskId, eligibleTaskIds, isOrderEditing]);
+    if (dragGesture && !activeDrag) clearOrderDrag();
+  }, [activeDrag, clearOrderDrag, dragGesture]);
 
   const closeMoveSession = React.useCallback(() => {
     const returnFocusTarget = moveSession?.trigger;
     setMoveSession(null);
 
     requestAnimationFrame(() => {
+      if (!isInteractionScopeCurrent(state.interactionEpoch)) return;
+      const active = document.activeElement;
+      if (active !== document.body && active !== returnFocusTarget) return;
       if (returnFocusTarget?.isConnected && !returnFocusTarget.disabled) {
         returnFocusTarget.focus({ preventScroll: true });
         return;
       }
 
-      resultRef.current?.focus({ preventScroll: true });
+      if (!orderRetryRef.current?.isConnected) resultRef.current?.focus({ preventScroll: true });
     });
-  }, [moveSession, resultRef]);
+  }, [isInteractionScopeCurrent, moveSession, orderRetryRef, resultRef, state.interactionEpoch]);
 
   React.useEffect(() => {
     if (!isOrderEditing) return;
@@ -265,20 +316,21 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
     return () => cancelAnimationFrame(frame);
   }, [isOrderEditing, resultRef]);
 
-  const moveTask = React.useCallback(
-    (taskId: string, targetId: string, placement: 'before' | 'after') =>
-      moveTaskInOrder(taskId, targetId, placement, pageTaskIds, eligibleTaskIds),
-    [eligibleTaskIds, moveTaskInOrder, pageTaskIds],
-  );
-
-  const openMoveDialog = React.useCallback(
-    (task: Task, trigger: HTMLButtonElement) => {
-      if (isOrderEditing && eligibleTaskIds.includes(task.id)) {
-        setMoveSession({ task, trigger });
-      }
-    },
-    [eligibleTaskIds, isOrderEditing],
-  );
+  const moveTask = (gesture: ManualOrderGesture, targetId: string, placement: 'before' | 'after') => {
+    if (!isGestureCurrent(gesture) || targetId === gesture.movedId || !gesture.eligibleIds.includes(targetId)) return;
+    const { account, movedId, pageIds, eligibleIds } = gesture;
+    if (account === null) {
+      moveTaskInOrder(movedId, targetId, placement, pageIds, eligibleIds);
+      return;
+    }
+    const { uid, generation, revision } = account;
+    // The coordinator publishes actionable storage/network/choice outcomes.
+    void coordinator.moveTaskOrder({ uid, generation, revision, scopeIds: eligibleIds, movedId, targetId, placement }).catch(() => undefined);
+  };
+  const openMoveDialog = (task: Task, trigger: HTMLButtonElement) => {
+    const gesture = openOrderGesture(task.id);
+    if (gesture) setMoveSession({ task, trigger, gesture });
+  };
   const getDropPlacement = (event: React.DragEvent<HTMLElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     return event.clientY >= rect.top + rect.height / 2 ? 'after' : 'before';
@@ -376,9 +428,14 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
             task={task}
             onOpen={openMoveDialog}
             onDragStart={(taskId, event) => {
+              const gesture = openOrderGesture(taskId);
+              if (!gesture) {
+                event.preventDefault();
+                return;
+              }
               event.dataTransfer.effectAllowed = 'move';
-              event.dataTransfer.setData('text/plain', taskId);
-              setDraggedTaskId(taskId);
+              event.dataTransfer.setData('text/plain', t('plannerText.moveTask'));
+              setDragGesture(gesture);
             }}
             onDragEnd={clearOrderDrag}
           />
@@ -390,10 +447,10 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
         <div
           key={task.id}
           className={orderStyles.editableRow}
-          data-order-dragging={draggedTaskId === task.id || undefined}
+          data-order-dragging={activeDrag?.movedId === task.id || undefined}
           data-order-drop={isDropTarget ? orderDropTarget.placement : undefined}
           onDragOver={(event) => {
-            if (!draggedTaskId || draggedTaskId === task.id) return;
+            if (!activeDrag || activeDrag.movedId === task.id) return;
 
             event.preventDefault();
             setOrderDropTarget({ id: task.id, placement: getDropPlacement(event) });
@@ -402,11 +459,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
           onDrop={(event) => {
             event.preventDefault();
 
-            const taskId = event.dataTransfer.getData('text/plain');
-            if (taskId && taskId !== task.id) {
-              moveTask(taskId, task.id, getDropPlacement(event));
-            }
-
+            if (activeDrag) moveTask(activeDrag, task.id, getDropPlacement(event));
             clearOrderDrag();
           }}
         >
@@ -444,7 +497,7 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
         <div className={orderStyles.editorCopy}>
           <strong>{t('plannerText.editingOrder')}</strong>
           <span>{t('plannerText.editingOrderHint')}</span>
-          <span>{t('plannerText.manualOrderScope')}</span>
+          <span>{t(state.accountTaskOrder ? 'plannerText.accountOrderScope' : 'plannerText.manualOrderScope')}</span>
         </div>
         <button
           type="button"
@@ -511,8 +564,8 @@ export function TaskList({ resultRef, onDeleteTask, onTogglePin, onTransition, o
       <MoveTaskDialog
         task={moveSession.task}
         eligibleTasks={eligibleOrderTasks}
-        isAvailable={isOrderEditing && eligibleOrderTasks.some((task) => task.id === moveSession.task.id)}
-        onMove={moveTask}
+        isAvailable={isGestureCurrent(moveSession.gesture)}
+        onMove={(targetId, placement) => moveTask(moveSession.gesture, targetId, placement)}
         onClose={closeMoveSession}
       />
     )}

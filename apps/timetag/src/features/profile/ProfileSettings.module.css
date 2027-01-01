@@ -180,12 +180,43 @@
 }
 
 .syncEntry { display: grid; gap: .5rem; margin-top: .8rem; }
+.syncFrame:has(> .syncRetry) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  block-size: 100dvh;
+}
+
+.syncFrame:has(> .syncRetry) > :global(.timetag-shell[data-density]) {
+  /* The grid track already excludes the notice. Also account for a keyboard-resized visual viewport. */
+  block-size: clamp(0px, calc(100% + var(--tt-usable-viewport-height, 100dvh) - 100dvh), 100%);
+}
+
+.syncRetry {
+  padding: max(.5rem, env(safe-area-inset-top)) max(.75rem, env(safe-area-inset-right)) .5rem max(.75rem, env(safe-area-inset-left));
+  color: #f5fff6;
+  background: #17351f;
+  border-block-end: 1px solid #b9d8c0;
+  text-align: center;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .syncDurabilityWarning { position: fixed; z-index: 110; right: max(1rem, env(safe-area-inset-right)); bottom: max(1rem, env(safe-area-inset-bottom)); left: max(1rem, env(safe-area-inset-left)); display: grid; gap: .5rem; max-width: 34rem; margin-inline: auto; padding: .75rem; border: 1px solid #b9d8c0; border-radius: .75rem; color: #f5fff6; background: #17351f; box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / .45); }
 .syncDialog { width: min(34rem, calc(100vw - 2rem)); max-height: min(42rem, calc(100dvh - 2rem)); overflow: auto; border: 1px solid var(--tt-line); border-radius: 1rem; padding: 1.25rem; color: var(--tt-text); background: var(--tt-surface); }
 .syncDialog::backdrop { background: rgb(12 20 14 / .48); }
 .syncConflictList { display: grid; gap: .75rem; }
-.syncConflict { display: grid; gap: .35rem; border: 1px solid var(--tt-line); border-radius: .75rem; padding: .75rem; }
+.syncConflict { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; border: 1px solid var(--tt-line); border-radius: .75rem; padding: .75rem; }
 .syncVersion { margin: 0; overflow-wrap: anywhere; }
+.syncLinkedTasks { margin: 0; padding-inline-start: 1.25em; list-style: disc; overflow-wrap: anywhere; }
+.syncRetainedTasks { display: grid; gap: .25rem; min-inline-size: 0; }
+.syncRetainedTasks h3 { margin: 0; font-size: 1em; font-weight: 600; }
+.syncSavedTasks { display: grid; gap: .5rem; min-inline-size: 0; }
+.syncSavedTasks h3 { margin: 0; font-size: 1em; font-weight: 600; }
+.syncSavedTasks ul { margin: 0; padding-inline-start: 1.25rem; }
+.syncWorkspaceChoice { display: grid; gap: .35rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.syncWorkspaceChoice select { inline-size: 100%; min-inline-size: 0; min-block-size: 2.75rem; border: 1px solid var(--tt-line); border-radius: .5rem; background: var(--tt-surface); color: var(--tt-text); font: inherit; padding-inline: .5625rem; }
+.syncWorkspaceChoice select:focus-visible { outline: 2px solid var(--tt-focus); outline-offset: 2px; }
 .syncDialog > h2 { margin: 0 0 .75rem; font-weight: 700; }
 .syncDialog > p { margin: 0 0 .85rem; }
 .syncTransferSummary { display: grid; gap: .45rem; margin: 0 0 1rem; padding: .75rem; border: 1px solid var(--tt-line); border-radius: .75rem; background: var(--tt-surface); }

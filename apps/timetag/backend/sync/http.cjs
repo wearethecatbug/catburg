@@ -40,11 +40,12 @@ async function handleSyncRequest(request, { service, requireVerifiedAccount: acc
     if (request.headers.get('x-timetag-account') !== encodeURIComponent(actor.uid)) return json(403, createSyncError('ACTOR_MISMATCH'));
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? '')) return json(400, createSyncError('INVALID_ENVELOPE'));
     const envelope = await readJson(request);
+    const includeTaskOrder = request.headers.get('x-timetag-task-order') === '1';
     // Fail actor/envelope binding before any default database initialization.
-    validateVerifiedActor(envelope, actor);
+    validateVerifiedActor(envelope, actor, { allowTaskOrder: includeTaskOrder });
     const resolvedService = service ?? await environmentService();
     const includeTaskLifetime = request.headers.get('x-timetag-task-lifetime') === '1';
-    const result = await resolvedService.sync(actor, envelope, { includeTaskLifetime });
+    const result = await resolvedService.sync(actor, envelope, { includeTaskLifetime, ...(includeTaskOrder ? { includeTaskOrder } : {}) });
     return json(result.status, result.body);
   } catch (cause) {
     if (cause instanceof UnauthenticatedError) return json(401, createSyncError('ACTOR_MISMATCH'));

@@ -5,7 +5,8 @@ const crypto = require("node:crypto");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
 
-const FORMAT = 1;
+const ENVELOPE_FORMAT = 1;
+const PAYLOAD_FORMAT = 2;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const SNAPSHOT_LOCK_TIMEOUT_MS = 2 * 1000;
 const SNAPSHOT_STATEMENT_TIMEOUT_MS = 30 * 1000;
@@ -14,7 +15,7 @@ const ARTIFACT = /^backup-(\d{13})-([a-f0-9-]{36})\.ttb$/;
 
 // Keep this list explicit: an added server table is not silently copied until its
 // owner has admitted it to the recovery contract.
-const TABLES = Object.freeze([
+const LEGACY_TABLES = Object.freeze([
   "timetag_sync_accounts",
   "timetag_sync_devices",
   "timetag_sync_objects",
@@ -25,7 +26,14 @@ const TABLES = Object.freeze([
   "timetag_auth_identities",
   "timetag_auth_profiles",
 ]);
+const TABLES = Object.freeze([
+  ...LEGACY_TABLES,
+  "timetag_sync_task_order",
+  "timetag_sync_task_order_receipts",
+]);
 const SESSION_TABLE = "timetag_auth_sessions";
+const ORDER_STAGE_TABLE = "timetag_sync_task_order_stages";
+const RESTORE_TARGET_TABLES = Object.freeze([...TABLES, ORDER_STAGE_TABLE, SESSION_TABLE]);
 const CHANGE_SEQUENCE = "timetag_sync_changes_change_id_seq";
 
 function backupError(message) {
@@ -66,7 +74,7 @@ function encrypt(key, payload) {
   const cipher = crypto.createCipheriv("aes-256-gcm", key, nonce);
   const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);
   return Buffer.from(JSON.stringify({
-    format: FORMAT,
+    format: ENVELOPE_FORMAT,
     algorithm: "aes-256-gcm",
     nonce: nonce.toString("base64"),
     tag: cipher.getAuthTag().toString("base64"),
@@ -77,7 +85,7 @@ function encrypt(key, payload) {
 function decrypt(key, encoded) {
   let envelope;
   try { envelope = JSON.parse(encoded.toString("utf8")); } catch { throw backupError("artifact envelope is invalid"); }
-  if (!envelope || envelope.format !== FORMAT || envelope.algorithm !== "aes-256-gcm") throw backupError("artifact format is unsupported");
+  if (!envelope || envelope.format !== ENVELOPE_FORMAT || envelope.algorithm !== "aes-256-gcm") throw backupError("artifact format is unsupported");
   try {
     const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.nonce, "base64"));
     decipher.setAuthTag(Buffer.from(envelope.tag, "base64"));
@@ -138,7 +146,7 @@ async function sourceSnapshot(pool, createdAt) {
       throw backupError("sync change sequence has an unknown shape");
     }
     await client.query("COMMIT");
-    return { format: FORMAT, createdAt, source: { database: identity.database, schema: identity.schema }, tables, sequence: sequence.rows[0] };
+    return { format: PAYLOAD_FORMAT, createdAt, source: { database: identity.database, schema: identity.schema }, tables, sequence: sequence.rows[0] };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
@@ -158,9 +166,10 @@ async function syncDirectory(directory) {
 }
 
 function validatePayload(payload) {
-  if (!payload || payload.format !== FORMAT || !validArtifactId(payload.artifactId) || !Number.isSafeInteger(payload.createdAt) || !payload.source || typeof payload.source.database !== "string" || typeof payload.source.schema !== "string") throw backupError("artifact payload is invalid");
-  if (!payload.tables || Object.keys(payload.tables).length !== TABLES.length) throw backupError("artifact table set is invalid");
-  for (const table of TABLES) {
+  if (!payload || (payload.format !== 1 && payload.format !== PAYLOAD_FORMAT) || !validArtifactId(payload.artifactId) || !Number.isSafeInteger(payload.createdAt) || !payload.source || typeof payload.source.database !== "string" || typeof payload.source.schema !== "string") throw backupError("artifact payload is invalid");
+  const tables = payload.format === 1 ? LEGACY_TABLES : TABLES;
+  if (!payload.tables || Object.keys(payload.tables).length !== tables.length || !tables.every((table) => Object.hasOwn(payload.tables, table))) throw backupError("artifact table set is invalid");
+  for (const table of tables) {
     const entry = payload.tables[table];
     if (!entry || !Array.isArray(entry.columns) || !Array.isArray(entry.rows) || entry.columns.length === 0 || entry.columns.some((column) => !/^[a-z_][a-z0-9_]*$/.test(column))) throw backupError(`artifact shape is invalid for ${table}`);
     for (const encodedRow of entry.rows) {
@@ -234,13 +243,15 @@ async function ensureEmptyFixtureTarget(targetPool, source, expectedTables) {
     if (identity.database === source.database && identity.schema === source.schema) throw backupError("restore target equals backup source");
     await client.query("BEGIN");
     await client.query(`SET LOCAL search_path TO ${quoteSchema(identity.schema)}, pg_catalog`);
-    await client.query(`LOCK TABLE ${[...TABLES, SESSION_TABLE].join(", ")} IN ACCESS EXCLUSIVE MODE`);
+    await client.query(`LOCK TABLE ${RESTORE_TARGET_TABLES.join(", ")} IN ACCESS EXCLUSIVE MODE`);
     for (const table of TABLES) {
       const columns = await tableColumns(client, identity.schema, table);
-      if (!sameColumns(columns, expectedTables[table].columns)) throw backupError(`restore target shape differs for ${table}`);
+      if (expectedTables[table] && !sameColumns(columns, expectedTables[table].columns)) throw backupError(`restore target shape differs for ${table}`);
       const result = await client.query(`SELECT count(*)::text AS count FROM ${table}`);
       if (result.rows[0]?.count !== "0") throw backupError(`restore target is not empty: ${table}`);
     }
+    const stagedOrders = await client.query(`SELECT count(*)::text AS count FROM ${ORDER_STAGE_TABLE}`);
+    if (stagedOrders.rows[0]?.count !== "0") throw backupError("restore target has staged account orders");
     const sessions = await client.query(`SELECT count(*)::text AS count FROM ${SESSION_TABLE}`);
     if (sessions.rows[0]?.count !== "0") throw backupError("restore target session table is not empty");
     return client;
@@ -314,7 +325,8 @@ function createBackupService({ pool, directory, key, now = () => Date.now() } = 
     const client = await ensureEmptyFixtureTarget(targetPool, payload.source, payload.tables);
     try {
       // ensureEmptyFixtureTarget has already started the locked transaction.
-      for (const table of TABLES) {
+      const tables = payload.format === 1 ? LEGACY_TABLES : TABLES;
+      for (const table of tables) {
         for (const row of payload.tables[table].rows) {
           // The table type and statement are constants. Artifact content is data only.
           await client.query(`INSERT INTO ${table} SELECT * FROM jsonb_populate_record(NULL::${table}, $1::jsonb)`, [row]);
@@ -325,7 +337,7 @@ function createBackupService({ pool, directory, key, now = () => Date.now() } = 
       // setval is non-transactional; do it only after every rejection check.
       await client.query(`SELECT setval('${CHANGE_SEQUENCE}', $1::bigint, $2::boolean)`, [payload.sequence.last_value, payload.sequence.is_called]);
       await client.query("COMMIT");
-      return Object.freeze({ artifactId, restoredAt: now(), tables: TABLES.length, sessionsRestored: 0 });
+      return Object.freeze({ artifactId, restoredAt: now(), tables: tables.length, sessionsRestored: 0 });
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw error;

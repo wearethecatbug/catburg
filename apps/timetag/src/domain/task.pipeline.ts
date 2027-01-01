@@ -20,8 +20,46 @@ export interface PipelineQuery {
   sort: SortState;
   searchQuery: string;
   workspaceEntries?: readonly WorkspaceEntry[];
+  accountOrderIds?: readonly string[];
+  accountOrderRestores?: readonly TaskOrderRestore[];
   /** One Provider-owned sample shared by list, badges and selection. */
   nowMs?: number;
+}
+
+export interface TaskOrderRestore {
+  id: string;
+  followingIds: readonly string[];
+}
+
+/** Pending creations lead the list. An unacknowledged Undo uses its surviving neighbor. */
+export function projectAccountTaskOrder(
+  tasks: Task[],
+  ids: readonly string[],
+  restores: readonly TaskOrderRestore[] = [],
+): Task[] {
+  const unplaced = new Map(tasks.map((task) => [task.id, task]));
+  const ordered: Task[] = [];
+  for (const id of ids) {
+    const task = unplaced.get(id);
+    if (!task) continue;
+    ordered.push(task);
+    unplaced.delete(id);
+  }
+  const pendingRestores = restores.filter(({ id }) => unplaced.has(id));
+  if (pendingRestores.length === 0) return [...unplaced.values(), ...ordered];
+
+  const restoreIds = new Set(pendingRestores.map(({ id }) => id));
+  const result = [...[...unplaced.values()].filter((task) => !restoreIds.has(task.id)), ...ordered];
+  const placed = new Set(result.map((task) => task.id));
+  for (const { id, followingIds } of pendingRestores) {
+    const task = unplaced.get(id);
+    if (!task) continue;
+    const following = followingIds.find((candidate) => placed.has(candidate));
+    const index = following === undefined ? result.length : result.findIndex((row) => row.id === following);
+    result.splice(index, 0, task);
+    placed.add(id);
+  }
+  return result;
 }
 
 interface QueryTiming {
@@ -121,7 +159,9 @@ function matchesWorkspaceLabel(task: Task, query: string, entries: readonly Work
  */
 export function applyPipeline(tasks: Task[], query: PipelineQuery): Task[] {
   const nowMs = Number.isFinite(query.nowMs) ? query.nowMs : undefined;
-  let result = tasks;
+  let result = query.sort.field === 'myOrder' && query.accountOrderIds
+    ? projectAccountTaskOrder(tasks, query.accountOrderIds, query.accountOrderRestores)
+    : tasks;
 
   // 1. Workspace filter
   if (query.workspace !== 'all') {
@@ -186,7 +226,7 @@ export function applyPipeline(tasks: Task[], query: PipelineQuery): Task[] {
     );
   }
 
-  // 8. My order is the filtered canonical task-array sequence.
+  // 8. My order retains the filtered account projection or guest sequence.
   if (query.sort.field === 'myOrder') return result;
 
   // 9. Explicit sort (the ECMAScript stable sort retains source order for ties).

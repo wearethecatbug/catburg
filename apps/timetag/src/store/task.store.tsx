@@ -17,7 +17,7 @@ import {
   FilterState,
   SortState,
 } from '@/domain/task.types';
-import { applyPipeline } from '@/domain/task.pipeline';
+import { applyPipeline, projectAccountTaskOrder, type TaskOrderRestore } from '@/domain/task.pipeline';
 import {
   getDeadlineRemainingSec,
   getActivePomodoroConfig,
@@ -45,7 +45,7 @@ import type { TodoItem } from '@/domain/todo.types';
 import { isCanonicalIsoTimestamp } from '@/domain/task.date';
 import { applyReminderCommandResult, type ReminderCommand, type ReminderCommandResult, type ReminderRecord, type ScheduledReminderRecord } from '@/domain/reminder.contract';
 import { canonicalTaskSnapshot, createPortableTaskSnapshot, decodeTaskStorage, projectTaskReminders, useTaskPersistence, type DecodedTasks, type TaskPersistenceStatus } from './task.persistence';
-import type { GuestTransferAck, SyncSnapshot } from '@/features/sync/client';
+import type { GuestTransferAck, SyncProjectionEvidence, SyncSnapshot, TaskOrderView } from '@/features/sync/client';
 import {
   createWorkspaceId,
   DEFAULT_WORKSPACES,
@@ -76,11 +76,14 @@ interface TaskState {
   workspace: WorkspaceType;
   filter: FilterState;
   sort: SortState;
+  accountTaskOrder?: TaskOrderView;
+  accountOrderRestores?: readonly TaskOrderRestore[];
   searchQuery: string;
   selectedIds: Set<string>;
   /** Ephemeral page state; never part of the persisted task snapshot. */
   taskPageNumber: number;
   undoGeneration: number;
+  interactionEpoch: number;
   lifecyclePointers: Map<string, number>;
   nextLifecycleToken: number;
   viewTarget: TransientTaskView | null;
@@ -170,6 +173,16 @@ interface TaskGroupView {
 
 type TransientTaskView = SingleTaskView | TaskGroupView;
 
+interface SyncInteractionChanges {
+  changedTaskIds: ReadonlySet<string>;
+  fullResync: boolean;
+}
+
+type ProjectionReplacement = {
+  workspaceEntries: readonly WorkspaceEntry[];
+  interaction: 'identity' | SyncInteractionChanges;
+};
+
 interface LifecycleRecord {
   before: Task;
   after: Task;
@@ -191,7 +204,8 @@ type TaskAction =
   | { type: 'SET_TASKS'; payload: Task[] }
   | { type: 'UPSERT_REMINDER'; payload: ReminderRecord; expected?: ReminderRecord | null }
   | { type: 'APPLY_REMINDER_RESULT'; payload: { reminderId: string; idempotencyKey: string; result: ReminderCommandResult } }
-  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; todos?: TodoItem[]; clearSelection: boolean; liveTimerBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> }
+  | { type: 'REPLACE_PERSISTED_TASKS'; payload: Task[]; reminders?: ReminderRecord[]; todos?: TodoItem[]; clearSelection: boolean; projection?: ProjectionReplacement; liveTimerBoundaries?: Array<{ taskId: string; kind: 'work-ended' | 'break-ended'; at: string }> }
+  | { type: 'RECONCILE_SYNC_INTERACTION'; changes: SyncInteractionChanges }
   | { type: 'ADD_TODO'; payload: { id: string; title: string; nowIso: string } }
   | { type: 'UPDATE_TODO'; payload: { id: string; title: string; expectedUpdatedAt: string; nowIso: string } }
   | { type: 'SET_TODO_COMPLETED'; payload: { id: string; completed: boolean; expectedUpdatedAt: string; nowIso: string } }
@@ -212,6 +226,7 @@ type TaskAction =
   | { type: 'SET_FILTER'; payload: Partial<FilterState> }
   | { type: 'CLEAR_FILTERS' }
   | { type: 'SET_SORT'; payload: SortState }
+  | { type: 'SET_ACCOUNT_TASK_ORDER'; payload: TaskOrderView }
   | {
     type: 'MOVE_TASK_IN_ORDER';
     payload: {
@@ -238,7 +253,7 @@ type TaskAction =
   | { type: 'SHOW_TARGET'; payload: { id: string; status: TaskStatus } }
   | { type: 'SHOW_TARGETS'; payload: { ids: string[]; status: TaskStatus } }
   | { type: 'RETURN_TO_SAVED_VIEW' }
-  | { type: 'UNDO_DELETE'; payload: { records: DeletedRecord[]; currentOrders: Record<string, number>; generation: number; nowIso?: string } };
+  | { type: 'UNDO_DELETE'; payload: { records: DeletedRecord[]; currentOrders: Record<string, number>; generation: number; nowIso?: string; accountOrderRestores?: readonly TaskOrderRestore[] } };
 
 /** A user query change and its wall-clock sample must publish atomically. */
 type QueryStampedAction = TaskAction & { queryNowMs?: number };
@@ -280,6 +295,7 @@ const initialState: TaskState = {
   selectedIds: new Set(),
   taskPageNumber: 1,
   undoGeneration: 0,
+  interactionEpoch: 0,
   lifecyclePointers: new Map(),
   nextLifecycleToken: 0,
   viewTarget: null,
@@ -297,6 +313,7 @@ const nonPersistentActionTypes = new Set<TaskAction['type']>([
   'SET_FILTER',
   'CLEAR_FILTERS',
   'SET_SORT',
+  'SET_ACCOUNT_TASK_ORDER',
   'SET_SEARCH',
   'CLEAR_SEARCH_AND_FILTERS',
   'SET_TASK_PAGE',
@@ -523,11 +540,60 @@ function isTimerDerivedSyncAcknowledgement(
 
   return incomingTasks.every((incoming, index) => {
     const current = state.tasks[index];
-    if (!current || current.id !== incoming.id) return false;
-    if (stableSyncProjectionValue(current) === stableSyncProjectionValue(incoming)) return true;
-    const patch = tickTimer(incoming, state.lastTimerTickAt!);
-    return patch !== null && stableSyncProjectionValue({ ...incoming, ...patch }) === stableSyncProjectionValue(current);
+    return current?.id === incoming.id && sameProjectedTask(current, incoming, state.lastTimerTickAt);
   });
+}
+
+function sameProjectedTask(current: Task, incoming: Task, timerTickAt?: string): boolean {
+  const expected = stableSyncProjectionValue(current);
+  if (stableSyncProjectionValue(incoming) === expected) return true;
+  const patch = timerTickAt ? tickTimer(incoming, timerTickAt) : null;
+  return patch !== null && stableSyncProjectionValue({ ...incoming, ...patch }) === expected;
+}
+
+function syncTargetKey(entity: 'task' | 'todo', id: string): string {
+  return `${entity}:${id}`;
+}
+
+function changedSyncTargets(
+  state: TaskState,
+  incoming: SyncSnapshot,
+  previous: SyncProjectionEvidence | null,
+  evidence: SyncProjectionEvidence,
+  trackedKeys: Iterable<string>,
+  fullResync: boolean,
+): Set<string> {
+  const changed = new Set<string>();
+  const currentTasks = new Map(state.tasks.map((task) => [syncTargetKey('task', task.id), task]));
+  const incomingTasks = new Map(incoming.tasks.map((task) => [syncTargetKey('task', task.id), task]));
+  const currentTodos = new Map(state.todos.map((todo) => [syncTargetKey('todo', todo.id), todo]));
+  const incomingTodos = new Map(incoming.todos.map((todo) => [syncTargetKey('todo', todo.id), todo]));
+  const keys = new Set([
+    ...currentTasks.keys(), ...incomingTasks.keys(), ...currentTodos.keys(), ...incomingTodos.keys(), ...trackedKeys,
+  ]);
+  for (const key of keys) {
+    const revision = evidence.revisions[key];
+    const before = previous?.revisions[key];
+    const acknowledgement = evidence.localAcknowledgements.get(key);
+    const acknowledgedHere = acknowledgement !== undefined && acknowledgement.revision === revision;
+    const currentTask = currentTasks.get(key);
+    const incomingTask = incomingTasks.get(key);
+    const incomingTodo = incomingTodos.get(key);
+    const isPresent = incomingTask !== undefined || incomingTodo !== undefined;
+    const pendingAgrees = evidence.pendingBases.has(key) && evidence.pendingBases.get(key) === (revision ?? null);
+    const sameValue = currentTask && incomingTask
+      ? sameProjectedTask(currentTask, incomingTask, state.lastTimerTickAt)
+      : currentTask === incomingTask && stableSyncProjectionValue(currentTodos.get(key)) === stableSyncProjectionValue(incomingTodo);
+    // Projection absence can be optimistic, a confirmed tombstone, or loss of
+    // history. Only the first two can support this device's delete receipt.
+    const provenAfterReset = isPresent
+      ? revision !== undefined || pendingAgrees
+      : (revision !== undefined && pendingAgrees) || (acknowledgedHere && acknowledgement.kind === 'delete');
+    if (!sameValue || evidence.unverifiedTargets.has(key)
+      || (revision !== before && !acknowledgedHere)
+      || (fullResync && !provenAfterReset)) changed.add(key);
+  }
+  return changed;
 }
 
 function sameReminderBusiness(left: unknown, right: unknown): boolean {
@@ -742,6 +808,10 @@ function hasWorkspaceScope(workspace: WorkspaceType, entries?: readonly Workspac
 /** Scoped receipt views deliberately bypass saved filters but retain their saved sort order. */
 function selectRenderedTasks(state: TaskState): Task[] {
   const viewTarget = state.viewTarget;
+  const order = state.accountTaskOrder;
+  const accountOrder = order && order.kind !== 'inactive'
+    ? { accountOrderIds: order.ids, accountOrderRestores: state.accountOrderRestores }
+    : undefined;
   if (viewTarget) {
     if (isGroupView(viewTarget)) {
       const ids = new Set(viewTarget.ids);
@@ -752,6 +822,7 @@ function selectRenderedTasks(state: TaskState): Task[] {
         searchQuery: '',
         workspaceEntries: state.workspaceEntries,
         nowMs: state.queryNowMs,
+        ...accountOrder,
       });
     }
     const target = state.tasks.find((task) => task.id === viewTarget.id && task.status === viewTarget.status);
@@ -773,6 +844,7 @@ function selectRenderedTasks(state: TaskState): Task[] {
     searchQuery: state.searchQuery,
     workspaceEntries: state.workspaceEntries,
     nowMs: state.queryNowMs,
+    ...accountOrder,
   });
 }
 
@@ -807,6 +879,13 @@ function sameTaskIdOrder(left: readonly string[], right: readonly string[]): boo
   return left.length === right.length && left.every((id, index) => id === right[index]);
 }
 
+function sameManualOrderQuery(left: TaskState, right: TaskState): boolean {
+  return left.interactionEpoch === right.interactionEpoch && left.workspace === right.workspace
+    && left.filter === right.filter && left.sort === right.sort && left.searchQuery === right.searchQuery
+    && left.viewTarget === right.viewTarget && left.taskPageNumber === right.taskPageNumber
+    && left.workspaceEntries === right.workspaceEntries;
+}
+
 /**
  * Manual order owns only the current page's eligible rows. The caller's page
  * snapshot must still be current so delayed drag/dialog submissions cannot
@@ -820,7 +899,7 @@ function moveTaskInCurrentOrder(
   pageTaskIds: readonly string[],
   eligibleTaskIds: readonly string[],
 ): TaskState {
-  if (state.sort.field !== 'myOrder' || state.viewTarget || taskId === targetId) return state;
+  if (state.accountTaskOrder || state.sort.field !== 'myOrder' || state.viewTarget || taskId === targetId) return state;
 
   const currentPageTaskIds = selectVisibleTasks(state).map((task) => task.id);
   if (!sameTaskIdOrder(pageTaskIds, currentPageTaskIds)) return state;
@@ -880,6 +959,23 @@ function reconcileTransientView(state: TaskState, next: TaskState): TaskState {
   if (target && next.tasks.some((task) => task.id === target.id && task.status === target.status)) return next;
   if (!state.viewTarget && !target) return next;
   return target ? { ...next, viewTarget: null } : next;
+}
+
+function reconcileSyncInteraction(state: TaskState, { changedTaskIds, fullResync }: SyncInteractionChanges): TaskState {
+  const lifecyclePointers = new Map(state.lifecyclePointers);
+  for (const id of changedTaskIds) lifecyclePointers.delete(id);
+  const viewTarget = state.viewTarget;
+  return {
+    ...state,
+    lifecyclePointers,
+    selectedIds: fullResync ? new Set([...state.selectedIds].filter((id) => !changedTaskIds.has(id))) : state.selectedIds,
+    viewTarget: viewTarget && !isGroupView(viewTarget) && changedTaskIds.has(viewTarget.id) ? null : viewTarget,
+  };
+}
+
+function replaceWorkspaceEntries(state: TaskState, entries: readonly WorkspaceEntry[]): TaskState {
+  if (hasWorkspaceScope(state.workspace, entries)) return { ...state, workspaceEntries: entries };
+  return { ...state, workspace: 'all', workspaceEntries: entries, taskPageNumber: 1, selectedIds: new Set() };
 }
 
 function matchesLifecycleRecord(current: Task | undefined, pointer: number | undefined, record: LifecycleRecord): boolean {
@@ -962,11 +1058,20 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
     }
 
     case 'REPLACE_PERSISTED_TASKS': {
-      // A receipt group remains scoped across a peer/reload replacement. A
-      // singleton View keeps its existing fallback behavior after replacement.
-      const viewTarget = isGroupView(state.viewTarget) ? state.viewTarget : null;
-      return {
-        ...state,
+      const interaction = action.projection?.interaction;
+      const reconciled = interaction && interaction !== 'identity'
+        ? reconcileSyncInteraction(state, interaction)
+        : {
+          ...state,
+          selectedIds: action.clearSelection ? new Set<string>() : state.selectedIds,
+          undoGeneration: state.undoGeneration + 1,
+          interactionEpoch: interaction === 'identity' ? state.interactionEpoch + 1 : state.interactionEpoch,
+          ...(interaction === 'identity' ? { searchQuery: '', taskPageNumber: 1, accountTaskOrder: undefined, accountOrderRestores: undefined } : {}),
+          lifecyclePointers: new Map<string, number>(),
+          viewTarget: interaction !== 'identity' && isGroupView(state.viewTarget) ? state.viewTarget : null,
+        };
+      const replaced = {
+        ...reconciled,
         ...(action.liveTimerBoundaries !== undefined ? {
           timerTickRevision: (state.timerTickRevision ?? 0) + 1,
           timerPhaseBoundaries: action.liveTimerBoundaries,
@@ -978,11 +1083,25 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         tasks: action.reminders ? projectTaskReminders(action.payload, action.reminders) : action.payload,
         reminders: action.reminders ?? state.reminders,
         todos: action.todos ?? state.todos,
-        selectedIds: action.clearSelection ? new Set() : state.selectedIds,
-        // A confirmed peer/reload snapshot supersedes local deletion history.
-        undoGeneration: state.undoGeneration + 1,
-        lifecyclePointers: new Map(),
-        viewTarget,
+      };
+      return action.projection ? replaceWorkspaceEntries(replaced, action.projection.workspaceEntries) : replaced;
+    }
+
+    case 'RECONCILE_SYNC_INTERACTION':
+      return reconcileSyncInteraction(state, action.changes);
+
+    case 'SET_ACCOUNT_TASK_ORDER': {
+      const order = action.payload;
+      if (order.kind === 'inactive') {
+        return state.accountTaskOrder ? { ...state, accountTaskOrder: undefined, accountOrderRestores: undefined } : state;
+      }
+      if (state.accountTaskOrder === order) return state;
+      const ids = new Set(order.ids);
+      const live = new Set(state.tasks.map((task) => task.id));
+      return {
+        ...state,
+        accountTaskOrder: order,
+        accountOrderRestores: state.accountOrderRestores?.filter(({ id }) => live.has(id) && !ids.has(id)),
       };
     }
 
@@ -1040,7 +1159,7 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
         if (!before || state.todos.some((todo) => todo.id === before.id)) return state;
         return { ...state, todos: [...state.todos, before] };
       }
-      if (!current || JSON.stringify(current) !== JSON.stringify(after)) return state;
+      if (!current || stableSyncProjectionValue(current) !== stableSyncProjectionValue(after)) return state;
       if (before === null) return { ...state, todos: state.todos.filter((todo) => todo.id !== after.id) };
       return { ...state, todos: state.todos.map((todo) => todo.id === before.id ? before : todo) };
     }
@@ -1299,19 +1418,10 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
     // Query actions
     case 'SET_WORKSPACE':
       return { ...state, workspace: action.payload, taskPageNumber: 1, selectedIds: new Set(), viewTarget: null };
-    case 'SET_WORKSPACE_ENTRIES': {
+    case 'SET_WORKSPACE_ENTRIES':
       // Registry updates may remove defaults as well as custom entries. A
       // receipt remains open, but its stale underlying tab still falls back.
-      if (hasWorkspaceScope(state.workspace, action.payload))
-        return { ...state, workspaceEntries: action.payload };
-      return {
-        ...state,
-        workspace: 'all',
-        workspaceEntries: action.payload,
-        taskPageNumber: 1,
-        selectedIds: new Set(),
-      };
-    }
+      return replaceWorkspaceEntries(state, action.payload);
     case 'REFRESH_QUERY_CLOCK':
       return state.queryNowMs === action.payload ? state : { ...state, queryNowMs: action.payload };
 
@@ -1445,7 +1555,10 @@ function reduceTaskAction(state: TaskState, action: QueryStampedAction): TaskSta
       );
       const tasks = restored
         .sort((left, right) => (orders.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (orders.get(right.id) ?? Number.MAX_SAFE_INTEGER));
-      return { ...state, tasks, lifecyclePointers };
+      return {
+        ...state, tasks, lifecyclePointers,
+        accountOrderRestores: action.payload.accountOrderRestores ?? state.accountOrderRestores,
+      };
     }
 
     default:
@@ -1496,6 +1609,7 @@ interface TaskContextValue {
   clearFilters: () => void;
   clearSearchAndFilters: () => void;
   setSort: (sort: SortState) => void;
+  captureManualOrderPage: (pageTaskIds: readonly string[]) => () => boolean;
   moveTaskInOrder: (
     taskId: string,
     targetId: string,
@@ -1518,6 +1632,8 @@ interface TaskContextValue {
   transitionTasks: (ids: string[], status: TaskStatus) => LifecycleUndoHandle | null;
   viewTaskById: (id: string, status: TaskStatus) => void;
   viewTaskGroup: (ids: string[], status: TaskStatus) => void;
+  isInteractionScopeCurrent: (epoch: number) => boolean;
+  captureTaskTarget: (id: string) => () => boolean;
   returnToSavedView: () => void;
   isViewingTaskGroup: boolean;
   /** Current workspace/status contains a task before search and facets. */
@@ -1532,7 +1648,8 @@ interface TaskContextValue {
   workspaceEntries: readonly WorkspaceEntry[];
   mutateWorkspaceEntries: (mutation: WorkspaceRegistryMutation) => Promise<WorkspaceRegistryMutationResult>;
   syncSnapshot: () => SyncSnapshot;
-  applySyncSnapshot: (snapshot: SyncSnapshot, accountId: string) => void;
+  applySyncSnapshot: (snapshot: SyncSnapshot, accountId: string, evidence: SyncProjectionEvidence) => void;
+  setAccountTaskOrder: (order: TaskOrderView) => void;
   /** UID whose complete remote snapshot currently owns this projection. */
   remoteProjectionAccountId: string | null;
   /** Whether an active account projection has retained this guest reminder. */
@@ -1572,6 +1689,26 @@ export interface LifecycleUndoHandle {
   isAvailable: () => boolean;
 }
 
+function rebaseDeletedTaskOrder(current: Task[], originalIds: string[], records: DeletedRecord[]): Map<string, number> {
+  const restoring = new Set(records.map(({ task }) => task.id));
+  const indexes = new Map(current.map((task, index) => [task.id, index]));
+  // Find the next surviving original neighbor for each deleted row. Preserve
+  // the order of every currently visible row, even if a full pull moved it.
+  const insertions: string[][] = Array.from({ length: current.length + 1 }, () => []);
+  let nextIndex = current.length;
+  for (const id of [...originalIds].reverse()) {
+    const index = indexes.get(id);
+    if (index !== undefined) nextIndex = index;
+    else if (restoring.has(id)) insertions[nextIndex].push(id);
+  }
+  const order: string[] = [];
+  insertions.forEach((ids, index) => {
+    order.push(...ids.reverse());
+    if (index < current.length) order.push(current[index].id);
+  });
+  return new Map(order.map((id, index) => [id, index]));
+}
+
 // ============================================================================
 // Provider
 // ============================================================================
@@ -1580,14 +1717,20 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<TaskState>(initialState);
   const taskOrdersRef = useRef(new Map<string, number>());
   const nextTaskOrderRef = useRef(-1);
+  const taskOrderBasisRef = useRef(0);
+  const manualOrderQueryRevision = useRef(0);
+  const projectionEvidenceRef = useRef<SyncProjectionEvidence | null>(null);
+  const receiptTargetsRef = useRef(new Map<string, object>());
   const syncProjectionRef = useRef(false);
   const applyingSyncProjectionRef = useRef(false);
   const guestProjectionRef = useRef<SyncSnapshot | null>(null);
   const guestProjectionAccountRef = useRef<string | null>(null);
   const remoteProjectionAccountRef = useRef<string | null>(null);
   const guestReminderRetentionSignatureRef = useRef<string | null>(null);
-  const applyExternalRef = useRef<(snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => void>(() => {});
-  const applyExternal = useCallback((snapshot: DecodedTasks, clearSelection: boolean, live: boolean) => applyExternalRef.current(snapshot, clearSelection, live), []);
+  const applyExternalRef = useRef<(snapshot: DecodedTasks, clearSelection: boolean, live: boolean, projection?: ProjectionReplacement) => void>(() => {});
+  const applyExternal = useCallback((snapshot: DecodedTasks, clearSelection: boolean, live: boolean, projection?: ProjectionReplacement) => {
+    applyExternalRef.current(snapshot, clearSelection, live, projection);
+  }, []);
   const {
     persistence,
     isTaskPersistenceCurrent,
@@ -1631,6 +1774,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     const previous = stateRef.current;
     const next = taskReducer(previous, action);
     if (next === previous) return previous;
+    if (!sameManualOrderQuery(previous, next)) manualOrderQueryRevision.current += 1;
 
     stateRef.current = next;
     setState(next);
@@ -1706,7 +1850,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 
   // Accept an external snapshot through the same synchronous owner before the
   // persistence layer advances its confirmed raw baseline.
-  applyExternalRef.current = (snapshot, clearSelection, live) => {
+  applyExternalRef.current = (snapshot, clearSelection, live, projection) => {
     // Local hydration/listeners may finish after an account projection. Only
     // the explicit projection path below is allowed to replace that state.
     if (syncProjectionRef.current && !applyingSyncProjectionRef.current) {
@@ -1742,12 +1886,14 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     });
     taskOrdersRef.current = new Map(reconciledTasks.map((task, index) => [task.id, index]));
     nextTaskOrderRef.current = -1;
+    taskOrderBasisRef.current += 1;
     applyAction({
       type: 'REPLACE_PERSISTED_TASKS',
       payload: reconciledTasks,
       reminders: snapshot.reminders,
       todos: snapshot.todos,
       clearSelection,
+      projection,
       queryNowMs: now.getTime(),
       ...(live ? { liveTimerBoundaries: timerPhaseBoundaries } : {}),
     }, false);
@@ -1826,24 +1972,41 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   );
 
   // Convenience dispatchers
+  const interactionEpoch = state.interactionEpoch;
+  const isInteractionScopeCurrent = useCallback((epoch: number) => stateRef.current.interactionEpoch === epoch, []);
   const addTask = useCallback((input: CreateTaskInput) => {
+    if (!isInteractionScopeCurrent(interactionEpoch)) return;
     const beforeIds = new Set(stateRef.current.tasks.map((task) => task.id));
     const next = dispatchWithIntent({ type: 'ADD_TASK', payload: input, nowIso: new Date().toISOString() });
     const added = next.tasks.find((task) => !beforeIds.has(task.id));
     if (added) taskOrdersRef.current.set(added.id, nextTaskOrderRef.current--);
-  }, [dispatchWithIntent]);
-  const updateTask = useCallback((id: string, updates: Partial<Task>) => dispatchWithIntent({ type: 'UPDATE_TASK', payload: { id, updates, nowIso: new Date().toISOString() } }), [dispatchWithIntent]);
+  }, [dispatchWithIntent, interactionEpoch, isInteractionScopeCurrent]);
+  const updateTask = useCallback((id: string, updates: Partial<Task>) => {
+    if (isInteractionScopeCurrent(interactionEpoch)) dispatchWithIntent({ type: 'UPDATE_TASK', payload: { id, updates, nowIso: new Date().toISOString() } });
+  }, [dispatchWithIntent, interactionEpoch, isInteractionScopeCurrent]);
   const setPinned = useCallback((id: string, pinned: boolean) => dispatchWithIntent({ type: 'SET_PINNED', payload: { id, pinned } }), [dispatchWithIntent]);
   const getTaskById = useCallback((id: string) => stateRef.current.tasks.find((task) => task.id === id), []);
-  const createTodoUndoHandle = useCallback((before: TodoItem | null, after: TodoItem | null): TodoUndoHandle => {
+  const captureReceiptTarget = useCallback((entity: 'task' | 'todo', id: string) => {
+    const epoch = stateRef.current.interactionEpoch;
+    const key = syncTargetKey(entity, id);
+    let token = receiptTargetsRef.current.get(key);
+    if (!token) {
+      token = {};
+      receiptTargetsRef.current.set(key, token);
+    }
+    return () => isInteractionScopeCurrent(epoch) && receiptTargetsRef.current.get(key) === token;
+  }, [isInteractionScopeCurrent]);
+  const captureTaskTarget = useCallback((id: string) => captureReceiptTarget('task', id), [captureReceiptTarget]);
+  const createTodoUndoHandle = useCallback((before: TodoItem, after: TodoItem | null): TodoUndoHandle => {
     const generation = stateRef.current.undoGeneration;
+    const id = before.id;
+    const targetIsCurrent = captureReceiptTarget('todo', id);
     let consumed = false;
     const currentMatchesAfter = () => {
-      if (after === null) return before !== null && !stateRef.current.todos.some((todo) => todo.id === before.id);
-      const current = stateRef.current.todos.find((todo) => todo.id === after.id);
-      return current !== undefined && JSON.stringify(current) === JSON.stringify(after);
+      const current = stateRef.current.todos.find((todo) => todo.id === id);
+      return after === null ? current === undefined : current !== undefined && stableSyncProjectionValue(current) === stableSyncProjectionValue(after);
     };
-    const isAvailable = () => !consumed && stateRef.current.undoGeneration === generation && currentMatchesAfter();
+    const isAvailable = () => !consumed && stateRef.current.undoGeneration === generation && targetIsCurrent() && currentMatchesAfter();
     return {
       isAvailable,
       undo: () => {
@@ -1854,7 +2017,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         return next !== beforeState;
       },
     };
-  }, [dispatchWithIntent]);
+  }, [captureReceiptTarget, dispatchWithIntent]);
   const addTodo = useCallback((input: string): TodoItem | null => {
     const title = input.trim();
     if (!title) return null;
@@ -1887,6 +2050,12 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const createUndoHandle = useCallback((tasks: Task[]): UndoHandle => {
     const generation = stateRef.current.undoGeneration;
     const currentIds = stateRef.current.tasks.map((task) => task.id);
+    const order = stateRef.current.accountTaskOrder;
+    const accountIds = order && order.kind !== 'inactive'
+      ? projectAccountTaskOrder(stateRef.current.tasks, order.ids, stateRef.current.accountOrderRestores).map((task) => task.id)
+      : undefined;
+    const orderBasis = taskOrderBasisRef.current;
+    const targetsAreCurrent = tasks.map((task) => captureTaskTarget(task.id));
     const knownOrders = taskOrdersRef.current;
     if (knownOrders.size === 0)
       currentIds.forEach((id, index) => knownOrders.set(id, index));
@@ -1901,6 +2070,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     const isAvailable = () => (
       !consumed &&
       stateRef.current.undoGeneration === generation &&
+      targetsAreCurrent.every((isCurrent) => isCurrent()) &&
       records.every(({ task }) => !stateRef.current.tasks.some((current) => current.id === task.id))
     );
 
@@ -1910,13 +2080,29 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         if (!isAvailable()) return false;
         consumed = true;
         const before = stateRef.current;
-        const currentOrders = Object.fromEntries(taskOrdersRef.current);
-        const next = dispatchWithIntent({ type: 'UNDO_DELETE', payload: { records, currentOrders, generation, nowIso: new Date().toISOString() } });
-        if (next !== before) records.forEach(({ task, order }) => taskOrdersRef.current.set(task.id, order));
+        const rebased = orderBasis !== taskOrderBasisRef.current ? rebaseDeletedTaskOrder(before.tasks, currentIds, records) : null;
+        const restoredRecords = rebased ? records.map((record) => ({ ...record, order: rebased.get(record.task.id)! })) : records;
+        const currentOrders = Object.fromEntries(rebased ?? taskOrdersRef.current);
+        let accountOrderRestores = before.accountOrderRestores;
+        if (accountIds) {
+          const restoredIds = new Set(records.map(({ task }) => task.id));
+          const restore = accountIds.flatMap((id, index) => restoredIds.has(id) ? [{ id, followingIds: accountIds.slice(index + 1) }] : []);
+          accountOrderRestores = [...(accountOrderRestores ?? []).filter(({ id }) => !restoredIds.has(id)), ...restore.reverse()];
+        }
+        const next = dispatchWithIntent({ type: 'UNDO_DELETE', payload: { records: restoredRecords, currentOrders, generation, nowIso: new Date().toISOString(), accountOrderRestores } });
+        if (next !== before) {
+          if (rebased) {
+            taskOrdersRef.current = rebased;
+            nextTaskOrderRef.current = -1;
+            taskOrderBasisRef.current += 1;
+          } else {
+            records.forEach(({ task, order }) => taskOrdersRef.current.set(task.id, order));
+          }
+        }
         return next !== before;
       },
     };
-  }, [dispatchWithIntent]);
+  }, [captureTaskTarget, dispatchWithIntent]);
   const deleteTask = useCallback((id: string) => {
     const task = stateRef.current.tasks.find((current) => current.id === id);
     if (!task) return null;
@@ -2018,6 +2204,14 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const setSort = useCallback((s: SortState) => {
     return dispatchQueryAction({ type: 'SET_SORT', payload: s });
   }, [dispatchQueryAction]);
+  const captureManualOrderPage = useCallback((pageTaskIds: readonly string[]) => {
+    const revision = manualOrderQueryRevision.current;
+    return () => {
+      const current = stateRef.current;
+      return revision === manualOrderQueryRevision.current && current.sort.field === 'myOrder' && !current.viewTarget
+        && sameTaskIdOrder(pageTaskIds, selectVisibleTasks(current).map((task) => task.id));
+    };
+  }, []);
   const moveTaskInOrder = useCallback((
     taskId: string,
     targetId: string,
@@ -2025,6 +2219,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     pageTaskIds: readonly string[],
     eligibleTaskIds: readonly string[],
   ): boolean => {
+    if (syncProjectionRef.current) return false;
     const before = stateRef.current;
     const next = dispatchWithIntent({
       type: 'MOVE_TASK_IN_ORDER',
@@ -2033,8 +2228,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     return next.tasks !== before.tasks;
   }, [dispatchWithIntent]);
   const setSearch = useCallback((q: string) => {
-    return dispatchQueryAction({ type: 'SET_SEARCH', payload: q });
-  }, [dispatchQueryAction]);
+    if (isInteractionScopeCurrent(interactionEpoch)) dispatchQueryAction({ type: 'SET_SEARCH', payload: q });
+  }, [dispatchQueryAction, interactionEpoch, isInteractionScopeCurrent]);
   const setTaskPage = useCallback((number: number) => dispatchWithIntent({ type: 'SET_TASK_PAGE', payload: number }), [dispatchWithIntent]);
   const toggleSelect = useCallback((id: string) => dispatchWithIntent({ type: 'TOGGLE_SELECT', payload: id }), [dispatchWithIntent]);
   const selectAll = useCallback(() => dispatchWithIntent({ type: 'SELECT_ALL' }), [dispatchWithIntent]);
@@ -2124,6 +2319,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     clearFilters,
     clearSearchAndFilters,
     setSort,
+    captureManualOrderPage,
     moveTaskInOrder,
     setSearch,
     setTaskPage,
@@ -2140,6 +2336,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     transitionTasks,
     viewTaskById,
     viewTaskGroup,
+    isInteractionScopeCurrent,
+    captureTaskTarget,
     returnToSavedView,
     isViewingTaskGroup: isGroupView(state.viewTarget),
     hasBaseTasks,
@@ -2157,7 +2355,12 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     getRetainedGuestCancellation,
     guestReminderRetentionVersion,
     remoteProjectionAccountId,
-    applySyncSnapshot: (snapshot, accountId) => {
+    setAccountTaskOrder: (order) => {
+      if (order.kind === 'inactive' || order.uid === remoteProjectionAccountRef.current) {
+        applyAction({ type: 'SET_ACCOUNT_TASK_ORDER', payload: order }, false);
+      }
+    },
+    applySyncSnapshot: (snapshot, accountId, evidence) => {
       const retainsCurrentAccount = syncProjectionRef.current && remoteProjectionAccountRef.current === accountId;
       if (!syncProjectionRef.current) {
         guestProjectionRef.current = { ...canonicalTaskSnapshot(stateRef.current.tasks, stateRef.current.reminders, stateRef.current.todos), workspaceEntries: stateRef.current.workspaceEntries };
@@ -2171,6 +2374,22 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         ? preserveLocalReminderTransport(stateRef.current.reminders, stateRef.current.tasks, snapshot.reminders, snapshot.tasks)
         : snapshot.reminders;
       const tasks = projectTaskReminders(snapshot.tasks, reminders);
+      let changes: SyncInteractionChanges | undefined;
+      let hasInvalidatedTargets = false;
+      if (retainsCurrentAccount) {
+        const previous = projectionEvidenceRef.current;
+        const fullResync = evidence.completedResyncId !== undefined && previous?.completedResyncId !== evidence.completedResyncId;
+        const changed = changedSyncTargets(stateRef.current, { ...snapshot, tasks }, previous, evidence, receiptTargetsRef.current.keys(), fullResync);
+        const changedTaskIds = new Set<string>();
+        for (const key of changed) {
+          hasInvalidatedTargets = receiptTargetsRef.current.delete(key) || hasInvalidatedTargets;
+          if (key.startsWith('task:')) changedTaskIds.add(key.slice('task:'.length));
+        }
+        changes = { changedTaskIds, fullResync };
+      } else {
+        receiptTargetsRef.current.clear();
+      }
+      projectionEvidenceRef.current = evidence;
       // The coordinator advances its durable revisions before publishing this
       // callback. An acknowledgement can therefore reproduce the local
       // optimistic projection exactly. Replacing it would unnecessarily clear
@@ -2184,22 +2403,28 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         ...canonicalTaskSnapshot(tasks, reminders, snapshot.todos),
         workspaceEntries: snapshot.workspaceEntries,
       });
-      if (isOwnedNoOpProjection) return;
       // The same acknowledgement may arrive after an interval tick advanced a
       // different local timer.  Retain it only when the full current state can
       // be reproduced from the incoming state by that exact tick; otherwise a
       // changed peer projection must continue through REPLACE_PERSISTED_TASKS.
-      if (retainsCurrentAccount && isTimerDerivedSyncAcknowledgement(
+      if (isOwnedNoOpProjection || (retainsCurrentAccount && isTimerDerivedSyncAcknowledgement(
         stateRef.current,
         tasks,
         reminders,
         snapshot.todos,
         snapshot.workspaceEntries,
-      )) return;
+      ))) {
+        if (changes && (changes.changedTaskIds.size > 0 || hasInvalidatedTargets)) {
+          applyAction({ type: 'RECONCILE_SYNC_INTERACTION', changes }, false);
+        }
+        return;
+      }
       applyingSyncProjectionRef.current = true;
       try {
-        applyExternal({ tasks, reminders, todos: snapshot.todos, migrated: false }, true, false);
-        applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: [...snapshot.workspaceEntries] }, false);
+        applyExternal({ tasks, reminders, todos: snapshot.todos, migrated: false }, !retainsCurrentAccount, false, {
+          workspaceEntries: snapshot.workspaceEntries,
+          interaction: changes ?? 'identity',
+        });
       } finally {
         applyingSyncProjectionRef.current = false;
       }
@@ -2208,19 +2433,22 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     clearSyncProjection: () => {
       if (!syncProjectionRef.current) return;
       syncProjectionRef.current = false;
+      projectionEvidenceRef.current = null;
+      receiptTargetsRef.current.clear();
       remoteProjectionAccountRef.current = null;
       setRemoteProjectionAccountId(null);
       const guest = guestProjectionRef.current;
       guestProjectionRef.current = null;
       guestProjectionAccountRef.current = null;
-      if (guest) {
-        applyingSyncProjectionRef.current = true;
-        try {
-          applyExternal({ tasks: projectTaskReminders(guest.tasks, guest.reminders), reminders: guest.reminders, todos: guest.todos, migrated: false }, true, false);
-          applyAction({ type: 'SET_WORKSPACE_ENTRIES', payload: [...guest.workspaceEntries] }, false);
-        } finally {
-          applyingSyncProjectionRef.current = false;
-        }
+      applyingSyncProjectionRef.current = true;
+      try {
+        const reminders = guest?.reminders ?? [];
+        applyExternal({ tasks: projectTaskReminders(guest?.tasks ?? [], reminders), reminders, todos: guest?.todos ?? [], migrated: false }, true, false, {
+          workspaceEntries: guest?.workspaceEntries ?? DEFAULT_WORKSPACES,
+          interaction: 'identity',
+        });
+      } finally {
+        applyingSyncProjectionRef.current = false;
       }
     },
   };
