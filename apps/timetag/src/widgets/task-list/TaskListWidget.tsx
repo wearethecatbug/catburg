@@ -42,6 +42,8 @@ import { sectionsNavigationText } from './sectionsNavigationResources';
 import { useActiveFilterCount } from '@/features/list-filter';
 import { MobileTaskDock } from './MobileTaskDock';
 import { TodoScreen } from '@/features/todo/TodoScreen';
+import { useSyncStatus } from '@/features/sync/provider';
+import { AccountOrderControls } from './AccountOrderDialog';
 
 const COMPACT_LIST_QUERY = '(max-width: 640px)';
 
@@ -75,6 +77,7 @@ function PinnedPanelGlyph({ expanded }: { expanded: boolean }) {
  */
 export function TaskListWidget() {
   const { i18n, t } = useTranslation();
+  const syncStatus = useSyncStatus();
   const reminderCopy = reminderText(i18n.resolvedLanguage ?? i18n.language).reminder;
   const sectionCopy = sectionsNavigationText(i18n.resolvedLanguage ?? i18n.language);
   const {
@@ -105,6 +108,8 @@ export function TaskListWidget() {
     transitionTasks,
     viewTaskById,
     viewTaskGroup,
+    isInteractionScopeCurrent,
+    captureTaskTarget,
     getSelectedVisibleTaskIds,
     reminders,
     saveReminder,
@@ -116,30 +121,48 @@ export function TaskListWidget() {
     setTodoCompleted,
     deleteTodo,
   } = useTasks();
+  // A callback from the unmounted TaskList must not focus the next scope's results.
+  const { epoch: interactionEpoch, resultRef: listResultRef } = React.useMemo(() => ({
+    epoch: state.interactionEpoch,
+    resultRef: React.createRef<HTMLDivElement>(),
+  }), [state.interactionEpoch]);
+  const interactionIsCurrent = useCallback(() => isInteractionScopeCurrent(interactionEpoch), [interactionEpoch, isInteractionScopeCurrent]);
+  const interactionEpochRef = useRef(interactionEpoch);
+  const replacingInteraction = interactionEpochRef.current !== interactionEpoch;
   const [isExplicitlySelecting, setIsExplicitlySelecting] = useState(false);
-  const [isOrderEditing, setIsOrderEditing] = useState(false);
+  const [editingOrder, setIsOrderEditing] = useState(false);
+  const taskOrder = state.accountTaskOrder;
+  const accountOrder = taskOrder && taskOrder.kind !== 'inactive'
+    && taskOrder.uid === syncStatus.uid && taskOrder.generation === syncStatus.generation ? taskOrder : null;
+  const canEditOrder = syncStatus.uid === null ? !taskOrder : accountOrder?.canMove === true;
+  const isOrderEditing = editingOrder && canEditOrder && !replacingInteraction;
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [compactList, setCompactList] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileSheet, setMobileSheet] = useState<'filter' | 'more' | null>(null);
   const [screen, setScreen] = useState<'tasks' | 'reminders' | 'todo'>('tasks');
-  const [todoSession, setTodoSession] = useState({ draft: '', completedOpen: false, scrollTop: 0 });
+  const [savedTodoSession, setTodoSession] = useState(emptyTodoSession);
+  const todoSession = replacingInteraction ? emptyTodoSession : savedTodoSession;
   const [isSettingsOpen, setSettingsOpen] = useState(false);
+  const showManualOrder = state.sort.field === 'myOrder' && !state.viewTarget && !isSettingsOpen;
   const contentRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const settingsScrollTopRef = useRef<number | null>(null);
   const showMobileDock = compactList && screen === 'tasks' && !isSettingsOpen;
   const filterCount = useActiveFilterCount();
   const hasRestrictions = state.searchQuery.trim() !== '' || filterCount > 0;
-  const [reminderSession, setReminderSession] = useState<ReminderSession | null>(null);
-  const [retainedReminderDraft, setRetainedReminderDraft] = useState<{
-    session: NonNullable<typeof reminderSession>;
+  const [savedReminderSession, setReminderSession] = useState<ReminderSession | null>(null);
+  const reminderSession = replacingInteraction ? null : savedReminderSession;
+  const [savedReminderDraft, setRetainedReminderDraft] = useState<{
+    session: ReminderSession;
     draft: ReminderEditorDraft;
   } | null>(null);
+  const retainedReminderDraft = replacingInteraction ? null : savedReminderDraft;
   const nextReminderSessionId = useRef(0);
   const [reminderActionError, setReminderActionError] = useState<string | null>(null);
   const newReminderRef = useRef<HTMLButtonElement>(null);
   const sortTriggerRef = useRef<HTMLButtonElement>(null);
+  const orderRetryRef = useRef<HTMLButtonElement>(null);
   const pendingReminderFiringReceiptsRef = useRef(new Map<string, {
     occurrenceId: string;
     occurredAt: string;
@@ -150,9 +173,15 @@ export function TaskListWidget() {
   }>());
   const isSelecting = isExplicitlySelecting || hasSelection;
   const handleOrderEditingChange = useCallback((editing: boolean, restoreFocus = false) => {
-    setIsOrderEditing(editing);
-    if (!editing && restoreFocus) requestAnimationFrame(() => sortTriggerRef.current?.focus({ preventScroll: true }));
-  }, []);
+    if (!interactionIsCurrent()) return;
+    setIsOrderEditing(editing && canEditOrder);
+    if (!editing && restoreFocus) requestAnimationFrame(() => {
+      if (interactionIsCurrent()) sortTriggerRef.current?.focus({ preventScroll: true });
+    });
+  }, [canEditOrder, interactionIsCurrent]);
+  useLayoutEffect(() => {
+    if (!canEditOrder) setIsOrderEditing(false);
+  }, [canEditOrder]);
   const handleSettingsVisibilityChange = useCallback((open: boolean) => {
     if (open) {
       const content = contentRef.current;
@@ -164,7 +193,11 @@ export function TaskListWidget() {
     }
     setSettingsOpen(open);
   }, []);
-  const { toasts, showToast, removeToast } = useToast();
+  const { toasts: queuedToasts, showToast: enqueueToast, removeToast } = useToast();
+  const toasts = replacingInteraction ? [] : queuedToasts;
+  const showToast: typeof enqueueToast = useCallback((message, actions) => {
+    if (interactionIsCurrent()) enqueueToast(message, actions);
+  }, [enqueueToast, interactionIsCurrent]);
   const { preferences: notificationPreferences, update: updateNotificationPreferences } = useNotificationPreferences();
   const [webPushInstallation, setWebPushInstallation] = useState<{ installationId: string; accountId: string } | null>(null);
   const handleWebPushInstallationChange = useCallback((installationId: string | null, accountId: string | null) => {
@@ -267,7 +300,6 @@ export function TaskListWidget() {
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
   const selectModeButtonRef = useRef<HTMLButtonElement>(null);
   const pinnedToggleRef = useRef<HTMLButtonElement>(null);
-  const listResultRef = useRef<HTMLDivElement>(null);
   const pinnedControllerRef = useRef<PinnedTaskController | null>(null);
   const pendingDoneCancellerRef = useRef<(ids: string[]) => void>(() => {});
   const delayedDoneToastTimersRef = useRef(new Map<string, number>());
@@ -283,6 +315,19 @@ export function TaskListWidget() {
       delayedDoneToastTimersRef.current.delete(id);
     });
   }, []);
+  useLayoutEffect(() => {
+    if (interactionEpochRef.current === interactionEpoch) return;
+    interactionEpochRef.current = interactionEpoch;
+    queuedToasts.forEach(({ id }) => removeToast(id));
+    cancelDelayedDoneToasts([...delayedDoneToastTimersRef.current.keys()]);
+    setIsExplicitlySelecting(false);
+    setIsOrderEditing(false);
+    setMobileSearchOpen(false);
+    setTodoSession(emptyTodoSession);
+    setReminderSession(null);
+    setRetainedReminderDraft(null);
+    setReminderActionError(null);
+  }, [cancelDelayedDoneToasts, interactionEpoch, queuedToasts, removeToast]);
   const lifecycleAnchorRef = useRef<{ scrollTop: number; resultsContentTop: number } | null>(null);
   const reserveRef = useRef(0);
   const expectedScrollTopRef = useRef<number | null>(null);
@@ -456,6 +501,7 @@ export function TaskListWidget() {
     viewCompletedGroup = false,
     toastDelayMs = 0,
   ) => {
+    if (!interactionIsCurrent()) return false;
     pendingDoneCancellerRef.current(ids);
     cancelDelayedDoneToasts(ids);
     captureCompactAnchor();
@@ -466,6 +512,7 @@ export function TaskListWidget() {
       return false;
     }
     const undoLifecycle = () => {
+      if (!interactionIsCurrent()) return;
       captureCompactAnchor();
       const restoredIds = receipt.undo();
       if (restoredIds.length === 0) {
@@ -482,16 +529,24 @@ export function TaskListWidget() {
       : status === 'archived'
         ? t('toast.archived')
         : t('toast.active');
+    const firstTargetId = receipt.targets[0].id;
+    const targetIsCurrent = status === 'done' && !viewCompletedGroup && receipt.targets.length === 1
+      ? captureTaskTarget(firstTargetId)
+      : undefined;
+    const canView = () => interactionIsCurrent()
+      && (viewCompletedGroup || (targetIsCurrent?.() === true && getTaskById(firstTargetId)?.status === 'done'));
     const actions = status === 'done' && (viewCompletedGroup || receipt.targets.length === 1)
       ? [{
         label: t('toast.viewCompleted'),
         emphasis: 'quiet' as const,
         onClick: () => {
+          if (!canView()) return;
           settingsScrollTopRef.current = null;
           setScreen('tasks');
           if (viewCompletedGroup) viewTaskGroup(receipt.targets.map((target) => target.id), 'done');
-          else viewTaskById(receipt.targets[0].id, 'done');
+          else viewTaskById(firstTargetId, 'done');
           requestAnimationFrame(() => {
+            if (!canView()) return;
             const list = listResultRef.current;
             if (!list) return;
             const content = contentRef.current;
@@ -507,9 +562,7 @@ export function TaskListWidget() {
           });
         },
         dismiss: false,
-        isAvailable: viewCompletedGroup
-          ? undefined
-          : () => getTaskById(receipt.targets[0].id)?.status === 'done',
+        isAvailable: canView,
         unavailableMessage: t('toast.noLongerCompleted'),
       }, {
         label: t('toast.undo'),
@@ -538,7 +591,7 @@ export function TaskListWidget() {
       showReceipt();
     }
     return true;
-  }, [cancelDelayedDoneToasts, captureCompactAnchor, clearCompactAnchor, getTaskById, showToast, t, transitionTasks, viewTaskById, viewTaskGroup]);
+  }, [cancelDelayedDoneToasts, captureCompactAnchor, captureTaskTarget, clearCompactAnchor, getTaskById, interactionIsCurrent, listResultRef, showToast, t, transitionTasks, viewTaskById, viewTaskGroup]);
   const completeRow = useCallback((id: string, exitDelayMs: number) => (
     reportLifecycle([id], 'done', false, exitDelayMs)
   ), [reportLifecycle]);
@@ -549,7 +602,7 @@ export function TaskListWidget() {
   const handlePinChange = useCallback((change: PinChange) => {
     showToast(change.pinned ? t('toast.taskPinned') : t('toast.taskUnpinned'), { label: t('toast.undo'), emphasis: 'primary', onClick: change.undo, isAvailable: change.isUndoAvailable, unavailableMessage: t('toast.actionCannotUndo') });
   }, [showToast, t]);
-  const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, setPinned, getTaskById, handlePinChange);
+  const pinnedTasks = usePinnedTasks(state.tasks, state.undoGeneration, interactionEpoch, interactionIsCurrent, captureTaskTarget, setPinned, getTaskById, handlePinChange);
   pinnedControllerRef.current = pinnedTasks;
   // A collapsed Pinned panel is a compact disclosure above the full-width list.
   // Keeping the rail only while its body is visible avoids an empty desktop track.
@@ -744,10 +797,12 @@ export function TaskListWidget() {
   }, [compactList, mobileSearchOpen]);
   const focusOpenReminderEditor = useCallback((sessionId: number) => {
     requestAnimationFrame(() => {
+      if (!interactionIsCurrent()) return;
       document.querySelector<HTMLInputElement>(`#reminder-editor-${sessionId} input[name="reminder-title"]`)?.focus({ preventScroll: true });
     });
-  }, []);
+  }, [interactionIsCurrent]);
   const openReminderEditor = useCallback((taskId?: string, trigger: HTMLElement | null = null, reminder?: ReminderRecord) => {
+    if (!interactionIsCurrent()) return;
     const task = taskId === undefined ? undefined : getTaskById(taskId);
     if (taskId !== undefined && (!task || task.status !== 'active')) return;
     // An editor can contain unsaved schedule changes. Do not replace it from
@@ -765,24 +820,26 @@ export function TaskListWidget() {
       ...(taskId !== undefined ? { taskId } : {}),
       trigger,
     });
-  }, [focusOpenReminderEditor, getTaskById, reminderSession, screen]);
+  }, [focusOpenReminderEditor, getTaskById, interactionIsCurrent, reminderSession, screen]);
   const closeReminderEditor = useCallback(() => {
+    if (!interactionIsCurrent()) return;
     const trigger = reminderSession?.trigger;
     const wasComposer = reminderSession?.source === 'composer';
     setRetainedReminderDraft(null);
     setReminderSession(null);
     if (wasComposer) return;
     requestAnimationFrame(() => {
+      if (!interactionIsCurrent()) return;
       if (trigger?.isConnected && !(trigger instanceof HTMLButtonElement && trigger.disabled)) trigger.focus({ preventScroll: true });
       else if (screen === 'reminders' && newReminderRef.current?.isConnected && !newReminderRef.current.disabled) newReminderRef.current.focus({ preventScroll: true });
       else listResultRef.current?.focus({ preventScroll: true });
     });
-  }, [reminderSession, screen]);
+  }, [interactionIsCurrent, listResultRef, reminderSession, screen]);
   const saveReminderFromEditor = useCallback((record: ReminderRecord, preservesDeliveryReceipt = false) => {
     const session = reminderSession;
-    if (persistence.kind !== 'ready') return false;
+    if (!interactionIsCurrent() || !session || persistence.kind !== 'ready') return false;
     if (record.taskId !== undefined && getTaskById(record.taskId)?.status !== 'active') return false;
-    const expected = session?.reminder ?? null;
+    const expected = session.reminder ?? null;
     const current = record.kind === 'scheduled'
       ? reminders.find((candidate): candidate is typeof record => candidate.kind === 'scheduled' && candidate.id === record.id)
       : undefined;
@@ -791,10 +848,10 @@ export function TaskListWidget() {
       if (rebased) return saveReminder(rebased.record, rebased.expected);
     }
     return saveReminder(record, expected);
-  }, [getTaskById, persistence.kind, reminderSession, reminders, saveReminder]);
+  }, [getTaskById, interactionIsCurrent, persistence.kind, reminderSession, reminders, saveReminder]);
   const handleReminderDraftChange = useCallback((draft: ReminderEditorDraft) => {
-    if (reminderSession) setRetainedReminderDraft({ session: reminderSession, draft });
-  }, [reminderSession]);
+    if (interactionIsCurrent() && reminderSession) setRetainedReminderDraft({ session: reminderSession, draft });
+  }, [interactionIsCurrent, reminderSession]);
   const reminderEditor = reminderSession ? (
     <ReminderEditor
       key={reminderSession.id}
@@ -856,7 +913,7 @@ export function TaskListWidget() {
       compact={showMobileDock}
       isOrderEditing={isOrderEditing}
       onOrderEditingChange={handleOrderEditingChange}
-      editDisabled={isSelecting || (!state.viewTarget && visibleCount < 2)}
+      editDisabled={!canEditOrder || isSelecting || (!state.viewTarget && visibleCount < 2)}
       triggerRef={sortTriggerRef}
     />
   );
@@ -897,6 +954,7 @@ export function TaskListWidget() {
   };
 
   useEffect(() => {
+    if (!interactionIsCurrent()) return;
     const retained = retainedReminderDraft;
     if (reminderSession && isDeletedReminderSession(reminderSession, reminders)) {
       setReminderSession(null);
@@ -907,9 +965,10 @@ export function TaskListWidget() {
       return;
     }
     if (!reminderSession && retained?.session.source === screen) setReminderSession(retained.session);
-  }, [reminderSession, retainedReminderDraft, reminders, screen]);
+  }, [interactionIsCurrent, reminderSession, retainedReminderDraft, reminders, screen]);
 
   const selectScreen = useCallback((nextScreen: 'tasks' | 'reminders' | 'todo') => {
+    if (!interactionIsCurrent()) return;
     settingsScrollTopRef.current = null;
     if (screen === 'todo') setTodoSession((value) => ({ ...value, scrollTop: contentRef.current?.scrollTop ?? value.scrollTop }));
     if (reminderSession) {
@@ -918,11 +977,12 @@ export function TaskListWidget() {
     setReminderSession(null);
     setScreen(nextScreen);
     requestAnimationFrame(() => {
+      if (!interactionIsCurrent()) return;
       if (nextScreen === 'reminders') contentRef.current?.scrollTo({ top: 0, behavior: 'auto' });
       else if (nextScreen === 'todo') contentRef.current?.scrollTo({ top: todoSession.scrollTop, behavior: 'auto' });
       else listResultRef.current?.focus({ preventScroll: true });
     });
-  }, [reminderSession, screen, todoSession.scrollTop]);
+  }, [interactionIsCurrent, listResultRef, reminderSession, screen, todoSession.scrollTop]);
   const isMobileFilterOpen = mobileSheet === 'filter';
 
   return (
@@ -1003,7 +1063,7 @@ export function TaskListWidget() {
           <RemindersScreen
             reminders={reminders}
             remotePendingReminderKeys={pendingReminderKeys}
-            actionError={reminderActionError}
+            actionError={replacingInteraction ? null : reminderActionError}
             getTaskById={getTaskById}
             newReminderRef={newReminderRef}
             editor={reminderSession?.source === 'reminders'
@@ -1018,14 +1078,17 @@ export function TaskListWidget() {
         ) : null}
         {screen === 'todo' ? (
           <TodoScreen
+            key={interactionEpoch}
             todos={state.todos}
             language={i18n.resolvedLanguage ?? i18n.language}
             session={todoSession}
-            onSessionChange={(change) => setTodoSession((value) => ({ ...value, ...change }))}
-            addTodo={addTodo}
-            renameTodo={renameTodo}
-            setTodoCompleted={setTodoCompleted}
-            deleteTodo={deleteTodo}
+            onSessionChange={(change) => {
+              if (interactionIsCurrent()) setTodoSession((value) => ({ ...value, ...change }));
+            }}
+            addTodo={(title) => interactionIsCurrent() ? addTodo(title) : null}
+            renameTodo={(...args) => interactionIsCurrent() && renameTodo(...args)}
+            setTodoCompleted={(...args) => interactionIsCurrent() ? setTodoCompleted(...args) : null}
+            deleteTodo={(id) => interactionIsCurrent() ? deleteTodo(id) : null}
             onToast={showToast}
           />
         ) : null}
@@ -1036,6 +1099,7 @@ export function TaskListWidget() {
             {/* Add Task Input (Composer) */}
             <div className="timetag-composer-slot">
               <AddTaskInput
+                key={interactionEpoch}
                 ref={addInputRef}
                 defaultDurationMin={defaultDurationMin}
                 autoStartNewTasks={autoStartNewTasks}
@@ -1046,6 +1110,7 @@ export function TaskListWidget() {
                   ? React.cloneElement(reminderEditor, { composerModeControl: modeSelector })
                   : null}
                 onReminderModeChange={(active, titleDraft) => {
+                  if (!interactionIsCurrent()) return false;
                   if (!active) {
                     if (reminderSession?.source === 'composer') {
                       setRetainedReminderDraft(null);
@@ -1147,8 +1212,22 @@ export function TaskListWidget() {
                   </p>
                 ) : null}
               </div>
+              {accountOrder && !isSettingsOpen ? (
+                <AccountOrderControls
+                  key={`${interactionEpoch}:${showManualOrder}`}
+                  order={accountOrder}
+                  showManualOrder={showManualOrder}
+                  tasks={state.tasks}
+                  sortTriggerRef={sortTriggerRef}
+                  inlineRetryRef={orderRetryRef}
+                  focusRetryAfterEditFailure={editingOrder && !canEditOrder && !replacingInteraction}
+                  isScopeCurrent={interactionIsCurrent}
+                />
+              ) : showManualOrder && syncStatus.uid !== null ? <p role="status">{t('plannerText.orderLoading')}</p> : null}
               <TaskList
+                key={interactionEpoch}
                 resultRef={listResultRef}
+                orderRetryRef={orderRetryRef}
                 onDeleteTask={handleDeleteTask}
                 onTogglePin={pinnedTasks.togglePin}
                 onTransition={reportLifecycle}
@@ -1212,6 +1291,8 @@ export function TaskListWidget() {
     </div>
   );
 }
+
+const emptyTodoSession = { draft: '', completedOpen: false, scrollTop: 0 };
 
 type ReminderSession = {
   id: number;

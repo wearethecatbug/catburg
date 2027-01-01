@@ -15,6 +15,7 @@
 .editableRow[data-order-drop='after']::after { inset-block-end: -1px; }
 .live { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .dialog { width: min(calc(100% - 2rem), 28rem); max-width: none; max-height: min(80dvh, 38rem); padding: 0; border: 1px solid var(--tt-line); border-radius: .75rem; background: var(--tt-surface); color: var(--tt-text); box-shadow: 0 18px 48px var(--tt-shadow-small); }
+.dialog[open] { overflow: auto; }
 .dialog::backdrop { background: color-mix(in srgb, var(--tt-text) 28%, transparent); }
 .dialogContent { display: grid; gap: 1rem; padding: 1.25rem; overflow: auto; }
 .dialogContent h2 { font-size: 1rem; font-weight: 600; }
@@ -28,3 +29,72 @@
 .dialogFooter { display: flex; justify-content: flex-end; }
 @media (hover: hover) { .done:hover { filter: brightness(.96); } .moveActions button:not(:disabled):hover, .beforeChoices button:hover, .dialogFooter button:hover { background: var(--tt-hover); color: var(--tt-accent); } }
 @media (max-width: 430px) { .editorBar { align-items: flex-start; } .editorCopy span { max-width: 15rem; } }
+
+.accountOrderBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1rem;
+  margin-block-end: .75rem;
+  padding: .5rem .75rem;
+  border: 1px solid var(--tt-line);
+  border-radius: .75rem;
+  background: var(--tt-surface);
+  color: var(--tt-text);
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+.orderAlternatives {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: .625rem;
+}
+.orderAlternatives section {
+  min-width: 0;
+  padding: .625rem .75rem;
+  border: 1px solid var(--tt-line);
+  border-radius: .5rem;
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+.orderAlternatives h3 { margin-block-end: .375rem; font-weight: 600; }
+.previewItems {
+  max-block-size: min(28dvh, 11rem);
+  padding-inline-start: 1.25rem;
+  overflow: auto;
+  list-style: decimal outside;
+}
+.previewItems li + li { margin-block-start: .25rem; }
+.previewTaskMarker {
+  display: inline-block;
+  padding-inline: .25rem;
+  border: 1px solid var(--tt-line);
+  border-radius: .25rem;
+  background: var(--tt-hover);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.orderActions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.accountOrderBar button, .orderActions button {
+  min-height: 2.75rem;
+  max-width: 100%;
+  padding: .5rem .75rem;
+  border: 1px solid var(--tt-line);
+  border-radius: .5rem;
+  background: var(--tt-surface);
+  color: var(--tt-text);
+  font-size: .8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.accountOrderBar button[aria-disabled='true'], .orderActions button[aria-disabled='true'] { opacity: .6; cursor: default; }
+.accountOrderBar button:focus-visible, .orderActions button:focus-visible, .previewItems:focus-visible {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .accountOrderBar button:not([aria-disabled='true']):hover, .orderActions button:not([aria-disabled='true']):hover {
+    background: var(--tt-hover);
+    color: var(--tt-accent);
+  }
+}

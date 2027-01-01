@@ -5,15 +5,11 @@ import type { Task } from '@/domain/task.types';
 import { useTranslation } from 'react-i18next';
 import styles from './ManualOrderEditor.module.css';
 
-export interface ManualOrderMove {
-  (taskId: string, targetId: string, placement: 'before' | 'after'): boolean;
-}
-
 interface MoveTaskDialogProps {
   task: Task;
   eligibleTasks: readonly Task[];
   isAvailable: boolean;
-  onMove: ManualOrderMove;
+  onMove: (targetId: string, placement: 'before' | 'after') => void;
   onClose: () => void;
 }
 
@@ -30,7 +26,11 @@ export function MoveTaskDialog({ task, eligibleTasks, isAvailable, onMove, onClo
     const dialog = dialogRef.current;
     if (!dialog || dialog.open) return;
     dialog.showModal();
-    requestAnimationFrame(() => dialog.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true }));
+    const frame = requestAnimationFrame(() => dialog.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true }));
+    return () => {
+      cancelAnimationFrame(frame);
+      if (dialog.open) dialog.close();
+    };
   }, []);
 
   const close = React.useCallback(() => {
@@ -42,7 +42,7 @@ export function MoveTaskDialog({ task, eligibleTasks, isAvailable, onMove, onClo
     if (!isAvailable) close();
   }, [close, isAvailable]);
   const move = (targetId: string, placement: 'before' | 'after') => {
-    onMove(task.id, targetId, placement);
+    if (isAvailable) onMove(targetId, placement);
     close();
   };
   const cancel = (event: React.SyntheticEvent) => {
@@ -51,10 +51,10 @@ export function MoveTaskDialog({ task, eligibleTasks, isAvailable, onMove, onClo
     close();
   };
 
-  return <dialog ref={dialogRef} className={styles.dialog} aria-labelledby={titleId} onCancel={cancel} onKeyDown={(event) => {
+  return <dialog ref={dialogRef} className={styles.dialog} aria-labelledby={titleId} aria-describedby={`${titleId}-hint`} onCancel={cancel} onKeyDown={(event) => {
     if (event.key === 'Escape') cancel(event);
   }}>
-    <section className={styles.dialogContent} aria-describedby={`${titleId}-hint`}>
+    <section className={styles.dialogContent}>
       <h2 id={titleId}>{t('plannerText.moveTask')}</h2>
       <p id={`${titleId}-hint`} className={styles.dialogTask}>{task.title}</p>
       <div className={styles.moveActions}>

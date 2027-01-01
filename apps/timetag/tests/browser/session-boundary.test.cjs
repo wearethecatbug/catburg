@@ -397,113 +397,172 @@ test("explicit verified local, Firebase dev, and Firebase production contracts a
     });
 });
 
-test("an online event retries an active account's failed durable edit without exposing it outside that account", async () => {
-  const remote = task("online-retry-a", "Account A online durability retry");
-  let phase = "bootstrap";
-  await withPage(
-    async ({ page, syncCalls, setSyncStorageFailure }) => {
-      await transfer(page, "en", "later");
-      await page.getByText(remote.title, { exact: true }).waitFor();
-      const row = page
-        .getByText(remote.title, { exact: true })
-        .locator("xpath=ancestor::div[@data-timer-mode][1]");
-      await setSyncStorageFailure(true);
-      await row
-        .getByRole("button", { name: "Mark as done", exact: true })
-        .click();
-      const warning = page
-        .getByRole("alert")
-        .filter({
-          hasText:
-            "Changes could not be saved. Keep this tab open and try again.",
+for (const event of ["online", "focus", "hidden-to-visible"]) {
+  const article = event === "online" ? "an" : "a";
+  test(`${article} ${event} event retries an active account's failed durable edit without exposing it outside that account`, async (t) => {
+    const remote = task(`${event}-retry-a`, "Account A durability retry");
+    const accountKey = `timetag-sync-v1:${encodeURIComponent(accountA.id)}`;
+    const otherAccountKey = `timetag-sync-v1:${encodeURIComponent(accountB.id)}`;
+    const syncUrl = new URL("/api/account/sync", baseUrl).href;
+    const acknowledgement = deferred(`${event} storage recovery acknowledgement`);
+    t.after(() => acknowledgement.dispose());
+    let bootstrapped = false;
+    let recoveryTimeout;
+    await withPage(
+      async ({ page, syncCalls, httpFailures, setSyncStorageFailure }) => {
+        const readAccount = () => page.evaluate((key) => JSON.parse(localStorage.getItem(key)), accountKey);
+        const setVisibility = (state) => page.evaluate((visibilityState) => {
+          Object.defineProperties(document, {
+            visibilityState: { configurable: true, value: visibilityState },
+            hidden: { configurable: true, value: visibilityState === "hidden" },
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        }, state);
+        if (event === "hidden-to-visible") await page.clock.install();
+        await transfer(page, "en", "later");
+        const title = page.getByText(remote.title, { exact: true });
+        await title.waitFor();
+        const row = title.locator("xpath=ancestor::div[@data-timer-mode][1]");
+        const original = await readAccount();
+        assert.equal(original.snapshot.tasks.find(({ id }) => id === remote.id)?.status, "active");
+        assert.deepEqual(original.pending, []);
+        const guestBefore = await page.evaluate(() => localStorage.getItem("timetag-tasks"));
+        assert.ok(JSON.parse(guestBefore).tasks.some(({ id }) => id === "guest-f1"));
+        assert.equal(await page.evaluate(() => navigator.onLine && !document.hidden), true);
+
+        await setSyncStorageFailure(true);
+        await row.getByRole("button", { name: "Mark as done", exact: true }).click();
+        const warning = page.getByRole("alert").filter({
+          hasText: "Changes could not be saved. Keep this tab open and try again.",
         });
-      await warning.waitFor({ state: "visible" });
-      assert.equal(
-        syncCalls.length,
-        1,
-        "a failed durable edit cannot reach the account transport before it is saved",
-      );
-      await setSyncStorageFailure(false);
-      const recovered = page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === "/api/account/sync" &&
-          response.status() === 200 &&
-          response
-            .request()
-            .postDataJSON()
-            .operations.some(
-              (operation) =>
-                operation.entityId === remote.id &&
-                operation.payload?.status === "done",
-            ),
-      );
-      await page.evaluate(() => window.dispatchEvent(new Event("online")));
-      await recovered;
-      await warning.waitFor({ state: "hidden" });
-      const localResult = await page.evaluate(({ uid, taskId, otherUid }) => {
-        const read = (accountId) => {
-          const raw = localStorage.getItem(
-            `timetag-sync-v1:${encodeURIComponent(accountId)}`,
-          );
-          return raw ? JSON.parse(raw) : null;
-        };
-        const account = read(uid);
-        return {
-          recovered:
-            account?.snapshot?.tasks?.some(
-              (item) => item.id === taskId && item.status === "done",
-            ) || false,
-          otherAccount: read(otherUid),
-          guest: JSON.parse(localStorage.getItem("timetag-tasks")),
-        };
-      }, { uid: accountA.id, taskId: remote.id, otherUid: accountB.id });
-      assert.equal(
-        localResult.recovered,
-        true,
-        "the online event durably saves the latest edit in Account A's envelope",
-      );
-      assert.equal(
-        localResult.otherAccount,
-        null,
-        "the retry never creates an Account B envelope",
-      );
-      assert.equal(
-        localResult.guest.tasks.some((item) => item.id === "guest-f1"),
-        true,
-        "the retry keeps the independent guest snapshot intact",
-      );
-    },
-    {
-      reply(request) {
-        if (phase === "bootstrap") {
+        await warning.waitFor({ state: "visible" });
+        const completed = page.getByRole("button", { name: "Completed 1", exact: true });
+        await completed.waitFor();
+        assert.equal(syncCalls.length, 1, "the failed save sends no request beyond the initial pull");
+        assert.deepEqual(await readAccount(), original, "the completion is visible but still undurable");
+        t.diagnostic(`Chrome ${page.context().browser().version()}: reached the signed-in completion, visible storage warning, original durable snapshot, and no transport after the failed edit.`);
+
+        await page.evaluate(() => {
+          window.storageRecoveryEvents = [];
+          for (const event of ["online", "offline", "focus"]) {
+            window.addEventListener(event, () => window.storageRecoveryEvents.push(event));
+          }
+          document.addEventListener("visibilitychange", () => {
+            window.storageRecoveryEvents.push(document.visibilityState);
+          });
+        });
+        if (event === "hidden-to-visible") await setVisibility("hidden");
+        await setSyncStorageFailure(false);
+        if (event === "hidden-to-visible") {
+          await page.clock.fastForward(31_000);
+          assert.equal(await page.evaluate(() => navigator.onLine && document.hidden), true);
+          assert.equal(syncCalls.length, 1, "writable storage while hidden does not start a sync request");
+          t.diagnostic("Reached a hidden, still-online tab with writable storage and no sync after advancing 31 seconds.");
+        }
+        assert.deepEqual(await readAccount(), original, "the edit still needs recovery before the selected event");
+        assert.equal(await warning.isVisible(), true);
+
+        try {
+          const resume = async () => {
+            if (event === "hidden-to-visible") await setVisibility("visible");
+            else await page.evaluate((type) => window.dispatchEvent(new Event(type)), event);
+            assert.deepEqual(
+              await page.evaluate(() => ({ online: navigator.onLine, events: window.storageRecoveryEvents })),
+              { online: true, events: event === "hidden-to-visible" ? ["hidden", "visible"] : [event] },
+              "only the selected lifecycle event occurred and the browser stayed online",
+            );
+            t.diagnostic(`Dispatched ${event} with writable storage while online, without another edit.`);
+          };
+          const [recoveryRequest] = await Promise.all([
+            page.waitForRequest((request) => request.url() === syncUrl && request.method() === "POST")
+              .catch((error) => {
+                if (error.name !== "TimeoutError") throw error;
+                recoveryTimeout = error;
+                return null;
+              }),
+            resume(),
+          ]);
+          if (!recoveryRequest) {
+            const saved = await readAccount();
+            t.diagnostic(JSON.stringify({
+              syncRequests: syncCalls.length,
+              warningVisible: await warning.isVisible(),
+              completionVisible: await completed.isVisible(),
+              durableStatus: saved.snapshot.tasks.find(({ id }) => id === remote.id)?.status,
+              pending: saved.pending.length,
+              httpFailures,
+            }));
+            assert.deepEqual(httpFailures, []);
+            return;
+          }
+          const request = recoveryRequest.postDataJSON();
+          assert.equal(request.expectedUid, accountA.id);
+          assert.equal(request.operations.length, 1);
+          const [operation] = request.operations;
           assert.deepEqual(
-            request.operations,
-            [],
-            "the active-account baseline is pulled before the local edit",
+            [operation.entity, operation.entityId, operation.kind, operation.payload?.status],
+            ["task", remote.id, "upsert", "done"],
           );
-          phase = "edit";
+          assert.ok(operation.operationId, "the completed task has an operation ID");
+          const saved = await readAccount();
+          assert.equal(saved.snapshot.tasks.find(({ id }) => id === remote.id)?.status, "done");
+          assert.deepEqual(saved.pending, [operation], "the send carries the durable operation while ACK is held");
+          await warning.waitFor({ state: "hidden" });
+          assert.equal(await completed.isVisible(), true, "the completed edit stays visible during recovery");
+
+          const ack = success(request);
+          const [response] = await Promise.all([
+            page.waitForResponse((candidate) => candidate.url() === syncUrl &&
+              candidate.request().method() === "POST" &&
+              candidate.request().postDataJSON()?.requestId === request.requestId),
+            acknowledgement.resolve({ status: 200, body: ack }),
+          ]);
+          assert.equal(response.status(), 200);
+          assert.deepEqual((await response.json()).acknowledgements, ack.acknowledgements);
+          await page.waitForFunction(({ key, cursor }) => {
+            const state = JSON.parse(localStorage.getItem(key));
+            return state?.cursor === cursor && state.pending.length === 0;
+          }, { key: accountKey, cursor: ack.cursor });
+          assert.equal((await readAccount()).snapshot.tasks.find(({ id }) => id === remote.id)?.status, "done");
+          await completed.click();
+          await title.waitFor({ state: "visible" });
+          assert.equal(await warning.isVisible(), false);
+          assert.deepEqual(syncCalls.map(({ operations }) => operations), [[], [operation]]);
+          assert.deepEqual(syncCalls.map(({ expectedUid }) => expectedUid), [accountA.id, accountA.id]);
+          const isolation = await page.evaluate((key) => ({
+            otherAccount: localStorage.getItem(key),
+            guest: localStorage.getItem("timetag-tasks"),
+          }), otherAccountKey);
+          assert.deepEqual(isolation, { otherAccount: null, guest: guestBefore });
+          assert.deepEqual(httpFailures, []);
+          t.diagnostic("Reached one durable Account A operation, matching ACK and empty queue, visible completed task, and unchanged guest and Account B storage.");
+        } finally {
+          acknowledgement.dispose();
+        }
+      },
+      {
+        reply(request) {
+          if (bootstrapped) return acknowledgement.arrive();
+          assert.deepEqual(request.operations, [], "the active-account baseline is pulled before the local edit");
+          bootstrapped = true;
           return {
             status: 200,
             body: success(request, {
-              changes: [
-                {
-                  entity: "task",
-                  entityId: remote.id,
-                  revision: 1,
-                  deleted: false,
-                  payload: remoteTask(remote),
-                },
-              ],
+              changes: [{
+                entity: "task",
+                entityId: remote.id,
+                revision: 1,
+                deleted: false,
+                payload: remoteTask(remote),
+              }],
             }),
           };
-        }
-        assert.equal(phase, "edit", "only the online retry may send the edit");
-        phase = "complete";
-        return { status: 200, body: success(request) };
+        },
       },
-    },
-  );
-});
+    );
+    assert.ok(!recoveryTimeout, `${event} must resume the failed durable edit: ${recoveryTimeout?.message}`);
+  });
+}
 
 test("a replacement session for the same UID fences a delayed old denial without another account refresh", async () => {
   const remote = task("same-uid-remote-a", "Account A same-UID remote task");

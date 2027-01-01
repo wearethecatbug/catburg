@@ -83,6 +83,37 @@ test("a partial acknowledgement never removes an unacknowledged guest record or 
   assert.ok(residual.tasks.some((entry) => entry.id === "not-confirmed"), "a failed or incomplete transfer cannot erase its unacknowledged peer");
 });
 
+test("guest reminder cleanup requires the exact source value when its account link was remapped", () => {
+  const sourceTask = task("conflicted", "Original guest task");
+  const linked = reminder("linked", sourceTask.id, "Original linked reminder");
+  const independent = todo("confirmed-peer", "Independent confirmation");
+  const untouched = todo("unconfirmed-peer", "Still local");
+  const guest = {
+    formatVersion: 2, tasks: [sourceTask], reminders: [linked], todos: [independent, untouched],
+    workspaceEntries: [{ id: "work", label: "Work" }],
+  };
+  const base = [acknowledgement("task", sourceTask), acknowledgement("todo", independent)];
+  const sourceReceipt = acknowledgement("reminder", linked, "accepted-remap");
+  const wireReceipt = { ...sourceReceipt, transferredValue: { ...linked, taskId: "fresh-account-copy" } };
+  const { planGuestCleanup } = loadTypeScriptModule(cleanupPath);
+  const before = structuredClone(guest);
+
+  assert.deepEqual(planGuestCleanup(guest, []).todos, guest.todos, "after cancellation or failure zero accepted records are cleaned");
+  const confirmed = planGuestCleanup(guest, [...base, sourceReceipt]);
+  assert.deepEqual(confirmed, { ...guest, tasks: [], reminders: [], todos: [untouched] },
+    "receipt evidence for both unchanged guest sources removes exactly that chain and the acknowledged peer");
+  const unsafe = planGuestCleanup(guest, [...base, wireReceipt]);
+  assert.deepEqual(unsafe, { ...guest, todos: [untouched] },
+    "a receipt carrying only the account copy link cannot delete the local reminder or its source task");
+  const contradictory = planGuestCleanup(guest, [...base, sourceReceipt, wireReceipt]);
+  assert.deepEqual(contradictory, unsafe, "contradictory receipts cannot authorize cleanup");
+  const editedGuest = { ...guest, reminders: [{ ...linked, title: "Edited after consent" }] };
+  const edited = planGuestCleanup(editedGuest, [...base, sourceReceipt]);
+  assert.deepEqual(edited, { ...editedGuest, todos: [untouched] }, "a changed guest reminder and its dependency survive");
+  assert.deepEqual(planGuestCleanup(edited, [...base, sourceReceipt]), edited, "retry does not remove the retained chain or the unrelated record");
+  assert.deepEqual(guest, before, "the original guest snapshot remains intact throughout planning");
+});
+
 test("completion receipts are consent-scoped and cannot authorize cleanup after identity switches", async () => {
   const { createSyncCoordinator } = loadTypeScriptModule(clientPath);
   const { decodeSyncResponse } = loadTypeScriptModule(contractPath);

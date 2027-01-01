@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { Task } from "@/domain/task.types";
 import { getUrgencyLevel } from "@/domain/task.urgency";
 import { getActivePomodoroConfig, getDeadlineRemainingSec } from "@/domain/timer.logic";
@@ -62,6 +62,9 @@ function sameIds(left: string[], right: string[]) {
 export function usePinnedTasks(
   tasks: Task[],
   snapshotGeneration: number,
+  interactionEpoch: number,
+  interactionIsCurrent: () => boolean,
+  captureTaskTarget: (id: string) => () => boolean,
   onSetPinned: (id: string, pinned: boolean) => void,
   getTaskById: (id: string) => Task | undefined,
   onPinChange: (change: PinChange) => void,
@@ -72,6 +75,7 @@ export function usePinnedTasks(
   const cursorVersionRef = useRef(0);
   const pinOrdersRef = useRef(new Map<string, number>());
   const pinOrderSerialRef = useRef(0);
+  const interactionEpochRef = useRef(interactionEpoch);
   const [order, setOrder] = useState<string[]>(() =>
     tasks.filter((task) => task.pinned).map((task) => task.id),
   );
@@ -86,6 +90,14 @@ export function usePinnedTasks(
     [tasks],
   );
   const activePinnedIds = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  useLayoutEffect(() => {
+    if (interactionEpochRef.current === interactionEpoch) return;
+    interactionEpochRef.current = interactionEpoch;
+    pinOrdersRef.current.clear();
+    pinOrderSerialRef.current = 0;
+    setOrder(pinnedIds);
+    setSelectedId(null);
+  }, [interactionEpoch, pinnedIds]);
   useEffect(() => {
     setOrder((current) => {
       const retained = current.filter((id) => tasks.some((task) => task.id === id));
@@ -166,6 +178,7 @@ export function usePinnedTasks(
     const cursorVersion = cursorVersionRef.current;
     const pinIntents = new Map([...affected].map((id) => [id, pinIntentRef.current.get(id)]));
     return (restoredIds: string[]) => {
+      if (!interactionIsCurrent()) return;
       const restored = new Set(restoredIds.filter((id) => affected.has(id)));
       if (restored.size === 0) return;
       const reorderable = new Set(
@@ -178,9 +191,10 @@ export function usePinnedTasks(
       if (previousSelected !== null && restored.has(previousSelected) && cursorVersionRef.current === cursorVersion && pinIntentRef.current.get(previousSelected) === pinIntents.get(previousSelected))
         setSelectedId(previousSelected);
     };
-  }, [order, orderActivePins, selectedId]);
+  }, [interactionIsCurrent, order, orderActivePins, selectedId]);
   const togglePin = useCallback(
     (id: string) => {
+      if (!interactionIsCurrent()) return;
       const task = getTaskById(id);
       if (!task) return;
       const wasPinned = task.pinned === true,
@@ -208,10 +222,11 @@ export function usePinnedTasks(
       setOrder(nextOrder);
       select(replacement);
       onSetPinned(id, nextPinned);
+      const targetIsCurrent = captureTaskTarget(id);
       let consumed = false;
       const isUndoAvailable = () => {
         const current = getTaskById(id);
-        return !consumed &&
+        return !consumed && targetIsCurrent() &&
           tokensRef.current.get(id) === token &&
           current?.status === "active" &&
           current.pinned === nextPinned;
@@ -241,7 +256,7 @@ export function usePinnedTasks(
         isUndoAvailable,
       });
     },
-    [getTaskById, onPinChange, onSetPinned, order, orderActivePins, select, selectedId],
+    [captureTaskTarget, getTaskById, interactionIsCurrent, onPinChange, onSetPinned, order, orderActivePins, select, selectedId],
   );
   const move = useCallback(
     (offset: number) => {

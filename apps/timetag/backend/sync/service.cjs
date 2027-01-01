@@ -8,6 +8,7 @@ const {
 const { pruneTerminalDeliveries } = require('../push/pg-delivery-retention.cjs');
 const { migratePushSchema } = require('../push/pg-schema.cjs');
 const { applyTaskChange, hasTable } = require('../push/pg-task-lifecycle.cjs');
+const { migrateTaskOrder, processTaskOrder, applyOrderMembership, expireOrderPlacement } = require('./task-order.cjs');
 
 const ENTITIES = new Set(['task', 'todo', 'workspace', 'reminder']);
 
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS timetag_sync_receipts (uid text NOT NULL, device_id t
 CREATE TABLE IF NOT EXISTS timetag_sync_transfers (uid text NOT NULL, transfer_id text NOT NULL, batch_fingerprint text NOT NULL, created_at timestamptz NOT NULL, PRIMARY KEY (uid, transfer_id));
 ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS purged_before timestamptz;
 ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NOT NULL DEFAULT 0;`);
+      await migrateTaskOrder(client);
       if (requirePushSchema) await migratePushSchema(client);
       await client.query('COMMIT');
     } catch (cause) { await client.query('ROLLBACK').catch(() => {}); throw cause; } finally { client.release(); }
@@ -70,29 +72,35 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
     try {
       await client.query('BEGIN');
       const cutoff = new Date(now() - SYNC_POLICY.historyDays * 86400000);
-      const locked = await client.query('SELECT DISTINCT uid FROM timetag_sync_changes WHERE created_at < $1 UNION SELECT DISTINCT uid FROM timetag_sync_objects WHERE deleted=true AND updated_at < $1', [cutoff]);
+      const locked = await client.query(`SELECT uid FROM timetag_sync_changes WHERE created_at < $1
+        UNION SELECT uid FROM timetag_sync_objects WHERE deleted=true AND updated_at < $1
+        UNION SELECT uid FROM timetag_sync_task_order_receipts WHERE created_at < $1
+        UNION SELECT uid FROM timetag_sync_task_order_stages WHERE created_at < $1`, [cutoff]);
       for (const uid of locked.rows.map((row) => row.uid).sort()) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [uid]);
       const removed = await client.query('DELETE FROM timetag_sync_changes WHERE created_at < $1 RETURNING uid, change_id', [cutoff]);
       const watermark = new Map();
       for (const row of removed.rows) watermark.set(row.uid, Math.max(watermark.get(row.uid) ?? 0, Number(row.change_id)));
       for (const [uid, changeId] of watermark) await client.query('INSERT INTO timetag_sync_retention(uid,purged_through,purged_before,generation) VALUES($1,$2,$3,1) ON CONFLICT(uid) DO UPDATE SET purged_through=GREATEST(timetag_sync_retention.purged_through, EXCLUDED.purged_through), purged_before=EXCLUDED.purged_before, generation=timetag_sync_retention.generation+1', [uid, changeId, cutoff]);
-      const tombstones = await client.query('DELETE FROM timetag_sync_objects WHERE deleted = true AND updated_at < $1', [cutoff]);
+      const tombstones = await client.query('DELETE FROM timetag_sync_objects WHERE deleted = true AND updated_at < $1 RETURNING uid,entity,entity_id', [cutoff]);
+      await expireOrderPlacement(client, tombstones.rows.filter(({ entity }) => entity === 'task'));
       await client.query('DELETE FROM timetag_sync_receipts WHERE created_at < $1', [cutoff]);
       await client.query('DELETE FROM timetag_sync_transfers WHERE created_at < $1', [cutoff]);
+      await client.query('DELETE FROM timetag_sync_task_order_receipts WHERE created_at < $1', [cutoff]);
+      await client.query('DELETE FROM timetag_sync_task_order_stages WHERE created_at < $1', [cutoff]);
       await client.query('COMMIT');
       return { changes: removed.rowCount, tombstones: tombstones.rowCount };
     } catch (cause) { await client.query('ROLLBACK'); throw cause; } finally { client.release(); }
   }
-  async function sync(actor, envelope, { includeTaskLifetime = false } = {}) {
+  async function sync(actor, envelope, { includeTaskLifetime = false, includeTaskOrder = false } = {}) {
+    const orderOptions = { allowTaskOrder: includeTaskOrder === true };
     let request;
-    try { request = validateVerifiedActor(envelope, actor); }
+    try { request = validateVerifiedActor(envelope, actor, orderOptions); }
     catch (cause) {
       const code = cause?.code ?? 'INVALID_ENVELOPE';
       return { status: code === 'ACTOR_MISMATCH' ? 403 : (code === 'CURSOR_INVALID' || code === 'RESYNC_REQUIRED' || code === 'CONFLICT' ? 409 : 400), body: createSyncError(code) };
     }
-    // A batch has one authoritative outcome per object.  Allowing two distinct
-    // operation IDs for the same object would let a later conflict describe a
-    // provisional earlier mutation that this transaction subsequently rolls back.
+    // Reject repeated wire entity keys so a later conflict cannot describe a
+    // provisional mutation that this transaction rolls back.
     const objectKeys = new Set();
     for (const operation of request.operations) {
       const key = `${operation.entity}\u0000${operation.entityId}`;
@@ -126,6 +134,7 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
         } else await client.query('INSERT INTO timetag_sync_transfers(uid,transfer_id,batch_fingerprint,created_at) VALUES($1,$2,$3,$4)', [actor.uid, request.transferId, batchFingerprint(request), at]);
       }
       const acknowledgements = [], conflicts = [], rejected = [];
+      const taskMembership = new Map();
       const sharesPushSchema = request.operations.some((operation) => operation.entity === 'task') &&
         (requirePushSchema || await hasTable(client, 'timetag_push_reminders'));
       let cancelledPushDeliveries = false;
@@ -166,6 +175,11 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
           const cancelled = await applyTaskChange(client, actor.uid, operation.entityId, row, revision, deleted);
           cancelledPushDeliveries = cancelledPushDeliveries || cancelled;
         }
+        if (operation.entity === 'task' && Boolean(row && !row.deleted) !== !deleted) {
+          // Legacy wire IDs can resolve to one stored task, whose paired flips cancel.
+          const id = row?.entity_id ?? operation.entityId;
+          if (!taskMembership.delete(id)) taskMembership.set(id, { id, live: !deleted });
+        }
         await client.query('INSERT INTO timetag_sync_changes(uid,entity,entity_id,revision,deleted,payload,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [actor.uid,operation.entity,operation.entityId,revision,deleted,payload,at]);
         await client.query('INSERT INTO timetag_sync_receipts(uid,device_id,operation_id,fingerprint,entity_id,revision,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [actor.uid,request.deviceId,operation.operationId,digest,operation.entityId,revision,at]);
         acknowledgements.push({ operationId: operation.operationId, entityId: operation.entityId, revision });
@@ -176,6 +190,11 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
         return { status: 409, body };
       }
       if (cancelledPushDeliveries) await pruneTerminalDeliveries(client, actor.uid, at);
+      // Legacy clients also update order membership in the same task transaction.
+      if (taskMembership.size) await applyOrderMembership(client, actor.uid, [...taskMembership.values()], error);
+      const taskOrder = includeTaskOrder === true
+        ? await processTaskOrder(client, actor.uid, request.deviceId, at, request.taskOrder, error)
+        : undefined;
       let pulled, next;
       if (after.bootstrap) {
         // The first snapshot page must fence its own mutations. Later pages
@@ -200,7 +219,7 @@ ALTER TABLE timetag_sync_retention ADD COLUMN IF NOT EXISTS generation bigint NO
         pulled = await client.query('SELECT change_id,entity,entity_id,revision,deleted,payload FROM timetag_sync_changes WHERE uid=$1 AND change_id>$2 ORDER BY change_id LIMIT 1000', [actor.uid, after.changeId]);
         next = cursor(actor.uid, Number(pulled.rows.at(-1)?.change_id ?? after.changeId), generation);
       }
-      const body = encodeSyncResponse({ protocolVersion: 1, requestId: request.requestId, expectedUid: actor.uid, deviceId: request.deviceId, cursor: next, changes: pulled.rows.map(asChange), acknowledgements, conflicts, rejected, ...(request.transferId ? { transferId: request.transferId } : {}) });
+      const body = encodeSyncResponse({ protocolVersion: 1, requestId: request.requestId, expectedUid: actor.uid, deviceId: request.deviceId, cursor: next, changes: pulled.rows.map(asChange), acknowledgements, conflicts, rejected, ...(request.transferId ? { transferId: request.transferId } : {}), ...(taskOrder ? { taskOrder } : {}) }, orderOptions);
       await client.query('COMMIT');
       return { status: conflicts.length || rejected.length ? 409 : 200, body };
     } catch (cause) {

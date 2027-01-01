@@ -23,6 +23,22 @@ const {
 const DAY = 24 * 60 * 60 * 1000;
 const KEY = Buffer.alloc(32, 23);
 const FIXTURE_NOW = Date.parse("2026-12-27T12:00:00.000Z");
+const ORDER_UID = "uid-backup-order";
+const ORDER_AT = "2026-12-26T12:00:00.000Z";
+
+// Frozen projection from the original protected v1 format. Build the historical
+// artifact independently of the current writer and its version/table constants.
+const V1_COLUMNS = {
+  timetag_sync_accounts: "uid,created_at",
+  timetag_sync_devices: "uid,device_id,created_at,last_seen_at",
+  timetag_sync_objects: "uid,entity,entity_id,revision,deleted,payload,updated_at",
+  timetag_sync_changes: "change_id,uid,entity,entity_id,revision,deleted,payload,created_at",
+  timetag_sync_retention: "uid,purged_through,purged_before,generation",
+  timetag_sync_receipts: "uid,device_id,operation_id,fingerprint,entity_id,revision,created_at",
+  timetag_sync_transfers: "uid,transfer_id,batch_fingerprint,created_at",
+  timetag_auth_identities: "uid,email,email_verified,display_name,created_at,updated_at",
+  timetag_auth_profiles: "uid,display_name,nickname,first_name,last_name,avatar_kind,avatar_id,revision,updated_at",
+};
 
 async function privateArtifactDirectory(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "timetag-backup-test-"));
@@ -101,6 +117,60 @@ function artifactPath(directory, artifactId) {
   return path.join(directory, `backup-${createdAt}-${uuid}.ttb`);
 }
 
+async function writeProtectedV1({ pool, schema }, directory) {
+  const artifactId = `${FIXTURE_NOW}-00000000-0000-4000-8000-000000000001`;
+  const tables = {};
+  for (const [table, columns] of Object.entries(V1_COLUMNS)) {
+    const result = await pool.query(`SELECT row_to_json(legacy)::text AS row FROM (SELECT ${columns} FROM ${table}) AS legacy`);
+    tables[table] = { columns: columns.split(","), rows: result.rows.map((entry) => entry.row) };
+  }
+  const sequence = (await pool.query("SELECT last_value::text, is_called FROM timetag_sync_changes_change_id_seq")).rows[0];
+  const payload = { format: 1, artifactId, createdAt: FIXTURE_NOW, source: { database: "timetag_disposable", schema }, tables, sequence };
+  const nonce = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", KEY, nonce);
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(payload), "utf8"), cipher.final()]);
+  const protectedArtifact = {
+    format: 1, algorithm: "aes-256-gcm", nonce: nonce.toString("base64"),
+    tag: cipher.getAuthTag().toString("base64"), ciphertext: ciphertext.toString("base64"),
+  };
+  await fs.writeFile(artifactPath(directory, artifactId), JSON.stringify(protectedArtifact), { flag: "wx", mode: 0o600 });
+  return artifactId;
+}
+
+function readAuthenticatedPayload(blob) {
+  const envelope = JSON.parse(blob);
+  assert.equal(envelope.format, 1, "the protected envelope stays compatible");
+  assert.equal(envelope.algorithm, "aes-256-gcm");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", KEY, Buffer.from(envelope.nonce, "base64"));
+  decipher.setAuthTag(Buffer.from(envelope.tag, "base64"));
+  return JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "base64")), decipher.final()]).toString("utf8"));
+}
+
+function orderTask(id, { operationId = `seed-${id}`, baseRevision = null } = {}) {
+  return {
+    operationId, entity: "task", kind: "upsert", entityId: id, baseRevision, occurredAt: ORDER_AT,
+    payload: {
+      id, title: `Private recovery fixture ${id}`, workspace: "work", status: "active", timerMode: "duration",
+      remainingSec: 900, originalDurationSec: 900, timerStatus: "paused", createdAt: ORDER_AT, updatedAt: ORDER_AT,
+    },
+  };
+}
+
+function orderClient(service) {
+  let number = 0;
+  return async function sync({ deviceId = "backup-device", operations = [], write, old = false } = {}) {
+    const actor = { uid: ORDER_UID, accountId: ORDER_UID, verified: true };
+    const result = await service.sync(actor, {
+      protocolVersion: 1, expectedUid: ORDER_UID, requestId: `backup-sync-${++number}`, deviceId, cursor: null, operations,
+      ...(write === undefined ? {} : { taskOrder: { version: 1, write } }),
+    }, { includeTaskOrder: !old });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    if (old) assert.equal(Object.hasOwn(result.body, "taskOrder"), false);
+    else assert.equal(result.body.taskOrder?.version, 1);
+    return result.body;
+  };
+}
+
 test("backup scheduler keeps the RPO across a successful snapshot and three failed attempts, and redacts reports", async (t) => {
   let now = FIXTURE_NOW;
   const reports = [];
@@ -166,6 +236,103 @@ test("backup drill restores protected auth and sync state to an empty isolated s
   ], "transfer receipts survive the drill");
   assert.equal((await targetPool.query("SELECT nextval(pg_get_serial_sequence('timetag_sync_changes','change_id'))::text AS next")).rows[0].next, "5", "the next sync sequence remains monotonic after restore");
   assert.equal((await targetPool.query("SELECT count(*)::int AS n FROM timetag_auth_sessions")).rows[0].n, 0, "an opaque source session is never restored");
+});
+
+test("an independently encoded protected v1 backup restores pre-order data and expires under current retention", async (t) => {
+  const source = await createSyncPostgresFixture(t);
+  const targetPool = await createEmptyRestoreTarget(t);
+  const directory = await privateArtifactDirectory(t);
+  await seedRecoverableSource(source.pool);
+  const before = orderClient(source.service);
+  const legacy = await before({ old: true, operations: [orderTask("old-a"), orderTask("old-b")] });
+  assert.deepEqual(legacy.acknowledgements.map((ack) => ack.entityId), ["old-a", "old-b"]);
+  const artifactId = await writeProtectedV1(source, directory);
+  let now = FIXTURE_NOW;
+  const backup = createBackupService({ pool: source.pool, directory, key: KEY, now: () => now });
+
+  const restored = await backup.restoreDrill({ artifactId, targetPool });
+  assert.equal(restored.artifactId, artifactId);
+  assert.equal(restored.sessionsRestored, 0);
+  assert.deepEqual(await rows(targetPool, "timetag_auth_identities", "uid,display_name", "uid"), [
+    { uid: "uid-a", display_name: "Alice" }, { uid: "uid-b", display_name: "Bob" },
+  ]);
+  assert.equal((await targetPool.query("SELECT count(*)::int AS n FROM timetag_auth_sessions")).rows[0].n, 0);
+  const after = orderClient(createSyncService({ pool: targetPool, now: () => now }));
+  const restoredOld = await after({ old: true });
+  assert.deepEqual(restoredOld.changes, legacy.changes, "the strict legacy reader sees precisely the restored tasks");
+  const first = (await after({ deviceId: "upgraded-device" })).taskOrder.page;
+  assert.equal(first.initialized, false, "a v1 restore cannot fabricate explicit account order");
+  assert.deepEqual([...first.ids].sort(), ["old-a", "old-b"]);
+  assert.equal(first.nextOffset, null);
+  const write = { operationId: "initialize-after-v1-restore", expectedRevision: first.revision, idsInOrder: ["old-b", "old-a"] };
+  const upgraded = (await after({ deviceId: "upgraded-device", write })).taskOrder;
+  assert.equal(upgraded.page.initialized, true);
+  assert.deepEqual(upgraded.page.ids, ["old-b", "old-a"]);
+  assert.deepEqual(upgraded.write, { kind: "ack", operationId: write.operationId, acceptedRevision: upgraded.page.revision });
+
+  now += 7 * DAY + 1;
+  const current = await backup.runScheduled();
+  assert.equal(current.retainedDays, 7);
+  assert.equal(current.pruned, 1, "the retention reader recognizes a legitimately expired v1 artifact");
+  assert.equal(current.retentionWarnings, 0);
+  await assert.rejects(fs.access(artifactPath(directory, artifactId)), { code: "ENOENT" });
+  assert.ok((await fs.stat(artifactPath(directory, current.artifactId))).size > 0);
+});
+
+test("protected v2 backup restores current order, historical acknowledgements and Undo placement", async (t) => {
+  const source = await createSyncPostgresFixture(t);
+  const targetPool = await createEmptyRestoreTarget(t);
+  const directory = await privateArtifactDirectory(t);
+  await seedRecoverableSource(source.pool);
+  const before = orderClient(source.service);
+  const ids = ["alpha", "beta", "gamma"];
+  const created = await before({ old: true, operations: ids.map((id) => orderTask(id)) });
+  assert.deepEqual(created.acknowledgements.map((ack) => ack.entityId), ids);
+  const baseline = (await before()).taskOrder.page;
+  assert.equal(baseline.initialized, false);
+  const original = { operationId: "original-order-write", expectedRevision: baseline.revision, idsInOrder: ["beta", "alpha", "gamma"] };
+  const accepted = (await before({ write: original })).taskOrder;
+  assert.deepEqual(accepted.page.ids, original.idsInOrder);
+  assert.deepEqual(accepted.write, { kind: "ack", operationId: original.operationId, acceptedRevision: accepted.page.revision });
+  assert.ok(accepted.page.revision > baseline.revision);
+  const newest = { operationId: "newer-order-write", expectedRevision: accepted.page.revision, idsInOrder: ["gamma", "alpha", "beta"] };
+  const updated = (await before({ write: newest })).taskOrder;
+  assert.deepEqual(updated.page.ids, newest.idsInOrder);
+  assert.deepEqual(updated.write, { kind: "ack", operationId: newest.operationId, acceptedRevision: updated.page.revision });
+  const alpha = created.acknowledgements.find((ack) => ack.entityId === "alpha");
+  const deleted = await before({ old: true, operations: [{ operationId: "delete-alpha", entity: "task", entityId: "alpha", kind: "delete", baseRevision: alpha.revision, occurredAt: ORDER_AT }] });
+  assert.equal(deleted.acknowledgements.length, 1);
+  const deletedRevision = deleted.acknowledgements[0].revision;
+  assert.ok(deletedRevision > alpha.revision);
+  const snapshot = await before();
+  assert.deepEqual(snapshot.taskOrder.page.ids, ["gamma", "beta"]);
+
+  const backup = createBackupService({ pool: source.pool, directory, key: KEY, now: () => FIXTURE_NOW });
+  const receipt = await backup.runScheduled();
+  const blob = await fs.readFile(artifactPath(directory, receipt.artifactId), "utf8");
+  assert.doesNotMatch(blob, /uid-backup-order|original-order-write|Private recovery fixture/);
+  const payload = readAuthenticatedPayload(blob);
+  assert.equal(payload.format, 2);
+  assert.equal(payload.artifactId, receipt.artifactId);
+  assert.deepEqual(Object.keys(payload.tables).sort(), [
+    ...Object.keys(V1_COLUMNS), "timetag_sync_task_order", "timetag_sync_task_order_receipts",
+  ].sort(), "only committed order state and receipts extend the protected dataset");
+
+  const drill = await backup.restoreDrill({ artifactId: receipt.artifactId, targetPool });
+  assert.equal(drill.sessionsRestored, 0);
+  assert.equal((await targetPool.query("SELECT count(*)::int AS n FROM timetag_auth_sessions")).rows[0].n, 0);
+  const after = orderClient(createSyncService({ pool: targetPool, now: () => FIXTURE_NOW }));
+  const fresh = await after({ deviceId: "restored-device" });
+  assert.deepEqual(fresh.taskOrder.page, snapshot.taskOrder.page);
+  assert.deepEqual(fresh.changes, snapshot.changes);
+  const replay = (await after({ write: original })).taskOrder;
+  assert.deepEqual(replay.write, accepted.write, "the old command replays its restored historical receipt before the stale check");
+  assert.deepEqual(replay.page, snapshot.taskOrder.page, "receipt replay never reapplies an older permutation");
+  const undo = orderTask("alpha", { operationId: "restore-alpha", baseRevision: deletedRevision });
+  const restored = await after({ deviceId: "restored-device", operations: [undo] });
+  assert.deepEqual(restored.acknowledgements.map((ack) => ack.entityId), ["alpha"]);
+  assert.deepEqual(restored.taskOrder.page.ids, newest.idsInOrder, "the restored tombstone placement survives until a valid Undo");
+  assert.deepEqual(restored.changes.filter((record) => !record.deleted).map((record) => record.entityId).sort(), ids);
 });
 
 test("backup retains seven-day owned artifacts, preserves unrelated files, and retries a failed scheduled run within RPO", async (t) => {

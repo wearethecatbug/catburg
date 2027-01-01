@@ -25,6 +25,26 @@ export const profileSyncRecoveryMessages = {
   ru: { interruptedTitle: 'Не удалось завершить перенос', interruptedDescription: 'Аккаунт не смог подтвердить оставшиеся записи. Они остаются на этом устройстве. Уже отправленные записи всё ещё могут появиться в аккаунте. С устройства удаляются только подтверждённые записи. Можно повторить попытку, завершить незаконченный перенос или решить позже.', endTransfer: 'Завершить незаконченный перенос' },
 } as const;
 
+export const profileSyncGuestReminderMessages = {
+  en: { chooseTask: 'Choose a task', noSelection: 'Select an account task', noTasks: 'There are no eligible account tasks. The reminder stays on this device.', created: 'Created', duplicateNumber: 'Matching task {{number}}', duplicateReminder: 'Reminder {{number}}', sourceTask: 'Guest task: {{title}}', reviewUnfinishedMove: 'Review unfinished move', interruptedDescription: 'The account could not confirm the remaining reminders. They stay on this device, and records already sent may appear in the account. You can end this unfinished move or decide later.', endFailed: 'Could not end the unfinished move. Your local records are still here. Try ending it again.' },
+  ru: { chooseTask: 'Выберите задачу', noSelection: 'Выберите задачу аккаунта', noTasks: 'Нет подходящих задач в аккаунте. Напоминание останется на этом устройстве.', created: 'Создана', duplicateNumber: 'Совпадающая задача {{number}}', duplicateReminder: 'Напоминание {{number}}', sourceTask: 'Гостевая задача: {{title}}', reviewUnfinishedMove: 'Проверить незаконченный перенос', interruptedDescription: 'Аккаунт не смог подтвердить оставшиеся напоминания. Они останутся на этом устройстве, а уже отправленные записи могут появиться в аккаунте. Можно завершить незаконченный перенос или решить позже.', endFailed: 'Не удалось завершить незаконченный перенос. Локальные записи сохранились. Попробуйте завершить перенос ещё раз.' },
+} as const;
+
+export const profileSyncExpiredRecordMessages = {
+  en: {
+    title: 'Sync history expired', reopen: 'Review saved changes', notice: 'Some changes are saved only on this device.',
+    description: 'Review the saved changes before creating a copy or moving linked tasks in {{account}}. You can decide later.',
+    linkedTasks: 'Linked tasks', noLinkedTasks: 'No linked tasks.', retainedTasks: 'Will stay on this device', savedTasks: 'Saved on this device', pinned: 'Pinned', chooseList: 'List for linked tasks', noSelection: 'Choose an existing list',
+    move: 'Move tasks', failed: 'Could not recover the saved changes. They are still on this device. Review them and try again.',
+  },
+  ru: {
+    title: 'История синхронизации истекла', reopen: 'Проверить сохранённые изменения', notice: 'Некоторые изменения сохранены только на этом устройстве.',
+    description: 'Проверьте сохранённые изменения перед созданием копии или переносом связанных задач в {{account}}. Можно вернуться к решению позже.',
+    linkedTasks: 'Связанные задачи', noLinkedTasks: 'Связанных задач нет.', retainedTasks: 'Останутся на этом устройстве', savedTasks: 'Сохранено на этом устройстве', pinned: 'Закреплена', chooseList: 'Список для связанных задач', noSelection: 'Выберите существующий список',
+    move: 'Перенести задачи', failed: 'Не удалось восстановить сохранённые изменения. Они остались на этом устройстве. Проверьте их и повторите попытку.',
+  },
+} as const;
+
 export const profileEditorMessages = {
   en: { reopen: 'This account changed. Close Settings, then open Edit profile again.' },
   ru: { reopen: 'Аккаунт изменился. Закройте настройки и снова откройте «Редактировать профиль».' },
@@ -53,6 +73,11 @@ export const languageLabels: Record<TimeTagLanguage, string> = {
 export const profileSyncStorageMessages = {
   en: 'Changes could not be saved. Keep this tab open and try again.',
   ru: 'Не удалось сохранить изменения. Не закрывайте вкладку и повторите попытку.',
+} as const;
+
+export const accountSyncRetryMessages = {
+  en: { label: 'Sync retry', message: 'Changes are waiting to sync. Retrying automatically.' },
+  ru: { label: 'Повтор синхронизации', message: 'Изменения ждут синхронизации. Повторим автоматически.' },
 } as const;
 
 export const profileSyncLocalOnlyMessages = {

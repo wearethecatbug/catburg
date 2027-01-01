@@ -14,6 +14,8 @@ const MAX_ID = 160;
 const MAX_CURSOR = 2048;
 const MAX_OPERATIONS = 500;
 const MAX_CHANGES = 1000;
+const TASK_ORDER_PAGE_SIZE = 500;
+const TASK_ORDER_WRITE_RESULTS = new Set(["ack", "stale", "staged"]);
 const MAX_STRING = 10_000;
 const MAX_WORKSPACE_LABEL = 256;
 
@@ -62,8 +64,11 @@ function onlyKeys(value, keys, code = "UNKNOWN_FIELD") {
   for (const key of Object.keys(source)) if (!keys.includes(key)) fail(code);
   return source;
 }
+function hasField(source, key) {
+  return Object.prototype.hasOwnProperty.call(source, key);
+}
 function required(source, key, code = "INVALID_FIELD") {
-  if (!Object.prototype.hasOwnProperty.call(source, key)) fail(code);
+  if (!hasField(source, key)) fail(code);
   return source[key];
 }
 function string(value, max = MAX_STRING, code = "INVALID_FIELD") {
@@ -467,7 +472,92 @@ function decodeOperation(value) {
   }
   return out;
 }
-function decodeSyncRequest(value) {
+function taskOrderNumber(value) {
+  if (!Number.isSafeInteger(value) || value < 0) fail("INVALID_FIELD");
+  return value;
+}
+
+function taskOrderOffset(value) {
+  const offset = taskOrderNumber(value);
+  if (offset % TASK_ORDER_PAGE_SIZE !== 0) fail("INVALID_FIELD");
+  return offset;
+}
+
+function taskOrderIds(value) {
+  const ids = checkedArray(value, TASK_ORDER_PAGE_SIZE).map(id);
+  if (new Set(ids).size !== ids.length) fail("INVALID_FIELD");
+  return ids;
+}
+
+function taskOrderOperationId(value) {
+  const operationId = id(value);
+  // PostgreSQL text cannot keep NUL or an unpaired UTF-16 surrogate as the
+  // exact receipt key. The Unicode flag keeps valid supplementary characters.
+  if (/\u0000|[\uD800-\uDFFF]/u.test(operationId)) fail("INVALID_FIELD");
+  return operationId;
+}
+
+function decodeTaskOrderRequest(value) {
+  const v = onlyKeys(value, ["version", "read", "write"]);
+  if (required(v, "version") !== 1) fail("UNSUPPORTED_PROTOCOL");
+  if (hasField(v, "read") === hasField(v, "write")) fail("INVALID_FIELD");
+  if (hasField(v, "read")) {
+    const r = onlyKeys(v.read, ["revision", "offset"]);
+    const offset = taskOrderOffset(required(r, "offset"));
+    const revision = hasField(r, "revision") ? taskOrderNumber(r.revision) : undefined;
+    if (offset > 0 && revision === undefined) fail("INVALID_FIELD");
+    return { version: 1, read: { offset, ...(revision === undefined ? {} : { revision }) } };
+  }
+
+  const w = onlyKeys(v.write, ["operationId", "expectedRevision", "idsInOrder", "part", "parts"]);
+  const idsInOrder = taskOrderIds(required(w, "idsInOrder"));
+  if (!idsInOrder.length) fail("INVALID_FIELD");
+  const write = {
+    operationId: taskOrderOperationId(required(w, "operationId")),
+    expectedRevision: taskOrderNumber(required(w, "expectedRevision")),
+    idsInOrder,
+  };
+  if (hasField(w, "part") || hasField(w, "parts")) {
+    const part = taskOrderNumber(required(w, "part"));
+    const parts = taskOrderNumber(required(w, "parts"));
+    if (parts < 2 || part >= parts || (part < parts - 1 && idsInOrder.length !== TASK_ORDER_PAGE_SIZE)) fail("INVALID_FIELD");
+    return { version: 1, write: { ...write, part, parts } };
+  }
+  return { version: 1, write };
+}
+
+function decodeTaskOrderReply(value) {
+  const v = onlyKeys(value, ["version", "page", "write"]);
+  if (required(v, "version") !== 1) fail("UNSUPPORTED_PROTOCOL");
+  const p = onlyKeys(required(v, "page"), ["revision", "initialized", "ids", "nextOffset"]);
+  const ids = taskOrderIds(required(p, "ids"));
+  const offsetValue = required(p, "nextOffset");
+  const nextOffset = offsetValue === null ? null : taskOrderOffset(offsetValue);
+  if (nextOffset !== null && (nextOffset === 0 || ids.length !== TASK_ORDER_PAGE_SIZE)) fail("INVALID_FIELD");
+  const page = {
+    revision: taskOrderNumber(required(p, "revision")),
+    initialized: bool(required(p, "initialized")),
+    ids,
+    nextOffset,
+  };
+  if (!hasField(v, "write")) return { version: 1, page };
+  const kind = enumValue(required(record(v.write), "kind"), TASK_ORDER_WRITE_RESULTS);
+  const extra = kind === "ack" ? ["acceptedRevision"] : kind === "staged" ? ["part"] : [];
+  const w = onlyKeys(v.write, ["kind", "operationId", ...extra]);
+  const operationId = taskOrderOperationId(required(w, "operationId"));
+  if (kind === "ack") {
+    const acceptedRevision = taskOrderNumber(required(w, "acceptedRevision"));
+    if (acceptedRevision > page.revision) fail("INVALID_FIELD");
+    return { version: 1, page, write: { kind, operationId, acceptedRevision } };
+  }
+  if (kind === "staged") {
+    const part = taskOrderNumber(required(w, "part"));
+    return { version: 1, page, write: { kind, operationId, part } };
+  }
+  return { version: 1, page, write: { kind, operationId } };
+}
+
+function decodeSyncRequest(value, { allowTaskOrder = false } = {}) {
   const v = onlyKeys(value, [
     "protocolVersion",
     "requestId",
@@ -476,6 +566,7 @@ function decodeSyncRequest(value) {
     "cursor",
     "operations",
     "transferId",
+    ...(allowTaskOrder === true ? ["taskOrder"] : []),
   ]);
   if (required(v, "protocolVersion") !== PROTOCOL_VERSION)
     fail("UNSUPPORTED_PROTOCOL");
@@ -505,6 +596,10 @@ function decodeSyncRequest(value) {
       fail("INVALID_FIELD");
     out.transferId = transferId;
   }
+  if (hasField(v, "taskOrder")) {
+    if (out.operations.length || transferId !== undefined) fail("INVALID_FIELD");
+    out.taskOrder = decodeTaskOrderRequest(v.taskOrder);
+  }
   return out;
 }
 function decodeChange(value, { allowTaskLifetime = false } = {}) {
@@ -526,7 +621,7 @@ function decodeChange(value, { allowTaskLifetime = false } = {}) {
     revision: safePositiveInteger(required(v, "revision")),
     deleted,
   };
-  if (Object.prototype.hasOwnProperty.call(v, "firstLiveRevision")) {
+  if (hasField(v, "firstLiveRevision")) {
     if (!allowTaskLifetime || entity !== "task" || deleted) fail("UNKNOWN_FIELD");
     const firstLiveRevision = safePositiveInteger(v.firstLiveRevision);
     if (firstLiveRevision > out.revision) fail("INVALID_FIELD");
@@ -540,7 +635,7 @@ function decodeChange(value, { allowTaskLifetime = false } = {}) {
   }
   return out;
 }
-function decodeSyncResponse(value) {
+function decodeSyncResponse(value, { allowTaskOrder = false } = {}) {
   const v = onlyKeys(value, [
     "protocolVersion",
     "requestId",
@@ -552,6 +647,7 @@ function decodeSyncResponse(value) {
     "conflicts",
     "rejected",
     "transferId",
+    ...(allowTaskOrder === true ? ["taskOrder"] : []),
   ]);
   if (required(v, "protocolVersion") !== PROTOCOL_VERSION)
     fail("UNSUPPORTED_PROTOCOL");
@@ -613,15 +709,16 @@ function decodeSyncResponse(value) {
       fail("INVALID_FIELD");
   if (transferId !== undefined && out.acknowledgements.length === 0)
     fail("INVALID_FIELD");
+  if (hasField(v, "taskOrder")) out.taskOrder = decodeTaskOrderReply(v.taskOrder);
   return out;
 }
-function encodeSyncRequest(value) {
-  return plainClone(decodeSyncRequest(value));
+function encodeSyncRequest(value, options) {
+  return plainClone(decodeSyncRequest(value, options));
 }
-function encodeSyncResponse(value) {
-  return plainClone(decodeSyncResponse(value));
+function encodeSyncResponse(value, options) {
+  return plainClone(decodeSyncResponse(value, options));
 }
-function validateVerifiedActor(request, actor) {
+function validateVerifiedActor(request, actor, options) {
   if (
     !actor ||
     actor.verified !== true ||
@@ -635,7 +732,7 @@ function validateVerifiedActor(request, actor) {
     envelope.expectedUid !== actor.uid
   )
     fail("ACTOR_MISMATCH");
-  return decodeSyncRequest(envelope);
+  return decodeSyncRequest(envelope, options);
 }
 
 module.exports = {
@@ -643,6 +740,7 @@ module.exports = {
   SYNC_POLICY,
   MAX_STRING_LENGTH: MAX_STRING,
   MAX_ID_LENGTH: MAX_ID,
+  TASK_ORDER_PAGE_SIZE,
   MAX_WORKSPACE_LABEL_LENGTH: MAX_WORKSPACE_LABEL,
   createSyncError,
   decodeSyncRequest,
